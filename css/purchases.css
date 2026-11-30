@@ -392,12 +392,13 @@
 .price-chart-menu>[data-chart-menu] span+span{font-size:11px;color:var(--text-3)}
 .price-chart-options{position:absolute;z-index:2;top:calc(100% + 4px);right:0;display:grid;min-width:85px;padding:3px;border:1px solid var(--line-strong);border-radius:11px;background:var(--surface);box-shadow:var(--shadow-lg)}
 .price-chart-options button{text-align:left}
-.price-chart-meta{flex-wrap:wrap;margin:8px 0 3px;line-height:16px}
+.price-chart-meta{flex-wrap:wrap;margin:8px 0 12px;line-height:16px}
 .price-chart-legend{display:flex;align-items:center;gap:9px;color:var(--text-2);font-size:11px;font-weight:600}
 .price-chart-legend span{display:inline-flex;align-items:center;gap:4px}
 .price-chart-legend span::before{content:"";width:8px;height:2px;border-radius:2px;background:var(--ma-color)}
 .purchase-price-chart .ma25{--ma-color:var(--chart-ma25)}.purchase-price-chart .ma60{--ma-color:var(--chart-ma60)}.purchase-price-chart .ma120{--ma-color:var(--chart-ma120)}
 .price-chart-basis{color:var(--text-3);font-size:11px;white-space:nowrap}.price-chart-basis.old{color:var(--warn)}
+.price-chart-quote-note{margin:0 var(--chart-axis) 4px 0;color:var(--text-2);font-size:11px;line-height:15px;word-break:keep-all}
 .price-chart-graph{display:grid;grid-template-columns:minmax(0,1fr) var(--chart-axis)}
 .price-chart-plot{position:relative;height:168px;min-width:0;touch-action:pan-y;user-select:none}
 .price-chart-plot>*{pointer-events:none}
@@ -414,6 +415,7 @@
 .price-chart-tick,.price-chart-current{position:absolute;right:0;max-width:100%;transform:translateY(-50%);white-space:nowrap}
 .price-chart-tick{color:var(--text-2)}
 .price-chart-current{padding:2px 4px;border:1px solid var(--price-color);border-radius:5px;background:var(--surface);color:var(--text);font-weight:700}
+.price-chart-current span{margin-right:2px;color:var(--price-color)}
 .price-chart-average{position:absolute;inset-inline:0;display:flex;align-items:center;transform:translateY(-50%);color:var(--text);font-size:11px;line-height:16px}
 .price-chart-average span{max-width:100%;padding:1px 6px;border:1px solid var(--line-strong);border-radius:5px;background:var(--surface);font-weight:600;overflow-wrap:anywhere}
 .price-chart-average i{flex:1;border-top:1px dashed var(--text-3)}

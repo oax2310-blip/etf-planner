@@ -94,6 +94,8 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
   const api=vm.runInNewContext(`${code}\n;({purchasePlanner,purchaseAlertRules,syncPurchaseTargets,assetStore,allocLink,purchaseChartData})`,ctx);
   const chartRepo='fake/quotes',chartData=api.purchaseChartData;
   ctx.plannerPurchaseHistory=ticker=>chartData.forTicker(chartData.load(ctx.localStorage),chartRepo,ticker);
+  ctx.plannerPurchaseQuoteState=()=>"same";
+  ctx.readPlannerAssetPrices=()=>false;
   ctx.ResizeObserver=class{observe(){}disconnect(){}};
   const before=JSON.stringify(doc);api.purchasePlanner.render();assert.equal(JSON.stringify(doc),before,'화면을 여는 것만으로 기록을 바꾸지 않음');
   function change(selector,value){const node=document.querySelectorAll(selector)[0];assert.ok(node,selector);if(typeof value==='boolean')node.checked=value;else node.value=String(value);node.onchange();}
@@ -2596,8 +2598,53 @@ test('오래된 봉은 가격 차트를 유지하고 기준일을 강조하며 �
   assert.equal(r.chartPart('mode-name').textContent,'라인','같은 화면 다시 그리기');
   press('[data-chart-mode=candle]');assert.match(svg(),/price-chart-candle/);
   r.prices.stocks[ticker].close=11000;r.render();
-  assert.match(r.chartPart('axis').innerHTML,/class="price-chart-current down"[^>]*>11,000</);
+  assert.match(r.chartPart('axis').innerHTML,/class="price-chart-current down below"[^>]*>.*11,000</);
   assert.deepEqual([...r.storage],storage);assert.equal(JSON.stringify(r.doc),doc);
+});
+
+test('가격축은 범위 밖 현재가를 축 눈금과 구분하고 봉·평단에 맞춘 가격 범위를 유지한다',()=>{
+  const r=setup({manual:true,price:150}),ticker=r.item.ticker;
+  r.chartSource({stocks:{[ticker]:{}},purchaseCharts:{[ticker]:{daily:['2026-01-08,96,110,95,103,','2026-01-09,103,109,98,107,']}}});
+  r.item.averagePrice=100;completePriceChartPlan(r);
+  const axis=()=>r.chartPart('axis').innerHTML,svg=()=>r.chartPart('marks').innerHTML;
+  const grid=svg(),avg=r.chartPart('average').style.top;
+  assert.match(axis(),/style="top:20\.00px">110</);assert.match(axis(),/style="top:148\.00px">95</);
+  assert.equal(avg,'105.33px');
+  assert.match(axis(),/above" style="top:0\.00px" aria-label="현재가 150 · 범위 위"/);
+  r.prices.stocks[ticker].close=80;r.render();
+  assert.match(axis(),/below" style="top:168\.00px" aria-label="현재가 80 · 범위 아래"/);
+  assert.equal(svg(),grid);assert.equal(r.chartPart('average').style.top,avg);
+  r.prices.stocks[ticker].close=105;r.render();
+  assert.match(axis(),/style="top:62\.67px" aria-label="현재가 105"/);
+  r.ctx.plannerPurchaseQuoteState=()=>"separate";r.render();
+  assert.match(r.chartPart('quote-note').textContent,/현재가 2026-01-02 기준 · 봉과 갱신 시점 다름/);
+  delete r.prices.stocks[ticker];r.render();
+  assert.doesNotMatch(axis(),/price-chart-current/);
+  assert.equal(r.chartPart('quote-note').textContent,'현재가 정보없음');
+  assert.equal(r.chartPart('average-name').textContent,'평단 정보없음');
+});
+
+test('플롯 첫 가로 이동은 체결가를 한 번 저장하고 재렌더 뒤에도 이동 범위를 유지한다',()=>{
+  const r=setup({manual:true});
+  const rows=Array.from({length:120},(_,i)=>new Date(Date.UTC(2026,0,1+i)).toISOString().slice(0,10)+',9800,10300,9700,10000,');
+  r.chartSource({stocks:{},purchaseCharts:{[r.item.ticker]:{daily:rows}}});completePriceChartPlan(r);
+  const dates=()=>r.chartPart('dates').innerHTML;
+  const action=(reverse=false,keepPlot=false)=>{
+    const plot=r.chartPart('plot'),event=x=>({targetTouches:[{clientX:x,clientY:60}],cancelable:true,preventDefault(){}});
+    plot.events.touchstart(event(reverse?220:35));plot.events.touchmove(event(145));plot.events.touchmove(event(reverse?35:220));
+    if(keepPlot)assert.equal(r.chartPart('plot'),plot,'손가락 이동 중 플롯 유지');
+    plot.events.touchend({targetTouches:[]});
+  };
+  const edit=value=>{
+    const input=r.input('[data-purchase-exec]');r.type(input,value);r.ctx.document.activeElement=input;
+    input.blur=()=>{r.ctx.document.activeElement=null;input.onchange();};
+  };
+  const before=dates();let writes=0;r.store.saveSection=()=>writes++;
+  edit('8050');action(false,true);
+  assert.equal(writes,1);assert.equal(r.item.buyPlan.stages[0].execPrice,8050);
+  const moved=dates();assert.notEqual(moved,before);r.render();assert.equal(dates(),moved);
+  edit('0');action(true);assert.equal(writes,1);assert.equal(dates(),moved);
+  r.element('linkDialog').open=true;action(true);assert.equal(writes,1);assert.equal(dates(),moved);
 });
 
 test('체결가 편집을 끝내는 터치로 가격 차트 메뉴를 열거나 봉 단위를 바꾼다',()=>{

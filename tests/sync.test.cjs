@@ -44,7 +44,7 @@ const b64 = text => Buffer.from(text, 'utf8').toString('base64').replace(/(.{60}
 
 // 가짜 GitHub API: 파일 sha가 다르면 409로 거절한다(실제 GitHub과 같은 동시 저장 보호).
 // 시세 파일(prices)은 있으면 ETag와 함께 돌려주고, 같은 ETag로 물으면 304. priceStatus를 주면 시세 파일 요청만 그 상태로 실패.
-function harness({local = empty(), remote = null, base = '', hadStoredState = true, stored = {}, connect = true, isPrivate = true, failStatus = 0, prices = null, priceStatus = 0, includeHistory = false, historyEvents = [], fetcher = null, timeout = AbortSignal.timeout, allocation = null, items: sharedItems = null, server: sharedServer = null} = {}) {
+function harness({local = empty(), remote = null, base = '', hadStoredState = true, stored = {}, connect = true, isPrivate = true, failStatus = 0, prices = null, priceStatus = 0, includeHistory = false, historyEvents = [], fetcher = null, timeout = AbortSignal.timeout, allocation = null, assetRecord = null, items: sharedItems = null, server: sharedServer = null} = {}) {
   const items = sharedItems || new Map(Object.entries(stored)); // items·server를 넘기면 같은 브라우저의 다른 페이지처럼 기기 기록·저장소를 함께 쓴다
   if (connect) {
     items.set('etf-planner-data-repo', REPO);
@@ -56,7 +56,7 @@ function harness({local = empty(), remote = null, base = '', hadStoredState = tr
   const elements = new Map(), intervals = [], windowOn = {}, storageErrors = [], leave=[];
   let version = 1;
   const server = sharedServer || {file: remote ? {sha: 'sha-1', text: JSON.stringify(remote, null, 2)} : null, writes: 0, requests: 0, auth: [], puts: [], beforePut: null,
-    prices: prices && {etag: '"p1"', text: JSON.stringify(prices)}, priceStatus, priceAsks: [], dispatches: [], requestId: ''};
+    prices: prices && {etag: '"p1"', text: JSON.stringify(prices)}, priceStatus, priceAsks: [], dispatches: [], requestId: '',assetRecord};
   const element = name => {
     if (!elements.has(name)) elements.set(name, {textContent: '', value: '', placeholder: '', hidden: false, click(){return this.onclick?.();},showModal() { this.open = true; }, close() { this.open = false; if (this.onclose) this.onclose(); }, replaceChildren(...children) { this.children = children; }});
     return elements.get(name);
@@ -81,6 +81,10 @@ function harness({local = empty(), remote = null, base = '', hadStoredState = tr
       }
       if(path==='/repos/oax2310-blip/etf-planner-data/issues/123')return reply(200,{state:'open'});
       if (path === `/repos/${REPO}`) return reply(200, {private: isPrivate});
+      if(assetRecord&&path===`/repos/${REPO}/contents/etf-planner-assets.json`){
+        assert.equal(options.method??'GET','GET');
+        return reply(200,{sha:'fixture-asset',encoding:'base64',content:b64(JSON.stringify(server.assetRecord))});
+      }
       if (includeHistory && path === `/repos/${REPO}/contents/etf-planner-alert-state.json`) return reply(200, {history:historyEvents});
       if (path === PRICE_FILE) {
         assert.equal(options.method ?? 'GET', 'GET', '시세 파일은 읽기만 한다');
@@ -105,13 +109,16 @@ function harness({local = empty(), remote = null, base = '', hadStoredState = tr
       return reply(200, {sha: server.file.sha, encoding: 'base64', content: b64(server.file.text)});
     }
   });
-  if(allocation)context.assetStore={doc:{allocation},acceptPrices(){}};
+  if(allocation)context.assetStore={doc:{allocation},prices:JSON.parse(items.get('test-asset-etag')||'null'),acceptPrices(cfg,doc,etag){
+    this.prices=doc?{repo:cfg.repo,etag}:null;items.set('test-asset-etag',JSON.stringify(this.prices));
+  }};
   if(fetcher){const request=context.fetch;context.fetch=(url,options)=>fetcher(url,options,request);}
   if(includeHistory)for(const name of ['alert-history-store.js','alert-history.js'])vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../js',name),'utf8'),context);
   vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../js/split-auto.js'),'utf8'),context);
   vm.runInContext(source, context);
   vm.runInContext(pricesSource, context);
   vm.runInContext(fs.readFileSync(require('node:path').join(__dirname, '../js/assets-calc.js'), 'utf8'), context); // 충돌 자동 병합(mergeThreeWay)
+  if(assetRecord)vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../js/assets-store.js'),'utf8'),context);
   vm.runInContext('var restored = startSync();', context); // js/start.js처럼 모든 파일을 불러온 뒤 시작
   const remoteData = () => server.file && JSON.parse(server.file.text);
   const fire = (type, event = {}) => (windowOn[type] || []).forEach(fn => fn(event));
@@ -717,6 +724,72 @@ test('차트 캐시 저장 공간이 부족해도 받아 둔 봉 표시와 기�
   assert.equal(h.items.has(CHART_KEY),false);assert.ok(h.items.get('etf-planner-prices'));
   assert.equal(vm.runInContext('plannerPurchaseHistory("FAKEA").daily.length',h.context),2);
   assert.match(h.status(),/^동기화 완료/);assert.equal(h.server.writes,0);
+});
+
+async function sharedChartPrices(fetcher){
+  const assetRecord={version:1,allocation:{groups:[{id:'g',name:'가상 계좌',items:[{id:'a',ticker:'FAKEA',name:'가상 종목',shares:2,averagePrice:95,buyPlan:{stages:[{id:'s',price:95,shares:1,done:true,actual:1}]}}]}]}};
+  const raw={...CHART_PRICES,stocks:{FAKEA:{kind:'해외',asOf:'2026-09-29',close:104,ma:{}}}};
+  const h=harness({connect:false,assetRecord,prices:raw,fetcher,stored:{'etf-planner-assets-v1':JSON.stringify(assetRecord),['etf-planner-assets-sync-base:'+REPO]:JSON.stringify(assetRecord)}});
+  await h.restored();
+  const run=code=>vm.runInContext(code,h.context);
+  run('assetStore.start(readPlannerAssetPrices)');
+  h.items.set('etf-planner-data-repo',REPO);h.items.set('etf-planner-github-token','test-token');run('loadConfig()');
+  await run('readPrices()');
+  return {h,run,raw};
+}
+
+test('실제 자산 동기화와 플래너의 동시 시세 확인은 한 응답의 봉과 평가 시세를 쓴다',async()=>{
+  let held,intercept=false;
+  const {h,run,raw}=await sharedChartPrices((url,options,request)=>{
+    if(intercept&&!held&&new URL(url).pathname===PRICE_FILE)return new Promise(resolve=>{held=()=>resolve(request(url,options));});
+    return request(url,options);
+  });
+  const next=structuredClone(raw);next.stocks.FAKEA.close=105;next.purchaseCharts.FAKEA.daily[1]='2026-09-29,103,106,102,105,';
+  h.server.prices={etag:'"p2"',text:JSON.stringify(next)};
+  intercept=true;
+  const planner=run('readPrices()'),assets=run('assetStore.sync()');
+  // 자산 동기화도 비공개 저장소 확인을 마치고 시세 요청까지 도달하게 한다.
+  await new Promise(resolve=>setImmediate(resolve));assert.ok(held);held();intercept=false;
+  await Promise.all([planner,assets]);
+  assert.deepEqual(h.server.priceAsks,[null,'"p1"'],'같은 탭에서 하나의 시세 요청만 보낸다');
+  assert.deepEqual(JSON.parse(run('JSON.stringify([assetStore.prices.stocks.FAKEA.close,plannerPurchaseHistory("FAKEA").daily.at(-1)[4],plannerPurchaseQuoteState(assetStore.prices)])')),[105,105,'same']);
+});
+
+test('실제 자산 동기화의 503·304는 마지막 자료를 유지하고 404는 양쪽을 비운다',async()=>{
+  const {h,run}=await sharedChartPrices();
+  h.server.priceStatus=503;await run('assetStore.sync()');
+  h.server.priceStatus=0;await run('readPrices()');
+  assert.equal(h.server.priceAsks.at(-1),'"p1"');assert.equal(run('plannerPurchaseQuoteState(assetStore.prices)'),'same');
+  h.server.priceStatus=404;await run('assetStore.sync()');
+  assert.equal(run('assetStore.prices'),null);assert.equal(h.items.has(CHART_KEY),false);
+  assert.equal(run('plannerPurchaseQuoteState(assetStore.prices)'),'missing');
+});
+
+test('짝이 다른 자산 시세 캐시는 구분하고 기존 ETag로 304를 받기 전에 다시 맞춘다',async()=>{
+  const {h,run,raw}=await sharedChartPrices();
+  h.context.otherQuotes=structuredClone(raw);h.context.otherQuotes.stocks.FAKEA.close=120;
+  // 별도 자산 화면이 저장한 시세를 읽은 상태를 실제 자산 시세 적용 함수로 만든다.
+  run('assetStore.acceptPrices(assetStore.config(),otherQuotes,"p2")');
+  assert.equal(run('plannerPurchaseQuoteState(assetStore.prices)'),'separate');
+  h.server.priceStatus=503;await run('readPrices()');
+  assert.equal(run('assetStore.prices.stocks.FAKEA.close'),120);
+  assert.equal(run('plannerPurchaseHistory("FAKEA").daily.at(-1)[4]'),104);
+  h.server.priceStatus=0;await run('readPrices()');
+  assert.deepEqual(h.server.priceAsks,[null,null,null]);
+  assert.equal(run('plannerPurchaseQuoteState(assetStore.prices)'),'same');
+  assert.equal(run('assetStore.prices.stocks.FAKEA.close'),104);
+});
+
+test('다른 기기의 새 완료 계획을 적용하면 같은 ETag에서도 그 계획 봉을 받아 이어서 표시한다',async()=>{
+  const {h,run}=await sharedChartPrices();
+  const allocation=h.server.assetRecord.allocation;
+  allocation.groups[0].items.push({...allocation.groups[0].items[0],id:'b',ticker:'FAKEB'});
+  await run('assetStore.sync()');
+  assert.deepEqual(h.server.priceAsks,[null,'"p1"',null]);
+  assert.equal(run('plannerPurchaseHistory("FAKEB").daily.at(-1)[4]'),110);
+  assert.equal(h.server.assetRecord.purchaseCharts,undefined);
+  h.context.state.tab='buys';h.items.set('etf-planner-data-repo','new/fixture');h.fire('pageshow',{persisted:true});
+  assert.equal(run('plannerPurchaseHistory("FAKEB")'),null);assert.equal(run('plannerPurchaseQuoteState(assetStore.prices)'),'missing');
 });
 const plan = extra => ({id: 'p1', ticker: 'AAA', currency: 'USD', startLabel: '60일선', endLabel: '25개월선', startPrice: 100, endPrice: 80, stages: 30, ...extra});
 const withPlan = p => ({plans: [p], futures: {positions: []}, actions: {}});

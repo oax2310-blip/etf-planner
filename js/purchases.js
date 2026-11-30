@@ -15,6 +15,7 @@ let doc=assetStore.doc,prices=assetStore.prices,redrawLater=false,initialized=fa
 let actPurchaseRow=null; // 가장 최근 renderPurchases의 [체결] 실행 함수(그 렌더의 rowData·fills를 쓴다)
 const openCompletedPurchases=new Set(),openPurchaseAccounts=new Set(),sortingPurchaseAccounts=new Set(),editingPurchaseMemos=new Set(),purchaseMemoDrafts=new Map(),purchaseCurvePick=new Map(); // 완료 회차 펼침·계좌 펼침·순서 바꾸기·메모 편집 열림·작성 중 메모는 화면 상태로만 둔다
 let priceChartState=null,unmountPriceChart=null;
+let purchaseChartDragging=false;
 function findItem(id){for(const g of doc.allocation?.groups||[]){const it=g.items.find(x=>x.id===id);if(it)return {g,it};}return null;}
 const render=()=>renderPurchases(),saveSection=section=>assetStore.saveSection(section);
 // 입력 거부는 이번 blur 뒤의 버튼 동작을 막는 화면 상태다. 저장·동기화 기록에는 넣지 않는다.
@@ -203,6 +204,16 @@ function bindPurchaseAccountAction(button,action){
     try{focusedPurchaseEdit()?.blur();if(purchaseEditRejected||el("linkDialog")?.open)return;action();}
     finally{if(redrawLater)render();}
   };
+}
+// 가로 이동·핀치가 시작될 때 편집을 확정한다. 손가락을 떼기 전에는 플롯 DOM을 교체하지 않는다.
+function startPurchaseChartInteraction(){
+  const blocked=()=>el("linkDialog")?.open||el("purchaseDialog")?.open;
+  if(blocked())return null;
+  const finish=()=>{purchaseChartDragging=false;if(redrawLater)redrawIdle();};
+  purchaseChartDragging=true;purchaseEditRejected=false;
+  focusedPurchaseEdit()?.blur();
+  if(purchaseEditRejected||blocked()){finish();return null;}
+  return finish;
 }
 function bindPurchaseAccounts(it){
   bindPurchaseAccountAction(el("purchaseAccountAdd"),()=>openPurchaseAccount(it.id));
@@ -505,7 +516,7 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,now,avg,isWarn,gr
 function renderPurchases(){
   if(typeof goldEstimate==="object")goldEstimate.check();
   // 수량 입력의 우선순위 화살표와 목표 입력의 계좌 버튼은 blur 저장을 먼저 마친다. click이 끝날 때까지 다시 그리기를 미뤄 누른 버튼이 사라지지 않게 한다.
-  if(purchasePointerDown){redrawLater=true;return;}redrawLater=false;
+  if(purchasePointerDown||purchaseChartDragging){redrawLater=true;return;}redrawLater=false;
   doc=assetStore.doc;prices=assetStore.prices;
   const view=el("buysView"), items=purchaseItems(), plans=items.filter(({it})=>it.buyPlan), fills=new Map(), rowData=new Map();
   const selected=plans.find(({it})=>it.id===selectedPurchaseId)||plans[0];selectedPurchaseId=selected?.it.id||null;if(purchaseAccountDeletingId!==selectedPurchaseId)purchaseAccountDeletingId=null;
@@ -616,8 +627,9 @@ function renderPurchases(){
     if(unit){
       priceChartState??={id:it.id,ticker:it.ticker,unit,mode:"candle",ranges:{}};
       if(!Array.isArray(history[priceChartState.unit]))priceChartState.unit=unit;
-      const quote=quoteOf(it);
-      chartOptions={history,quote,currency:quote?.currency||(kind==="국내"?"KRW":"USD"),sum,
+      const quoteState=plannerPurchaseQuoteState(prices);
+      const quote=quoteState==="missing"?null:quoteOf(it);
+      chartOptions={history,quote,quoteSeparate:quoteState==="separate",currency:quote?.currency||(kind==="국내"?"KRW":"USD"),sum,
         mixed:accountItems.some(account=>otherCode(it,assetTradeTicker(account))),fx:s.fx,state:priceChartState};
     }else if(priceChartState)priceChartState.menuOpen=false;
     const blockedOf=r=>r.plannedShares===null||!r.recorded&&(!(r.plannedShares>0)||!(r.price>0)||!r.tradeTicker&&cur==="USD"&&!s.fx&&!(r.stage?.amount>0))||!!r.targetId&&!r.found&&!r.done&&!followsLead(r,trade.target); // 회차표 체크박스(row)의 blocked·missingTarget과 같은 조건
@@ -683,7 +695,7 @@ function renderPurchases(){
   unmountPriceChart?.();unmountPriceChart=null;
   view.innerHTML=`<div class="layout${selected?" has-plans":""}${selected&&purchasePlansOpen?" plans-open":""}"><aside class="side card" id="purchasePlans" aria-label="저장된 분할매수 계획"><div class="side-head"><h2>저장된 계획</h2><button class="btn primary mini" id="addPurchase" type="button" aria-label="새 분할매수 계획 추가">＋ 추가</button></div>${plans.length>1?`<label class="plan-search"><span aria-hidden="true">⌕</span><input type="search" id="purchasePlanSearch" value="${escA(purchasePlanQuery)}" placeholder="종목·계좌·코드 검색" aria-label="저장된 계획 검색" autocomplete="off" enterkeyhint="search"></label>`:""}<div id="purchaseList" class="plan-list">${list||"<div class='empty'>계획 없음</div>"}</div>${plans.length>1?'<p class="plan-none" id="purchasePlanNone" hidden>검색한 계획이 없습니다.</p>':""}<p class="hint purchase-save-status" id="purchaseSaveStatus" role="status"></p></aside>${selected&&purchasePlansOpen?'<button class="bp-plans-backdrop" type="button" id="purchasePlansBackdrop" tabindex="-1" aria-label="저장된 계획 목록 닫기"></button>':""}
     <section id="purchaseMain">${selected?card(selected):empty}</section></div>`;
-  if(chartOptions){const host=view.querySelector("[data-purchase-price-chart]");if(host)unmountPriceChart=purchaseChartView.mount(host,chartOptions,bindPurchaseAccountAction);}
+  if(chartOptions){const host=view.querySelector("[data-purchase-price-chart]");if(host)unmountPriceChart=purchaseChartView.mount(host,chartOptions,bindPurchaseAccountAction,startPurchaseChartInteraction);}
   const plotNow=view.querySelector?.(".bp-plot")?.clientWidth; // 곡선 그래프 실제 폭이 그린 폭과 다르면(첫 렌더·화면 폭 변경) 그 폭으로 한 번 다시 그린다
   if(plotNow>0&&Math.abs(plotNow-purchasePlotW)>1&&!purchasePlotFixing){purchasePlotW=plotNow;purchasePlotFixing=true;try{return renderPurchases();}finally{purchasePlotFixing=false;}}
   updateStatus();if(typeof keepPlanListView==="function")keepPlanListView(el("purchaseList"),selectedPurchaseId); // 새로 만든 목록도 보던 위치 유지(core.js)
@@ -1143,7 +1155,7 @@ function initialize(){
       const names=ASSET_SECTIONS.filter(s=>incoming[s]).map(s=>({allocation:"분할매수·자산 배분",ledger:"월별 손익",savings:"저축 계획",installments:"할부 계산"}[s]));
       if(confirm(`${names.join("·")} 기록을 이 파일로 바꿀까요? 지금 기록은 이 기기에 보관합니다.`)){assetStore.restore(incoming);alert("복원했습니다.");}}
     catch(error){alert(`복원 실패: ${error instanceof SyntaxError?"JSON 파일 형식을 확인해 주세요.":error.message}`);}e.target.value="";};
-  updateStatus();if(typeof renderLocalSaveWarning==="function")renderLocalSaveWarning();assetStore.start();
+  updateStatus();if(typeof renderLocalSaveWarning==="function")renderLocalSaveWarning();assetStore.start(readPlannerAssetPrices);
 }
 return {render:renderPurchases,select:selectPurchase,initialize,alertCount:()=>purchaseAlertRules(assetStore.doc,priceDoc()||assetStore.prices).length};
 })();
