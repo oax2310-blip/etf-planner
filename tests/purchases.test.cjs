@@ -2764,7 +2764,7 @@ test('가운데 값을 표현할 수 없는 가격 범위는 표시 여백을 �
   const axis=()=>r.chartPart('axis').innerHTML;
   const ticks=[...axis().matchAll(/class="price-chart-tick" style="top:([\d.]+)px">([^<]+)<\/span>/g)];
   const marker=Number(axis().match(/class="price-chart-current [^"]+" style="top:([\d.]+)px" aria-label="현재가 1,000"/)[1]);
-  assert.ok(new Set(ticks.map(([, ,text])=>text)).size>=2);
+  assert.ok(new Set(ticks.map(([,,text])=>text)).size>=2);
   assert.ok(ticks.every(([,y])=>Math.abs(Number(y)-marker)>=18));
   const before=[...r.storage];
   for(const [quote,edge,y] of [[1000.0000000000002,'위',0],[999.9999999999999,'아래',168]]){
