@@ -422,8 +422,8 @@
 .price-chart-average.unavailable{top:4px;transform:none;color:var(--text-2)}
 .price-chart-average.unavailable i{display:none}
 .price-chart-dates{display:flex;justify-content:space-between;margin-right:var(--chart-axis);padding-top:3px;color:var(--text-3);font-size:11px;line-height:14px}
-.price-chart-fallback{margin:0 2px 14px;color:var(--text-3);font-size:12px}
-.bp .card.bp-chart:has(+.price-chart-fallback){margin-bottom:4px}
+.price-chart-fallback{margin:0;color:var(--text-2);font-size:12px;line-height:1.4;word-break:keep-all}
+.bp-sum>.price-chart-fallback{margin-top:9px}
 /* 하단 버튼 */
 .bp-dock{display:grid;grid-template-columns:.78fr 1.22fr;gap:10px;margin:14px 0 4px}
 .bp .bp-sub,.bp .bp-main{min-height:50px;padding:0 12px;border-radius:16px;font-size:14px;font-weight:700;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

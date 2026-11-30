@@ -107,7 +107,10 @@ const purchaseChartData = (()=>{
 
   function forTicker(cache,repo,ticker){return cache&&cache.repo===repo?own(cache.entries,tickerOf(ticker)):null;}
   function defaultPeriod(history){return Object.keys(periods).find(unit=>Array.isArray(history?.[unit]));}
-  function fallbackReason(history){return Object.values(history||{}).find(value=>value===short)||history?.daily||pending;}
+  function fallbackMessage(history){
+    const reason=Object.values(history||{}).find(value=>value===short)||history?.daily||pending;
+    return `가격 차트 준비 중 · ${reason}${reason===pending?" · 다음 시세 수집 뒤 표시됩니다":""}`;
+  }
 
   // 각 봉 종가의 N봉 단순이동평균. 단위별 전체 이력으로 계산하고 화면 범위만 잘라 쓴다.
   function movingAverages(bars){
@@ -149,6 +152,6 @@ const purchaseChartData = (()=>{
     return week(last)===week(daily)?daily:last;
   }
 
-  return {key,periods,averages,plannedTickers,extract,parse,covers,forTicker,defaultPeriod,fallbackReason,
+  return {key,periods,averages,plannedTickers,extract,parse,covers,forTicker,defaultPeriod,fallbackMessage,
     positive,movingAverages,averagePrice,fitRange,zoomRange,basisDate};
 })();
