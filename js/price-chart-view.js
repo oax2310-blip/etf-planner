@@ -2,12 +2,14 @@
 const purchaseChartView = (()=>{
   const {periods,averages,positive,movingAverages,averagePrice,fitRange,zoomRange,basisDate}=purchaseChartData;
   const unitLabels={daily:["일","일"],weekly:["주","주"],monthly:["월","개월"]};
-  const height=168,top=20,bottom=height-20;
-  const won=new Intl.NumberFormat("ko-KR",{maximumFractionDigits:2});
+  const height=130,top=8,bottom=height-top;
+  const won=new Intl.NumberFormat("ko-KR",{maximumFractionDigits:0});
+  const wonScientific=new Intl.NumberFormat("ko-KR",{notation:"scientific",maximumFractionDigits:0});
   const dollars=new Intl.NumberFormat("ko-KR",{maximumFractionDigits:2,minimumFractionDigits:2});
   const compact=new Intl.NumberFormat("ko-KR",{notation:"compact",maximumFractionDigits:1});
   const scientific=new Intl.NumberFormat("ko-KR",{notation:"scientific",maximumFractionDigits:2});
-  const labelNumber=(value,format,limit)=>value<.01||value>=1e12?scientific.format(value):value>=limit?compact.format(value):format.format(value);
+  const wonText=value=>value>=1e12?wonScientific.format(value):won.format(value);
+  const dollarNumber=value=>value<.01||value>=1e12?scientific.format(value):value>=1e7?compact.format(value):dollars.format(value);
 
   function markup(history){
     const units=Object.entries(unitLabels).map(([unit,[label]])=>{
@@ -15,8 +17,10 @@ const purchaseChartView = (()=>{
       return `<button type="button" data-chart-unit="${unit}" aria-label="${label}봉" aria-pressed="false"${available?"":` disabled title="${history[unit]}"`}>${label}</button>`;
     }).join("");
     return `<section class="card purchase-price-chart" data-purchase-price-chart aria-label="가격 차트">
-      <div class="price-chart-units" role="group" aria-label="봉 단위">${units}</div>
-      <div class="price-chart-meta"><div class="price-chart-legend" data-chart-legend></div><time class="price-chart-basis" data-chart-basis></time></div>
+      <div class="price-chart-header">
+        <div class="price-chart-units" role="group" aria-label="봉 단위">${units}</div>
+        <div class="price-chart-legend" data-chart-legend></div>
+      </div>
       <p class="price-chart-quote-note" data-chart-quote-note hidden></p>
       <div class="price-chart-graph" data-chart-graph role="img"><div class="price-chart-plot" data-chart-plot>
         <svg data-chart-marks aria-hidden="true"></svg>
@@ -58,9 +62,11 @@ const purchaseChartView = (()=>{
     return ticks.length>1?ticks.reverse():[high,low];
   }
 
-  function priceAxis({low,high,y},width,markY,priceText,markerPrice){
+  function priceAxis({low,high,y},width,markY,priceText,markerPrice,wholeWon){
+    const markerText=markerPrice===undefined?null:priceText(markerPrice);
     const labelsOf=(ticks,format=priceText)=>{
-      const shown=new Set();
+      // 원화에서는 현재가와 눈금이 같은 정수로 보이면 눈금을 생략한다.
+      const shown=new Set(wholeWon?[markerText]:[]);
       let lastY=-Infinity;
       return ticks.flatMap(value=>{
         const pos=y(value),text=format(value);
@@ -77,10 +83,8 @@ const purchaseChartView = (()=>{
       ticks=ticksOf(low,high,8);
       labels=labelsOf(ticks);
     }
-    const markerText=markerPrice===undefined?null:priceText(markerPrice);
-    const ambiguous=labels.some(({value,text})=>value!==markerPrice&&text===markerText);
-    if(labels.length<2||ambiguous){
-      // 반올림으로 눈금이 부족하거나 현재가와 다른 값이 같은 글자가 되면 정밀도를 높인다.
+    if(!wholeWon&&(labels.length<2||labels.some(({value,text})=>value!==markerPrice&&text===markerText))){
+      // 달러는 반올림으로 눈금이 부족하거나 현재가와 다른 값이 같은 글자가 되면 정밀도를 높인다.
       const places=Math.min(17,Math.max(3,Math.ceil(Math.log10(high)-Math.log10((high-low)/8))+1));
       const format=new Intl.NumberFormat("ko-KR",{notation:low<.01||high>=1e7?"scientific":"standard",maximumSignificantDigits:places});
       axisPrice=value=>priceText(value,format);
@@ -175,11 +179,11 @@ const purchaseChartView = (()=>{
   function mount(card,{history,quote,quoteSeparate,currency,sum,mixed,fx,state},bind,startInteraction){
     const find=name=>card.querySelector(`[data-chart-${name}]`);
     const plot=find("plot"),svg=find("marks"),axis=find("axis"),graph=find("graph"),dates=find("dates");
-    const avg=find("average"),avgName=find("average-name"),stamp=find("basis"),legend=find("legend"),quoteNote=find("quote-note");
+    const avg=find("average"),avgName=find("average-name"),legend=find("legend"),quoteNote=find("quote-note");
     const unitButtons=card.querySelectorAll("[data-chart-unit]");
-    const money=currency==="USD"?dollars:won;
-    const priceText=(value,format)=>`${currency==="USD"?"$":""}${format?format.format(value):labelNumber(value,money,1e7)}`;
-    let bars,mas,average,marker,range;
+    const wholeWon=currency!=="USD";
+    const priceText=wholeWon?wonText:(value,format)=>`$${format?format.format(value):dollarNumber(value)}`;
+    let bars,mas,average,marker,range,barDate;
     const cancelGesture=bindPlot(plot,()=>range,compute=>{
       const next=compute(bars.length);
       if(next.start===range.start&&next.count===range.count)return;
@@ -192,12 +196,12 @@ const purchaseChartView = (()=>{
       const drawing=plotOf(bars,mas,range,width,average);
       svg.setAttribute("viewBox",`0 0 ${width} ${height}`);
       const outside=marker?marker.current>drawing.rangeHigh?"above":marker.current<drawing.rangeLow?"below":"":"";
-      const markY=marker?outside==="above"?0:outside==="below"?height:drawing.y(marker.current):null;
-      const {labels,grid,axisPrice}=priceAxis(drawing,width,markY,priceText,outside?undefined:marker?.current);
+      const markY=marker?outside==="above"?top:outside==="below"?bottom:drawing.y(marker.current):null;
+      const {labels,grid,axisPrice}=priceAxis(drawing,width,markY,priceText,wholeWon||!outside?marker?.current:undefined,wholeWon);
       svg.innerHTML=`<path class="price-chart-grid" d="${grid}"/>${drawing.svg}`;
       const markerText=marker?(outside?priceText:axisPrice)(marker.current):"",side=outside==="above"?"범위 위":outside==="below"?"범위 아래":"";
       axis.innerHTML=labels+(marker?`<b class="price-chart-current ${marker.tone}${outside?` ${outside}`:""}" style="top:${markY.toFixed(2)}px" aria-label="현재가 ${markerText}${side?` · ${side}`:""}">${outside?`<span aria-hidden="true">${outside==="above"?"↑":"↓"}</span>`:""}${markerText}</b>`:"");
-      const quoteDate=quote?.asOf, separate=quoteSeparate||quoteDate!==stamp.dateTime;
+      const quoteDate=quote?.asOf, separate=quoteSeparate||quoteDate!==barDate;
       quoteNote.textContent=!marker?"현재가 정보없음":separate?`현재가 ${quoteDate} 기준 · 봉과 갱신 시점 다름`:"";
       quoteNote.hidden=!quoteNote.textContent;
       const currentName=marker?`현재가 ${markerText}${side?` · ${side}`:""}`:"현재가 정보없음";
@@ -215,16 +219,13 @@ const purchaseChartView = (()=>{
       marker=chartPrice(quote,history,unit);
       const avgPrice=averagePrice(marker?.current,sum),avgWon=avgPrice*(currency==="USD"?fx:1);
       average=positive(avgWon)?avgPrice:null;
-      avgName.textContent=average===null?"평단 정보없음":`${mixed?"환산":"계좌"} 평단 ${labelNumber(avgWon,won,1e10)}원`;
+      avgName.textContent=average===null?"평단 정보없음":`${mixed?"환산":"계좌"} 평단 ${wonText(avgWon)}원`;
       const saved=state.ranges[unit];
       // 범위의 오른쪽이 최신 봉이면 시세가 추가되어도 최신 봉을 계속 보인다.
       const count=saved?.count??periods[unit],start=!saved||saved.start+saved.count===saved.total?bars.length-count:saved.start;
       const next=fitRange(bars.length,start,count);
       state.ranges[unit]=range={...next,total:bars.length};
-      const date=basisDate(history,unit),old=priceOld({asOf:date})||(!quoteSeparate&&quote?.asOf===date&&quote.stale===true);
-      stamp.dateTime=date;
-      stamp.textContent=`${date} 기준`;
-      stamp.classList.toggle("old",old);
+      barDate=basisDate(history,unit);
       legend.innerHTML=averages.map(n=>`<span class="ma${n}" title="${n}${unitLabels[unit][1]} 종가 단순이동평균">MA${n}</span>`).join("");
       for(const button of unitButtons)button.setAttribute("aria-pressed",String(button.dataset.chartUnit===unit));
       cancelGesture();
