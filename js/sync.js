@@ -15,28 +15,31 @@ let priceData = null; try { priceData = JSON.parse(localStorage.getItem(PRICE_KE
 if(priceData&&typeof goldEstimate==="object")priceData=goldEstimate.attachStatus(priceData,priceData);
 let plannerActionsCache=typeof splitAuto==="object"?splitAuto.load(localStorage):null;
 function plannerCorporateActions(){return typeof splitAuto==="object"?splitAuto.cached(plannerActionsCache,sync.repo||localStorage.getItem(REPO_KEY),priceData?.etag)||[]:[];}
-let plannerChartDisk=readPlannerChartDisk()??null,plannerCharts=purchaseChartData.parse(plannerChartDisk);
-let plannerChartWritePending=false;
+let plannerChartDisk={value:readPlannerChartDisk()??null,local:false};
+let plannerCharts=purchaseChartData.parse(plannerChartDisk.value),plannerChartWritePending=false;
 function readPlannerChartDisk(){
   try{return localStorage.getItem(purchaseChartData.key);}catch{return undefined;}
 }
-function reloadPlannerChartCache(disk=readPlannerChartDisk(),previous=plannerChartDisk){
-  // 같은 기기 값은 다시 적용하지 않는다. 저장 실패로 최신 봉이나 삭제 결과가 메모리에만 남을 수 있다.
-  if(disk===undefined||disk===previous)return false;
-  plannerChartDisk=disk;
-  plannerCharts=purchaseChartData.parse(disk);
+function applyPlannerChartDisk(snapshot){
+  plannerChartDisk=snapshot;
+  plannerCharts=purchaseChartData.parse(snapshot.value);
   plannerChartWritePending=false;
   return true;
+}
+function reloadPlannerChartCache(disk=readPlannerChartDisk()){
+  // 같은 기기 값은 다시 적용하지 않는다. 저장 실패로 최신 봉이나 삭제 결과가 메모리에만 남을 수 있다.
+  if(disk===undefined||disk===plannerChartDisk.value)return false;
+  return applyPlannerChartDisk({value:disk,local:false});
 }
 function writePlannerChartDisk(serialized,previous=plannerChartDisk){
   plannerChartWritePending=false;
   try{
     if(serialized===null)localStorage.removeItem(purchaseChartData.key);else localStorage.setItem(purchaseChartData.key,serialized);
-    plannerChartDisk=serialized;
+    plannerChartDisk={value:serialized,local:true};
   }catch{
-    // 요청 도중 다른 탭이 바꾼 기기 값을 반영한다. 그 위로 실패한 쓰기를 다시 시도하지 않는다.
-    const disk=readPlannerChartDisk();
-    if(disk!==undefined&&reloadPlannerChartCache(disk,previous))return true;
+    // 이 탭이 쓴 값은 새 기준으로 삼고, 요청 이후 다른 탭에서 반영한 값은 보존한다.
+    if(reloadPlannerChartCache())return true;
+    if(plannerChartDisk!==previous&&!plannerChartDisk.local)return applyPlannerChartDisk(plannerChartDisk);
     plannerChartWritePending=serialized!==null;
   }
   return false;
@@ -241,7 +244,7 @@ async function fetchPlannerPrices(cfg,force,same){
       if(plannerCharts?.repo===cfg.repo)plannerCharts=null;
       const disk=readPlannerChartDisk();
       if(purchaseChartData.parse(disk)?.repo===cfg.repo){
-        plannerChartDisk=disk; // 404로 무효화한 기기 값은 삭제 실패 뒤에도 다시 적용하지 않는다.
+        plannerChartDisk={value:disk,local:true}; // 404로 무효화한 기기 값은 삭제 실패 뒤에도 다시 적용하지 않는다.
         had=writePlannerChartDisk(null)||had;
       }
       priceData=null;localStorage.removeItem(PRICE_KEY);if(typeof splitAuto==="object")plannerActionsCache=splitAuto.remember(localStorage,cfg.repo,"",null);if(typeof assetStore!=="undefined")assetStore.acceptPrices(cfg,null);priceStatus("데이터 저장소에 시세 파일(etf-planner-prices.json)이 없어 현재가·기준가를 채우지 않습니다.");if(typeof splitNotices==="object")splitNotices.render();return had;
@@ -267,7 +270,7 @@ function acceptPlannerPrices(cfg,doc,etag,chartDiskAtRequest=plannerChartDisk){
   priceData=next;localStorage.setItem(PRICE_KEY,JSON.stringify(next));
   const assetsChanged=typeof assetStore!=="undefined"&&assetStore.acceptPrices(cfg,doc,etag);
   const serialized=charts?JSON.stringify(charts):null;
-  const diskChanged=(saveCharts||serialized!==plannerChartDisk)&&writePlannerChartDisk(serialized,chartDiskAtRequest);
+  const diskChanged=(saveCharts||serialized!==plannerChartDisk.value)&&writePlannerChartDisk(serialized,chartDiskAtRequest);
   priceStatus();if(typeof splitNotices==="object")splitNotices.render();return changed||assetsChanged||saveCharts||diskChanged||before!==JSON.stringify(plannerCorporateActions());
 }
 // 저장 대기 중인 종목을 먼저 동기화한 뒤 실제 수집을 요청한다. 수집 결과가 확인되기 전에는 마지막 시세를 유지한다.
