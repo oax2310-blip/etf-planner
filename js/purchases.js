@@ -437,7 +437,7 @@ function purchaseAverages(rows,execOf,otherTicker){
 // 회차 칩을 누르면 그 회차 기준가·예상 평단을 말풍선(숫자 2줄)으로 보인다. 같은 칩을 다시 누르거나 카드의 다른 곳을 누르면 기본으로 돌아간다(pick: 화면 상태).
 // 위 자리의 HTML 말풍선(z-index 1)은 곡선 SVG(z-index 2) 아래에 놓이고, 곡선 모양으로 자른 카드 배경의 불투명 면에 겹친 부분이 가려진다.
 // 옆·아래 자리의 말풍선(z-index 3)은 곡선 SVG 위에 놓인다.
-function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,now,avg,isWarn,groupDone,pick,plotW}){
+function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,now,avg,isWarn,groupDone,pick,plotW,fallback}){
   const groups=[];
   rows.forEach((r,i)=>{const key=r.line?(r.line.key==="end"?"end":r.line.line):`#${i}`;let gr=groups.at(-1);if(!gr||gr.key!==key)groups.push(gr={key,rows:[],idx:[]});gr.rows.push(r);gr.idx.push(i);});
   const pts=groups.map(gr=>{const k=gr.rows.indexOf(focus),j=k>=0&&gr.rows[k].price>0?k:gr.rows.findIndex(r=>r.price>0);return j<0?null:{gr,row:gr.rows[j],i:gr.idx[j],focus:j===k};}).filter(Boolean); // 강조 회차도 기준가가 있을 때만 점
@@ -477,22 +477,68 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,now,avg,isWarn,gr
   // 완료·예정 색은 투명하게 옅어지며 경계 좌우 blend(px)에 걸쳐 이어진다.
   const blend=Math.min(36,(W-L-R)/(n-1)*.45);
   // 고정 글자: 시작 가격(시작점 위)·끝 가격(끝점 위)·'최종' 평단(평단 끝점 아래). 평단 끝점이 기준가 끝점보다 위면(하락형) 두 선 사이에서 부딪히지 않게
-  // 끝 가격은 끝점 아래, '최종'은 평단 점 위로 바깥쪽에 둔다. 표식이 그 점이면(첫·끝 회차 선택) 그 글자는 숨기고, 말풍선·표식과 겹쳐도 숨긴다.
+  // 끝 가격은 끝점 아래, '최종'은 평단 점 위로 바깥쪽에 둔다. 말풍선·표식·곡선·점이 글자 자리를 막으면 피한다.
   const textW=t=>[...t].reduce((w,ch)=>w+(/[가-힣]/.test(ch)?12:/[,.]/.test(ch)?3.6:7.2),0),hit=(a,b)=>a[0]<b[2]&&b[0]<a[2]&&a[1]<b[3]&&b[1]<a[3];
-  const priceText=rowPt(mk.price),avgText=mk.avg>0?rowPt(mk.avg):"",tw=Math.max(textW(priceText)*1.07,textW(avgText)*.95)+24,th=avgText?36:22;
+  const avgMark=avgD&&mk.x>main[0].x+.5&&mk.x<lastP.x-.5?{x:mk.x,y:yAt(avgPts,mk.x)}:null;
+  const dotBoxes=[avgEnd,avgMark].filter(Boolean).map(({x,y})=>[x-3.6,y-3.6,x+3.6,y+3.6]);
+  const curves=(avgD?[main,avgPts]:[main]).flatMap(list=>list.slice(1).map((_,k)=>ctrl(list,k)));
+  const mid=(a,b)=>({x:(a.x+b.x)/2,y:(a.y+b.y)/2});
+  // 베지어 곡선은 제어점의 범위 안에 있다. 글자 상자와 만나는 부분만 나눠 좁혀 간다.
+  function curveHits(q,box,depth=0){
+    const [l,t,r,bottom]=box;
+    if(q.every(p=>p.x<l)||q.every(p=>p.x>r)||q.every(p=>p.y<t)||q.every(p=>p.y>bottom))return false;
+    const inside=p=>p.x>=l&&p.x<=r&&p.y>=t&&p.y<=bottom;
+    if(inside(q[0])||inside(q[3])||depth===8)return true;
+    const [start,first,second,end]=q;
+    const a=mid(start,first),b=mid(first,second),c=mid(second,end),left=mid(a,b),right=mid(b,c),center=mid(left,right);
+    return curveHits([start,a,left,center],box,depth+1)||curveHits([center,right,c,end],box,depth+1);
+  }
+  const priceText=rowPt(mk.price),avgText=mk.avg>0?rowPt(mk.avg):"",tw=Math.max(textW(priceText)*1.07,textW(avgText)*.95)+24,th=avgText?37:24;
   const align=mk.k===0||mk.x-tw/2<0?"l":mk.k===n-1||mk.x+tw/2>W?"r":"c",tl=align==="l"?mk.x-16:align==="r"?mk.x+16-tw:mk.x-tw/2,place=(()=>{ // 말풍선 자리: 위 → 옆(오른쪽 절반이면 왼쪽 옆부터) → 반대 옆 → 아래. 카드 위 여백 안에서 제목과 겹치지 않는 첫 자리
       const up=["up",[tl,mk.y-17-th,tl+tw,mk.y-12]],sl=["sl",[mk.x-16-tw,mk.y-th/2,mk.x-16,mk.y+th/2]],sr=["sr",[mk.x+16,mk.y-th/2,mk.x+16+tw,mk.y+th/2]],down=["down",[tl,mk.y+12,tl+tw,mk.y+17+th]];
-      return [up,...(mk.x>W/2?[sl,sr]:[sr,sl]),down].find(([,b])=>b[1]>=tipTop&&b[0]>=-4&&b[2]<=W+4&&(!titleBox||!hit(b,titleBox)))??down;})(),tipBox=place[1],haloBox=[mk.x-12,mk.y-12,mk.x+12,mk.y+12],clear=b=>!hit(b,tipBox)&&!hit(b,haloBox);
+      return [up,...(mk.x>W/2?[sl,sr]:[sr,sl]),down].find(([,b])=>b[1]>=tipTop&&b[0]>=-4&&b[2]<=W+4&&(!titleBox||!hit(b,titleBox)))??down;})(),tipBox=place[1],haloBox=[mk.x-12,mk.y-12,mk.x+12,mk.y+12];
+  const clear=b=>!hit(b,tipBox)&&!hit(b,haloBox);
+  function placeLabel(positions,boxAt,clearText=clear){
+    const [left,,right]=boxAt(0);
+    const nearby=curves.filter(q=>!q.every(p=>p.x<left-2)&&!q.every(p=>p.x>right+2));
+    const free=b=>clearText(b)&&!dotBoxes.some(dot=>hit(b,dot));
+    const fits=y=>{
+      const box=boxAt(y),[l,t,r,b]=box;
+      return free(box)&&!nearby.some(q=>curveHits(q,[l-2,t-2,r+2,b+2])); // 선 두께와 좌표 반올림 여유
+    };
+    for(const [y] of positions){
+      const baseline=Number(f(y));
+      if(fits(baseline))return baseline;
+    }
+    // SVG에 쓰는 0.1px 단위로 바깥쪽부터 보고, 기본 자리 사이의 좁은 틈도 확인한다.
+    let first=100,last=(H-3)*10; // 가격 글자의 최고 기본 위치(y=10)부터 회차 칩 위까지
+    function scan(from,dir){
+      const end=dir>0?last:first;
+      for(let pos=from;dir*(end-pos)>=0;pos+=dir)if(fits(pos/10))return pos/10;
+      if(dir>0)last=from-1;else first=from+1;
+    }
+    for(const [y,dir] of positions){
+      const from=dir>0?Math.max(first,Math.ceil(y*10)):Math.min(last,Math.floor(y*10));
+      if(from<first||from>last)continue;
+      const found=scan(from,dir);
+      if(found!==undefined)return found;
+    }
+    return positions[0][1]>0?scan(last,-1):scan(first,1);
+  }
   const txt=(x,y,t,cls,anchor)=>`<text x="${f(x)}" y="${f(y)}" class="${cls}" text-anchor="${anchor}">${t}</text>`;
-  const startText=rowPt(pts[0].row.price),endText=rowPt(pts.at(-1).row.price),sy=main[0].y-12,ey=flip?lastP.y+22:lastP.y-12;
+  const startText=rowPt(pts[0].row.price),endText=rowPt(pts.at(-1).row.price);
+  const labelBox=(l,r)=>y=>[l,y-12,r,y+4]; // 12px Pretendard의 기준선 아래까지 포함한다.
+  const startBox=labelBox(2,2+textW(startText)),endBox=labelBox(W-textW(endText),W);
+  const sy=mk.k===0?undefined:placeLabel([[main[0].y-12,-1]],startBox);
+  const ey=mk.k===n-1?undefined:placeLabel([flip?[lastP.y+22,1]:[lastP.y-12,-1]],endBox);
   let marks="";
-  if(mk.k!==0&&clear([2,sy-12,2+textW(startText),sy+3]))marks+=txt(2,sy,escA(startText),"bp-t mint","start");
-  const endBox=[W-textW(endText),ey-12,W,ey+3],showEnd=mk.k!==n-1&&clear(endBox);
-  if(showEnd)marks+=txt(W,ey,escA(endText),`bp-t ${complete?"mint":"blue"}`,"end");
-  if(avgD){const e=avgEnd,finText=`최종 ${rowPt(avg.end)}`,ys=flip?[e.y-11,Math.min(e.y+25,H-3)]:[Math.min(e.y+25,H-3),e.y-11]; // 바깥쪽 먼저, 말풍선·표식·끝 가격 글자와 겹치면 반대쪽
-    const fy=ys.find(y=>{const b=[W-textW(finText),y-12,W,y+3];return clear(b)&&!(showEnd&&hit(b,endBox));}); // 두 자리 모두 막히면(말풍선이 끝 쪽) 글자는 숨긴다
+  if(sy!==undefined)marks+=txt(2,sy,escA(startText),"bp-t mint","start");
+  if(ey!==undefined)marks+=txt(W,ey,escA(endText),`bp-t ${complete?"mint":"blue"}`,"end");
+  if(avgD){const e=avgEnd,finText=`최종 ${rowPt(avg.end)}`,above=[e.y-11,-1],below=[Math.min(e.y+25,H-3),1];
+    const fy=placeLabel(flip?[above,below]:[below,above],labelBox(W-textW(finText),W),
+      b=>clear(b)&&(sy===undefined||!hit(b,startBox(sy)))&&(ey===undefined||!hit(b,endBox(ey))));
     marks+=`<circle cx="${f(e.x)}" cy="${f(e.y)}" r="3.6" class="bp-avg-dot"/>`+(fy===undefined?"":txt(W,fy,escA(finText),"bp-t mint","end"));}
-  if(avgD&&mk.x>main[0].x+.5&&mk.x<lastP.x-.5)marks+=`<circle cx="${f(mk.x)}" cy="${f(yAt(avgPts,mk.x))}" r="3.6" class="bp-avg-dot"/>`;
+  if(avgMark)marks+=`<circle cx="${f(avgMark.x)}" cy="${f(avgMark.y)}" r="3.6" class="bp-avg-dot"/>`;
   marks+=`<circle cx="${f(mk.x)}" cy="${f(mk.y)}" r="12" class="bp-halo ${mk.tone}"/><circle cx="${f(mk.x)}" cy="${f(mk.y)}" r="6.5" class="bp-core ${mk.tone}"/>`;
   const pos=`left:${(mk.x/W*100).toFixed(2)}%`;
   const tip=`<div class="bp-tip ${place[0]==="up"?align:place[0]==="down"?`${align} below`:place[0]}" style="${pos};top:${(mk.y/H*100).toFixed(2)}%"><b>${escA(priceText)}</b>${avgText?`<span>${escA(avgText)}</span>`:""}<i aria-hidden="true"></i></div>`;
@@ -511,7 +557,7 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,now,avg,isWarn,gr
     ${split>main[0].x+.5?'<span class="bp-area-done"></span>':""}
     ${split<lastP.x-.5?'<span class="bp-area-next"></span>':""}
   </div>`;
-  return `<section class="card bp-chart" aria-label="기준가와 예상 평균단가 곡선"><button class="bp-chart-reset" type="button" data-curve-reset="${escA(id)}" aria-label="현재가 보기"></button>${lines?"":'<h2 class="bp-chart-title">회차 기준가</h2>'}<div class="bp-plot">${tip}${areaFill}<svg class="bp-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${n}개 지점의 기준가 곡선${avgD?"과 누적 예상 평단가":""}"><defs><linearGradient id="bpStroke" gradientUnits="userSpaceOnUse" x1="${L}" x2="${W-R}" y1="0" y2="0">${stroke}</linearGradient><clipPath id="bpAreaClip" clipPathUnits="objectBoundingBox"><path transform="scale(${1/W} ${1/H})" d="${area}"/></clipPath></defs>${avgD?`<path d="${avgD}" class="bp-avg"/>`:""}<path d="${mainD}" class="bp-line" stroke="url(#bpStroke)"/>${marks}</svg></div><div class="bp-xaxis">${ticks}</div></section>`;
+  return `<section class="card bp-chart" aria-label="기준가와 예상 평균단가 곡선"><button class="bp-chart-reset" type="button" data-curve-reset="${escA(id)}" aria-label="현재가 보기"></button>${lines?"":'<h2 class="bp-chart-title">회차 기준가</h2>'}<div class="bp-plot">${tip}${areaFill}<svg class="bp-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${n}개 지점의 기준가 곡선${avgD?"과 누적 예상 평단가":""}"><defs><linearGradient id="bpStroke" gradientUnits="userSpaceOnUse" x1="${L}" x2="${W-R}" y1="0" y2="0">${stroke}</linearGradient><clipPath id="bpAreaClip" clipPathUnits="objectBoundingBox"><path transform="scale(${1/W} ${1/H})" d="${area}"/></clipPath></defs>${avgD?`<path d="${avgD}" class="bp-avg"/>`:""}<path d="${mainD}" class="bp-line" stroke="url(#bpStroke)"/>${marks}</svg></div><div class="bp-xaxis">${ticks}</div>${fallback}</section>`;
 }
 function renderPurchases(){
   if(typeof goldEstimate==="object")goldEstimate.check();
@@ -642,14 +688,14 @@ function renderPurchases(){
     const gapOf=r=>{const g=Math.abs((now/r.price-1)*100);return Math.round(g*10)===0?"기준가와 같음":`${up?"+":"−"}${nf1.format(g)}% ${up?"위":"아래"}`;}; // 소수 첫째 자리에서 0이면 부호 없이
     const dueBox=dueRows.length?(()=>{const sum=dueRows.reduce((n,r)=>n+(r.plannedShares||0),0),amtOf=r=>r.fill?.actual>0?r.fill.actual:r.amount>0?r.amount:null,amt=dueRows.every(r=>amtOf(r)!==null)?dueRows.reduce((n,r)=>n+amtOf(r),0):null; // 반영 예정액, 없으면 회차 예정액(직접 입력의 수량 있는 회차)
       return `<div class="bp-due"><div class="bp-due-head"><i class="bp-pulse"></i><b>기준가 도달 · 체결 대기</b><span><em>${qtyOf(sum,dueRows[0].tradeItem)}</em>${amt!==null?` · 약 ${wonAmount(amt)}`:""}</span></div>${dueRows.slice(0,3).map(r=>`<div class="bp-due-row"><div><b>${label(r)}</b><small>기준가 ${rowPt(r.price)} · 현재 <i>${gapOf(r)}</i></small></div><span class="q">${qtyOf(r.plannedShares||0,r.tradeItem)}</span><button class="btn bp-act-btn" type="button" data-purchase-act="${id}" ${r.attr}${blockedOf(r)?" disabled":""}>체결</button></div>`).join("")}${dueRows.length>3?`<p class="bp-due-more">외 ${dueRows.length-3}회는 아래 회차표에서 체결하세요</p>`:""}${next&&nextGap?`<p class="bp-due-foot">그다음 <b>${escA(movingLineText(next.label))} ${rowPt(next.price)}</b> · ${nextGap.text} 남음</p>`:""}</div>`;})():"";
+    const fallback=complete&&!unit?`<p class="price-chart-fallback">${escA(purchaseChartData.fallbackMessage(history))}</p>`:"";
     const chartCard=unit?purchaseChartView.markup(history):(()=>{
       const execOf=r=>{
         const record=r.line?purchaseBuys(plan)[r.line.key]:r.stage;
         return r.recorded?finite(record?.execPrice??execBase(record)):null;
       };
       const avg=rows.length&&!mixedTickers?purchaseAverages(rows,execOf,r=>otherCode(it,r.tradeTicker)):null;
-      const curve=purchaseCurveCard({id:it.id,rows,lines,focus,complete,rowPt,now,avg,isWarn,groupDone:list=>list.every(r=>r.done),pick:purchaseCurvePick.get(it.id),plotW:purchasePlotW});
-      return curve+(complete?`<p class="price-chart-fallback">${purchaseChartData.fallbackReason(history)}</p>`:"");
+      return purchaseCurveCard({id:it.id,rows,lines,focus,complete,rowPt,now,avg,isWarn,groupDone:list=>list.every(r=>r.done),pick:purchaseCurvePick.get(it.id),plotW:purchasePlotW,fallback});
     })();
     const summary=`<section class="card bp-sum${complete?" complete":""}${weight.tone}" aria-label="계획 진행">
       <div class="bp-weight-track${parts.gap!==null?" has-target":""}" style="--bp-weight-progress:${weight.progress}%" aria-hidden="true"></div>
@@ -657,7 +703,7 @@ function renderPurchases(){
         <div class="bp-head"><h1 class="bp-name">${purchaseTitleButton(parts.head)}</h1>${p.count?`<span class="bp-count${complete?" done":""}">${p.done} / ${p.count}회 완료 (${pctDone}%)${partialCount?`<small> · 부분 ${partialCount}</small>`:""}</span>`:""}</div>
         <div class="bp-price"><strong class="bp-now">${now!==null?rowPt(now):"시세 대기"}</strong>${badge}</div>${bar}
         <div class="bp-meta"><div class="bp-meta-line"><span class="bp-shares">${shareLine}</span>${weight.text?`<span class="bp-gap">${weight.text}</span>`:""}</div><p class="alloc-link bp-goal" title="자산 배분 · 연결된 전체 계좌 합계 비중"><span>${parts.control}<span class="bp-gap-desktop">${parts.gapText}</span></span></p>${parts.weightScope?`<small class="bp-weight-scope">${parts.weightScope}</small>`:""}</div>${parts.hint}
-      </div>${goldNote(it)}${notes.map(t=>`<p class="buy-track-note">${t}</p>`).join("")}${purchaseNoteButtons(it,waits)}${dueBox}${purchaseAccountBox(it,s,accounts,sum)}</section>${parts.warnings}`;
+      </div>${goldNote(it)}${notes.map(t=>`<p class="buy-track-note">${t}</p>`).join("")}${purchaseNoteButtons(it,waits)}${dueBox}${purchaseAccountBox(it,s,accounts,sum)}${chartCard?"":fallback}</section>${parts.warnings}`;
     const dockRow=focus,left=r=>(r.plannedShares??0)-(r.shares||0); // qtyOf가 음수를 0으로 막는다. 계획 수량을 모르는 부분 체결은 숫자 없이 잔량 체결
     const dock=complete&&lastDone?`<div class="bp-dock"><button class="btn bp-sub" type="button" data-purchase-exec-focus="${id}" ${lastDone.attr}>체결가 수정</button><button class="btn primary bp-main" type="button" data-purchase-new="${id}">＋ 새 분할매수 계획</button></div>`
       :dockRow?`<div class="bp-dock"><button class="btn bp-sub" type="button" data-purchase-focus="${id}" ${dockRow.attr}>부분 체결 · 체결가</button><button class="btn primary bp-main" type="button" data-purchase-act="${id}" ${dockRow.attr}${blockedOf(dockRow)?" disabled":""}>✓ ${label(dockRow)} ${dockRow.recorded?dockRow.plannedShares===null?"잔량 체결":`남은 ${qtyOf(left(dockRow),dockRow.tradeItem)} 체결`:`${qtyOf(dockRow.plannedShares||0,dockRow.tradeItem)} 체결 완료`}</button></div>`:"";

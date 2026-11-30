@@ -34,7 +34,8 @@ test('일·주·월봉은 columns 순서로 읽고 purchaseCharts 주·월봉이
 test('BTC-USD은 stocks의 일·주·월봉 배열을 쓰고 다른 티커는 계획 대상만 보관한다',()=>{
   const rows=makeBars(2),expected=rows.map(b=>b.slice(0,5));
   const doc={stocks:{'BTC-USD':{daily:rows,weekly:rows,monthly:rows},OTHER:{daily:rows}},
-    purchaseCharts:{[ticker]:{daily:csv(rows)},OTHER:{daily:csv(rows)}}};
+    purchaseCharts:{[ticker]:{daily:csv(rows)},OTHER:{daily:csv(rows)},
+      'BTC-USD':Object.fromEntries(['daily','weekly','monthly'].map(unit=>[unit,csv(makeBars(3))]))}};
   const allocation={groups:[{items:[{ticker:' fake ',tradeTicker:'OTHER',buyPlan:{}},{ticker:'비트코인',buyPlan:{}},
     {ticker:'FAKE',buyPlan:{}},{ticker:'OTHER'},{ticker:'BAD',buyPlan:[]},{ticker:'</tag>',buyPlan:{}}]}]};
   const cache=plain(chart.extract(doc,repo,'tag',chart.plannedTickers(allocation)));
