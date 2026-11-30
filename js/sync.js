@@ -16,24 +16,37 @@ if(priceData&&typeof goldEstimate==="object")priceData=goldEstimate.attachStatus
 let plannerActionsCache=typeof splitAuto==="object"?splitAuto.load(localStorage):null;
 function plannerCorporateActions(){return typeof splitAuto==="object"?splitAuto.cached(plannerActionsCache,sync.repo||localStorage.getItem(REPO_KEY),priceData?.etag)||[]:[];}
 let plannerChartDisk=readPlannerChartDisk(),plannerCharts=purchaseChartData.parse(plannerChartDisk);
+let plannerChartWritePending=false;
 function readPlannerChartDisk(){
   try{return localStorage.getItem(purchaseChartData.key);}catch{return undefined;}
 }
-function reloadPlannerChartCache(){
-  const disk=readPlannerChartDisk();
+function reloadPlannerChartCache(disk=readPlannerChartDisk()){
   // 같은 기기 값은 다시 적용하지 않는다. 저장 실패로 최신 봉이나 삭제 결과가 메모리에만 남을 수 있다.
-  if(disk===undefined||disk===plannerChartDisk)return;
+  if(disk===undefined||disk===plannerChartDisk)return false;
   plannerChartDisk=disk;
   plannerCharts=purchaseChartData.parse(disk);
+  plannerChartWritePending=false;
+  return true;
 }
 function writePlannerChartDisk(serialized){
+  plannerChartWritePending=false;
   try{
     if(serialized===null)localStorage.removeItem(purchaseChartData.key);else localStorage.setItem(purchaseChartData.key,serialized);
     plannerChartDisk=serialized;
   }catch{
+    plannerChartWritePending=serialized!==null;
     const disk=readPlannerChartDisk();
     if(disk!==undefined)plannerChartDisk=disk;
   }
+}
+function retryPlannerChartWrite(repo,etag){
+  if(!plannerChartWritePending||plannerCharts?.repo!==repo||plannerCharts.etag!==etag)return false;
+  const disk=readPlannerChartDisk();
+  if(disk===undefined)return false;
+  // storage 이벤트가 아직 도착하지 않았어도 다른 탭에서 바꾼 캐시를 우선한다.
+  if(reloadPlannerChartCache(disk))return true;
+  writePlannerChartDisk(JSON.stringify(plannerCharts));
+  return false;
 }
 const plannerChartTickers=()=>purchaseChartData.plannedTickers(typeof assetStore==="undefined"?null:assetStore.doc?.allocation);
 const plannerPurchaseHistory=ticker=>purchaseChartData.forTicker(plannerCharts,sync.repo,ticker);
@@ -41,7 +54,7 @@ function plannerPurchaseQuoteState(quotes){
   if(!quotes||quotes.repo&&quotes.repo!==sync.repo)return "missing";
   return quotes.repo===plannerCharts?.repo&&quotes.etag&&quotes.etag===plannerCharts.etag?"same":"separate";
 }
-let plannerPriceRead=null;
+let plannerPriceRead=null,plannerConnectionRevision=0;
 let priceRefreshBusy=false, priceReadMessage="";
 // stored: 이 페이지가 마지막으로 읽거나 쓴 플래너 기록 원문(같은 브라우저의 다른 페이지가 그 뒤 저장했는지 비교, storePlanner·absorbPlanner).
 // baseSha: base와 내용이 같은 저장소 파일 SHA(markSynced에서만 정함, 떠날 때 바로 올리기 flushPlanner 전용). sha는 충돌 대기·입력 중 보류 때도 최신 원격 값으로 바뀌므로 대신 쓰지 않는다.
@@ -217,7 +230,10 @@ async function fetchPlannerPrices(cfg,force,same){
       response=await gh(path,{headers});
       if(!same())return false;
     }
-    if(response.status===304){priceStatus();return false;}
+    if(response.status===304){
+      const chartsChanged=conditional&&chartCovered()&&retryPlannerChartWrite(cfg.repo,etag);
+      priceStatus();return !!chartsChanged;
+    }
     if(response.status===404){
       const had=!!priceData||plannerCharts?.repo===cfg.repo;
       if(plannerCharts?.repo===cfg.repo)plannerCharts=null;
@@ -252,7 +268,9 @@ function acceptPlannerPrices(cfg,doc,etag){
 async function refreshPrices(){
   if(sync.busy||priceRefreshBusy)return;
   if(!connected()){priceStatus("먼저 동기화 설정에서 데이터 저장소와 토큰을 연결해 주세요.");$("syncDialog").showModal();return;}
-  const repo=sync.repo,token=sync.token;
+  const repo=sync.repo,token=sync.token,revision=plannerConnectionRevision;
+  const same=()=>revision===plannerConnectionRevision&&sync.repo===repo&&sync.token===token
+    &&localStorage.getItem(REPO_KEY)===repo&&localStorage.getItem(TOKEN_KEY)===token;
   priceRefreshBusy=true;priceRefreshControls();showPriceRefreshStatus("시세 수집 준비 중…");
   try{
     if(dataSnapshot()!==sync.base&&!sync.blocked)await syncNow(true);
@@ -260,8 +278,9 @@ async function refreshPrices(){
     if(typeof assetStore!=="undefined"&&assetStore.status?.state==="pending"){
       await assetStore.sync();if(assetStore.status.state==="error")throw Error("먼저 분할매수·자산 기록 동기화를 완료한 뒤 시세를 수집해 주세요.");
     }
-    const result=await collectPricesNow({repo,token},showPriceRefreshStatus,()=>sync.repo===repo&&sync.token===token);
-    if(sync.repo!==repo||sync.token!==token){priceStatus("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");return;}
+    if(!same())throw Error("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");
+    const result=await collectPricesNow({repo,token},showPriceRefreshStatus,same);
+    if(!same())throw Error("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");
     plannerPriceRead=null; // 수집으로 새 시세를 받은 뒤 이전 조회가 늦게 끝나도 되돌리지 않는다.
     if(acceptPlannerPrices({repo,token},result.doc,result.etag))sync.redraw=true;
     if(fillPrices(state,priceData)){save();sync.redraw=true;}
@@ -389,10 +408,18 @@ async function flushPlanner(){
   finally{sync.running=null;finish();sync.busy=false;syncBadge();if(!sync.failed){if(sync.again&&!sync.blocked)scheduleSync(300);else if(connected()&&!sync.blocked&&dataSnapshot()!==sync.base)scheduleSync();}}
   return true;
 }
-function loadConfig(){sync.repo=localStorage.getItem(REPO_KEY)||"";sync.token=localStorage.getItem(TOKEN_KEY)||"";sync.base=sync.repo?localStorage.getItem(SYNC_BASE_KEY+sync.repo)||"":"";sync.sha="";sync.baseSha="";sync.checked=false;sync.blocked=false;}
-function reloadPlannerPriceContext(){
+function loadConfig(connectionChanged=false){
+  const repo=localStorage.getItem(REPO_KEY)||"",token=localStorage.getItem(TOKEN_KEY)||"";
+  if(connectionChanged||repo!==sync.repo||token!==sync.token){
+    plannerPriceRead=null;
+    plannerConnectionRevision++;
+  }
+  sync.repo=repo;sync.token=token;sync.base=repo?localStorage.getItem(SYNC_BASE_KEY+repo)||"":"";
+  sync.sha="";sync.baseSha="";sync.checked=false;sync.blocked=false;
+}
+function reloadPlannerPriceContext(connectionChanged=false){
   const configChanged=sync.repo!==(localStorage.getItem(REPO_KEY)||"")||sync.token!==(localStorage.getItem(TOKEN_KEY)||"");
-  if(configChanged){loadConfig();scheduleSync(300);}
+  if(connectionChanged||configChanged){loadConfig(connectionChanged);scheduleSync(300);}
   reloadPlannerChartCache();
   if(state.tab==="buys"){sync.redraw=true;redrawIdle();}
 }
@@ -429,7 +456,12 @@ if(typeof pageLeave==="object")pageLeave.register({pending:()=>!sync.failed&&pla
 // 같은 브라우저의 다른 페이지가 저장하면 바로 받고, 그 알림을 받지 못했을 수 있는 뒤로 가기 복원 때도 받는다(그 밖의 놓친 저장은 화면 복귀·동기화 직전에 받음).
 addEventListener("storage",e=>{if(e.key===STORAGE_KEY&&absorbPlanner())redrawIdle();});
 addEventListener("storage",e=>{if(typeof splitAuto==="object"&&(e.key===splitAuto.key||e.key===null)){plannerActionsCache=splitAuto.load(localStorage);if(typeof splitNotices==="object")splitNotices.render();}});
-addEventListener("storage",e=>{if(e.key===purchaseChartData.key||e.key===REPO_KEY||e.key===TOKEN_KEY||e.key===null)reloadPlannerPriceContext();});
+addEventListener("storage",e=>{
+  if(e.storageArea&&e.storageArea!==localStorage)return;
+  if(e.key===purchaseChartData.key)reloadPlannerPriceContext();
+  // 두 설정 변경이 연달아 도착하면 읽은 값이 이미 처음과 같을 수 있다.
+  else if(e.key===REPO_KEY||e.key===TOKEN_KEY||e.key===null)reloadPlannerPriceContext(true);
+});
 addEventListener("pageshow",e=>{if(e.persisted){if(absorbPlanner())redrawIdle();reloadPlannerPriceContext();}});
 document.addEventListener("focusout",e=>{if(sync.waitTyping&&!typingIn(e.relatedTarget)){sync.waitTyping=false;scheduleSync(300);}}); // 입력 칸에서 나오면 미룬 동기화를 이어 간다
 loadConfig();refreshTokenField();refreshCollectionTokenField();

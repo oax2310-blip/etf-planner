@@ -36,6 +36,8 @@ const REPO = 'me/data';
 const FILE = `/repos/${REPO}/contents/etf-planner-data.json`;
 const PRICE_FILE = `/repos/${REPO}/contents/etf-planner-prices.json`;
 const CHART_KEY = 'etf-planner-purchase-charts';
+const REPO_KEY = 'etf-planner-data-repo';
+const TOKEN_KEY = 'etf-planner-github-token';
 const empty = () => ({plans: [], futures: {positions: []}, actions: {}});
 const snap = value => JSON.stringify({plans: value.plans, futures: value.futures, actions: value.actions});
 const splitRecord=extra=>({id:'example-split',ticker:'TEST',from:1,to:3,exDate:'2026-02-03',appliedAt:'2026-02-03T01:02:03.000Z',planner:true,assets:false,...extra});
@@ -758,8 +760,8 @@ test('시세 저장 실패 뒤 복귀해도 옛 기기 캐시가 최신 메모�
   recover();
 });
 
-async function chartPlanDuringPriceRead({reply=304,planFirst=true,changeRepo=false,retryStatus=0,changeRepoOnRetry=false}={}){
-  let assetReply,priceReply,holdAssets=false,holdPrice=false;
+async function chartPlanDuringPriceRead({reply=304,planFirst=true,changeRepo=false,retryStatus=0,changeRepoOnRetry=false,roundTripOnRetry=false}={}){
+  let assetReply,priceReply,holdAssets=false,holdPrice=false,current;
   const {h,run,raw}=await sharedChartPrices(async(url,options,request)=>{
     const path=new URL(url).pathname;
     const result=await request(url,options);
@@ -782,12 +784,19 @@ async function chartPlanDuringPriceRead({reply=304,planFirst=true,changeRepo=fal
   const switchRepo=()=>{h.items.set('etf-planner-data-repo','other/fixture');h.fire('storage',{key:'etf-planner-data-repo'});};
   if(changeRepo)switchRepo();
   if(retryStatus)h.server.priceStatus=retryStatus;
-  if(changeRepoOnRetry){
+  if(changeRepoOnRetry||roundTripOnRetry){
     const releaseFirst=priceReply;priceReply=null;holdPrice=true;releaseFirst();
-    await waitFor(()=>priceReply);switchRepo();priceReply();
+    await waitFor(()=>priceReply);switchRepo();
+    if(roundTripOnRetry){
+      h.items.set(REPO_KEY,REPO);h.fire('storage',{key:REPO_KEY});
+      h.server.priceStatus=0;
+      h.server.prices={etag:'"new"',text:JSON.stringify(nextChartPrices(raw,130))};
+      current=run('readPrices()');
+    }
+    priceReply();
   }else if(planFirst)priceReply();
-  await Promise.all([assets,planner]);
-  return {h,run};
+  await Promise.all([assets,planner,current]);
+  return {h,run,separate:current!==planner};
 }
 
 test('새 계획이 보류 중인 304 요청에 합쳐지면 무조건부 조회로 새 봉을 확보한다',async()=>{
@@ -839,6 +848,18 @@ test('304 뒤 추가 조회는 실패 응답을 한 번 처리하고 저장소�
   assert.equal(JSON.parse(lateMissing.h.items.get(CHART_KEY)).repo,REPO);
 });
 
+test('304 추가 조회 도중 저장소를 왕복해도 이전 200·404·503 대신 새 시세를 쓴다',async()=>{
+  for(const retryStatus of [0,404,503]){
+    const {h,run,separate}=await chartPlanDuringPriceRead({retryStatus,roundTripOnRetry:true});
+    assert.equal(separate,true);
+    assert.deepEqual(h.server.priceAsks.slice(1),['"p1"','"p1"',null,null]);
+    assert.equal(run('plannerPurchaseHistory("FAKEA").daily.at(-1)[4]'),130);
+    assert.equal(run('plannerPurchaseHistory("FAKEB").daily.at(-1)[4]'),110);
+    assert.equal(run('assetStore.prices.stocks.FAKEA.close'),130);
+    assert.equal(run('priceReadMessage').includes('503'),false);
+  }
+});
+
 test('저장 실패가 있어도 토큰·저장소 전환과 다른 탭의 실제 캐시 변경을 구분한다',async()=>{
   const {h,run,raw}=await sharedChartPrices(),read=()=>run('plannerPurchaseHistory("FAKEA")?.daily.at(-1)[4]');
   failStorageWrites(h,[CHART_KEY]);
@@ -868,14 +889,111 @@ test('차트 캐시 삭제가 실패한 404 뒤 복귀해도 이전 봉이 살�
   h.fire('pageshow',{persisted:true});assert.equal(run('plannerPurchaseHistory("FAKEA")'),null);assert.equal(h.items.has(CHART_KEY),false);
 });
 
-test('캐시 저장이 회복되면 같은 문서를 다시 받아 기기에 보관하고 정상 복귀한다',async()=>{
-  const {h,run,raw}=await sharedChartPrices();
+async function pricesWithFailedChartWrite({emptyDisk=false,fetcher}={}){
+  const context=await sharedChartPrices(fetcher);
+  const {h,run,raw}=context;
+  if(emptyDisk){h.items.delete(CHART_KEY);h.fire('storage',{key:CHART_KEY});}
   const recover=failStorageWrites(h,[CHART_KEY]);
-  h.server.prices={etag:'"p2"',text:JSON.stringify(nextChartPrices(raw,120))};await run('readPrices()');
-  recover();await run('readPrices(true)');
-  h.fire('pageshow',{persisted:true});
-  assert.equal(JSON.parse(h.items.get(CHART_KEY)).entries.FAKEA.daily.at(-1)[4],120);
-  assert.equal(run('plannerPurchaseHistory("FAKEA").daily.at(-1)[4]'),120);
+  h.server.prices={etag:'"p2"',text:JSON.stringify(nextChartPrices(raw,120))};
+  await run('readPrices()');
+  return {...context,recover};
+}
+
+test('캐시 저장이 회복되면 일반 304에서 기기에 재기록해 새 페이지도 최신 봉을 읽는다',async()=>{
+  for(const emptyDisk of [false,true]){
+    const {h,run,recover}=await pricesWithFailedChartWrite({emptyDisk});
+    const disk=h.items.get(CHART_KEY);
+    assert.equal(JSON.parse(disk??'null')?.entries.FAKEA.daily.at(-1)[4],emptyDisk?undefined:104);
+    await run('readPrices()'); // 304 동안 저장 실패가 계속되는 경우
+    assert.equal(h.items.get(CHART_KEY),disk);
+    assert.equal(run('plannerPurchaseHistory("FAKEA").daily.at(-1)[4]'),120);
+    recover();await run('readPrices()');
+    assert.deepEqual(h.server.priceAsks.slice(-2),['"p2"','"p2"']);
+    assert.equal(JSON.parse(h.items.get(CHART_KEY)??'null')?.entries.FAKEA.daily.at(-1)[4],120);
+    const reopened=harness({connect:false,items:h.items,assetRecord:h.server.assetRecord,server:h.server});
+    assert.equal(vm.runInContext('plannerPurchaseHistory("FAKEA")?.daily.at(-1)[4]',reopened.context),120);
+    await reopened.restored();
+  }
+});
+
+test('304 저장 재시도는 다른 탭에서 먼저 갱신하거나 지운 기기 캐시를 덮지 않는다',async()=>{
+  for(const remove of [false,true]){
+    for(const eventDelivered of [false,true]){
+      let release,hold=false;
+      const {h,run,recover}=await pricesWithFailedChartWrite({fetcher:async(url,options,request)=>{
+        const response=await request(url,options);
+        if(hold&&new URL(url).pathname===PRICE_FILE&&response.status===304){
+          hold=false;return new Promise(resolve=>{release=()=>resolve(response);});
+        }
+        return response;
+      }});
+      const replacement=JSON.parse(h.items.get(CHART_KEY));
+      replacement.etag='"p3"';replacement.entries.FAKEA.daily.at(-1).splice(2,3,135,102,130);
+      recover();hold=true;
+      const pending=run('readPrices()');await waitFor(()=>release);
+      if(remove)h.items.delete(CHART_KEY);else h.items.set(CHART_KEY,JSON.stringify(replacement));
+      if(eventDelivered)h.fire('storage',{key:CHART_KEY});
+      // 저장 이벤트를 받은 경우 필요한 추가 조회가 실패해도 다른 탭의 변경을 유지한다.
+      h.server.priceStatus=503;release();await pending;
+      assert.equal(run('plannerPurchaseHistory("FAKEA")?.daily.at(-1)[4]'),remove?undefined:130);
+      assert.equal(h.items.get(CHART_KEY),remove?undefined:JSON.stringify(replacement));
+    }
+  }
+});
+
+test('연결 왕복 뒤에는 새 요청을 공유하고 이전 조회의 200·404·503은 무효다',async()=>{
+  for(const [key,intermediate] of [[REPO_KEY,'other/fixture'],[TOKEN_KEY,'other-fixture-token'],[TOKEN_KEY,null]]){
+    for(const status of [200,404,503]){
+      let release,hold=false;
+      const {h,run,raw}=await sharedChartPrices(async(url,options,request)=>{
+        const response=await request(url,options);
+        if(hold&&new URL(url).pathname===PRICE_FILE){
+          hold=false;return new Promise(resolve=>{release=()=>resolve(response);});
+        }
+        return response;
+      });
+      const prior=h.server.prices;
+      if(status===200)h.server.prices={etag:'"old"',text:JSON.stringify(nextChartPrices(raw,120))};
+      else h.server.priceStatus=status;
+      hold=true;
+      const old=run('readPrices()');
+      assert.equal(run('readPrices()'),old);
+      await waitFor(()=>release);
+      const original=h.items.get(key);
+      if(intermediate===null)h.items.delete(key);else h.items.set(key,intermediate);
+      h.fire('storage',{key,oldValue:original,newValue:intermediate});
+      h.items.set(key,original);h.fire('storage',{key,oldValue:intermediate,newValue:original});
+      h.server.prices=prior;h.server.priceStatus=0;
+      const current=run('readPrices()'),runningSync=run('assetStore.sync()');
+      const separate=current!==old;
+      release();await Promise.all([old,current,runningSync]);
+      assert.equal(separate,true);
+      assert.deepEqual(h.server.priceAsks,[null,'"p1"','"p1"']);
+      assert.equal(run('plannerPurchaseHistory("FAKEA")?.daily.at(-1)[4]'),104);
+      assert.equal(run('assetStore.prices.stocks.FAKEA.close'),104);
+      assert.equal(run('priceReadMessage').includes('503'),false);
+    }
+  }
+});
+
+test('설정 storage 이벤트가 늦게 도착해도 이미 시작한 이전 시세 요청을 무효화한다',async()=>{
+  let release,hold=false;
+  const {h,run}=await sharedChartPrices(async(url,options,request)=>{
+    const response=await request(url,options);
+    if(hold&&new URL(url).pathname===PRICE_FILE){
+      hold=false;return new Promise(resolve=>{release=()=>resolve(response);});
+    }
+    return response;
+  });
+  hold=true;h.server.priceStatus=404;
+  const old=run('readPrices()');await waitFor(()=>release);
+  // 두 디스크 변경보다 늦게 두 알림이 도착하므로 앱은 설정을 다시 읽을 때 이미 A를 본다.
+  h.fire('storage',{key:REPO_KEY,oldValue:REPO,newValue:'other/fixture'});
+  h.fire('storage',{key:REPO_KEY,oldValue:'other/fixture',newValue:REPO});
+  h.server.priceStatus=0;
+  const current=run('readPrices()');release();await Promise.all([old,current]);
+  assert.notEqual(current,old);
+  assert.equal(run('plannerPurchaseHistory("FAKEA").daily.at(-1)[4]'),104);
 });
 
 test('실제 자산 동기화와 플래너의 동시 시세 확인은 한 응답의 봉과 평가 시세를 쓴다',async()=>{
@@ -1272,6 +1390,25 @@ test('시세를 받는 동안 연결이 바뀌면 이전 저장소 응답을 적
   const work=h.elements.get('refreshPricesBtn').onclick();
   vm.runInContext('sync.token=""',h.context);release();await work;
   assert.equal(h.items.get('etf-planner-prices'),cached);
+  assert.match(h.elements.get('priceRefreshStatus').textContent,/연결 설정이 바뀌었습니다/);
+});
+
+test('연결을 왕복해도 이전 즉시 수집 결과를 플래너 시세로 적용하지 않는다',async()=>{
+  const h=harness({remote:empty(),base:snap(empty()),prices:PRICES});await h.restored();
+  const original=h.items.get('etf-planner-prices'),fetch=h.context.fetch;
+  let release;
+  h.server.prices={etag:'"old"',text:JSON.stringify({...PRICES,updatedAt:'2026-09-30T14:10:00+09:00'})};
+  h.context.fetch=async(url,options)=>{
+    const response=await fetch(url,options);
+    if(new URL(url).pathname===PRICE_FILE)return new Promise(resolve=>{release=()=>resolve(response);});
+    return response;
+  };
+  const pending=h.elements.get('refreshPricesBtn').onclick();
+  await waitFor(()=>release);
+  h.items.set(REPO_KEY,'other/fixture');h.fire('storage',{key:REPO_KEY});
+  h.items.set(REPO_KEY,REPO);h.fire('storage',{key:REPO_KEY});
+  release();await pending;
+  assert.equal(h.items.get('etf-planner-prices'),original);
   assert.match(h.elements.get('priceRefreshStatus').textContent,/연결 설정이 바뀌었습니다/);
 });
 

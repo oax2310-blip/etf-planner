@@ -24,9 +24,29 @@ function setup(initial,fetcher,shared){
     }};
   const code=['js/repo-security.js','js/gold-estimate.js','js/ma-ladder.js','js/split-auto.js','js/data-validation.js','js/assets-calc.js','js/price-collection.js','js/assets-store.js'].map(f=>fs.readFileSync(path.join(root,f),'utf8')).join('\n');
   const store=vm.runInNewContext(`${code}\nassetStore`,context);
-  return {store,storage,context,collection,leave,event:()=>listeners.get('storage')?.({key:KEY}),pageshow:persisted=>listeners.get('pageshow')?.({persisted})};
+  return {store,storage,context,collection,leave,event:(key=KEY)=>listeners.get('storage')?.({key}),pageshow:persisted=>listeners.get('pageshow')?.({persisted})};
 }
 const clone=v=>JSON.parse(JSON.stringify(v));
+
+test('자산 화면도 연결 왕복 뒤 늦은 404로 마지막 시세를 지우지 않는다',async()=>{
+  const original=fake(),repoKey='etf-planner-data-repo';
+  let started,release;
+  const ready=new Promise(resolve=>{started=resolve;});
+  const h=setup(original,async url=>{
+    if(url.endsWith('/contents/etf-planner-prices.json'))return new Promise(resolve=>{release=()=>resolve(new Response(null,{status:404}));started();});
+    if(url.endsWith('/contents/etf-planner-assets.json'))return contents(original);
+    return json({private:true});
+  });
+  h.store.start();connect(h.storage);h.storage.set(BASE,JSON.stringify(original));
+  h.store.acceptPrices(h.store.config(),{stocks:{FAKEA:{close:104}}},'"p1"');
+  const pending=h.store.sync();
+  await ready;
+  h.storage.set(repoKey,'example/other-data');h.event(repoKey);
+  h.storage.set(repoKey,'example/private-data');h.event(repoKey);
+  release();await pending;
+  assert.equal(h.store.prices?.stocks.FAKEA.close,104);
+  assert.equal(JSON.parse(h.storage.get('etf-planner-assets-prices')??'null')?.stocks.FAKEA.close,104);
+});
 
 test('자산 시세 acceptPrices와 초기 캐시는 검증된 goldEstimateStatus만 보존한다',()=>{
   const at='2026-11-06T10:12:00+09:00',status={at,ran:true,computed:0,holds:{base:1},streak:1,since:at,last:{code:'base',at}};
