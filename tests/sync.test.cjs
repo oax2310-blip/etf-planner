@@ -889,6 +889,21 @@ test('차트 캐시 삭제가 실패한 404 뒤 복귀해도 이전 봉이 살�
   h.fire('pageshow',{persisted:true});assert.equal(run('plannerPurchaseHistory("FAKEA")'),null);assert.equal(h.items.has(CHART_KEY),false);
 });
 
+test('404에서 확인한 다른 탭의 캐시는 삭제 실패 뒤 살아나지 않고 이후 변경은 받는다',async()=>{
+  const {h,run}=await sharedChartPrices();
+  const other=JSON.parse(h.items.get(CHART_KEY));
+  other.etag='"p2"';h.items.set(CHART_KEY,JSON.stringify(other));
+  const remove=h.context.localStorage.removeItem;
+  h.context.localStorage.removeItem=key=>{if(key===CHART_KEY)throw Error('fixture remove failed');remove(key);};
+  h.server.priceStatus=404;await run('assetStore.sync()');
+  h.fire('storage',{key:CHART_KEY});h.fire('pageshow',{persisted:true});
+  assert.equal(run('plannerPurchaseHistory("FAKEA")'),null);
+  assert.equal(JSON.parse(h.items.get(CHART_KEY)).etag,'"p2"');
+  other.etag='"p3"';h.items.set(CHART_KEY,JSON.stringify(other));
+  h.fire('storage',{key:CHART_KEY});
+  assert.equal(run('plannerPurchaseHistory("FAKEA").daily.at(-1)[4]'),104);
+});
+
 async function pricesWithFailedChartWrite({emptyDisk=false,fetcher}={}){
   const context=await sharedChartPrices(fetcher);
   const {h,run,raw}=context;
@@ -939,6 +954,88 @@ test('304 저장 재시도는 다른 탭에서 먼저 갱신하거나 지운 기
       assert.equal(h.items.get(CHART_KEY),remove?undefined:JSON.stringify(replacement));
     }
   }
+});
+
+async function chartChangedBeforeFailedWrite({peerTag,observeBeforeFailure=false,collect=false}={}){
+  let release,hold=false;
+  const {h,run,raw}=await sharedChartPrices(async(url,options,request)=>{
+    const response=await request(url,options);
+    if(hold&&new URL(url).pathname===PRICE_FILE&&response.status===200){
+      hold=false;return new Promise(resolve=>{release=()=>resolve(response);});
+    }
+    return response;
+  });
+  const doc=nextChartPrices(raw,120),etag='"p2"';
+  h.server.prices={etag,text:JSON.stringify(doc)};
+  h.context.peerPrices=peerTag===etag?doc:nextChartPrices(raw,130);
+  const disk=peerTag&&run(`JSON.stringify(purchaseChartData.extract(peerPrices,${JSON.stringify(REPO)},${JSON.stringify(peerTag)},["FAKEA","FAKEB"]))`);
+  const previous=h.items.get(CHART_KEY);
+  const observe=()=>h.fire('storage',{key:CHART_KEY,oldValue:previous,newValue:disk??null});
+  if(collect){
+    h.items.set('etf-planner-collection-request-token','fake-issues-token');
+    h.items.set('etf-planner-collection-data-repo',REPO);
+    h.items.set('etf-planner-sync-base:'+REPO,run('dataSnapshot()'));
+    run('loadConfig()');
+  }
+  hold=true;const work=collect?h.elements.get('refreshPricesBtn').onclick():run('assetStore.sync()');
+  await waitFor(()=>release);
+  if(disk)h.items.set(CHART_KEY,disk);else h.items.delete(CHART_KEY);
+  if(observeBeforeFailure)observe();
+  const recover=failStorageWrites(h,[CHART_KEY]);
+  release();await work;
+  return {h,run,recover,observe,disk};
+}
+
+test('시세 저장 실패 전에 다른 탭이 바꾼 같은 ETag의 캐시와 삭제를 일반 304가 되돌리지 않는다',async()=>{
+  for(const peerTag of ['"p2"',undefined]){
+    for(const notification of ['storage','pageshow','after304']){
+      const {h,run,recover,observe,disk}=await chartChangedBeforeFailedWrite({peerTag});
+      if(notification==='storage')observe();
+      if(notification==='pageshow')h.fire('pageshow',{persisted:true});
+      recover();
+      // 돌아온 응답이 304라면 보류한 쓰기로 기기 값을 다시 만들면 안 된다.
+      h.server.priceStatus=304;await run('readPrices()');
+      if(notification==='after304')observe();
+      assert.equal(h.items.get(CHART_KEY),disk,`${peerTag??'삭제'} · ${notification}`);
+      assert.equal(run('plannerPurchaseHistory("FAKEB")?.daily.at(-1)[4]'),peerTag?110:undefined);
+      assert.equal(run('plannerPurchaseHistory("FAKEA")?.daily.at(-1)[4]'),peerTag?120:undefined);
+      assert.equal(run('assetStore.prices.stocks.FAKEA.close'),120);
+    }
+  }
+});
+
+test('200을 기다리는 동안 이미 이벤트로 적용한 다른 ETag의 캐시는 저장 실패에도 유지한다',async()=>{
+  const {h,run,recover,disk}=await chartChangedBeforeFailedWrite({peerTag:'"p3"',observeBeforeFailure:true});
+  assert.equal(run('plannerPurchaseHistory("FAKEA").daily.at(-1)[4]'),130);
+  assert.equal(run('plannerPurchaseHistory("FAKEB").daily.at(-1)[4]'),110);
+  assert.equal(run('plannerPurchaseQuoteState(assetStore.prices)'),'separate');
+  recover();h.server.priceStatus=304;await run('readPrices()');
+  assert.equal(h.items.get(CHART_KEY),disk);
+});
+
+test('즉시 수집도 저장 실패 전에 적용한 다른 탭 캐시를 유지한다',async()=>{
+  const {h,run,disk}=await chartChangedBeforeFailedWrite({peerTag:'"p3"',observeBeforeFailure:true,collect:true});
+  assert.equal(h.server.dispatches.length,1);
+  assert.equal(run('assetStore.prices.stocks.FAKEA.close'),120);
+  assert.equal(run('plannerPurchaseHistory("FAKEA").daily.at(-1)[4]'),130);
+  assert.equal(h.items.get(CHART_KEY),disk);
+});
+
+test('같은 ETag의 다른 탭 캐시와 새 계획을 적용하면 후속 실제 조건부 304에서 쓰기 없이 유지한다',async()=>{
+  const {h,run,recover,disk}=await chartChangedBeforeFailedWrite({peerTag:'"p2"'});
+  const allocation=h.server.assetRecord.allocation;
+  allocation.groups[0].items.push({...allocation.groups[0].items[0],id:'b',ticker:'FAKEB'});
+  h.items.set('etf-planner-assets-v1',JSON.stringify(h.server.assetRecord));
+  h.fire('storage',{key:'etf-planner-assets-v1'});
+  recover();
+  const set=h.context.localStorage.setItem;
+  const writes=[];
+  h.context.localStorage.setItem=(key,value)=>{if(key===CHART_KEY)writes.push(value);set(key,value);};
+  await run('readPrices()');
+  assert.equal(h.server.priceAsks.at(-1),'"p2"');
+  assert.equal(run('plannerPurchaseHistory("FAKEB").daily.at(-1)[4]'),110);
+  assert.equal(h.items.get(CHART_KEY),disk);
+  assert.deepEqual(writes,[]);
 });
 
 test('연결 왕복 뒤에는 새 요청을 공유하고 이전 조회의 200·404·503은 무효다',async()=>{
