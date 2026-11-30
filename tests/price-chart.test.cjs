@@ -53,7 +53,7 @@ test('봉 검증은 한 행이라도 틀리면 그 단위만 봉 없음으로 �
     ['유한 범위',modify([99,Infinity,97,101,0])],['잘못된 종가',modify([99,105,97,'1e999',0])],
     ['high<low',modify([98,100,104,101,0])],['high<open',modify([106,105,97,101,0])],['low>close',modify([104,105,102,101,0])],
     ['OHLC 빈 칸',modify(['',105,97,101,0])],['실행 문자열',modify(['globalThis.chartValue=1',105,97,101,0])],
-    ['중복',[good[0],good[0]]],['역순',good.slice().reverse()],['개수 초과',makeBars(501)],
+    ['중복',[good[0],good[0]]],['역순',good.slice().reverse()],
   ];
   for(const [name,rows] of cases){
     const textRows=rows.map(row=>row.map(value=>Number.isNaN(value)?'NaN':value).join(','));
@@ -67,9 +67,58 @@ test('봉 검증은 한 행이라도 틀리면 그 단위만 봉 없음으로 �
   assert.equal(read({stocks:{[ticker]:{}},purchaseCharts:{[ticker]:{daily:csv(makeBars(500))}}}).daily.length,500);
 });
 
+const btc='BTC-USD';
+const longWeeklyDoc=weekly=>({
+  columns:['date','open','high','low','close','volume'],
+  stocks:{[btc]:{daily:makeBars(200),weekly,monthly:makeBars(137,1,31)}},
+  purchaseCharts:{[ticker]:{weekly:csv(weekly)}}
+});
+
+test('stocks와 purchaseCharts의 긴 주봉은 최신 500개만 저장하고 MA120을 계산한다',()=>{
+  for(const count of [500,501,594,5000]){
+    const rows=makeBars(count,1,7),first=rows.at(-500),last=rows.at(-1);
+    const extracted=chart.extract(longWeeklyDoc(rows),repo,'tag',[btc,ticker]);
+    for(const code of [btc,ticker]){
+      const {weekly}=extracted.entries[code];
+      assert.ok(Array.isArray(weekly),`${code} ${count}봉`);
+      assert.equal(weekly.length,500);
+      assert.equal(weekly[0][0],first[0],`${code} ${count}봉 시작일`);
+      assert.equal(weekly.at(-1)[0],last[0],`${code} ${count}봉 마지막 날짜`);
+      const ma120=chart.movingAverages(weekly)[2];
+      assert.equal(ma120[118],null);
+      assert.equal(ma120[119],first[4]+59.5);
+      assert.equal(ma120.at(-1),last[4]-59.5);
+    }
+    assert.equal(extracted.entries[btc].daily.length,200);
+    assert.equal(extracted.entries[btc].monthly.length,137);
+    assert.deepEqual(chart.parse(JSON.stringify(extracted)),extracted);
+  }
+});
+
+test('stocks와 purchaseCharts의 입력 상한을 초과한 주봉만 봉 없음으로 처리한다',()=>{
+  const doc=longWeeklyDoc(makeBars(5001,1,7));
+  const {entries}=chart.extract(doc,repo,'tag',[btc,ticker]);
+  assert.equal(entries[btc].weekly,pending);
+  assert.equal(entries[ticker].weekly,pending);
+  assert.equal(entries[btc].daily.length,200);
+  assert.equal(entries[btc].monthly.length,137);
+});
+
+test('저장 범위보다 앞선 봉의 날짜 순서와 OHLC도 검증한다',()=>{
+  const outOfOrder=makeBars(594,1,7);
+  [outOfOrder[0],outOfOrder[1]]=[outOfOrder[1],outOfOrder[0]];
+  const invalidOhlc=makeBars(594,1,7);
+  invalidOhlc[93][3]=invalidOhlc[93][2]+1;
+  for(const rows of [outOfOrder,invalidOhlc]){
+    const {entries}=chart.extract(longWeeklyDoc(rows),repo,'tag',[btc,ticker]);
+    for(const code of [btc,ticker])assert.equal(entries[code].weekly,pending);
+  }
+});
+
 test('기기 캐시 다시 읽기에서 훼손 단위만 버리고 다음 시세 확인의 ETag를 비운다',()=>{
   const rows=makeBars(2).map(row=>row.slice(0,5));
-  const raw={repo,etag:'tag',entries:{[ticker]:{daily:rows,weekly:[rows[1],rows[0]],monthly:pending}}};
+  const oversized=makeBars(501).map(row=>row.slice(0,5));
+  const raw={repo,etag:'tag',entries:{[ticker]:{daily:rows,weekly:[rows[1],rows[0]],monthly:oversized}}};
   const cache=chart.parse(JSON.stringify(raw));
   assert.deepEqual(plain(cache.entries[ticker]),{daily:rows,weekly:pending,monthly:pending});
   assert.equal(chart.covers(cache,repo,'tag',[ticker]),false);

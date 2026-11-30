@@ -2,7 +2,7 @@
 const purchaseChartData = (()=>{
   const key="etf-planner-purchase-charts";
   const periods={daily:85,weekly:52,monthly:60}, averages=[25,60,120];
-  const maxBars=500, minBars=2, minVisible=12;
+  const maxStoredBars=500, maxInputBars=5000, minBars=2, minVisible=12;
   const columns=["date","open","high","low","close","volume"], storedColumns=columns.slice(0,5);
   const pending="아직 받지 않음", short="봉이 너무 적음(상장 직후)", missing="시세 파일에 종목 없음";
   const noBars=[pending,short,missing];
@@ -36,8 +36,8 @@ const purchaseChartData = (()=>{
   }
 
   // 봉 하나라도 잘못되면 그 단위를 통째로 비운다. 거래량은 칸 수만 확인하고 버린다.
-  function validateBars(rows, fields, csv=false){
-    if(!Array.isArray(rows)||rows.length>maxBars)return null;
+  function validateBars(rows, fields, limit, csv=false){
+    if(!Array.isArray(rows)||rows.length>limit)return null;
     const positions=storedColumns.map(name=>fields.indexOf(name));
     const bars=[];
     let previous="";
@@ -61,8 +61,9 @@ const purchaseChartData = (()=>{
     if(chart===undefined&&stock===undefined)return missing;
     const fromChart=ticker!=="BTC-USD"&&(unit==="daily"||own(chart,unit)!==undefined);
     const source=fromChart?chart:stock;
-    const bars=fields&&validateBars(own(source,unit),fields,fromChart);
-    if(bars?.length>=minBars)return bars;
+    const bars=fields&&validateBars(own(source,unit),fields,maxInputBars,fromChart);
+    // 잘라낼 앞부분까지 검증한 뒤 최근 봉만 기기 캐시에 둔다.
+    if(bars?.length>=minBars)return bars.length>maxStoredBars?bars.slice(-maxStoredBars):bars;
     if(bars&&!(fromChart&&own(chart,"incompleteHistory")===true)){
       const checked=fromChart&&own(chart,"historyCheckedAt");
       if(bars.length||typeof checked==="string"&&dateIsValid(checked.slice(0,10))&&Number.isFinite(Date.parse(checked)))return short;
@@ -89,7 +90,7 @@ const purchaseChartData = (()=>{
         ticker,Object.fromEntries(Object.keys(periods).map(unit=>{
           const value=own(entry,unit);
           if(noBars.includes(value))return [unit,value];
-          const bars=validateBars(value,storedColumns);
+          const bars=validateBars(value,storedColumns,maxStoredBars);
           if(bars?.length>=minBars)return [unit,bars];
           etag=""; // 훼손된 단위만 비우고 다음 시세 확인 때 다시 받는다.
           return [unit,pending];
