@@ -399,7 +399,7 @@
 .purchase-price-chart .ma25{--ma-color:var(--chart-ma25)}.purchase-price-chart .ma60{--ma-color:var(--chart-ma60)}.purchase-price-chart .ma120{--ma-color:var(--chart-ma120)}
 .price-chart-basis{color:var(--text-3);font-size:11px;white-space:nowrap}.price-chart-basis.old{color:var(--warn)}
 .price-chart-quote-note{margin:0 var(--chart-axis) 4px 0;color:var(--text-2);font-size:11px;line-height:15px;word-break:keep-all}
-.price-chart-graph{display:grid;grid-template-columns:minmax(0,1fr) var(--chart-axis)}
+.price-chart-graph{display:grid;grid-template-columns:minmax(0,1fr) max-content}
 .price-chart-plot{position:relative;height:168px;min-width:0;touch-action:pan-y;user-select:none}
 .price-chart-plot>*{pointer-events:none}
 .price-chart-plot svg{display:block;width:100%;height:100%;overflow:hidden}
@@ -411,8 +411,9 @@
 .price-chart-ma{fill:none;stroke:var(--ma-color);stroke-width:1.15;stroke-linejoin:round}
 .price-chart-close{fill:none;stroke:var(--chart-down);stroke-width:1.75;stroke-linejoin:round}
 .price-chart-fill{fill:url(#purchasePriceFill)}#purchasePriceFill stop{stop-color:var(--chart-down)}#purchasePriceFill stop:first-child{stop-opacity:.22}
-.price-chart-axis{position:relative;border-left:1px solid var(--line);font-size:11px;line-height:15px}
-.price-chart-tick,.price-chart-current{position:absolute;right:0;max-width:100%;transform:translateY(-50%);white-space:nowrap}
+.price-chart-axis{display:grid;min-width:var(--chart-axis);border-left:1px solid var(--line);font-size:11px;line-height:15px}
+/* 같은 칸에 겹쳐 두면 가장 긴 숫자가 축 너비를 정하고, 각 눈금은 top으로 배치된다. */
+.price-chart-tick,.price-chart-current{position:relative;grid-area:1/1;align-self:start;justify-self:end;transform:translateY(-50%);white-space:nowrap}
 .price-chart-tick{color:var(--text-2)}
 .price-chart-current{padding:2px 4px;border:1px solid var(--price-color);border-radius:5px;background:var(--surface);color:var(--text);font-weight:700}
 .price-chart-current span{margin-right:2px;color:var(--price-color)}
@@ -421,7 +422,7 @@
 .price-chart-average i{flex:1;border-top:1px dashed var(--text-3)}
 .price-chart-average.unavailable{top:4px;transform:none;color:var(--text-2)}
 .price-chart-average.unavailable i{display:none}
-.price-chart-dates{display:flex;justify-content:space-between;margin-right:var(--chart-axis);padding-top:3px;color:var(--text-3);font-size:11px;line-height:14px}
+.price-chart-dates{display:flex;justify-content:space-between;padding-top:3px;color:var(--text-3);font-size:11px;line-height:14px}
 .price-chart-fallback{margin:0;color:var(--text-2);font-size:12px;line-height:1.4;word-break:keep-all}
 .bp-sum>.price-chart-fallback{margin-top:9px}
 /* 하단 버튼 */

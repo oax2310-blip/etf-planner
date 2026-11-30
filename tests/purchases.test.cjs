@@ -2670,6 +2670,32 @@ test('가격축은 횡보와 표기 반올림이 필요한 작은 가격 범위�
   }
 });
 
+test('긴 정밀도 눈금이 가격축의 너비를 정하고 날짜는 플롯 열에 놓인다',()=>{
+  const low=1234567.890123,high=1234567.890456;
+  const r=setup({manual:true,price:1234567.8902}),ticker=r.item.ticker;
+  r.chartSource({stocks:{[ticker]:{weekly:[['2026-01-02',low,high,low,low,0],['2026-01-09',low,high,low,high,0]]}}});
+  completePriceChartPlan(r);
+  assert.match(r.chartPart('axis').innerHTML,/class="price-chart-tick"[^>]*>1,234,567\.89045<\/span>/);
+  assert.match(r.html(),/data-chart-axis><\/div>\s*<div[^>]*data-chart-dates[^>]*><\/div><\/div>/,'날짜 줄은 그래프 그리드 안에 위치');
+  const css='css/purchases.css';
+  assert.equal(cssRule(css,'.price-chart-graph')['grid-template-columns'],'minmax(0,1fr)max-content');
+  assert.equal(cssRule(css,'.price-chart-tick,.price-chart-current').position,'relative','숫자 너비가 축 열의 크기에 포함');
+  assert.equal(cssRule(css,'.price-chart-tick,.price-chart-current')['grid-area'],'1/1','눈금과 현재가가 같은 칸에 배치');
+  assert.equal(cssRule(css,'.price-chart-dates')['margin-right'],undefined,'그리드 밖 축 너비를 별도로 빼지 않음');
+});
+
+test('정밀도를 높인 가격축에서 범위 안 현재가와 다른 값의 눈금은 같은 숫자로 표시하지 않는다',()=>{
+  const low=1000,high=1000.00001,quote=1000.000003;
+  const r=setup({manual:true,price:quote}),ticker=r.item.ticker;
+  r.chartSource({stocks:{[ticker]:{weekly:[['2026-01-02',low,high,low,low,0],['2026-01-09',low,high,low,high,0]]}}});
+  completePriceChartPlan(r);
+  const axis=()=>r.chartPart('axis').innerHTML;
+  assert.match(axis(),/>1,000<\/span>/,'하한 눈금 1,000');
+  assert.match(axis(),/aria-label="현재가 1,000\.000003"/);
+  r.prices.stocks[ticker].close=1001.2345678;r.render();
+  assert.match(axis(),/aria-label="현재가 1,001\.23 · 범위 위"/,'범위 밖 현재가는 기존 표시 정밀도');
+});
+
 test('플롯 첫 가로 이동은 체결가를 한 번 저장하고 재렌더 뒤에도 이동 범위를 유지한다',()=>{
   const r=setup({manual:true});
   const rows=Array.from({length:120},(_,i)=>new Date(Date.UTC(2026,0,1+i)).toISOString().slice(0,10)+',9800,10300,9700,10000,');
@@ -3250,15 +3276,52 @@ test('저장된 계획 검색: 계획이 둘 이상이면 검색 칸을 두고 �
   search.value='없는계획';search.oninput();assert.deepEqual([...hidden].filter(([,h])=>!h).map(([id])=>id),[]);assert.equal(none.hidden,false,'결과 없음 안내');
   r.ctx.document.querySelectorAll=orig;r.render();assert.match(r.html(),/id="purchasePlanSearch" value="없는계획"/,'다시 그려도 검색어 유지');
 });
-test('곡선 카드 하락형: 평단 끝점이 기준가 끝점보다 위면 끝 가격은 끝점 아래, "최종"은 평단 점 위에 두고, 끝 회차 말풍선이 그 자리를 덮으면 "최종" 글자만 숨긴다',()=>{
+test('곡선 카드 하락형: 끝 가격과 최종 평단은 두 점의 바깥쪽을 우선하고, 끝 회차를 골라도 최종 평단은 빈자리에 표시한다',()=>{
   const r=setup({manual:true,price:11750});r.item.buyPlan.stages=[12000,11500,11000,10500,10000].map((price,i)=>({id:`s${i}`,price,shares:8,amount:price*8/1e4}));r.render();
   const html=()=>r.html().match(/<section class="card bp-chart"[\s\S]*?<\/section>/)[0];
   const d=html().match(/<path d="([^"]+)" class="bp-line"/)[1].match(/-?[\d.]+/g).map(Number),endY=d.at(-1),avgEnd=Number(html().match(/<circle cx="[\d.]+" cy="([\d.]+)" r="3\.6" class="bp-avg-dot"\/><text/)[1]);
   const endLabel=Number(html().match(/<text x="325\.0" y="([\d.]+)" class="bp-t blue" text-anchor="end">₩10000<\/text>/)[1]),fin=Number(html().match(/<text x="325\.0" y="([\d.]+)" class="bp-t mint" text-anchor="end">최종 /)[1]);
   assert.ok(avgEnd<endY,'하락형: 평단 끝점이 위');assert.ok(endLabel>endY,`끝 가격은 끝점 아래(${endLabel} > ${endY})`);assert.ok(fin<avgEnd,`'최종'은 평단 점 위(${fin} < ${avgEnd})`);
-  r.inputs('[data-curve-pick]').at(-1).onclick();assert.doesNotMatch(html(),/>최종 /,'끝 회차 말풍선이 덮으면 최종 글자 숨김');assert.match(html(),/r="3\.6" class="bp-avg-dot"/,'평단 점은 남김');
+  r.inputs('[data-curve-pick]').at(-1).onclick();
+  assert.doesNotMatch(html(),/>₩10000<\/text>/,'끝 회차를 골라 끝 가격 숨김');
+  const picked=Number(html().match(/y="([\d.]+)" class="bp-t mint" text-anchor="end">최종 /)?.[1]);
+  assert.ok(picked<fin,'말풍선보다 위의 빈자리로 최종 글자 이동');
+  assert.match(html(),/r="3\.6" class="bp-avg-dot"/,'평단 점은 남김');
   assert.match(html(),/<text x="2\.0" y="10\.0" class="bp-t mint" text-anchor="start">₩12000<\/text>/,'하락형 시작 가격은 점 위(22-12=10)');
   r.inputs('[data-curve-pick]')[0].onclick();assert.doesNotMatch(html(),/text-anchor="start">₩12000</,'시작 회차 선택 시 시작 글자 숨김');
+});
+for(const [current,maxY] of [[13200,14],[13250,11]])test(`완료 곡선의 최종 평단은 현재가 ${current}원에서 위쪽의 좁은 빈자리에도 표시한다`,()=>{
+  const r=setup({manual:true,price:current});
+  r.ctx.priceText=roundedWon;
+  r.item.buyPlan.stages=[14400,13500,12900].map((price,i)=>({
+    id:`s${i}`,price,shares:1,amount:price/1e4,actual:price/1e4,done:true
+  }));
+  r.render();
+  const svg=()=>r.html().match(/<svg class="bp-svg"[\s\S]*?<\/svg>/)[0];
+  const label=/x="325\.0" y="([\d.]+)" class="bp-t mint" text-anchor="end">최종 13,600원<\/text>/;
+  const y=Number(svg().match(label)?.[1]);
+  assert.ok(y>=10&&y<=maxY,`기본 자리가 막혀도 13,600원 글자를 위에 표시 (${y})`);
+  r.inputs('[data-curve-pick]')[0].onclick();
+  assert.doesNotMatch(svg(),/text-anchor="start">14,400원<\/text>/,'첫 회차 자체 가격은 숨김');
+  r.inputs('[data-curve-pick]')[1].onclick();
+  assert.match(svg(),label,'중간 회차 선택 시 최종 평단은 빈자리에 표시');
+  r.inputs('[data-curve-pick]')[2].onclick();
+  assert.doesNotMatch(svg(),/>12,900원<\/text>/,'끝 회차 자체 가격은 숨김');
+  r.inputs('[data-curve-pick]')[2].onclick();
+  assert.equal(Number(svg().match(label)?.[1]),y,'선택 해제로 돌아오면 최종 평단 위치 복구');
+});
+test('긴 최종 평단 글자의 빈자리가 없으면 평단 점을 남기고 글자는 숨긴다',()=>{
+  const r=setup({manual:true,price:9500000000});
+  r.ctx.priceText=roundedWon;
+  r.item.buyPlan.stages=[9999990000,9832345000,9256789000].map((price,i)=>({
+    id:`s${i}`,price,shares:1,amount:price/1e4,actual:price/1e4,done:true
+  }));
+  r.render();
+  const svg=()=>r.html().match(/<svg class="bp-svg"[\s\S]*?<\/svg>/)[0];
+  assert.doesNotMatch(svg(),/>최종 /);
+  assert.match(svg(),/class="bp-avg-dot"/);
+  r.inputs('[data-curve-pick]')[1].onclick();
+  assert.match(svg(),/>최종 9,696,374,667원<\/text>/,'회차 선택으로 빈자리가 생기면 표시');
 });
 test('5회 완료 곡선에서 최종 평단 글자가 평단 곡선과 만나면 열린 자리로 옮긴다',()=>{
   const r=setup({manual:true,price:13500});
@@ -3290,11 +3353,15 @@ test('곡선의 시작 가격도 이어지는 기준가 선과 겹치면 점 위
   assert.ok(labelY<firstY-12,`시작 가격 글자가 겹친 기본 자리보다 위에 보임 (${labelY}, 시작점 ${firstY})`);
 });
 
-test('곡선 카드: 현재가 표식(반지름 12)이 시작·끝 가격 글자를 덮으면 그 글자를 숨긴다',()=>{
+test('곡선 카드: 현재가 표식이 시작 가격의 기본 자리를 덮으면 피하고, 첫 회차를 고르면 숨긴다',()=>{
   const r=setup({manual:true,price:10300});r.item.buyPlan.stages=[10000,10600,10200,11000,10800,11500].map((price,i)=>({id:`s${i}`,price,shares:8,amount:price*8/1e4}));r.render();
   const html=()=>r.html().match(/<section class="card bp-chart"[\s\S]*?<\/section>/)[0],cx=Number(html().match(/<circle cx="([\d.]+)" cy="[\d.]+" r="12" class="bp-halo/)[1]);
-  assert.ok(cx<60,`현재가 10300은 시작점(10000) 바로 옆: ${cx}`);assert.doesNotMatch(html(),/text-anchor="start">₩10000</,'표식이 덮는 시작 글자는 숨김');
-  r.prices.stocks['111111'].close=11300;r.render();assert.match(html(),/text-anchor="start">₩10000</,'표식이 멀면 시작 글자');
+  assert.ok(cx<60,`현재가 10300은 시작점(10000) 바로 옆: ${cx}`);
+  const labelY=()=>Number(html().match(/y="([\d.]+)" class="bp-t mint" text-anchor="start">₩10000<\/text>/)?.[1]);
+  assert.ok(labelY()<59,'시작 가격은 표식보다 위로 이동');
+  r.prices.stocks['111111'].close=11300;r.render();assert.ok(labelY()>59,'표식이 멀면 기준점 가까이에 표시');
+  r.inputs('[data-curve-pick]')[0].onclick();
+  assert.doesNotMatch(html(),/text-anchor="start">₩10000</,'시작 회차 선택 시 숨김');
 });
 test('CSS: 분할매수 스타일시트는 괄호 짝이 맞아 모바일 전용 블록이 닫히고, 그 뒤 규칙(.bp-count·.bp-chart 등)은 모든 폭에 적용된다',()=>{
   const css=fs.readFileSync(path.join(__dirname,'../css/purchases.css'),'utf8');let depth=0;const top=new Set();

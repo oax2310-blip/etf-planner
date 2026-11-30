@@ -493,33 +493,49 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,now,avg,isWarn,gr
     const a=mid(start,first),b=mid(first,second),c=mid(second,end),left=mid(a,b),right=mid(b,c),center=mid(left,right);
     return curveHits([start,a,left,center],box,depth+1)||curveHits([center,right,c,end],box,depth+1);
   }
-  const priceText=rowPt(mk.price),avgText=mk.avg>0?rowPt(mk.avg):"",tw=Math.max(textW(priceText)*1.07,textW(avgText)*.95)+24,th=avgText?36:22;
+  const priceText=rowPt(mk.price),avgText=mk.avg>0?rowPt(mk.avg):"",tw=Math.max(textW(priceText)*1.07,textW(avgText)*.95)+24,th=avgText?37:24;
   const align=mk.k===0||mk.x-tw/2<0?"l":mk.k===n-1||mk.x+tw/2>W?"r":"c",tl=align==="l"?mk.x-16:align==="r"?mk.x+16-tw:mk.x-tw/2,place=(()=>{ // 말풍선 자리: 위 → 옆(오른쪽 절반이면 왼쪽 옆부터) → 반대 옆 → 아래. 카드 위 여백 안에서 제목과 겹치지 않는 첫 자리
       const up=["up",[tl,mk.y-17-th,tl+tw,mk.y-12]],sl=["sl",[mk.x-16-tw,mk.y-th/2,mk.x-16,mk.y+th/2]],sr=["sr",[mk.x+16,mk.y-th/2,mk.x+16+tw,mk.y+th/2]],down=["down",[tl,mk.y+12,tl+tw,mk.y+17+th]];
       return [up,...(mk.x>W/2?[sl,sr]:[sr,sl]),down].find(([,b])=>b[1]>=tipTop&&b[0]>=-4&&b[2]<=W+4&&(!titleBox||!hit(b,titleBox)))??down;})(),tipBox=place[1],haloBox=[mk.x-12,mk.y-12,mk.x+12,mk.y+12];
   const clear=b=>!hit(b,tipBox)&&!hit(b,haloBox);
-  const clearCurve=([l,t,r,b])=>!curves.some(q=>curveHits(q,[l-2,t-2,r+2,b+2])); // 선 두께와 좌표 반올림 여유
   function placeLabel(positions,boxAt,clearText=clear){
+    const [left,,right]=boxAt(0);
+    const nearby=curves.filter(q=>!q.every(p=>p.x<left-2)&&!q.every(p=>p.x>right+2));
     const free=b=>clearText(b)&&!dotBoxes.some(dot=>hit(b,dot));
-    const fits=y=>{const box=boxAt(y);return free(box)&&clearCurve(box);};
-    const fixed=positions.find(([y])=>fits(y));
-    if(fixed)return fixed[0];
-    // 기본 자리가 곡선에 막힌 경우에만 같은 쪽의 더 먼 자리를 찾는다.
-    for(const [y,step] of positions){
-      if(!free(boxAt(y)))continue;
-      for(let pos=y+step;pos>=12&&pos<=H-3;pos+=step)if(fits(pos))return pos;
+    const fits=y=>{
+      const box=boxAt(y),[l,t,r,b]=box;
+      return free(box)&&!nearby.some(q=>curveHits(q,[l-2,t-2,r+2,b+2])); // 선 두께와 좌표 반올림 여유
+    };
+    for(const [y] of positions){
+      const baseline=Number(f(y));
+      if(fits(baseline))return baseline;
     }
+    // SVG에 쓰는 0.1px 단위로 바깥쪽부터 보고, 기본 자리 사이의 좁은 틈도 확인한다.
+    let first=100,last=(H-3)*10; // 가격 글자의 최고 기본 위치(y=10)부터 회차 칩 위까지
+    function scan(from,dir){
+      const end=dir>0?last:first;
+      for(let pos=from;dir*(end-pos)>=0;pos+=dir)if(fits(pos/10))return pos/10;
+      if(dir>0)last=from-1;else first=from+1;
+    }
+    for(const [y,dir] of positions){
+      const from=dir>0?Math.max(first,Math.ceil(y*10)):Math.min(last,Math.floor(y*10));
+      if(from<first||from>last)continue;
+      const found=scan(from,dir);
+      if(found!==undefined)return found;
+    }
+    return positions[0][1]>0?scan(last,-1):scan(first,1);
   }
   const txt=(x,y,t,cls,anchor)=>`<text x="${f(x)}" y="${f(y)}" class="${cls}" text-anchor="${anchor}">${t}</text>`;
   const startText=rowPt(pts[0].row.price),endText=rowPt(pts.at(-1).row.price);
-  const startBox=y=>[2,y-12,2+textW(startText),y+3],endBox=y=>[W-textW(endText),y-12,W,y+3];
-  const sy=mk.k===0?undefined:placeLabel([[main[0].y-12,-4]],startBox);
-  const ey=mk.k===n-1?undefined:placeLabel([flip?[lastP.y+22,4]:[lastP.y-12,-4]],endBox);
+  const labelBox=(l,r)=>y=>[l,y-12,r,y+4]; // 12px Pretendard의 기준선 아래까지 포함한다.
+  const startBox=labelBox(2,2+textW(startText)),endBox=labelBox(W-textW(endText),W);
+  const sy=mk.k===0?undefined:placeLabel([[main[0].y-12,-1]],startBox);
+  const ey=mk.k===n-1?undefined:placeLabel([flip?[lastP.y+22,1]:[lastP.y-12,-1]],endBox);
   let marks="";
   if(sy!==undefined)marks+=txt(2,sy,escA(startText),"bp-t mint","start");
   if(ey!==undefined)marks+=txt(W,ey,escA(endText),`bp-t ${complete?"mint":"blue"}`,"end");
-  if(avgD){const e=avgEnd,finText=`최종 ${rowPt(avg.end)}`,above=[e.y-11,-4],below=[Math.min(e.y+25,H-3),4];
-    const fy=placeLabel(flip?[above,below]:[below,above],y=>[W-textW(finText),y-12,W,y+3],
+  if(avgD){const e=avgEnd,finText=`최종 ${rowPt(avg.end)}`,above=[e.y-11,-1],below=[Math.min(e.y+25,H-3),1];
+    const fy=placeLabel(flip?[above,below]:[below,above],labelBox(W-textW(finText),W),
       b=>clear(b)&&(sy===undefined||!hit(b,startBox(sy)))&&(ey===undefined||!hit(b,endBox(ey))));
     marks+=`<circle cx="${f(e.x)}" cy="${f(e.y)}" r="3.6" class="bp-avg-dot"/>`+(fy===undefined?"":txt(W,fy,escA(finText),"bp-t mint","end"));}
   if(avgMark)marks+=`<circle cx="${f(avgMark.x)}" cy="${f(avgMark.y)}" r="3.6" class="bp-avg-dot"/>`;
