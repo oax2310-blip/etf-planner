@@ -14,6 +14,7 @@ let doc=assetStore.doc,prices=assetStore.prices,redrawLater=false,initialized=fa
 // 완료 회차는 기본 접기하되 표 순서의 마지막 완료 1개(last-done)는 체결가 수정을 위해 남긴다. 마지막 완료는 그릴 때마다 고르고, 종목별 펼침 상태도 자산·체결·동기화 기록에는 저장하지 않는다.
 let actPurchaseRow=null; // 가장 최근 renderPurchases의 [체결] 실행 함수(그 렌더의 rowData·fills를 쓴다)
 const openCompletedPurchases=new Set(),openPurchaseAccounts=new Set(),sortingPurchaseAccounts=new Set(),editingPurchaseMemos=new Set(),purchaseMemoDrafts=new Map(),purchaseCurvePick=new Map(); // 완료 회차 펼침·계좌 펼침·순서 바꾸기·메모 편집 열림·작성 중 메모는 화면 상태로만 둔다
+let priceChartState=null,unmountPriceChart=null;
 function findItem(id){for(const g of doc.allocation?.groups||[]){const it=g.items.find(x=>x.id===id);if(it)return {g,it};}return null;}
 const render=()=>renderPurchases(),saveSection=section=>assetStore.saveSection(section);
 // 입력 거부는 이번 blur 뒤의 버튼 동작을 막는 화면 상태다. 저장·동기화 기록에는 넣지 않는다.
@@ -384,11 +385,11 @@ function purchaseMemoLine(it){
 // 펼치면 계좌마다 왼쪽에 종목 이름·계좌 꼬리표와 '수량 · 평가액', 오른쪽에 손익 금액·손익률(alloc-link.js holdingProfit)을 둔다.
 // [⇅] 순서 바꾸기 모드에서는 손익 자리에 우선순위 화살표(평소에는 hidden으로 숨김), 삭제 모드에서는 삭제 버튼이 온다. 펼침·순서 바꾸기 모드는 화면 상태로만 둔다.
 // 화살표·계좌 추가·삭제·계획 수정은 기존 data 속성과 id를 그대로 써서 기존 동작(bindPurchasePriority·bindPurchaseAccounts)을 탄다.
-function purchaseAccountBox({g,it},s){
-  const id=escA(it.id),canAdd=canAddPurchaseAccount(it),ordered=targetsOf(it,it.buyPlan,s),infos=new Map(ordered.map(r=>[r.it.id,allocationHoldingInfo(r.it,s)])),total=allocationHoldingTotal(infos.values(),s);
+function purchaseAccountBox(it,s,ordered,sum){
+  const id=escA(it.id),canAdd=canAddPurchaseAccount(it),infos=new Map(ordered.map(r=>[r.it.id,allocationHoldingInfo(r.it,s)])),total=allocationHoldingTotal(infos.values(),s);
   const deleteMode=purchaseAccountDeletingId===it.id,sortMode=!deleteMode&&sortingPurchaseAccounts.has(it.id),open=deleteMode||openPurchaseAccounts.has(it.id);
   const parts=r=>stockNames.titleParts(r.it.name),qty=r=>infos.get(r.it.id).quantityText.replace(/^보유 /,"");
-  const sum=allocLink.holdingsProfit(ordered.map(r=>r.it),s.fx),sumRate=bpRound1(sum?.rate??null),sumTone=sumRate>0?"profit-gain":sumRate<0?"profit-loss":""; // 금액은 alloc-link가 0.1만원으로 반올림한 값
+  const sumRate=bpRound1(sum?.rate??null),sumTone=sumRate>0?"profit-gain":sumRate<0?"profit-loss":""; // 금액은 alloc-link가 0.1만원으로 반올림한 값
   const profitTip=escA(sum?.tip);
   const top=ordered.length?`<span class="bp-acc-value"><b>${total.valueText}</b></span><small>(${total.pctText})</small>${sum?`<span class="bp-acc-sum-r"><span class="bp-acc-sum-pl ${sum.amountTone}" title="${profitTip}">${sum.amountText}</span><small class="${sumTone}">(${sumRate===null?"—":`${bpSign(sumRate)}${nf1.format(Math.abs(sumRate))}%`})</small></span>`:""}`:"<b>연결된 계좌 없음</b>";
   const profitOf=p=>{if(!p)return "";
@@ -409,16 +410,15 @@ function purchaseAccountBox({g,it},s){
 }
 // 누적 평단(화면 전용 예상값, 기록·알림 계산에 쓰지 않음): 회차표 순서로 체결 수량×체결가(execPrice → tradePrice → price)와
 // 남은 계획 수량×기준가를 더해 나눈다. 실제 매수 코드가 계획 코드와 다른 회차가 있거나(가격 단위가 달라짐) 계획 수량을 모르거나, 체결·완료 회차의 체결 수량을 모르면 null.
-// now는 체결분만의 평단, at[i]는 i번째 회차까지의 예상 평단, end는 마지막 회차까지의 예상 평단. usedRef는 체결분에 기준가가 포함됐는지(저장하지 않는 표시 정보).
-function purchaseAverages(rows,execOf,otherTicker,refOf){
+// now는 체결분만의 평단, at[i]는 i번째 회차까지의 예상 평단, end는 마지막 회차까지의 예상 평단.
+function purchaseAverages(rows,execOf,otherTicker){
   if(!rows.length||rows.some(r=>otherTicker(r)||r.plannedShares===null&&!r.done||(r.recorded||r.done)&&!(r.shares>0)||!(r.price>0)))return null;
-  let cost=0,qty=0,fillCost=0,fillQty=0,usedRef=false;const at=[];
+  let cost=0,qty=0,fillCost=0,fillQty=0;const at=[];
   for(const r of rows){
-    const filled=r.recorded?Math.max(0,r.shares||0):0,left=r.done?0:Math.max(0,(r.plannedShares??0)-filled),actualExec=execOf(r),exec=actualExec??r.price;
-    if(filled>0&&(actualExec===null||actualExec===undefined||refOf?.(r)))usedRef=true;
+    const filled=r.recorded?Math.max(0,r.shares||0):0,left=r.done?0:Math.max(0,(r.plannedShares??0)-filled),exec=execOf(r)??r.price;
     cost+=filled*exec+left*r.price;qty+=filled+left;fillCost+=filled*exec;fillQty+=filled;at.push(qty>0?cost/qty:null);
   }
-  return {at,end:qty>0?cost/qty:null,now:fillQty>0?fillCost/fillQty:null,filled:fillQty,usedRef};
+  return {at,end:qty>0?cost/qty:null,now:fillQty>0?fillCost/fillQty:null};
 }
 // 곡선 카드(이평선·회차 기준가): 이동평균선 돌파는 선(단계)마다 점 하나(목표가는 따로), 직접 입력은 회차마다 점 하나를 회차표 순서로 같은 간격에 둔다.
 // 강조 회차(부분 체결 → 도달 미체결 → 다음)가 든 묶음은 그 회차 가격을 점으로 쓰고 나머지는 묶음의 첫 회차. 기준가가 있는 점이 둘보다 적으면 카드를 만들지 않는다.
@@ -509,6 +509,8 @@ function renderPurchases(){
   doc=assetStore.doc;prices=assetStore.prices;
   const view=el("buysView"), items=purchaseItems(), plans=items.filter(({it})=>it.buyPlan), fills=new Map(), rowData=new Map();
   const selected=plans.find(({it})=>it.id===selectedPurchaseId)||plans[0];selectedPurchaseId=selected?.it.id||null;if(purchaseAccountDeletingId!==selectedPurchaseId)purchaseAccountDeletingId=null;
+  if(priceChartState&&(priceChartState.id!==selectedPurchaseId||priceChartState.ticker!==selected?.it.ticker))priceChartState=null;
+  let chartOptions=null;
   const s=allocationSummary(doc.allocation,prices), summaries=plans.map(({it})=>purchaseSummary(it.buyPlan,lineEntry(it),lineOptions(it)));
   const currentNotes=new Map(plans.map(({it})=>[it.id,purchaseNotes(it.buyPlan,it)]));cleanDismissedNotes(currentNotes);
   const card=({g,it})=>{
@@ -606,16 +608,20 @@ function renderPurchases(){
     const shareLine=!rows.length?emptyText:sharesKnown&&!mixedTickers?`체결 <b>${qtyOf(filledShares,summaryItem)}</b> · 남은 <b>${qtyOf(remainingShares,summaryItem)}</b>`:`부분 체결 ${partialCount}회 · 미완료 ${open.length}회`;
     // 도달 회차는 칩·띠·범례로만 표시하고 안내 문장은 부분 체결에만 둔다.
     const notes=[partialRows.length===1?(r=>`${escA(movingLineText(r.label))} 부분 체결 · ${r.plannedShares!==null&&r.shares!==null?`${qtyOf(r.shares,r.tradeItem)} 체결, ${qtyOf(r.plannedShares-r.shares,r.tradeItem)} 남음`:"남은 수량은 아래 회차표에서 확인하세요"}`)(partialRows[0]):partialRows.length?`부분 체결 ${partialRows.length}회 · 아래 회차표에서 남은 수량을 확인하세요`:""].filter(Boolean);
-    // 요약 카드(제목·현재가·진행 막대·체결 대기/완료 상자·계좌) → 곡선 카드 → 메모 → 회차표 → 하단 버튼. 화면 표시만 하며 기록에 필드를 만들지 않는다.
+    // 요약 카드 → 진행 중에는 회차 곡선, 완료 뒤에는 가격 차트(봉을 쓸 수 없으면 회차 곡선) → 회차표 → 하단 버튼.
     // 강조 회차는 부분 체결 → 도달 미체결 → 다음 회차 순. 하단 주 버튼과 체결 대기 상자의 [체결]은 그 회차 체크박스와 같은 fillShares 경로를 탄다.
     const complete=p.count>0&&p.done===p.count,focus=partialRows[0]||dueRows[0]||next||null,pctDone=p.count?Math.round(p.done/p.count*100):0;
-    const recordOf=r=>r.line?purchaseBuys(plan)[r.line.key]:r.stage;
-    const execOf=r=>r.recorded?finite(recordOf(r)?.execPrice??execBase(recordOf(r))):null;
-    // execOf는 저장된 기준가(price)도 반환한다. 실제 체결가·매수 가격 없이 기준가만 남은 기록도 안내하되 계산은 그대로 둔다.
-    const refOf=r=>finite(recordOf(r)?.execPrice??recordOf(r)?.tradePrice)===null;
-    const avg=rows.length&&!mixedTickers?purchaseAverages(rows,execOf,r=>otherCode(it,r.tradeTicker),refOf):null;
+    const history=complete?plannerPurchaseHistory(it.ticker):null,unit=purchaseChartData.defaultPeriod(history);
+    const accounts=targetsOf(it,plan,s),accountItems=accounts.map(r=>r.it),sum=allocLink.holdingsProfit(accountItems,s.fx);
+    if(unit){
+      priceChartState??={id:it.id,ticker:it.ticker,unit,mode:"candle",ranges:{}};
+      if(!Array.isArray(history[priceChartState.unit]))priceChartState.unit=unit;
+      const quote=quoteOf(it);
+      chartOptions={history,quote,currency:quote?.currency||(kind==="국내"?"KRW":"USD"),sum,
+        mixed:accountItems.some(account=>otherCode(it,assetTradeTicker(account))),fx:s.fx,state:priceChartState};
+    }else if(priceChartState)priceChartState.menuOpen=false;
     const blockedOf=r=>r.plannedShares===null||!r.recorded&&(!(r.plannedShares>0)||!(r.price>0)||!r.tradeTicker&&cur==="USD"&&!s.fx&&!(r.stage?.amount>0))||!!r.targetId&&!r.found&&!r.done&&!followsLead(r,trade.target); // 회차표 체크박스(row)의 blocked·missingTarget과 같은 조건
-    const isWarn=r=>!r.done&&(r.recorded||due(r)),label=r=>escA(movingLineText(r.label)),parts=purchaseTargetParts({g,it},s,q,true);
+    const isWarn=r=>!r.done&&(r.recorded||due(r)),label=r=>escA(movingLineText(r.label)),parts=purchaseTargetParts({g,it},s,unit?null:q,true);
     const weight=purchaseWeightStatus(parts);
     const badge=complete?'<span class="bp-badge ok">✓ 매수 완료</span>':dueRows.length?`<span class="bp-badge due"><i class="bp-pulse"></i>도달 ${dueRows.length}회 · 미체결</span>`:nextGap?`<span class="bp-next">다음 ${escA(movingLineText(next.label))} ${nextGap.text}</span>`:`<span class="bp-badge muted">${status}</span>`;
     // 진행 막대: 완료 + (도달 미체결 회차 수 + 부분 체결 비율). 완료 구간은 파랑→민트, 도달·부분 구간은 노랑→주황으로 이어진다(--edge가 경계).
@@ -624,22 +630,26 @@ function renderPurchases(){
     const gapOf=r=>{const g=Math.abs((now/r.price-1)*100);return Math.round(g*10)===0?"기준가와 같음":`${up?"+":"−"}${nf1.format(g)}% ${up?"위":"아래"}`;}; // 소수 첫째 자리에서 0이면 부호 없이
     const dueBox=dueRows.length?(()=>{const sum=dueRows.reduce((n,r)=>n+(r.plannedShares||0),0),amtOf=r=>r.fill?.actual>0?r.fill.actual:r.amount>0?r.amount:null,amt=dueRows.every(r=>amtOf(r)!==null)?dueRows.reduce((n,r)=>n+amtOf(r),0):null; // 반영 예정액, 없으면 회차 예정액(직접 입력의 수량 있는 회차)
       return `<div class="bp-due"><div class="bp-due-head"><i class="bp-pulse"></i><b>기준가 도달 · 체결 대기</b><span><em>${qtyOf(sum,dueRows[0].tradeItem)}</em>${amt!==null?` · 약 ${wonAmount(amt)}`:""}</span></div>${dueRows.slice(0,3).map(r=>`<div class="bp-due-row"><div><b>${label(r)}</b><small>기준가 ${rowPt(r.price)} · 현재 <i>${gapOf(r)}</i></small></div><span class="q">${qtyOf(r.plannedShares||0,r.tradeItem)}</span><button class="btn bp-act-btn" type="button" data-purchase-act="${id}" ${r.attr}${blockedOf(r)?" disabled":""}>체결</button></div>`).join("")}${dueRows.length>3?`<p class="bp-due-more">외 ${dueRows.length-3}회는 아래 회차표에서 체결하세요</p>`:""}${next&&nextGap?`<p class="bp-due-foot">그다음 <b>${escA(movingLineText(next.label))} ${rowPt(next.price)}</b> · ${nextGap.text} 남음</p>`:""}</div>`;})():"";
-    // 완료 상자: 이번 분할매수 수익은 체결분 평단(purchaseAverages.now) 대비 현재가, 금액은 체결 수량 × 차이(달러는 현재 환율 원화 환산). 분할매수 총액은 회차 체결 금액 합.
-    const doneBox=complete?(()=>{const total=rows.reduce((n,r)=>n+(r.actual||0),0),rate=cur==="USD"?plus(s.fx):1,ret=bpRound1(avg?.now>0&&now!==null?(now/avg.now-1)*100:null),pl=ret!==null&&rate?bpRound1((now-avg.now)*avg.filled*rate/1e4):null,toneOf=v=>v>0?' class="gain"':v<0?' class="loss"':""; // 수익률·금액은 각자의 반올림 값으로 색을 정한다
-      return `<div class="bp-done"><div class="bp-done-head"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="10"/><path d="M5.8 10.2l2.8 2.8 5.6-5.9"/></svg><b>분할매수 완료</b><span>${p.count}회 모두 체결</span></div>${ret!==null?`<div class="bp-ret"><small class="bp-ret-label">이번 분할매수 수익${avg.usedRef?'<span class="bp-ret-ref">기준가 포함</span>':""}</small><div class="bp-ret-v"><b${toneOf(ret)}>${bpSign(ret)}${nf1.format(Math.abs(ret))}%</b>${pl!==null?`<em${toneOf(pl)}>${bpSign(pl)}${man(Math.abs(pl))}</em>`:""}</div></div>`:""}<div class="bp-done-stats"><div><small>체결 평단</small><b>${avg?.now>0?rowPt(avg.now):"—"}</b></div><div><small>분할매수 총액</small><b>${total>0?wonAmount(total):"—"}</b></div></div></div>`;})():"";
-    const curve=purchaseCurveCard({id:it.id,rows,lines,focus,complete,rowPt,now,avg,isWarn,groupDone:list=>list.every(r=>r.done),pick:purchaseCurvePick.get(it.id),plotW:purchasePlotW});
-    const curveCard=curve;
+    const chartCard=unit?purchaseChartView.markup(history):(()=>{
+      const execOf=r=>{
+        const record=r.line?purchaseBuys(plan)[r.line.key]:r.stage;
+        return r.recorded?finite(record?.execPrice??execBase(record)):null;
+      };
+      const avg=rows.length&&!mixedTickers?purchaseAverages(rows,execOf,r=>otherCode(it,r.tradeTicker)):null;
+      const curve=purchaseCurveCard({id:it.id,rows,lines,focus,complete,rowPt,now,avg,isWarn,groupDone:list=>list.every(r=>r.done),pick:purchaseCurvePick.get(it.id),plotW:purchasePlotW});
+      return curve+(complete?`<p class="price-chart-fallback">${purchaseChartData.fallbackReason(history)}</p>`:"");
+    })();
     const summary=`<section class="card bp-sum${complete?" complete":""}${weight.tone}" aria-label="계획 진행">
       <div class="bp-weight-track${parts.gap!==null?" has-target":""}" style="--bp-weight-progress:${weight.progress}%" aria-hidden="true"></div>
       <div class="bp-overview">
         <div class="bp-head"><h1 class="bp-name">${purchaseTitleButton(parts.head)}</h1>${p.count?`<span class="bp-count${complete?" done":""}">${p.done} / ${p.count}회 완료 (${pctDone}%)${partialCount?`<small> · 부분 ${partialCount}</small>`:""}</span>`:""}</div>
         <div class="bp-price"><strong class="bp-now">${now!==null?rowPt(now):"시세 대기"}</strong>${badge}</div>${bar}
         <div class="bp-meta"><div class="bp-meta-line"><span class="bp-shares">${shareLine}</span>${weight.text?`<span class="bp-gap">${weight.text}</span>`:""}</div><p class="alloc-link bp-goal" title="자산 배분 · 연결된 전체 계좌 합계 비중"><span>${parts.control}<span class="bp-gap-desktop">${parts.gapText}</span></span></p>${parts.weightScope?`<small class="bp-weight-scope">${parts.weightScope}</small>`:""}</div>${parts.hint}
-      </div>${goldNote(it)}${notes.map(t=>`<p class="buy-track-note">${t}</p>`).join("")}${purchaseNoteButtons(it,waits)}${dueBox}${doneBox}${purchaseAccountBox({g,it},s)}</section>${parts.warnings}`;
+      </div>${goldNote(it)}${notes.map(t=>`<p class="buy-track-note">${t}</p>`).join("")}${purchaseNoteButtons(it,waits)}${dueBox}${purchaseAccountBox(it,s,accounts,sum)}</section>${parts.warnings}`;
     const dockRow=focus,left=r=>(r.plannedShares??0)-(r.shares||0); // qtyOf가 음수를 0으로 막는다. 계획 수량을 모르는 부분 체결은 숫자 없이 잔량 체결
     const dock=complete&&lastDone?`<div class="bp-dock"><button class="btn bp-sub" type="button" data-purchase-exec-focus="${id}" ${lastDone.attr}>체결가 수정</button><button class="btn primary bp-main" type="button" data-purchase-new="${id}">＋ 새 분할매수 계획</button></div>`
       :dockRow?`<div class="bp-dock"><button class="btn bp-sub" type="button" data-purchase-focus="${id}" ${dockRow.attr}>부분 체결 · 체결가</button><button class="btn primary bp-main" type="button" data-purchase-act="${id}" ${dockRow.attr}${blockedOf(dockRow)?" disabled":""}>✓ ${label(dockRow)} ${dockRow.recorded?dockRow.plannedShares===null?"잔량 체결":`남은 ${qtyOf(left(dockRow),dockRow.tradeItem)} 체결`:`${qtyOf(dockRow.plannedShares||0,dockRow.tradeItem)} 체결 완료`}</button></div>`:"";
-    return `<div data-purchase-item="${id}" class="bp">${summary}${curveCard}
+    return `<div data-purchase-item="${id}" class="bp">${summary}${chartCard}
       <div class="section-heading"><h2 id="purchaseCheckTitle">분할매수 체크</h2>${alertLine}</div>
       <section class="purchase-table${completedOpen?"":" hide-completed"}${alertable?"":" no-alert"}${btcTable?" btc":""}" id="purchaseTable" aria-labelledby="purchaseCheckTitle">
         ${buyTarget}
@@ -670,8 +680,10 @@ function renderPurchases(){
     return `<div class="plan-cell" data-plan-search="${escA(words)}"><button class="plan-item${it.id===selectedPurchaseId?" active":""}${showCode?" show-code":""}" type="button" data-purchase-select="${escA(it.id)}" aria-pressed="${it.id===selectedPurchaseId}" aria-controls="purchaseMain" title="${escA(`${name}${card&&sub?` · ${sub}`:""} · ${context} · ${mode} · ${progress}${!wait&&p.count?"회 완료":""}`)}"><span class="plan-row"><strong>${escA(name)}</strong><span class="plan-count${reached?" due":""}">${progress}${!wait&&p.count?'<span class="plan-unit">회</span>':""}</span></span><span class="plan-title">${sub&&sub!==name?escA(sub):""}</span>${wait?"":`<span class="plan-bar"><i style="width:${Math.round(p.done/Math.max(p.count,1)*100)}%"></i></span>`}</button><button class="plan-rename" type="button" data-purchase-rename="${escA(it.id)}" aria-label="${escA(name)} 카드 이름 변경" title="카드 이름 변경">${PEN}</button></div>`;
   }).join("");
   const empty=items.length?emptyCard("아직 분할매수 계획이 없습니다","저장된 계획의 ＋ 추가를 눌러 종목과 매수 방식을 고르세요.",""):emptyCard("분할매수할 종목을 추가하세요","자산 배분에서 종목을 등록하면 목표 비중과 연결해 분할매수 계획을 만들 수 있습니다.",`<button class="btn primary" id="purchaseGoAlloc" type="button">자산 배분으로</button>`);
+  unmountPriceChart?.();unmountPriceChart=null;
   view.innerHTML=`<div class="layout${selected?" has-plans":""}${selected&&purchasePlansOpen?" plans-open":""}"><aside class="side card" id="purchasePlans" aria-label="저장된 분할매수 계획"><div class="side-head"><h2>저장된 계획</h2><button class="btn primary mini" id="addPurchase" type="button" aria-label="새 분할매수 계획 추가">＋ 추가</button></div>${plans.length>1?`<label class="plan-search"><span aria-hidden="true">⌕</span><input type="search" id="purchasePlanSearch" value="${escA(purchasePlanQuery)}" placeholder="종목·계좌·코드 검색" aria-label="저장된 계획 검색" autocomplete="off" enterkeyhint="search"></label>`:""}<div id="purchaseList" class="plan-list">${list||"<div class='empty'>계획 없음</div>"}</div>${plans.length>1?'<p class="plan-none" id="purchasePlanNone" hidden>검색한 계획이 없습니다.</p>':""}<p class="hint purchase-save-status" id="purchaseSaveStatus" role="status"></p></aside>${selected&&purchasePlansOpen?'<button class="bp-plans-backdrop" type="button" id="purchasePlansBackdrop" tabindex="-1" aria-label="저장된 계획 목록 닫기"></button>':""}
     <section id="purchaseMain">${selected?card(selected):empty}</section></div>`;
+  if(chartOptions){const host=view.querySelector("[data-purchase-price-chart]");if(host)unmountPriceChart=purchaseChartView.mount(host,chartOptions,bindPurchaseAccountAction);}
   const plotNow=view.querySelector?.(".bp-plot")?.clientWidth; // 곡선 그래프 실제 폭이 그린 폭과 다르면(첫 렌더·화면 폭 변경) 그 폭으로 한 번 다시 그린다
   if(plotNow>0&&Math.abs(plotNow-purchasePlotW)>1&&!purchasePlotFixing){purchasePlotW=plotNow;purchasePlotFixing=true;try{return renderPurchases();}finally{purchasePlotFixing=false;}}
   updateStatus();if(typeof keepPlanListView==="function")keepPlanListView(el("purchaseList"),selectedPurchaseId); // 새로 만든 목록도 보던 위치 유지(core.js)

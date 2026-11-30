@@ -25,7 +25,8 @@ test('index.html이 css·js 파일을 빠짐없이 같은 버전(?v=)으로 불�
   assert.deepEqual(assetScripts, ['js/theme.js', 'js/repo-security.js', 'js/gold-estimate.js', 'js/money-input.js', 'js/ma-ladder.js', 'js/split-auto.js', 'js/data-validation.js', 'js/assets-calc.js', 'js/price-collection.js', 'js/page-leave.js', 'js/assets-store.js', 'js/alloc-link.js', 'js/member-link.js', 'js/stock-names.js', 'js/ledger-benchmark.js', 'js/assets.js', 'js/assets-ledger.js', 'js/assets-savings.js', 'js/assets-installments.js', 'js/split-notices.js', 'js/assets-start.js'], 'assets.html은 감지 검증·공유 수집을 assets-store보다 먼저, 삭제 공통 함수를 assets보다 먼저, 종목 이름을 대기 안내보다 먼저, 첫 화면은 마지막에 불러온다');
   assert.ok(assetRefs.some(r => r[1] === 'css/app.css'), 'assets.html도 공통 토큰(css/app.css)을 불러야 한다');
   assert.equal(scripts[0], 'js/theme.js', '화면 모드(theme.js)는 head에서 가장 먼저 불러야 첫 화면 색이 맞는다');
-  assert.deepEqual(scripts.slice(4, 11), ['js/ma-ladder.js', 'js/split-auto.js', 'js/data-validation.js', 'js/core.js', 'js/price-collection.js', 'js/page-leave.js', 'js/sync.js'], '감지 검증·공유 수집·페이지 이동 대기를 sync보다 먼저 불러와야 한다');
+  assert.deepEqual(scripts.slice(4, 12), ['js/ma-ladder.js', 'js/split-auto.js', 'js/data-validation.js', 'js/core.js', 'js/price-collection.js', 'js/page-leave.js', 'js/price-chart.js', 'js/sync.js'], '감지·차트 검증, 공유 수집, 페이지 이동 대기를 sync보다 먼저 불러와야 한다');
+  assert.deepEqual(scripts.slice(scripts.indexOf('js/purchases.js') - 1, scripts.indexOf('js/purchases.js') + 1), ['js/price-chart-view.js', 'js/purchases.js'], '차트 렌더러는 분할매수보다 먼저 불러와야 한다');
   assert.ok(scripts.indexOf('js/gold-estimate.js') < scripts.indexOf('js/sync.js'));
   assert.equal(scripts.at(-1), 'js/start.js', '초기화(start.js)는 모든 파일 다음에 실행한다');
   assert.deepEqual(valuationScripts, ['js/theme.js', 'js/repo-security.js', 'js/gold-estimate.js', 'js/money-input.js', 'js/page-leave.js', 'js/valuation.js', 'js/currency-pressure.js'], '시나리오 계산·통화강도는 시나리오에만 불러온다');

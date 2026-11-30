@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-const source = ['repo-security.js','gold-estimate.js','data-validation.js','price-collection.js','sync.js'].map(f=>fs.readFileSync(require('node:path').join(__dirname, '../js',f), 'utf8')).join('\n');
+const source = ['repo-security.js','gold-estimate.js','data-validation.js','price-collection.js','price-chart.js','sync.js'].map(f=>fs.readFileSync(require('node:path').join(__dirname, '../js',f), 'utf8')).join('\n');
 
 test('동기화의 slimPrices 결과는 검증된 금 추정가만 보관하고 없는 문서로 갱신하면 제거한다',()=>{
   const h=harness({connect:false}),at='2026-11-06T10:12:00+09:00';
@@ -35,6 +35,7 @@ if (!source.includes('async function syncNow(')) throw Error('동기화 구현�
 const REPO = 'me/data';
 const FILE = `/repos/${REPO}/contents/etf-planner-data.json`;
 const PRICE_FILE = `/repos/${REPO}/contents/etf-planner-prices.json`;
+const CHART_KEY = 'etf-planner-purchase-charts';
 const empty = () => ({plans: [], futures: {positions: []}, actions: {}});
 const snap = value => JSON.stringify({plans: value.plans, futures: value.futures, actions: value.actions});
 const splitRecord=extra=>({id:'example-split',ticker:'TEST',from:1,to:3,exDate:'2026-02-03',appliedAt:'2026-02-03T01:02:03.000Z',planner:true,assets:false,...extra});
@@ -43,7 +44,7 @@ const b64 = text => Buffer.from(text, 'utf8').toString('base64').replace(/(.{60}
 
 // 가짜 GitHub API: 파일 sha가 다르면 409로 거절한다(실제 GitHub과 같은 동시 저장 보호).
 // 시세 파일(prices)은 있으면 ETag와 함께 돌려주고, 같은 ETag로 물으면 304. priceStatus를 주면 시세 파일 요청만 그 상태로 실패.
-function harness({local = empty(), remote = null, base = '', hadStoredState = true, stored = {}, connect = true, isPrivate = true, failStatus = 0, prices = null, priceStatus = 0, includeHistory = false, historyEvents = [], fetcher = null, timeout = AbortSignal.timeout, items: sharedItems = null, server: sharedServer = null} = {}) {
+function harness({local = empty(), remote = null, base = '', hadStoredState = true, stored = {}, connect = true, isPrivate = true, failStatus = 0, prices = null, priceStatus = 0, includeHistory = false, historyEvents = [], fetcher = null, timeout = AbortSignal.timeout, allocation = null, items: sharedItems = null, server: sharedServer = null} = {}) {
   const items = sharedItems || new Map(Object.entries(stored)); // items·server를 넘기면 같은 브라우저의 다른 페이지처럼 기기 기록·저장소를 함께 쓴다
   if (connect) {
     items.set('etf-planner-data-repo', REPO);
@@ -104,6 +105,7 @@ function harness({local = empty(), remote = null, base = '', hadStoredState = tr
       return reply(200, {sha: server.file.sha, encoding: 'base64', content: b64(server.file.text)});
     }
   });
+  if(allocation)context.assetStore={doc:{allocation},acceptPrices(){}};
   if(fetcher){const request=context.fetch;context.fetch=(url,options)=>fetcher(url,options,request);}
   if(includeHistory)for(const name of ['alert-history-store.js','alert-history.js'])vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../js',name),'utf8'),context);
   vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../js/split-auto.js'),'utf8'),context);
@@ -670,6 +672,52 @@ test('손절 후 재매수만 입력한 기기는 빈 기기로 보지 않고 �
 // 시세 자동 채우기(데이터 저장소 etf-planner-prices.json). 종목 코드·가격은 모두 가짜 값.
 const AT = '2026-09-30T13:28:09+09:00';
 const PRICES = {updatedAt: AT, stocks: {AAA: {kind: '해외', market: 'NAS', asOf: '2026-09-29', close: 130.5, ma: {'60일선': 120.4567, '25개월선': 90.1}, daily: [['2026-09-29', 1, 2, 0, 130.5, 10]]}}, futures: {}};
+const CHART_PRICES={...PRICES,purchaseCharts:{FAKEA:{daily:['2026-09-28,102,105,101,103,0','2026-09-29,103,106,102,104,']},
+  FAKEB:{daily:['2026-09-28,111,113,109,110,','2026-09-29,110,111,108,110,']} }};
+
+test('readPrices는 기존 ETag 뒤에 생긴 분할매수 계획의 봉만 받아 기기에 따로 둔다',async()=>{
+  const local=empty(),a={ticker:'FAKEA'},b={ticker:'FAKEB'},allocation={groups:[{items:[a,b]}]};
+  const h=harness({local,remote:local,base:snap(local),prices:CHART_PRICES,allocation});await h.restored();
+  await h.run();
+  assert.deepEqual(h.server.priceAsks,[null,'"p1"']);assert.equal(h.items.has(CHART_KEY),false);
+  a.buyPlan={};
+  await h.run();
+  assert.equal(h.server.priceAsks.at(-1),null,'기존 시세 ETag가 같아도 새 계획의 봉은 받아야 함');
+  const cached=()=>JSON.parse(h.items.get(CHART_KEY));
+  assert.deepEqual(cached().entries.FAKEA.daily,[['2026-09-28',102,105,101,103],['2026-09-29',103,106,102,104]]);
+  assert.deepEqual(Object.keys(cached().entries),['FAKEA']);
+  assert.equal(JSON.parse(h.items.get('etf-planner-prices')).purchaseCharts,undefined);
+  assert.equal(h.remoteData().purchaseCharts,undefined);assert.equal(h.server.writes,0);
+  await h.run();assert.equal(h.server.priceAsks.at(-1),'"p1"');
+  b.buyPlan={};delete a.buyPlan;
+  await h.run();assert.equal(h.server.priceAsks.at(-1),null);assert.deepEqual(Object.keys(cached().entries),['FAKEB']);
+  const reopened=harness({local,items:h.items,server:h.server,allocation});await reopened.restored();
+  assert.equal(vm.runInContext('plannerPurchaseHistory("FAKEB").daily.length',reopened.context),2);
+  assert.equal(h.server.priceAsks.at(-1),'"p1"','다시 열어도 유효한 기기 캐시 사용');
+  delete b.buyPlan;
+  await reopened.run();assert.equal(h.items.has(CHART_KEY),false,'계획을 지우면 다음 시세 확인 때 봉도 제거한다');
+});
+
+test('봉만 바뀌어도 다시 그리며 가져오기 실패에는 마지막 봉을 쓰고 404는 캐시에서 지운다',async()=>{
+  const allocation={groups:[{items:[{ticker:'FAKEA',buyPlan:{}}]}]},local=empty();
+  const h=harness({local,remote:local,base:snap(local),prices:CHART_PRICES,allocation});await h.restored();
+  let redraws=0;h.context.render=()=>redraws++;
+  const next=structuredClone(CHART_PRICES);next.purchaseCharts.FAKEA.daily[1]='2026-09-29,103,106,102,105,';
+  h.server.prices={etag:'"p2"',text:JSON.stringify(next)};await h.run();
+  const last=()=>vm.runInContext('plannerPurchaseHistory("FAKEA")?.daily?.at(-1)?.[4]',h.context);
+  assert.equal(last(),105);assert.equal(redraws,1);
+  h.server.priceStatus=503;await h.run();assert.equal(last(),105);assert.equal(redraws,1);
+  h.server.priceStatus=404;await h.run();assert.equal(last(),undefined);assert.equal(h.items.has(CHART_KEY),false);assert.equal(redraws,2);
+});
+
+test('차트 캐시 저장 공간이 부족해도 받아 둔 봉 표시와 기존 시세·동기화는 계속한다',async()=>{
+  const local=empty(),allocation={groups:[{items:[{ticker:'FAKEA',buyPlan:{}}]}]};
+  const h=harness({local,remote:local,base:snap(local),prices:CHART_PRICES,allocation});
+  failStorageWrites(h,[CHART_KEY]);await h.restored();
+  assert.equal(h.items.has(CHART_KEY),false);assert.ok(h.items.get('etf-planner-prices'));
+  assert.equal(vm.runInContext('plannerPurchaseHistory("FAKEA").daily.length',h.context),2);
+  assert.match(h.status(),/^동기화 완료/);assert.equal(h.server.writes,0);
+});
 const plan = extra => ({id: 'p1', ticker: 'AAA', currency: 'USD', startLabel: '60일선', endLabel: '25개월선', startPrice: 100, endPrice: 80, stages: 30, ...extra});
 const withPlan = p => ({plans: [p], futures: {positions: []}, actions: {}});
 const filledPlan = extra => plan({endPrice: 90.1, ...extra, auto: {at: AT, endPrice: 90.1}}); // 시작 기준가는 직접 정하는 값이라 채우지 않는다
