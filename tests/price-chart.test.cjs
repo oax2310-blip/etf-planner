@@ -70,10 +70,10 @@ test('봉 검증은 한 행이라도 틀리면 그 단위만 봉 없음으로 �
 test('기기 캐시 다시 읽기에서 훼손 단위만 버리고 다음 시세 확인의 ETag를 비운다',()=>{
   const rows=makeBars(2).map(row=>row.slice(0,5));
   const raw={repo,etag:'tag',entries:{[ticker]:{daily:rows,weekly:[rows[1],rows[0]],monthly:pending}}};
-  const cache=chart.load({getItem:()=>JSON.stringify(raw)});
+  const cache=chart.parse(JSON.stringify(raw));
   assert.deepEqual(plain(cache.entries[ticker]),{daily:rows,weekly:pending,monthly:pending});
   assert.equal(chart.covers(cache,repo,'tag',[ticker]),false);
-  assert.equal(chart.load({getItem:()=>'{'}),null);
+  assert.equal(chart.parse('{'),null);
 });
 
 test('일·주·월 MA25·60·120은 각 단위 종가를 평균하고 기간이 모자란 앞부분을 비운다',()=>{

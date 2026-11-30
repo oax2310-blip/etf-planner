@@ -717,12 +717,14 @@ test('봉만 바뀌어도 다시 그리며 가져오기 실패에는 마지막 �
   h.server.priceStatus=404;await h.run();assert.equal(last(),undefined);assert.equal(h.items.has(CHART_KEY),false);assert.equal(redraws,2);
 });
 
-test('차트 캐시 저장 공간이 부족해도 받아 둔 봉 표시와 기존 시세·동기화는 계속한다',async()=>{
+test('차트 캐시 저장 공간이 부족해도 기기 캐시가 비어 있는 복귀에서 메모리 봉을 표시한다',async()=>{
   const local=empty(),allocation={groups:[{items:[{ticker:'FAKEA',buyPlan:{}}]}]};
   const h=harness({local,remote:local,base:snap(local),prices:CHART_PRICES,allocation});
   failStorageWrites(h,[CHART_KEY]);await h.restored();
   assert.equal(h.items.has(CHART_KEY),false);assert.ok(h.items.get('etf-planner-prices'));
   assert.equal(vm.runInContext('plannerPurchaseHistory("FAKEA").daily.length',h.context),2);
+  h.fire('pageshow',{persisted:true});
+  assert.equal(vm.runInContext('plannerPurchaseHistory("FAKEA")?.daily.length',h.context),2);
   assert.match(h.status(),/^동기화 완료/);assert.equal(h.server.writes,0);
 });
 
@@ -737,6 +739,144 @@ async function sharedChartPrices(fetcher){
   await run('readPrices()');
   return {h,run,raw};
 }
+
+function nextChartPrices(raw,close){
+  const next=structuredClone(raw);
+  next.stocks.FAKEA.close=close;next.purchaseCharts.FAKEA.daily[1]=`2026-09-29,103,${close+3},102,${close},`;
+  return next;
+}
+
+test('시세 저장 실패 뒤 복귀해도 옛 기기 캐시가 최신 메모리 봉을 덮지 않는다',async()=>{
+  const {h,run,raw}=await sharedChartPrices(),old=h.items.get(CHART_KEY);
+  const recover=failStorageWrites(h,[CHART_KEY]);
+  h.server.prices={etag:'"p2"',text:JSON.stringify(nextChartPrices(raw,120))};await run('readPrices()');
+  const latest=()=>run('plannerPurchaseHistory("FAKEA")?.daily.at(-1)[4]');
+  assert.equal(h.items.get(CHART_KEY),old);
+  assert.equal(latest(),120);assert.equal(run('assetStore.prices.stocks.FAKEA.close'),120);
+  h.fire('pageshow',{persisted:true});
+  assert.equal(latest(),120);
+  recover();
+});
+
+async function chartPlanDuringPriceRead({reply=304,planFirst=true,changeRepo=false,retryStatus=0,changeRepoOnRetry=false}={}){
+  let assetReply,priceReply,holdAssets=false,holdPrice=false;
+  const {h,run,raw}=await sharedChartPrices(async(url,options,request)=>{
+    const path=new URL(url).pathname;
+    const result=await request(url,options);
+    if(holdAssets&&path.endsWith('/etf-planner-assets.json')){
+      holdAssets=false;return new Promise(resolve=>{assetReply=()=>resolve(result);});
+    }
+    if(holdPrice&&path===PRICE_FILE){holdPrice=false;return new Promise(resolve=>{priceReply=()=>resolve(result);});}
+    return result;
+  });
+  const allocation=h.server.assetRecord.allocation;
+  allocation.groups[0].items.push({...allocation.groups[0].items[0],id:'b',ticker:'FAKEB'});
+  holdAssets=true;const assets=run('assetStore.sync()');
+  await waitFor(()=>assetReply);
+  if(reply===200)h.server.prices={etag:'"p2"',text:JSON.stringify(nextChartPrices(raw,120))};
+  if(reply===404||reply===503)h.server.priceStatus=reply;
+  holdPrice=true;const planner=run('readPrices()');
+  await waitFor(()=>priceReply);
+  if(!planFirst){priceReply();await planner;}
+  assetReply();await waitFor(()=>run('plannerChartTickers().includes("FAKEB")'));
+  const switchRepo=()=>{h.items.set('etf-planner-data-repo','other/fixture');h.fire('storage',{key:'etf-planner-data-repo'});};
+  if(changeRepo)switchRepo();
+  if(retryStatus)h.server.priceStatus=retryStatus;
+  if(changeRepoOnRetry){
+    const releaseFirst=priceReply;priceReply=null;holdPrice=true;releaseFirst();
+    await waitFor(()=>priceReply);switchRepo();priceReply();
+  }else if(planFirst)priceReply();
+  await Promise.all([assets,planner]);
+  return {h,run};
+}
+
+test('새 계획이 보류 중인 304 요청에 합쳐지면 무조건부 조회로 새 봉을 확보한다',async()=>{
+  const {h,run}=await chartPlanDuringPriceRead();
+  assert.deepEqual(h.server.priceAsks.slice(1),['"p1"','"p1"',null]);
+  assert.equal(run('plannerPurchaseHistory("FAKEB")?.daily.at(-1)[4]'),110);
+});
+
+test('공유 시세 응답 순서와 200·404·503·저장소 변경에서 현재 계획과 시세를 맞춘다',async()=>{
+  const pendingPlan=await chartPlanDuringPriceRead({planFirst:false});
+  assert.deepEqual(pendingPlan.h.server.priceAsks.slice(1),['"p1"','"p1"',null]);
+  assert.equal(pendingPlan.run('plannerPurchaseHistory("FAKEB").daily.at(-1)[4]'),110);
+  const accepted=await chartPlanDuringPriceRead({reply:200});
+  assert.deepEqual(accepted.h.server.priceAsks.slice(1),['"p1"','"p1"']);
+  assert.equal(accepted.run('plannerPurchaseHistory("FAKEA").daily.at(-1)[4]'),120);
+  assert.equal(accepted.run('plannerPurchaseHistory("FAKEB").daily.at(-1)[4]'),110);
+  const acceptedBeforePlan=await chartPlanDuringPriceRead({reply:200,planFirst:false});
+  assert.deepEqual(acceptedBeforePlan.h.server.priceAsks.slice(1),['"p1"','"p1"',null]);
+  assert.equal(acceptedBeforePlan.run('plannerPurchaseHistory("FAKEB").daily.at(-1)[4]'),110);
+  const missing=await chartPlanDuringPriceRead({reply:404});
+  assert.deepEqual(missing.h.server.priceAsks.slice(1),['"p1"','"p1"']);
+  assert.equal(missing.h.items.has(CHART_KEY),false);assert.equal(missing.run('assetStore.prices'),null);
+  const failed=await chartPlanDuringPriceRead({reply:503});
+  assert.deepEqual(failed.h.server.priceAsks.slice(1),['"p1"','"p1"']);
+  assert.equal(failed.run('plannerPurchaseHistory("FAKEA").daily.at(-1)[4]'),104);
+  assert.equal(failed.run('plannerPurchaseHistory("FAKEB")'),undefined);
+  failed.h.server.priceStatus=0;await failed.run('readPrices()');
+  assert.equal(failed.h.server.priceAsks.at(-1),null);assert.equal(failed.run('plannerPurchaseHistory("FAKEB").daily.at(-1)[4]'),110);
+  const switched=await chartPlanDuringPriceRead({changeRepo:true});
+  assert.deepEqual(switched.h.server.priceAsks.slice(1),['"p1"','"p1"']);
+  assert.equal(switched.run('plannerPurchaseHistory("FAKEB")'),null);
+  assert.equal(JSON.parse(switched.h.items.get(CHART_KEY)).repo,REPO);
+});
+
+test('304 뒤 추가 조회는 실패 응답을 한 번 처리하고 저장소가 바뀌면 늦은 응답을 버린다',async()=>{
+  for(const retryStatus of [404,503]){
+    const {h,run}=await chartPlanDuringPriceRead({retryStatus});
+    assert.deepEqual(h.server.priceAsks.slice(1),['"p1"','"p1"',null]);
+    assert.equal(run('plannerPurchaseHistory("FAKEA")?.daily.at(-1)[4]'),retryStatus===503?104:undefined);
+    assert.equal(run('plannerPurchaseHistory("FAKEB")?.daily.at(-1)[4]'),undefined);
+  }
+  const {h,run}=await chartPlanDuringPriceRead({changeRepoOnRetry:true});
+  assert.deepEqual(h.server.priceAsks.slice(1),['"p1"','"p1"',null]);
+  assert.equal(run('plannerPurchaseHistory("FAKEB")'),null);
+  assert.equal(JSON.parse(h.items.get(CHART_KEY)).entries.FAKEB,undefined);
+  const lateMissing=await chartPlanDuringPriceRead({retryStatus:404,changeRepoOnRetry:true});
+  assert.deepEqual(lateMissing.h.server.priceAsks.slice(1),['"p1"','"p1"',null]);
+  assert.equal(lateMissing.h.items.has(CHART_KEY),true);
+  assert.equal(JSON.parse(lateMissing.h.items.get(CHART_KEY)).repo,REPO);
+});
+
+test('저장 실패가 있어도 토큰·저장소 전환과 다른 탭의 실제 캐시 변경을 구분한다',async()=>{
+  const {h,run,raw}=await sharedChartPrices(),read=()=>run('plannerPurchaseHistory("FAKEA")?.daily.at(-1)[4]');
+  failStorageWrites(h,[CHART_KEY]);
+  h.server.prices={etag:'"p2"',text:JSON.stringify(nextChartPrices(raw,120))};await run('readPrices()');
+  h.items.set('etf-planner-github-token','new-fixture-token');h.fire('storage',{key:'etf-planner-github-token'});
+  assert.equal(read(),120);
+  h.items.set('etf-planner-data-repo','other/fixture');h.fire('pageshow',{persisted:true});
+  assert.equal(read(),undefined);
+  h.items.set('etf-planner-data-repo',REPO);h.fire('pageshow',{persisted:true});
+  assert.equal(read(),120);
+  const changed=JSON.parse(h.items.get(CHART_KEY));changed.etag='"p3"';changed.entries.FAKEA.daily[1].splice(2,3,135,102,130);
+  h.items.set(CHART_KEY,JSON.stringify(changed));h.fire('storage',{key:CHART_KEY});
+  assert.equal(read(),130);h.fire('pageshow',{persisted:true});assert.equal(read(),130);
+  h.items.delete(CHART_KEY);h.fire('storage',{key:CHART_KEY});assert.equal(read(),undefined);
+  h.items.set(CHART_KEY,JSON.stringify(changed));h.fire('pageshow',{persisted:true});assert.equal(read(),130,'놓친 저장 이벤트는 복귀에서 받는다');
+  h.items.delete(CHART_KEY);h.fire('pageshow',{persisted:true});assert.equal(read(),undefined,'놓친 삭제 이벤트도 복귀에서 반영한다');
+});
+
+test('차트 캐시 삭제가 실패한 404 뒤 복귀해도 이전 봉이 살아나지 않는다',async()=>{
+  const {h,run}=await sharedChartPrices(),old=h.items.get(CHART_KEY);
+  const remove=h.context.localStorage.removeItem;
+  h.context.localStorage.removeItem=key=>{if(key===CHART_KEY)throw Error('fixture remove failed');remove(key);};
+  h.server.priceStatus=404;await run('assetStore.sync()');
+  assert.equal(h.items.get(CHART_KEY),old);assert.equal(run('assetStore.prices'),null);
+  h.fire('pageshow',{persisted:true});assert.equal(run('plannerPurchaseHistory("FAKEA")'),null);
+  h.context.localStorage.removeItem=remove;await run('readPrices()');
+  h.fire('pageshow',{persisted:true});assert.equal(run('plannerPurchaseHistory("FAKEA")'),null);assert.equal(h.items.has(CHART_KEY),false);
+});
+
+test('캐시 저장이 회복되면 같은 문서를 다시 받아 기기에 보관하고 정상 복귀한다',async()=>{
+  const {h,run,raw}=await sharedChartPrices();
+  const recover=failStorageWrites(h,[CHART_KEY]);
+  h.server.prices={etag:'"p2"',text:JSON.stringify(nextChartPrices(raw,120))};await run('readPrices()');
+  recover();await run('readPrices(true)');
+  h.fire('pageshow',{persisted:true});
+  assert.equal(JSON.parse(h.items.get(CHART_KEY)).entries.FAKEA.daily.at(-1)[4],120);
+  assert.equal(run('plannerPurchaseHistory("FAKEA").daily.at(-1)[4]'),120);
+});
 
 test('실제 자산 동기화와 플래너의 동시 시세 확인은 한 응답의 봉과 평가 시세를 쓴다',async()=>{
   let held,intercept=false;

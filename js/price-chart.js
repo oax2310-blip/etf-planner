@@ -80,9 +80,9 @@ const purchaseChartData = (()=>{
     return {repo,etag,entries};
   }
 
-  function load(storage){
+  function parse(serialized){
     try{
-      const saved=JSON.parse(storage.getItem(key)||"null");
+      const saved=JSON.parse(serialized||"null");
       if(!record(saved?.entries)||typeof saved.repo!=="string"||typeof saved.etag!=="string")return null;
       let etag=saved.etag;
       const entries=Object.fromEntries(Object.entries(saved.entries).filter(([ticker])=>tickerOf(ticker)===ticker&&ticker).map(([ticker,entry])=>[
@@ -148,6 +148,6 @@ const purchaseChartData = (()=>{
     return week(last)===week(daily)?daily:last;
   }
 
-  return {key,periods,averages,plannedTickers,extract,load,covers,forTicker,defaultPeriod,fallbackReason,
+  return {key,periods,averages,plannedTickers,extract,parse,covers,forTicker,defaultPeriod,fallbackReason,
     positive,movingAverages,averagePrice,fitRange,zoomRange,basisDate};
 })();

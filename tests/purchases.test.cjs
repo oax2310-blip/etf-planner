@@ -93,7 +93,7 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
   const code=['gold-estimate.js','money-input.js','ma-ladder.js','prices.js','price-chart.js','price-chart-view.js','data-validation.js','assets-calc.js',...(realStore?['assets-store.js']:[]),'alloc-link.js','stock-names.js','item-search.js','purchases.js'].map(f=>fs.readFileSync(path.join(__dirname,'../js',f),'utf8')).join('\n;\n');
   const api=vm.runInNewContext(`${code}\n;({purchasePlanner,purchaseAlertRules,syncPurchaseTargets,assetStore,allocLink,purchaseChartData})`,ctx);
   const chartRepo='fake/quotes',chartData=api.purchaseChartData;
-  ctx.plannerPurchaseHistory=ticker=>chartData.forTicker(chartData.load(ctx.localStorage),chartRepo,ticker);
+  ctx.plannerPurchaseHistory=ticker=>chartData.forTicker(chartData.parse(storage.get(chartData.key)),chartRepo,ticker);
   ctx.plannerPurchaseQuoteState=()=>"same";
   ctx.readPlannerAssetPrices=()=>false;
   ctx.ResizeObserver=class{observe(){}disconnect(){}};
