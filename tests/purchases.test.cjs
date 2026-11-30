@@ -18,6 +18,7 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
   const prices={fx:{close:fx,asOf:'2026-01-02'},stocks:{[ticker]:{kind:bitcoin?'코인':currency==='USD'?'해외':'국내',close:price,asOf:'2026-01-02',...(ma?{ma}:{})}},futures:{}};
   if(tracking&&!missingTracking)prices.stocks[item.tradeTicker]={kind:trackingCurrency==='USD'?'해외':'국내',close:trackingPrice,asOf:'2026-01-02'};
   const elements=new Map(),rendered=new Map(),classList={add(){},remove(){},toggle(){}};
+  let chartParts=new Map();
   const inputListeners=[];let htmlWrites=0;
   function element(){return {dataset:{},attrs:{},events:{},children:[],value:'',classList,validationMessage:'',
     setAttribute(k,v){this.attrs[k]=String(v);},getAttribute(k){return this.attrs[k]??null;},
@@ -27,6 +28,9 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
     closest(selector){return selector==='.link-row'?{classList}:null;},append(child){this.children.push(child);},focus(){},textContent:'',addEventListener(type,fn){this.events[type]=fn;},showModal(){this.open=true;},close(){this.open=false;},querySelectorAll:selector=>document.querySelectorAll(selector),querySelector:selector=>document.querySelectorAll(selector)[0]};}
   // innerHTML로 그린 input·button을 기억해 querySelectorAll로 찾는다. 검색 칸(item-search.js)이 만든 요소도 id로 찾는다.
   function capturing(e){
+    let chart=null;
+    const find=e.querySelector;
+    e.querySelector=selector=>selector==='[data-purchase-price-chart]'?chart:find(selector);
     let html='';Object.defineProperty(e,'innerHTML',{get:()=>html,set(value){
       html=value;htmlWrites++;
       rendered.set(e,[...value.matchAll(/<(input|button)\b([^>]*)>/g)].map(match=>{
@@ -34,18 +38,35 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
         const node=element();node.checked=/(?:^|\s)checked(?:\s|$)/.test(attrs);node.disabled=/(?:^|\s)disabled(?:\s|$)/.test(attrs);
         node.attrs=Object.fromEntries([...attrs.matchAll(/([\w-]+)(?:="([^"]*)")?/g)].map(([,key,val])=>[key,val??'']));
         node.value=node.attrs.value||'';
+        node.click=()=>{if(!node.disabled)node.onclick?.();};
         for(const [key,val] of Object.entries(node.attrs))if(key.startsWith('data-'))node.dataset[key.slice(5).replace(/-([a-z])/g,(_,letter)=>letter.toUpperCase())]=val;
         if(node.attrs.id)elements.set(node.attrs.id,node);
         node.remove=()=>{node.removed=true;const outer=value.slice(match.index).match(/^<button\b[^>]*>[\s\S]*?<\/button>/)?.[0];if(outer)html=html.replace(outer,'');};
         return node;
       }));
+      if(e.id==='buysView'){
+        if(chart)chart.isConnected=false;
+        chart=null;chartParts=new Map();
+        const markup=value.match(/<section class="card purchase-price-chart"[\s\S]*?<\/section>/)?.[0];
+        if(markup){
+          chartParts=new Map([...markup.matchAll(/\sdata-chart-([\w-]+)(?=[\s>])/g)].map(([,name])=>{
+            const node=rendered.get(e).find(child=>Object.hasOwn(child.attrs,`data-chart-${name}`))||element(),classes=new Set();
+            Object.assign(node,{style:{},classList:{contains:c=>classes.has(c),toggle:(c,yes)=>yes?classes.add(c):classes.delete(c)}});
+            return [name,node];
+          }));
+          const plot=chartParts.get('plot');plot.clientWidth=276;plot.getBoundingClientRect=()=>({left:16,width:plot.clientWidth});
+          chartParts.get('options').hidden=true;
+          chart={isConnected:true,ownerDocument:document,querySelector:s=>chartParts.get(s.slice(12,-1)),querySelectorAll:document.querySelectorAll.bind(document)};
+        }
+      }
     }});
     return e;
   }
   const document={body:element(),createElement(){const e=capturing(element());let id='';Object.defineProperty(e,'id',{get:()=>id,set(v){id=v;elements.set(v,e);}});return e;},getElementById(id){
-    if(!elements.has(id))elements.set(id,capturing(element()));
+    if(!elements.has(id)){const node=element();node.id=id;elements.set(id,capturing(node));}
     return elements.get(id);
-  },addEventListener(type,fn){if(type==='input')inputListeners.push(fn);},querySelectorAll(selector){
+  },addEventListener(type,fn){if(type==='input')inputListeners.push(fn);},removeEventListener(){},
+  querySelector(selector){return this.querySelectorAll(selector.replace(/^\[data-purchase-price-chart\] /,''))[0];},querySelectorAll(selector){
     const staticMoney=selector==='input[data-money]'?[purchaseForm?.lineBudget,purchaseForm?.lineEnd].filter(Boolean):[];
     return [...staticMoney,...[...rendered.values()].flat().filter(node=>selector.split(',').some(s=>{
       const attrs=[...s.matchAll(/\[([\w-]+)(?:="?([^"\]]+)"?)?\]/g)];
@@ -69,11 +90,17 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
   if(dismissed)storage.set('etf-planner-purchase-note-dismissed',JSON.stringify(dismissed));
   ctx.localStorage={getItem:key=>{if(storageFailure)throw Error('storage read blocked');return storage.get(key)??null;},setItem:(key,value)=>{if(storageFailure)throw Error('storage write blocked');storage.set(key,String(value));},removeItem:key=>storage.delete(key)};
   if(realStore)Object.assign(ctx,{setInterval(){},addEventListener(){}});
-  const code=['gold-estimate.js','money-input.js','ma-ladder.js','prices.js','data-validation.js','assets-calc.js',...(realStore?['assets-store.js']:[]),'alloc-link.js','stock-names.js','item-search.js','purchases.js'].map(f=>fs.readFileSync(path.join(__dirname,'../js',f),'utf8')).join('\n;\n');
-  const api=vm.runInNewContext(`${code}\n;({purchasePlanner,purchaseAlertRules,syncPurchaseTargets,assetStore,allocLink})`,ctx);
+  const code=['gold-estimate.js','money-input.js','ma-ladder.js','prices.js','price-chart.js','price-chart-view.js','data-validation.js','assets-calc.js',...(realStore?['assets-store.js']:[]),'alloc-link.js','stock-names.js','item-search.js','purchases.js'].map(f=>fs.readFileSync(path.join(__dirname,'../js',f),'utf8')).join('\n;\n');
+  const api=vm.runInNewContext(`${code}\n;({purchasePlanner,purchaseAlertRules,syncPurchaseTargets,assetStore,allocLink,purchaseChartData})`,ctx);
+  const chartRepo='fake/quotes',chartData=api.purchaseChartData;
+  ctx.plannerPurchaseHistory=ticker=>chartData.forTicker(chartData.parse(storage.get(chartData.key)),chartRepo,ticker);
+  ctx.plannerPurchaseQuoteState=()=>"same";
+  ctx.readPlannerAssetPrices=()=>false;
+  ctx.ResizeObserver=class{observe(){}disconnect(){}};
   const before=JSON.stringify(doc);api.purchasePlanner.render();assert.equal(JSON.stringify(doc),before,'화면을 여는 것만으로 기록을 바꾸지 않음');
   function change(selector,value){const node=document.querySelectorAll(selector)[0];assert.ok(node,selector);if(typeof value==='boolean')node.checked=value;else node.value=String(value);node.onchange();}
-  return {ctx,doc,item,prices,store:api.assetStore,link:api.allocLink,storage,htmlWrites:()=>htmlWrites,warningRenders:()=>warningRenders,change,alerts,names:renameDialogs,form:purchaseForm,edit:()=>document.querySelectorAll('[data-purchase-edit]')[0].onclick(),submit:()=>purchaseForm.onsubmit({preventDefault(){}}),rules:()=>api.purchaseAlertRules(doc,prices),sync:before=>api.syncPurchaseTargets(before,doc.allocation,prices),render:api.purchasePlanner.render,initialize:api.purchasePlanner.initialize,emit:(type='change')=>listeners.forEach(fn=>fn(type)),element:document.getElementById.bind(document),html:()=>document.getElementById('buysView').innerHTML,input:selector=>document.querySelectorAll(selector)[0],inputs:selector=>document.querySelectorAll(selector),type(node,value){node.value=value;inputListeners.forEach(fn=>fn({target:node}));node.oninput?.();}};
+  return {ctx,doc,item,prices,store:api.assetStore,link:api.allocLink,storage,htmlWrites:()=>htmlWrites,warningRenders:()=>warningRenders,change,alerts,names:renameDialogs,form:purchaseForm,edit:()=>document.querySelectorAll('[data-purchase-edit]')[0].onclick(),submit:()=>purchaseForm.onsubmit({preventDefault(){}}),rules:()=>api.purchaseAlertRules(doc,prices),sync:before=>api.syncPurchaseTargets(before,doc.allocation,prices),render:api.purchasePlanner.render,initialize:api.purchasePlanner.initialize,emit:(type='change')=>listeners.forEach(fn=>fn(type)),element:document.getElementById.bind(document),html:()=>document.getElementById('buysView').innerHTML,input:selector=>document.querySelectorAll(selector)[0],inputs:selector=>document.querySelectorAll(selector),type(node,value){node.value=value;inputListeners.forEach(fn=>fn({target:node}));node.oninput?.();},
+    chartPart:name=>chartParts.get(name),chartSource(raw){storage.set(chartData.key,JSON.stringify(chartData.extract(raw,chartRepo,'fake-etag',[item.ticker])));}};
 }
 
 for(const completed of [[],[2],[0,2]])test(`분할매수 완료 ${completed.length}회: 부분 체결과 마지막 완료 회차 표시를 유지하고 기록은 바꾸지 않는다`,()=>{
@@ -2459,48 +2486,176 @@ test('하단 보조 버튼은 대상 회차의 체결 수량 입력으로, 완�
   done.doc.allocation.groups[0].items.push({id:'n',name:'새 종목',ticker:'222222',shares:0});done.render();
   done.input('[data-purchase-new]').onclick();assert.equal(done.element('purchaseTitle').textContent,'새 분할매수 계획','새 분할매수 계획 창');
 });
-test('완료 상자: 이번 분할매수의 수익률·금액, 체결 평단과 분할매수 총액을 보이고, 손실은 손실 색이다',()=>{
-  const r=setup(),x=r.input('[data-purchase-buy]');x.checked=true;x.onchange();r.change('[data-purchase-exec]',8000);
-  const box=r.html().match(/<div class="bp-done">[\s\S]*?<\/div><\/div><\/div>/)[0];
-  assert.match(box,/<b>분할매수 완료<\/b><span>1회 모두 체결<\/span>/);
-  assert.match(box,/<small class="bp-ret-label">이번 분할매수 수익<\/small>/);
-  assert.match(box,/<div class="bp-ret-v"><b class="gain">\+25%<\/b><em class="gain">\+1\.6만원<\/em><\/div>/,'10000 ÷ 8000 − 1, (10000 − 8000) × 8주');
-  assert.match(box,/<small>체결 평단<\/small><b>₩8000<\/b>/);assert.match(box,/<small>분할매수 총액<\/small><b>₩\d+<\/b>/);
-  r.prices.stocks['111111'].close=7000;r.render();assert.match(r.html(),/<div class="bp-ret-v"><b class="loss">−12\.5%<\/b><em class="loss">−0\.8만원<\/em>/);
-});
-for(const manual of [false,true])test(`완료 상자: ${manual?'직접 입력':'이평선'} 체결에 기준가만 있으면 안내하고 체결가 입력·삭제에 따라 안내를 갱신한다`,()=>{
-  const r=setup({manual});r.change(manual?'[data-purchase-done]':'[data-purchase-buy]',true);
-  const before=JSON.stringify(r.doc);r.render();
-  assert.match(r.html(),/<small class="bp-ret-label">이번 분할매수 수익<span class="bp-ret-ref">기준가 포함<\/span><\/small>/);
-  assert.match(r.html(),/<small>체결 평단<\/small><b>₩10000<\/b>/,'저장된 기준가를 사용하는 기존 평단');
-  assert.equal(JSON.stringify(r.doc),before,'안내 판별은 기록에 필드를 추가하지 않음');
-  r.change('[data-purchase-exec]',8000);
-  assert.doesNotMatch(r.html(),/기준가 포함|bp-ret-ref/,'실제 체결가가 있으면 안내 숨김');
-  assert.match(r.html(),/<small>체결 평단<\/small><b>₩8000<\/b>/);
-  r.change('[data-purchase-exec]','');assert.match(r.html(),/기준가 포함/,'체결가를 지우면 다시 안내');
-});
-test('완료 상자: 일부 회차만 기준가여도 안내하고 모든 회차에 체결가·매수 가격이 있으면 숨긴다',()=>{
-  const r=setup({manual:true});
+const sampleChart=(ticker,close=12000)=>({stocks:{[ticker]:{weekly:[['2026-01-02',close-200,close+100,close-300,close-100,0],['2026-01-09',close+100,close+200,close-100,close,0]],
+  monthly:[['2025-12-01',close+100,close+200,close-300,close-100,0],['2026-01-01',close-100,close+100,close-200,close,0]]}},
+  purchaseCharts:{[ticker]:{daily:[`2026-01-08,${close-200},${close+100},${close-300},${close-100},`,`2026-01-09,${close+100},${close+200},${close-100},${close},`]}}});
+function completePriceChartPlan(r){
   r.item.buyPlan.stages=[{id:'s1',price:10000,execPrice:8000,shares:2,amount:2,actual:2,done:true},{id:'s2',price:12000,shares:3,amount:3.6,actual:3.6,done:true}];
-  r.render();assert.match(r.html(),/기준가 포함/);
-  assert.match(r.html(),/<small>체결 평단<\/small><b>₩10400<\/b>/,'체결가·기준가 혼합 계산 유지');
-  r.item.buyPlan.stages[1].tradePrice=11000;
-  const before=JSON.stringify(r.doc);r.render();assert.doesNotMatch(r.html(),/기준가 포함|bp-ret-ref/);
-  assert.match(r.html(),/<small>체결 평단<\/small><b>₩9800<\/b>/,'옛 매수 가격(tradePrice)도 유지');
-  assert.equal(JSON.stringify(r.doc),before);
+  r.render();
+}
+
+test('완료 화면만 가격 차트를 그리고 요약 완료 상자를 없앤다',()=>{
+  const r=setup({manual:true,price:12000});
+  r.item.buyPlan.stages=[{id:'s1',price:10000,shares:2,amount:2},{id:'s2',price:12000,shares:3,amount:3.6}];
+  r.render();const progress=r.html();
+  assert.match(progress,/class="card bp-chart"/);
+  r.chartSource(sampleChart(r.item.ticker));r.render();
+  assert.equal(r.html(),progress,'봉을 받아도 매수 중 HTML은 그대로');
+  r.change('[data-purchase-done]',true);
+  assert.match(r.html(),/class="card bp-chart"/,'일부 체결은 회차 곡선');
+  assert.doesNotMatch(r.html(),/purchase-price-chart|price-chart-fallback/);
+  r.inputs('[data-purchase-done]')[1].checked=true;r.inputs('[data-purchase-done]')[1].onchange();
+  assert.match(r.html(),/class="bp-badge ok">✓ 매수 완료/);
+  assert.match(r.html(),/class="card purchase-price-chart"/);
+  assert.doesNotMatch(r.html(),/class="bp-done"|class="card bp-chart"|price-chart-fallback/);
+  assert.match(r.chartPart('marks').innerHTML,/price-chart-candle up body/);
+  assert.match(r.chartPart('marks').innerHTML,/price-chart-candle down body/);
+  r.change('[data-purchase-done]',false);
+  assert.match(r.html(),/class="card bp-chart"/,'체결 취소 뒤 회차 곡선 복귀');
+  assert.doesNotMatch(r.html(),/purchase-price-chart|price-chart-fallback/);
 });
-test('누적 평단: 체결가가 없을 때의 기준가 대체만 표시하고 미체결 회차는 안내 판별에서 제외한다',()=>{
-  const source=fs.readFileSync(path.join(__dirname,'../js/purchases.js'),'utf8'),start=source.indexOf('function purchaseAverages(');
-  const averages=vm.runInNewContext(`(${source.slice(start,source.indexOf('// 곡선 카드',start))})`);
-  const rows=[{recorded:true,done:true,price:10000,shares:2,plannedShares:2},{recorded:false,done:false,price:12000,shares:0,plannedShares:3}];
-  const fallback=averages(rows,()=>null,()=>false,()=>false);
-  assert.equal(fallback.usedRef,true);assert.equal(fallback.now,10000);assert.equal(fallback.end,11200);
-  const actual=averages(rows,r=>r.recorded?8000:null,()=>false,r=>!r.recorded);
-  assert.equal(actual.usedRef,false);assert.equal(actual.now,8000);assert.equal(actual.end,10400);
-  const legacy=averages(rows,r=>r.recorded?8000:null,()=>false);
-  assert.equal(legacy.usedRef,false);assert.equal(legacy.now,8000);assert.equal(legacy.end,10400);
-  assert.equal(legacy.filled,2,'선택 인자 없이 호출해도 체결 수량과 평단 유지');
-  assert.equal(averages(rows,()=>null,()=>false).usedRef,true,'3인자 호출도 기준가 대체 표시 유지');
+
+test('완료 화면의 회차 곡선 대체는 이유를 한 줄로 표시하고 기존 체결 평단을 유지한다',()=>{
+  const r=setup({manual:true,price:12000}),ticker=r.item.ticker;
+  completePriceChartPlan(r);
+  const curve=()=>r.html().match(/<section class="card bp-chart"[\s\S]*?<\/section>/)?.[0],unchanged=curve();
+  assert.ok(unchanged);
+  assert.match(r.html(),/class="price-chart-fallback">아직 받지 않음<\/p>/);
+  const listed={stocks:{[ticker]:{}},purchaseCharts:{[ticker]:{incompleteHistory:true,daily:['2026-01-09,12000,12100,11900,12000,']}}};
+  r.chartSource(listed);r.render();
+  assert.match(r.html(),/class="price-chart-fallback">아직 받지 않음<\/p>/);
+  listed.purchaseCharts[ticker]={...listed.purchaseCharts[ticker],incompleteHistory:false,historyCheckedAt:'2026-01-09T08:00:00Z'};
+  r.chartSource(listed);r.render();
+  assert.match(r.html(),/class="price-chart-fallback">봉이 너무 적음\(상장 직후\)<\/p>/);
+  r.chartSource({stocks:{}});r.render();
+  assert.match(r.html(),/class="price-chart-fallback">시세 파일에 종목 없음<\/p>/);
+  assert.doesNotMatch(r.html(),/class="card purchase-price-chart"|class="bp-done"/);
+  assert.equal(curve(),unchanged);
+  assert.match(curve(),/<span>₩10400<\/span>/,'체결가와 옛 기준가로 구한 완료 평단');
+  const before=JSON.stringify(r.doc);
+  r.render();assert.equal(JSON.stringify(r.doc),before);
+  r.item.buyPlan.stages[1].tradePrice=11000;r.render();
+  assert.match(curve(),/<span>₩9800<\/span>/,'옛 매수 가격도 완료 곡선에 반영');
+});
+
+test('가격 차트는 계좌 합산 손익률의 원래 값으로 평단을 환산하고 빠진 계좌가 있으면 선을 숨긴다',()=>{
+  const r=setup({manual:true,price:12000}),ticker=r.item.ticker;
+  r.chartSource(sampleChart(ticker));
+  r.item.averagePrice=8000;
+  completePriceChartPlan(r);
+  const label=()=>r.chartPart('average-name').textContent;
+  assert.equal(label(),'계좌 평단 8,000원','같은 종목 단일 계좌의 평균매수가와 같음');
+  assert.equal(r.chartPart('average').classList.contains('unavailable'),false);
+  assert.match(r.chartPart('average').style.top,/px$/);
+  const other={id:'other',name:'가상 추종 종목',ticker,tradeTicker:'222222',shares:5,averagePrice:16000};
+  r.doc.allocation.groups[0].items.push(other);
+  r.prices.stocks['222222']={kind:'국내',close:18000,asOf:'2026-01-09'};r.render();
+  assert.equal(r.link.holdingsProfit([r.item,other],r.prices.fx.close).rate,31.25);
+  assert.match(r.html(),/\(\+31\.3%\)/,'계좌 상자는 소수 첫째 자리로 표시');
+  assert.equal(label(),'환산 평단 9,142.86원','차트 현재가 12,000 ÷ (1 + 31.25/100)');
+  delete other.averagePrice;r.render();
+  assert.equal(label(),'평단 정보없음');assert.equal(r.chartPart('average').classList.contains('unavailable'),true);
+  assert.equal(r.chartPart('average').style.top,'');
+  delete r.item.averagePrice;r.render();assert.equal(label(),'평단 정보없음','합산값 null');
+  r.item.averagePrice=8000;other.averagePrice=16;other.tradeTicker='FAKEETF';
+  r.prices.stocks.FAKEETF={kind:'해외',close:18,asOf:'2026-01-09'};r.prices.fx=null;r.render();
+  assert.equal(label(),'평단 정보없음','환율이 없어서 달러 보유 제외');
+});
+
+test('일봉이 아직 없어도 받은 주봉으로 시작하며 달러 차트 평단 이름표는 원화로 표시한다',()=>{
+  const r=setup({manual:true,currency:'USD',price:120,fx:1300}),ticker=r.item.ticker;
+  r.chartSource({stocks:{[ticker]:{weekly:[['2026-01-02',117,125,116,118,''],['2026-01-09',118,121,115,120,'']]}}});
+  r.item.averagePrice=80;completePriceChartPlan(r);
+  assert.equal(r.input('[data-chart-unit=daily]').disabled,true);
+  assert.equal(r.input('[data-chart-unit=weekly]').getAttribute('aria-pressed'),'true');
+  assert.equal(r.input('[data-chart-unit=monthly]').disabled,true);
+  assert.match(r.chartPart('axis').innerHTML,/현재가 \$120\.00/);
+  assert.equal(r.chartPart('average-name').textContent,'계좌 평단 104,000원');
+  r.prices.fx=null;r.render();assert.equal(r.chartPart('average-name').textContent,'평단 정보없음');
+});
+
+test('오래된 봉은 가격 차트를 유지하고 기준일을 강조하며 일·주·월과 캔들·라인 선택을 저장하지 않는다',()=>{
+  const r=setup({manual:true,price:12000}),ticker=r.item.ticker;
+  r.chartSource(sampleChart(ticker));
+  completePriceChartPlan(r);
+  const storage=[...r.storage],doc=JSON.stringify(r.doc),svg=()=>r.chartPart('marks').innerHTML,press=selector=>r.input(selector).onclick();
+  assert.equal(r.chartPart('basis').textContent,'2026-01-09 기준');
+  assert.ok(r.chartPart('basis').classList.contains('old'));
+  assert.match(r.html(),/class="card purchase-price-chart"/);
+  assert.doesNotMatch(r.html(),/price-chart-fallback|class="card bp-chart"|price-warn/);
+  assert.match(r.chartPart('legend').innerHTML,/25일 종가 단순이동평균/);
+  press('[data-chart-unit=weekly]');assert.match(r.chartPart('legend').innerHTML,/60주 종가 단순이동평균/);
+  press('[data-chart-unit=monthly]');assert.match(r.chartPart('legend').innerHTML,/120개월 종가 단순이동평균/);
+  assert.equal(r.chartPart('basis').dateTime,'2026-01-09','같은 달 최신 일봉 기준');
+  assert.match(svg(),/price-chart-candle/);
+  assert.equal(r.chartPart('options').hidden,true);
+  press('[data-chart-menu]');assert.equal(r.chartPart('options').hidden,false);
+  press('[data-chart-mode=line]');assert.equal(r.chartPart('options').hidden,true);
+  assert.equal(r.chartPart('mode-name').textContent,'라인');assert.match(svg(),/price-chart-fill.*price-chart-close/);
+  assert.doesNotMatch(svg(),/price-chart-candle/);
+  assert.match(r.chartPart('axis').innerHTML,/class="price-chart-current up"[^>]*>12,000</);
+  r.render();
+  assert.equal(r.chartPart('mode-name').textContent,'라인','같은 화면 다시 그리기');
+  press('[data-chart-mode=candle]');assert.match(svg(),/price-chart-candle/);
+  r.prices.stocks[ticker].close=11000;r.render();
+  assert.match(r.chartPart('axis').innerHTML,/class="price-chart-current down below"[^>]*>.*11,000</);
+  assert.deepEqual([...r.storage],storage);assert.equal(JSON.stringify(r.doc),doc);
+});
+
+test('가격축은 범위 밖 현재가를 축 눈금과 구분하고 봉·평단에 맞춘 가격 범위를 유지한다',()=>{
+  const r=setup({manual:true,price:150}),ticker=r.item.ticker;
+  r.chartSource({stocks:{[ticker]:{}},purchaseCharts:{[ticker]:{daily:['2026-01-08,96,110,95,103,','2026-01-09,103,109,98,107,']}}});
+  r.item.averagePrice=100;completePriceChartPlan(r);
+  const axis=()=>r.chartPart('axis').innerHTML,svg=()=>r.chartPart('marks').innerHTML;
+  const grid=svg(),avg=r.chartPart('average').style.top;
+  assert.match(axis(),/style="top:20\.00px">110</);assert.match(axis(),/style="top:148\.00px">95</);
+  assert.equal(avg,'105.33px');
+  assert.match(axis(),/above" style="top:0\.00px" aria-label="현재가 150 · 범위 위"/);
+  r.prices.stocks[ticker].close=80;r.render();
+  assert.match(axis(),/below" style="top:168\.00px" aria-label="현재가 80 · 범위 아래"/);
+  assert.equal(svg(),grid);assert.equal(r.chartPart('average').style.top,avg);
+  r.prices.stocks[ticker].close=105;r.render();
+  assert.match(axis(),/style="top:62\.67px" aria-label="현재가 105"/);
+  r.ctx.plannerPurchaseQuoteState=()=>"separate";r.render();
+  assert.match(r.chartPart('quote-note').textContent,/현재가 2026-01-02 기준 · 봉과 갱신 시점 다름/);
+  delete r.prices.stocks[ticker];r.render();
+  assert.doesNotMatch(axis(),/price-chart-current/);
+  assert.equal(r.chartPart('quote-note').textContent,'현재가 정보없음');
+  assert.equal(r.chartPart('average-name').textContent,'평단 정보없음');
+});
+
+test('플롯 첫 가로 이동은 체결가를 한 번 저장하고 재렌더 뒤에도 이동 범위를 유지한다',()=>{
+  const r=setup({manual:true});
+  const rows=Array.from({length:120},(_,i)=>new Date(Date.UTC(2026,0,1+i)).toISOString().slice(0,10)+',9800,10300,9700,10000,');
+  r.chartSource({stocks:{},purchaseCharts:{[r.item.ticker]:{daily:rows}}});completePriceChartPlan(r);
+  const dates=()=>r.chartPart('dates').innerHTML;
+  const action=(reverse=false,keepPlot=false)=>{
+    const plot=r.chartPart('plot'),event=x=>({targetTouches:[{clientX:x,clientY:60}],cancelable:true,preventDefault(){}});
+    plot.events.touchstart(event(reverse?220:35));plot.events.touchmove(event(145));plot.events.touchmove(event(reverse?35:220));
+    if(keepPlot)assert.equal(r.chartPart('plot'),plot,'손가락 이동 중 플롯 유지');
+    plot.events.touchend({targetTouches:[]});
+  };
+  const edit=value=>{
+    const input=r.input('[data-purchase-exec]');r.type(input,value);r.ctx.document.activeElement=input;
+    input.blur=()=>{r.ctx.document.activeElement=null;input.onchange();};
+  };
+  const before=dates();let writes=0;r.store.saveSection=()=>writes++;
+  edit('8050');action(false,true);
+  assert.equal(writes,1);assert.equal(r.item.buyPlan.stages[0].execPrice,8050);
+  const moved=dates();assert.notEqual(moved,before);r.render();assert.equal(dates(),moved);
+  edit('0');action(true);assert.equal(writes,1);assert.equal(dates(),moved);
+  r.element('linkDialog').open=true;action(true);assert.equal(writes,1);assert.equal(dates(),moved);
+});
+
+test('체결가 편집을 끝내는 터치로 가격 차트 메뉴를 열거나 봉 단위를 바꾼다',()=>{
+  const r=setup({manual:true});r.chartSource(sampleChart(r.item.ticker));completePriceChartPlan(r);
+  tapFocusedPurchaseEdit(r,r.input('[data-chart-menu]'),'[data-purchase-exec]',8050);
+  assert.equal(r.item.buyPlan.stages[0].execPrice,8050);
+  assert.equal(r.chartPart('menu').getAttribute('aria-expanded'),'true');
+  tapFocusedPurchaseEdit(r,r.input('[data-chart-unit=weekly]'),'[data-purchase-exec]',8100);
+  assert.equal(r.item.buyPlan.stages[0].execPrice,8100);
+  assert.equal(r.chartPart('menu').getAttribute('aria-expanded'),'false');
+  assert.equal(r.input('[data-chart-unit=weekly]').getAttribute('aria-pressed'),'true');
 });
 test('계좌 상자: 연결 대상이 있으면 라벨 없이 금액부터, 없으면 기존 안내를 유지한다',()=>{
   const r=setup();assert.match(r.html(),/<button class="bp-acc-sum bp-acc-toggle"[^>]*><span class="sr-only">[^<]+<\/span><span class="bp-acc-value"><b>/);
@@ -2719,17 +2874,10 @@ test('현재가가 기준가와 같은 도달 회차는 부호 없이 "기준가
   const r=setup();assert.match(r.html(),/<small>기준가 ₩10000 · 현재 <i>기준가와 같음<\/i><\/small>/);assert.doesNotMatch(r.html(),/[+−-]0% (?:위|아래)/);
   r.prices.stocks['111111'].close=10100;r.render();assert.match(r.html(),/현재 <i>\+1% 위<\/i>/);
 });
-test('0에 가까운 손익은 반올림한 값으로 부호·색을 정해 "−0%"·"−0만원"을 보이지 않는다(계좌 상자 맨 윗줄·완료 상자)',()=>{
+test('0에 가까운 손익은 반올림한 값으로 계좌 상자에서 "−0%"·"−0만원"을 보이지 않는다',()=>{
   const r=setup({price:9998,end:12000});Object.assign(r.item,{shares:84,averagePrice:10000});r.render();
   assert.match(r.html(),/<span class="bp-acc-sum-pl ?" title="[^"]*">0만원<\/span><small class="">\(0%\)<\/small>/,'−0.02%·−168원: 0%·0만원, 중립 색');
   r.prices.stocks['111111'].close=9990;r.render();assert.match(r.html(),/<small class="profit-loss">\(−0\.1%\)<\/small>/,'반올림해 0이 아니면 부호와 손실 색 유지');
-  const d=setup(),x=d.input('[data-purchase-buy]');x.checked=true;x.onchange();d.change('[data-purchase-exec]',10002);
-  assert.match(d.html(),/<div class="bp-ret-v"><b>0%<\/b><em>0만원<\/em><\/div>/,'완료 상자 −0.02%·−16원: 부호·색 없음');assert.doesNotMatch(d.html(),/[+−]0%|[+−]0만원/);
-  d.change('[data-purchase-exec]',10010);assert.match(d.html(),/<div class="bp-ret-v"><b class="loss">−0\.1%<\/b><em>0만원<\/em><\/div>/,'−0.1%는 손실 색, 0만원(−0.08만원)은 중립 색');
-  // 평단 100,000원·현재가 100,040원(+0.04% → 0%)·10,000주(+40만원): 수익률은 중립, 금액만 이익 색
-  const g=setup({manual:true,price:100040,manualShares:10000,manualAmount:100040});const gx=g.input('[data-purchase-done]');gx.checked=true;gx.onchange();g.change('[data-purchase-exec]',100000);
-  assert.equal(g.item.buyPlan.stages[0].done,true,'1만 주 모두 체결');assert.match(g.html(),/<div class="bp-ret-v"><b>0%<\/b><em class="gain">\+40만원<\/em><\/div>/,'0%는 중립 색, +40만원은 이익 색');
-  const css=fs.readFileSync(path.join(__dirname,'../css/purchases.css'),'utf8');assert.match(css,/\.bp-ret-v \.gain\{color:var\(--bp-red\)\}\.bp-ret-v \.loss\{color:var\(--bp-loss\)\}/,'색은 수익률·금액 각자에');assert.doesNotMatch(css,/\.bp-ret-v\.(?:gain|loss)/);
 });
 test('편집 입력 포커스(blur 전)에서 하단 보조 버튼을 눌러도 blur 저장 뒤 최신 화면의 대상 입력으로 옮긴다',()=>{
   const spy=found=>{Object.prototype.scrollIntoView=function(){found.push(this);};};
@@ -2894,7 +3042,7 @@ test('계좌 버튼 CSS: [＋ 계좌 추가]·[삭제]의 ID 규칙은 패딩·�
 });
 test('좁은 폭·고액: 현재가와 계좌 금액도 줄바꿈하고, 손익 묶음이 가용 폭보다 크면 안에서도 줄을 넘긴다',()=>{
   const css=fs.readFileSync(path.join(__dirname,'../css/purchases.css'),'utf8');
-  assert.match(css,/\.bp-price\{display:flex;flex-wrap:wrap;/);assert.match(css,/\.bp-done-stats\{display:flex;flex-wrap:wrap;/);assert.match(css,/\.bp-done-stats div\{flex:1 1 0;min-width:fit-content;/);
+  assert.match(css,/\.bp-price\{display:flex;flex-wrap:wrap;/);
   const now=css.match(/\.bp-now\{[^}]*\}/)[0],sum=css.match(/\.bp-acc-sum\{[^}]*\}/)[0],profit=css.match(/\.bp-acc-sum-r\{[^}]*\}/)[0];
   assert.match(now,/min-width:\s*0\s*(?:;|\})/,'현재가는 가용 폭에 맞춰 줄일 수 있음');
   assert.match(now,/max-width:100%;/,'현재가는 카드 안쪽 폭 이내');
@@ -2907,11 +3055,6 @@ test('좁은 폭·고액: 현재가와 계좌 금액도 줄바꿈하고, 손익 
   assert.match(profit,/max-width:100%;/,'손익 묶음은 계좌 요약 폭 이내');
   assert.match(profit,/flex-wrap:wrap;/,'폭을 넘는 손익 묶음은 내부 줄바꿈');
   assert.doesNotMatch(profit,/white-space:nowrap/,'손익 텍스트 줄바꿈 허용');
-  const ret=css.match(/\.bp-ret\{[^}]*\}/)[0],value=css.match(/\.bp-ret-v\{[^}]*\}/)[0],parts=css.match(/\.bp-ret-v b,\s*\.bp-ret-v em\{[^}]*\}/)?.[0]||'';
-  assert.match(ret,/min-width:0(?:;|\})/,'완료 수익 영역은 가용 폭에 맞춰 줄어듦');
-  for(const rule of ['flex-wrap:wrap','justify-content:center','row-gap:4px','max-width:100%','min-width:0'])assert.ok(value.includes(rule),`완료 수익 묶음: ${rule}`);
-  for(const rule of ['min-width:0','max-width:100%','overflow-wrap:anywhere'])assert.ok(parts.includes(rule),`완료 수익률·금액: ${rule}`);
-  assert.doesNotMatch(ret+value+parts,/white-space:nowrap|overflow:hidden/,'완료 수익은 줄바꿈하고 자르지 않음');
   const r=setup({price:10166,end:12000});Object.assign(r.item,{shares:84,averagePrice:10000});r.render();
   assert.match(r.html(),/<span class="bp-acc-sum-r"><span class="bp-acc-sum-pl profit-gain"[^>]*>\+1.4만원<\/span><small class="profit-gain">\(\+1\.7%\)<\/small><\/span>/,'손익 금액·손익률 한 묶음');
 });
