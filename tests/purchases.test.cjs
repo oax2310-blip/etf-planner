@@ -2735,6 +2735,45 @@ test('가격축에서 현재가가 눈금과 같은 값이거나 표시가 이�
   assert.deepEqual(ticks(alreadyDistinct),['1,000.02','1,000.01']);
 });
 
+for(const [scenario,low,high,highText] of [
+  ['A',9999999.000000002,9999999.000000006,'9,999,999.000000006'],
+  ['B',1000.0000000000003,1000.0000000000019,'1,000.0000000000019']
+])test(`가격축의 극소 범위 ${scenario}에서 고유 격자와 겹치지 않는 눈금을 그린다`,()=>{
+  const r=setup({manual:true,price:low}),ticker=r.item.ticker;
+  r.chartSource({stocks:{[ticker]:{weekly:[['2026-01-02',low,high,low,low,0],['2026-01-09',low,high,low,high,0]]}}});
+  completePriceChartPlan(r);
+  const axis=r.chartPart('axis').innerHTML;
+  const ticks=[...axis.matchAll(/class="price-chart-tick" style="top:([\d.]+)px">([^<]+)<\/span>/g)];
+  const positions=ticks.map(([,y])=>Number(y)),labels=ticks.map(([, ,text])=>text);
+  const grid=[...r.chartPart('marks').innerHTML.matchAll(/M0 ([\d.]+)H276/g)].map(([,y])=>y);
+  assert.ok(ticks.length>=2,'서로 다른 두 눈금 이상');
+  assert.equal(new Set(labels).size,labels.length,'다른 눈금 값은 구분해서 표시');
+  assert.equal(labels[0],highText,'상한을 포함해 눈금을 선택');
+  assert.match(axis,/class="price-chart-current [^"]+" style="top:148\.00px"/,'현재가는 원래 가격 범위의 하한');
+  assert.ok(positions.every((y,i)=>i===0||y-positions[i-1]>=15-1e-9),'인접 눈금 사이 15px 이상');
+  assert.ok(positions.every(y=>Math.abs(148-y)>=18),'현재가에서 18px 이상');
+  assert.ok(ticks.every(([,y])=>grid.includes(y)),'표시한 눈금의 격자 위치');
+  assert.equal(new Set(grid).size,grid.length,'같은 좌표의 격자 명령은 한 번만');
+});
+
+test('가운데 값을 표현할 수 없는 가격 범위는 표시 여백을 주고 현재가의 범위 위·아래를 유지한다',()=>{
+  const low=1000,high=1000.0000000000001;
+  const r=setup({manual:true,price:low}),ticker=r.item.ticker;
+  r.chartSource({stocks:{[ticker]:{weekly:[['2026-01-02',low,high,low,low,0],['2026-01-09',low,high,low,high,0]]}}});
+  completePriceChartPlan(r);
+  const axis=()=>r.chartPart('axis').innerHTML;
+  const ticks=[...axis().matchAll(/class="price-chart-tick" style="top:([\d.]+)px">([^<]+)<\/span>/g)];
+  const marker=Number(axis().match(/class="price-chart-current [^"]+" style="top:([\d.]+)px" aria-label="현재가 1,000"/)[1]);
+  assert.ok(new Set(ticks.map(([, ,text])=>text)).size>=2);
+  assert.ok(ticks.every(([,y])=>Math.abs(Number(y)-marker)>=18));
+  const before=[...r.storage];
+  for(const [quote,edge,y] of [[1000.0000000000002,'위',0],[999.9999999999999,'아래',168]]){
+    r.prices.stocks[ticker].close=quote;r.render();
+    assert.ok(axis().includes(`top:${y.toFixed(2)}px" aria-label="현재가 1,000 · 범위 ${edge}"`));
+  }
+  assert.deepEqual([...r.storage],before,'시세·계획 저장 데이터 유지');
+});
+
 test('플롯 첫 가로 이동은 체결가를 한 번 저장하고 재렌더 뒤에도 이동 범위를 유지한다',()=>{
   const r=setup({manual:true});
   const rows=Array.from({length:120},(_,i)=>new Date(Date.UTC(2026,0,1+i)).toISOString().slice(0,10)+',9800,10300,9700,10000,');
