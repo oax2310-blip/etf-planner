@@ -56,7 +56,6 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
             return [name,node];
           }));
           const plot=chartParts.get('plot');plot.clientWidth=276;plot.getBoundingClientRect=()=>({left:16,width:plot.clientWidth});
-          chartParts.get('options').hidden=true;
           chart={isConnected:true,ownerDocument:document,querySelector:s=>chartParts.get(s.slice(12,-1)),querySelectorAll:document.querySelectorAll.bind(document)};
         }
       }
@@ -2591,7 +2590,7 @@ test('일봉이 아직 없어도 받은 주봉으로 시작하며 달러 차트 
   r.prices.fx=null;r.render();assert.equal(r.chartPart('average-name').textContent,'평단 정보없음');
 });
 
-test('오래된 봉은 가격 차트를 유지하고 기준일을 강조하며 일·주·월과 캔들·라인 선택을 저장하지 않는다',()=>{
+test('오래된 봉도 캔들 차트로 표시하고 기준일을 강조하며 일·주·월 선택을 화면에서만 유지한다',()=>{
   const r=setup({manual:true,price:12000}),ticker=r.item.ticker;
   r.chartSource(sampleChart(ticker));
   completePriceChartPlan(r);
@@ -2599,21 +2598,19 @@ test('오래된 봉은 가격 차트를 유지하고 기준일을 강조하며 �
   assert.equal(r.chartPart('basis').textContent,'2026-01-09 기준');
   assert.ok(r.chartPart('basis').classList.contains('old'));
   assert.match(r.html(),/class="card purchase-price-chart"/);
-  assert.doesNotMatch(r.html(),/price-chart-fallback|class="card bp-chart"|price-warn/);
+  assert.doesNotMatch(r.html(),/price-chart-fallback|class="card bp-chart"|price-warn|data-chart-(?:menu|mode|options)\b/);
   assert.match(r.chartPart('legend').innerHTML,/25일 종가 단순이동평균/);
+  assert.match(svg(),/price-chart-candle/);
   press('[data-chart-unit=weekly]');assert.match(r.chartPart('legend').innerHTML,/60주 종가 단순이동평균/);
+  assert.match(svg(),/price-chart-candle/);
   press('[data-chart-unit=monthly]');assert.match(r.chartPart('legend').innerHTML,/120개월 종가 단순이동평균/);
   assert.equal(r.chartPart('basis').dateTime,'2026-01-09','같은 달 최신 일봉 기준');
   assert.match(svg(),/price-chart-candle/);
-  assert.equal(r.chartPart('options').hidden,true);
-  press('[data-chart-menu]');assert.equal(r.chartPart('options').hidden,false);
-  press('[data-chart-mode=line]');assert.equal(r.chartPart('options').hidden,true);
-  assert.equal(r.chartPart('mode-name').textContent,'라인');assert.match(svg(),/price-chart-fill.*price-chart-close/);
-  assert.doesNotMatch(svg(),/price-chart-candle/);
+  assert.match(svg(),/price-chart-ma ma120/);
+  assert.match(r.chartPart('graph').getAttribute('aria-label'),/^월봉 캔들 차트/);
   assert.match(r.chartPart('axis').innerHTML,/class="price-chart-current up"[^>]*>12,000</);
   r.render();
-  assert.equal(r.chartPart('mode-name').textContent,'라인','같은 화면 다시 그리기');
-  press('[data-chart-mode=candle]');assert.match(svg(),/price-chart-candle/);
+  assert.equal(r.input('[data-chart-unit=monthly]').getAttribute('aria-pressed'),'true','같은 화면 다시 그리기');
   r.prices.stocks[ticker].close=11000;r.render();
   assert.match(r.chartPart('axis').innerHTML,/class="price-chart-current down below"[^>]*>.*11,000</);
   assert.deepEqual([...r.storage],storage);assert.equal(JSON.stringify(r.doc),doc);
@@ -2797,15 +2794,12 @@ test('플롯 첫 가로 이동은 체결가를 한 번 저장하고 재렌더 �
   r.element('linkDialog').open=true;action(true);assert.equal(writes,1);assert.equal(dates(),moved);
 });
 
-test('체결가 편집을 끝내는 터치로 가격 차트 메뉴를 열거나 봉 단위를 바꾼다',()=>{
+test('체결가 편집을 끝내는 터치로 가격 차트의 봉 단위를 바꾼다',()=>{
   const r=setup({manual:true});r.chartSource(sampleChart(r.item.ticker));completePriceChartPlan(r);
-  tapFocusedPurchaseEdit(r,r.input('[data-chart-menu]'),'[data-purchase-exec]',8050);
-  assert.equal(r.item.buyPlan.stages[0].execPrice,8050);
-  assert.equal(r.chartPart('menu').getAttribute('aria-expanded'),'true');
   tapFocusedPurchaseEdit(r,r.input('[data-chart-unit=weekly]'),'[data-purchase-exec]',8100);
   assert.equal(r.item.buyPlan.stages[0].execPrice,8100);
-  assert.equal(r.chartPart('menu').getAttribute('aria-expanded'),'false');
   assert.equal(r.input('[data-chart-unit=weekly]').getAttribute('aria-pressed'),'true');
+  assert.match(r.chartPart('marks').innerHTML,/price-chart-candle/);
 });
 test('계좌 상자: 연결 대상이 있으면 라벨 없이 금액부터, 없으면 기존 안내를 유지한다',()=>{
   const r=setup();assert.match(r.html(),/<button class="bp-acc-sum bp-acc-toggle"[^>]*><span class="sr-only">[^<]+<\/span><span class="bp-acc-value"><b>/);

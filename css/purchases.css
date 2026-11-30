@@ -379,26 +379,21 @@
 .bp .bp-x.first{transform:translateX(-25%)}.bp .bp-x.last{transform:translateX(-75%)}
 .bp .bp-x.done{color:var(--bpc-mint)}.bp .bp-x.sel.mint{background:color-mix(in srgb,var(--bpc-mint) 18%,transparent)}.bp .bp-x.sel.warn{background:color-mix(in srgb,var(--bpc-orange) 20%,transparent);color:var(--bpc-orange)}.bp .bp-x.sel.blue{background:color-mix(in srgb,var(--bpc-blue) 24%,transparent);color:color-mix(in srgb,var(--bpc-blue) 70%,#fff)}
 /* 매수 완료 가격 차트 */
-.bp .card.purchase-price-chart{--chart-axis:65px;--chart-up:var(--bp-red);--chart-down:#286cc7;--chart-ma25:#806019;--chart-ma60:#207d63;--chart-ma120:#7551b7;
-  position:relative;min-width:0;margin-bottom:14px;padding:9px 12px 10px;border:1px solid var(--bp-line);border-radius:20px;background:var(--bp-card);font-variant-numeric:tabular-nums}
+.bp .card.purchase-price-chart{--chart-up:var(--bp-red);--chart-down:#286cc7;--chart-ma25:#806019;--chart-ma60:#207d63;--chart-ma120:#7551b7;
+  position:relative;min-width:0;margin-bottom:14px;padding:9px 8px 10px 12px;border:1px solid var(--bp-line);border-radius:20px;background:var(--bp-card);font-variant-numeric:tabular-nums}
 @media screen{:root[data-theme=dark] .bp .card.purchase-price-chart{--chart-down:#609bff;--chart-ma25:#e3bc68;--chart-ma60:#59cba5;--chart-ma120:#bc9bf4}}
-.price-chart-controls,.price-chart-meta{display:flex;align-items:center;justify-content:space-between;gap:6px 10px}
-.price-chart-controls button{min-width:44px;min-height:44px;padding:0 10px;border:0;border-radius:9px;background:none;color:var(--text-2);font:inherit;font-size:13px;font-weight:700;cursor:pointer}
-.price-chart-units{display:flex;padding:2px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2)}
-.price-chart-controls button[aria-pressed=true]{background:var(--surface-3);color:var(--text)}
-.price-chart-controls button:disabled{opacity:.5;cursor:default}
-.price-chart-menu{position:relative}
-.price-chart-menu>[data-chart-menu]{display:flex;align-items:center;gap:5px;border:1px solid var(--line-strong)}
-.price-chart-menu>[data-chart-menu] span+span{font-size:11px;color:var(--text-3)}
-.price-chart-options{position:absolute;z-index:2;top:calc(100% + 4px);right:0;display:grid;min-width:85px;padding:3px;border:1px solid var(--line-strong);border-radius:11px;background:var(--surface);box-shadow:var(--shadow-lg)}
-.price-chart-options button{text-align:left}
-.price-chart-meta{flex-wrap:wrap;margin:8px 0 12px;line-height:16px}
+.price-chart-units{display:flex;width:max-content;padding:2px;border:1px solid var(--line);border-radius:11px;background:var(--surface-2)}
+.price-chart-units button{position:relative;min-width:44px;min-height:28px;padding:0 10px;border:0;border-radius:8px;background:none;color:var(--text-2);font:inherit;font-size:13px;font-weight:700;cursor:pointer}
+.price-chart-units button::before{content:"";position:absolute;inset:-8px 0}
+.price-chart-units button[aria-pressed=true]{background:var(--surface-3);color:var(--text)}
+.price-chart-units button:disabled{opacity:.5;cursor:default}
+.price-chart-meta{display:flex;align-items:center;justify-content:space-between;gap:6px 10px;flex-wrap:wrap;margin:8px 0 12px;line-height:16px}
 .price-chart-legend{display:flex;align-items:center;gap:9px;color:var(--text-2);font-size:11px;font-weight:600}
 .price-chart-legend span{display:inline-flex;align-items:center;gap:4px}
 .price-chart-legend span::before{content:"";width:8px;height:2px;border-radius:2px;background:var(--ma-color)}
 .purchase-price-chart .ma25{--ma-color:var(--chart-ma25)}.purchase-price-chart .ma60{--ma-color:var(--chart-ma60)}.purchase-price-chart .ma120{--ma-color:var(--chart-ma120)}
 .price-chart-basis{color:var(--text-3);font-size:11px;white-space:nowrap}.price-chart-basis.old{color:var(--warn)}
-.price-chart-quote-note{margin:0 var(--chart-axis) 4px 0;color:var(--text-2);font-size:11px;line-height:15px;word-break:keep-all}
+.price-chart-quote-note{margin:0 0 4px;color:var(--text-2);font-size:11px;line-height:15px;word-break:keep-all}
 .price-chart-graph{display:grid;grid-template-columns:minmax(0,1fr) max-content}
 .price-chart-plot{position:relative;height:168px;min-width:0;touch-action:pan-y;user-select:none}
 .price-chart-plot>*{pointer-events:none}
@@ -409,9 +404,7 @@
 .price-chart-candle.down,.price-chart-current.down{--price-color:var(--chart-down)}
 .price-chart-candle.wick{fill:none;stroke:var(--price-color);stroke-width:1}.price-chart-candle.body{fill:var(--price-color)}
 .price-chart-ma{fill:none;stroke:var(--ma-color);stroke-width:1.15;stroke-linejoin:round}
-.price-chart-close{fill:none;stroke:var(--chart-down);stroke-width:1.75;stroke-linejoin:round}
-.price-chart-fill{fill:url(#purchasePriceFill)}#purchasePriceFill stop{stop-color:var(--chart-down)}#purchasePriceFill stop:first-child{stop-opacity:.22}
-.price-chart-axis{display:grid;min-width:var(--chart-axis);border-left:1px solid var(--line);font-size:11px;line-height:15px}
+.price-chart-axis{display:grid;padding-left:4px;border-left:1px solid var(--line);font-size:11px;line-height:15px}
 /* 같은 칸에 겹쳐 두면 가장 긴 숫자가 축 너비를 정하고, 각 눈금은 top으로 배치된다. */
 .price-chart-tick,.price-chart-current{position:relative;grid-area:1/1;align-self:start;justify-self:end;transform:translateY(-50%);white-space:nowrap}
 .price-chart-tick{color:var(--text-2)}

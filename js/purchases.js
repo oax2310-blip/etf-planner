@@ -671,13 +671,13 @@ function renderPurchases(){
     const history=complete?plannerPurchaseHistory(it.ticker):null,unit=purchaseChartData.defaultPeriod(history);
     const accounts=targetsOf(it,plan,s),accountItems=accounts.map(r=>r.it),sum=allocLink.holdingsProfit(accountItems,s.fx);
     if(unit){
-      priceChartState??={id:it.id,ticker:it.ticker,unit,mode:"candle",ranges:{}};
+      priceChartState??={id:it.id,ticker:it.ticker,unit,ranges:{}};
       if(!Array.isArray(history[priceChartState.unit]))priceChartState.unit=unit;
       const quoteState=plannerPurchaseQuoteState(prices);
       const quote=quoteState==="missing"?null:quoteOf(it);
       chartOptions={history,quote,quoteSeparate:quoteState==="separate",currency:quote?.currency||(kind==="국내"?"KRW":"USD"),sum,
         mixed:accountItems.some(account=>otherCode(it,assetTradeTicker(account))),fx:s.fx,state:priceChartState};
-    }else if(priceChartState)priceChartState.menuOpen=false;
+    }
     const blockedOf=r=>r.plannedShares===null||!r.recorded&&(!(r.plannedShares>0)||!(r.price>0)||!r.tradeTicker&&cur==="USD"&&!s.fx&&!(r.stage?.amount>0))||!!r.targetId&&!r.found&&!r.done&&!followsLead(r,trade.target); // 회차표 체크박스(row)의 blocked·missingTarget과 같은 조건
     const isWarn=r=>!r.done&&(r.recorded||due(r)),label=r=>escA(movingLineText(r.label)),parts=purchaseTargetParts({g,it},s,unit?null:q,true);
     const weight=purchaseWeightStatus(parts);
