@@ -59,7 +59,7 @@ const purchaseChartView = (()=>{
     return ticks.length>1?ticks.reverse():[high,low];
   }
 
-  function priceAxis({low,high,y},width,markY,priceText){
+  function priceAxis({low,high,y},width,markY,priceText,markerPrice){
     const labelsOf=(ticks,format=priceText)=>{
       const shown=new Set();
       return ticks.flatMap(value=>{
@@ -67,7 +67,7 @@ const purchaseChartView = (()=>{
         // 15px 눈금과 21px 현재가의 절반 높이를 합한 거리만 비운다.
         if((markY!==null&&Math.abs(pos-markY)<18)||shown.has(text))return [];
         shown.add(text);
-        return [`<span class="price-chart-tick" style="top:${pos.toFixed(2)}px">${text}</span>`];
+        return [{value,pos,text}];
       });
     };
     let ticks=ticksOf(low,high,4),labels=labelsOf(ticks),axisPrice=priceText;
@@ -75,15 +75,18 @@ const purchaseChartView = (()=>{
       // 128px 범위에서 8등분까지 촘촘하게 두어도 눈금끼리는 15px 높이보다 멀다.
       ticks=ticksOf(low,high,8);
       labels=labelsOf(ticks);
-      if(labels.length<2){
-        // 소수나 축약 단위의 반올림으로 서로 같은 글자가 된 눈금에만 정밀도를 늘린다.
-        const places=Math.min(17,Math.max(3,Math.ceil(Math.log10(high)-Math.log10((high-low)/8))+1));
-        const format=new Intl.NumberFormat("ko-KR",{notation:low<.01||high>=1e7?"scientific":"standard",maximumSignificantDigits:places});
-        axisPrice=value=>priceText(value,format);
-        labels=labelsOf(ticks,axisPrice);
-      }
     }
-    return {labels:labels.join(""),axisPrice,grid:ticks.map(value=>`M0 ${y(value).toFixed(2)}H${width}`).join("")};
+    const markerText=markerPrice===undefined?null:priceText(markerPrice);
+    const ambiguous=labels.some(({value,text})=>value!==markerPrice&&text===markerText);
+    if(labels.length<2||ambiguous){
+      // 반올림으로 눈금이 부족하거나 현재가와 다른 값이 같은 글자가 되면 정밀도를 높인다.
+      const places=Math.min(17,Math.max(3,Math.ceil(Math.log10(high)-Math.log10((high-low)/8))+1));
+      const format=new Intl.NumberFormat("ko-KR",{notation:low<.01||high>=1e7?"scientific":"standard",maximumSignificantDigits:places});
+      axisPrice=value=>priceText(value,format);
+      labels=labelsOf(ticks,axisPrice);
+    }
+    const markup=labels.map(({pos,text})=>`<span class="price-chart-tick" style="top:${pos.toFixed(2)}px">${text}</span>`).join("");
+    return {labels:markup,axisPrice,grid:ticks.map(value=>`M0 ${y(value).toFixed(2)}H${width}`).join("")};
   }
 
   function plotOf(bars,mas,range,mode,width,average){
@@ -190,7 +193,7 @@ const purchaseChartView = (()=>{
       svg.setAttribute("viewBox",`0 0 ${width} ${height}`);
       const outside=marker?marker.current>drawing.high?"above":marker.current<drawing.low?"below":"":"";
       const markY=marker?outside==="above"?0:outside==="below"?height:drawing.y(marker.current):null;
-      const {labels,grid,axisPrice}=priceAxis(drawing,width,markY,priceText);
+      const {labels,grid,axisPrice}=priceAxis(drawing,width,markY,priceText,outside?undefined:marker?.current);
       svg.innerHTML=`<path class="price-chart-grid" d="${grid}"/>${drawing.svg}`;
       const markerText=marker?(outside?priceText:axisPrice)(marker.current):"",side=outside==="above"?"범위 위":outside==="below"?"범위 아래":"";
       axis.innerHTML=labels+(marker?`<b class="price-chart-current ${marker.tone}${outside?` ${outside}`:""}" style="top:${markY.toFixed(2)}px" aria-label="현재가 ${markerText}${side?` · ${side}`:""}">${outside?`<span aria-hidden="true">${outside==="above"?"↑":"↓"}</span>`:""}${markerText}</b>`:"");

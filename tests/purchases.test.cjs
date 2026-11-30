@@ -2696,6 +2696,45 @@ test('정밀도를 높인 가격축에서 범위 안 현재가와 다른 값의 
   assert.match(axis(),/aria-label="현재가 1,001\.23 · 범위 위"/,'범위 밖 현재가는 기존 표시 정밀도');
 });
 
+for(const [scenario,currency,low,high,quote,currentText,tickText] of [
+  ['원화 소수점','KRW',1000.001,1000.019,1000.014,'1,000.014','1,000.01'],
+  ['원화 하한 근처','KRW',1000.002,1000.005,1000.0021,'1,000.0021','1,000.004'],
+  ['달러 소수점','USD',1000.001,1000.019,1000.014,'$1,000.014','$1,000.01'],
+  ['축약 표기','KRW',10000100,10001900,10001400,'1.00014E7','1.0001E7'],
+  ['지수 표기','KRW',.001001,.001019,.001014,'1.014E-3','1.01E-3']
+])test(`가격축 눈금이 두 개 이상이어도 현재가와 표시가 같으면 정밀도를 높인다 (${scenario})`,()=>{
+  const r=setup({manual:true,currency,price:quote}),ticker=r.item.ticker;
+  r.chartSource({stocks:{[ticker]:{weekly:[['2026-01-02',low,high,low,low,0],['2026-01-09',low,high,low,high,0]]}}});
+  completePriceChartPlan(r);
+  assert.equal(r.chartPart('average-name').textContent,'평단 정보없음');
+  const axis=r.chartPart('axis').innerHTML;
+  const [,y,current]=axis.match(/class="price-chart-current [^"]+" style="top:([\d.]+)px" aria-label="현재가 ([^"]+)"/);
+  const ticks=[...axis.matchAll(/class="price-chart-tick" style="top:([\d.]+)px">([^<]+)<\/span>/g)];
+  const labels=ticks.map(([, ,text])=>text);
+  assert.ok(labels.length>=2);
+  assert.ok(ticks.every(([,pos])=>Math.abs(Number(pos)-Number(y))>=18),'현재가와 눈금 사이 거리');
+  assert.ok(labels.includes(tickText),`현재가와 값이 다른 눈금 ${tickText}`);
+  assert.ok(!labels.includes(current),`현재가 ${current}와 같은 글자의 눈금 없음`);
+  assert.equal(current,currentText);
+});
+
+test('가격축에서 현재가가 눈금과 같은 값이거나 표시가 이미 구분되면 기존 표시 정밀도를 쓴다',()=>{
+  const r=setup({manual:true,price:10000}),ticker=r.item.ticker;
+  const render=(low,high,close)=>{
+    r.prices.stocks[ticker].close=close;
+    r.chartSource({stocks:{[ticker]:{weekly:[['2026-01-02',low,high,low,low,0],['2026-01-09',low,high,low,high,0]]}}});
+    completePriceChartPlan(r);
+    return r.chartPart('axis').innerHTML;
+  };
+  const ticks=axis=>[...axis.matchAll(/class="price-chart-tick"[^>]*>([^<]+)<\/span>/g)].map(([,label])=>label);
+  const onTick=render(8000.125,12000.125,10000);
+  assert.match(onTick,/aria-label="현재가 10,000"/);
+  assert.deepEqual(ticks(onTick),['12,000','11,000','9,000']);
+  const alreadyDistinct=render(1000.001,1000.019,1000.001);
+  assert.match(alreadyDistinct,/aria-label="현재가 1,000"/);
+  assert.deepEqual(ticks(alreadyDistinct),['1,000.02','1,000.01']);
+});
+
 test('플롯 첫 가로 이동은 체결가를 한 번 저장하고 재렌더 뒤에도 이동 범위를 유지한다',()=>{
   const r=setup({manual:true});
   const rows=Array.from({length:120},(_,i)=>new Date(Date.UTC(2026,0,1+i)).toISOString().slice(0,10)+',9800,10300,9700,10000,');
