@@ -2840,7 +2840,8 @@ test('긴 정밀도 눈금이 가격축의 너비를 정하고 날짜는 플롯 
   assert.equal(cssRule(css,'.price-chart-tick,.price-chart-current')['grid-area'],'1/1','눈금과 현재가가 같은 칸에 배치');
   assert.equal(cssRule(css,'.price-chart-tick,.price-chart-current')['justify-self'],'start','현재가와 눈금 숫자가 같은 위치에서 시작');
   assert.equal(cssRule(css,'.price-chart-current')['font-weight'],'435');
-  assert.equal(cssRule(css,'.price-chart-current-value::before').inset,'-1px-2px','가로 정렬에 영향을 주지 않고 숫자 뒤에 그림');
+  assert.equal(cssRule(css,'.price-chart-axis')['padding-inline'],'2px','세로선에서 숫자 시작점까지 2px');
+  assert.equal(cssRule(css,'.price-chart-current-value::before').inset,'.75px-.75px','좌우와 위아래를 맞추고 세로선과 띄움');
   assert.equal(cssRule(css,'.price-chart-quote-note.old').color,'var(--warn)');
   assert.equal(cssRule(css,'.price-chart-dates')['margin-right'],undefined,'그리드 밖 축 너비를 별도로 빼지 않음');
   assert.equal(cssRule(css,'.price-chart-dates')['padding-top'],'3px','플롯 하한의 20px 평단 라벨이 플롯 밖으로 2px 내려와도 날짜와 분리');

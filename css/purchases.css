@@ -409,9 +409,9 @@
 .price-chart-tick,.price-chart-current{position:relative;grid-area:1/1;align-self:start;justify-self:start;transform:translateY(-50%);white-space:nowrap}
 .price-chart-tick{color:var(--text-2)}
 .price-chart-current{display:flex;gap:4px;color:var(--text);font-weight:435}
-/* 숫자 시작점은 눈금과 같게 두고 배경만 글자 둘레로 확장한다. */
+/* 숫자 시작점을 유지하고 축 선과 띄운다. 위아래는 쉼표를 포함하되 숫자 몸통을 중심으로 맞춘다. */
 .price-chart-current-value{position:relative;isolation:isolate}
-.price-chart-current-value::before{content:"";position:absolute;inset:-1px -2px;z-index:-1;border-radius:4px;background:color-mix(in srgb,var(--price-color) 23%,var(--surface))}
+.price-chart-current-value::before{content:"";position:absolute;inset:.75px -.75px;z-index:-1;border-radius:3px;background:color-mix(in srgb,var(--price-color) 23%,var(--surface))}
 .price-chart-current-arrow{color:var(--price-color)}
 .price-chart-average{position:absolute;inset-inline:0;display:flex;align-items:center;transform:translateY(-50%);color:var(--text);font-size:11px;line-height:16px}
 .price-chart-average span{max-width:100%;padding:1px 6px;border:1px solid var(--line-strong);border-radius:5px;background:var(--surface);font-weight:600;overflow-wrap:anywhere}
