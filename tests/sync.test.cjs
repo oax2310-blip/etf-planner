@@ -1821,3 +1821,59 @@ test('백업·복구본 내려받기 파일 이름은 Asia/Seoul 기준 YYYY-MM-
   assert.equal(files[1].name,'etf-planner-recovery-2026-11-08.json');
   assert.equal(files[2].name,'etf-planner-recovery-record.json');
 });
+
+test('읽지 않고 삭제한 도달 내역은 숨겨 두고 같은 카드 재방문 또는 시작 복원에서 records에 읽음을 보낸다',async()=>{
+  for(const restart of [false,true]){
+    const now=new Date(),id='c'.repeat(64),local={...empty(),tab:'plans'};
+    const event={eventId:id,ruleId:'trade:plan:sample:1',ticker:'TEST',line:'분할매도 2회',
+      condition:'up',trigger:'reach',occurredAt:now.toISOString(),body:'TEST 분할매도 2회 기준가 이상 도달 · 2개 회차 · 현재 120 · 기준 110'};
+    const h=harness({local,remote:empty(),includeHistory:true,historyEvents:[event]});
+    await h.restored();
+    h.context.state.tab='plans';h.context.visitAlertCard('plan','TEST');
+    h.context.removeAlertHistory(id);
+    h.context.visitAlertCard('plan','TEST');
+    await h.run();
+    assert.equal(h.remoteData().alertHistory.items[0].readAt,undefined,'같은 카드의 다시 그리기는 읽음이 아니다');
+    assert.deepEqual(Array.from(h.context.state.alertHistory.deletedIds),[id]);
+    assert.equal(vm.runInContext('alertHistoryItems().length',h.context),0);
+    const target=restart?harness({local:h.context.state,remote:h.remoteData(),includeHistory:true,
+      historyEvents:[event],items:h.items,server:h.server}):h;
+    await target.restored();
+    class Later extends Date {static now(){return now.getTime()+5000;}}
+    target.context.Date=Later;
+    target.context.state.tab='plans';target.context.leaveAlertCard();target.context.visitAlertCard('plan','OTHER');
+    assert.equal(target.context.state.alertHistory.items[0].readAt,undefined);
+    target.context.visitAlertCard('plan','TEST');
+    await target.run();
+    assert.ok(target.remoteData().alertHistory.items.find(item=>item.id===id)?.readAt);
+  }
+});
+
+test('푸시 탭으로 남긴 읽음이 늦은 알림내역과 합쳐져 records에 올라간다',async()=>{
+  const id='d'.repeat(64),historyEvents=[],h=harness({remote:empty(),includeHistory:true,historyEvents});
+  await h.restored();
+  h.context.noteAlertHistoryRead(id);
+  historyEvents.push({eventId:id,ruleId:'trade:plan:sample:1',ticker:'TEST',line:'분할매도 2회',
+    trigger:'reach',condition:'up',occurredAt:new Date().toISOString(),body:'TEST 분할매도 2회 기준가 이상 도달 · 1개 회차 · 현재'});
+  await h.run();
+  assert.ok(h.remoteData().alertHistory.items[0].readAt);
+});
+
+test('카드 onAt은 기록 동기화와 JSON 복원을 거쳐 그대로 보존된다',async()=>{
+  const onAt='2026-10-05T10:03:05+09:00';
+  const saved={...empty(),plans:[{id:'example',notify:{start:true,onAt}}],futures:{positions:[],notify:{levels:true,onAt},
+    rebuy:{notify:{cuts:true,onAt}}},rebuy:{items:[{id:'sample',notify:{buys:true,onAt}}]}};
+  const h=harness({remote:saved});
+  await h.restored();
+  assert.equal(h.context.state.plans[0].notify.onAt,onAt);
+  assert.equal(h.context.state.futures.rebuy.notify.onAt,onAt);
+  const imported={...saved,plans:[{id:'restored-plan',notify:{start:true,onAt}}]};
+  h.context.confirm=()=>true;h.context.alert=()=>{};
+  const change=h.elements.get('importInput').onchange;
+  await change({target:{files:[{text:async()=>JSON.stringify(imported)}]}});
+  await h.run();
+  assert.equal(h.remoteData().plans[0].notify.onAt,onAt);
+  assert.equal(h.remoteData().futures.notify.onAt,onAt);
+  assert.equal(h.remoteData().futures.rebuy.notify.onAt,onAt);
+  assert.equal(h.remoteData().rebuy.items[0].notify.onAt,onAt);
+});

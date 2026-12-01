@@ -337,3 +337,60 @@ test('quiet 계산은 달러선물 계약 회차만 더하고 같은 가격에 �
   l.contracts=6;l.tranches=[0,0,1,1,2,2].map(slot=>({slot,completed:false,notify:false}));l.tranches[3].notify=true;l.tranches[4].completed=l.tranches[5].completed=true;
   assert.deepEqual(get().map(r=>[r.id,r.notify]),[['trade:future:0',false],['trade:future:0:2',undefined]],'완료한 가격 회차는 제외');
 });
+
+test('카드 스위치는 유효 미완료 규칙 중 하나만 ON이어도 켜지고 두 계획의 예외를 함께 정리한다',()=>{
+  const ctx=load(),a=sale({notify:{start:false,sales:false,saleOverrides:{1:true}}}),
+    b=sale({id:'second',notify:{start:false,sales:true,saleOverrides:{2:false}}}),c=sale({id:'other',ticker:'BBB'});
+  let checked=true,saves=0;
+  const button={getAttribute:()=>String(checked)};
+  Object.assign(ctx,{state:{plans:[a,b,c]},priceData:quote(),esc:String,$$:()=>[button],save:()=>saves++});
+  const before=JSON.stringify(ctx.state);
+  assert.match(ctx.tradeCardSwitch('plan','AAA','분할매도'),/aria-checked="true"/);
+  assert.equal(JSON.stringify(ctx.state),before);
+  ctx.bindTradeCardSwitch('plan','AAA',()=>{});
+  button.onclick();
+  assert.deepEqual(a.notify,{start:false,sales:false});
+  assert.deepEqual(b.notify,{start:false,sales:false});
+  checked=false;button.onclick();
+  const stamp=a.notify.onAt;
+  assert.ok(Number.isFinite(Date.parse(stamp)));
+  assert.equal(b.notify.onAt,stamp);
+  assert.equal(c.notify,undefined);
+  checked=true;button.onclick();
+  assert.equal(a.notify.onAt,stamp);
+  assert.equal(b.notify.onAt,stamp);
+  assert.equal(saves,3);
+});
+
+test('선택적 onAt은 켜진 분할매도·선물·선물 재매수·재매수 규칙의 다른 출력을 바꾸지 않는다',()=>{
+  const ctx=load(),f=futurePlan();
+  ctx.setTradeLevelAll(f,true);
+  const data={plans:[sale({notify:{start:true,sales:false}})],futures:{...f,
+    rebuy:{lowPrice:1400,floorPrice:1300,contracts:8,steps:2,stages:[{name:'25선',price:1390}],notify:{breakdown:true,cuts:true}}},
+    rebuy:{items:[rebuy({notify:{breakdown:true,cuts:true,buys:true}})]}};
+  const baseline=plain(ctx.buildTradeAlertRules(data,null,true)),onAt='2026-10-06T01:01:00.000Z';
+  for(const plan of [data.plans[0],data.futures,data.futures.rebuy,data.rebuy.items[0]])plan.notify.onAt=onAt;
+  const result=plain(ctx.buildTradeAlertRules(data,null,true));
+  assert.deepEqual(result.map(({onAt,...rule})=>rule),baseline);
+  assert.deepEqual(new Set(result.filter(r=>r.notify!==false).map(r=>r.id.split(':')[1])),new Set(['plan','future','future-rebuy','rebuy']));
+  for(const rule of result)assert.equal(rule.onAt,rule.notify===false?undefined:onAt);
+});
+
+test('선물과 두 재매수 스위치는 기존 예외를 걷고 ON 시각을 저장한다',()=>{
+  const ctx=load(),f=futurePlan(),r=rebuy({notify:{cutsOverrides:{0:true},buysOverrides:{0:false}},stages:[{name:'25선',price:9900,notify:false}]});
+  f.rebuy={notify:{cutsOverrides:{0:true},buysOverrides:{'stage:0':false}},stages:[]};
+  f.levels[0].notify=false;f.levels[0].tranches[0].notify=true;
+  let checked=false;
+  const button={getAttribute:()=>String(checked)};
+  Object.assign(ctx,{state:{futures:f,rebuy:{items:[r]}},$$:()=>[button],save(){}});
+  for(const [kind,ticker,plan] of [['future','202612',f],['future-rebuy','202612',f.rebuy],['rebuy','TEST',r]]){
+    ctx.bindTradeCardSwitch(kind,ticker,()=>{});
+    checked=false;button.onclick();const stamp=plan.notify.onAt;
+    assert.ok(Number.isFinite(Date.parse(stamp)));
+    assert.ok(!Object.keys(plan.notify).some(key=>key.endsWith('Overrides')));
+    checked=true;button.onclick();assert.equal(plan.notify.onAt,stamp);
+  }
+  assert.equal(f.levels[0].notify,undefined);
+  assert.equal(f.levels[0].tranches[0].notify,undefined);
+  assert.equal(r.stages[0].notify,undefined);
+});

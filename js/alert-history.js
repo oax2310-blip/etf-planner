@@ -3,27 +3,88 @@
 let alertHistoryFilter="all",alertHistoryBusy=false,alertHistoryAgain=false,alertHistoryMessage="";
 let deferAlertHistoryRender;
 const alertHistoryReadIds=new Map(); // 푸시를 눌러 연 항목 ID → 누른 시각(ms). 이 페이지가 열려 있는 동안만 둔다.
-const alertHistoryItems=()=>alertHistoryStore.merge(state.alertHistory).items;
+const alertHistoryCards=new Map(),alertHistoryVisits=new Map();
+let alertHistoryCheckpoint=null;
+const alertHistoryItems=()=>{
+  const history=alertHistoryStore.merge(state.alertHistory),deleted=new Set(history.deletedIds);
+  return history.items.filter(item=>!deleted.has(item.id));
+};
 // 읽지 않음: 읽은 적이 없거나, 마지막으로 읽은 뒤 같은 회차의 재알림이 또 왔을 때(lastSentAt > readAt).
 // 화면 판단만 하고 저장 필드(readAt·lastSentAt)는 그대로라 옛 기록·다른 기기와 호환된다.
 const alertHistoryUnread=item=>!item.readAt||!!item.lastSentAt&&Date.parse(item.lastSentAt)>Date.parse(item.readAt);
 // 읽음 시각은 마지막 발송 시각보다 이르지 않게 둔다. 기기 시계가 발송 서버보다 늦어도 방금 읽은 재알림이 다시 읽지 않음이 되지 않는다.
-const alertHistoryReadStamp=item=>new Date(Math.max(Date.now(),Date.parse(item.lastSentAt||"")||0)).toISOString();
+const alertHistoryReadStamp=item=>new Date(Math.max(Date.now(),Date.parse(item.lastSentAt||item.occurredAt)||0)).toISOString();
+function saveAlertHistoryRead(){
+  save();
+  if(typeof scheduleSync==="function")scheduleSync(0);
+}
+function leaveAlertCard(kind){
+  if(kind)alertHistoryCards.delete(kind);else alertHistoryCards.clear();
+}
+function visitAlertCard(kind,ticker){
+  ticker=String(ticker||"").trim().toUpperCase();
+  if(!/^[A-Z0-9][A-Z0-9.\/-]{0,11}$/.test(ticker)||document.hidden)return;
+  if(state.tab!==({plan:"plans",buy:"buys",future:"futures","future-rebuy":"futures",rebuy:"rebuy"})[kind])return;
+  const key=`${kind}:${ticker}`;
+  if(alertHistoryCards.get(kind)===key)return; // 같은 카드의 시세·화면 갱신
+  alertHistoryCards.set(kind,key);alertHistoryVisits.set(key,Date.now());
+  if(state.alertHistory)acceptAlertHistory([]);
+}
+function alertHistoryApplyVisits(history){
+  let changed=false;
+  const deleted=new Set(history.deletedIds);
+  for(const item of history.items){
+    if(item.readAt||!deleted.has(item.id)||!alertHistoryStore.reachCount(item))continue;
+    const visit=alertHistoryVisits.get(alertHistoryStore.reachGroup(item));
+    const removed=Date.parse(history.deletedAt?.[item.id]);
+    if(visit>removed){item.readAt=alertHistoryReadStamp(item);changed=true;}
+  }
+  return changed;
+}
+function alertHistoryReadCheckpoint(doc,repo){
+  const stamp=value=>typeof value==="string"&&value.length<=40&&/^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(value)?Date.parse(value):NaN;
+  const groups=doc?.tradeReachGroups,at=stamp(doc?.updatedAt);
+  if(doc?.version!==1||!groups||typeof groups!=="object"||Array.isArray(groups)||!Number.isFinite(at)||at>Date.now()+30*60e3||
+     !Array.isArray(doc.pending)||doc.pending.length>200)return;
+  const rows=Object.entries(groups),ids=new Set(),eventId=/^[0-9a-f]{64}$/;
+  if(rows.length>500)return;
+  for(const [key,entry] of rows){
+    if(!/^(?:buy|plan|rebuy|future|future-rebuy):[A-Z0-9][A-Z0-9.\/-]{0,11}$/.test(key)||
+       !entry||typeof entry!=="object"||Array.isArray(entry))return;
+    if(entry.lock===undefined)continue;
+    if(typeof entry.lock?.eventId!=="string"||!eventId.test(entry.lock.eventId)||!Number.isFinite(stamp(entry.lock.occurredAt)))return;
+    ids.add(entry.lock.eventId);
+  }
+  for(const item of doc.pending){
+    const id=item?.event?.eventId;if(typeof id!=="string"||!eventId.test(id))return;
+    ids.add(id);
+  }
+  if(alertHistoryCheckpoint?.repo!==repo||at>=alertHistoryCheckpoint.at)alertHistoryCheckpoint={repo,at,ids};
+}
+function alertHistoryTrimHidden(history){
+  if(!alertHistoryCheckpoint||typeof sync!=="object"||alertHistoryCheckpoint.repo!==sync.repo)return;
+  const {at,ids}=alertHistoryCheckpoint,deleted=new Set(history.deletedIds);
+  history.items=history.items.filter(item=>!deleted.has(item.id)||!alertHistoryStore.reachCount(item)||
+    ids.has(item.id)||Date.parse(item.occurredAt)>at);
+}
 // 푸시를 눌러 연 알림은 뒤늦게 수신함·동기화로 들어와도 읽음으로 둔다. 누른 뒤 30분 넘어 보낸 재알림(다음 시간대)은
 // 새로 온 알림이라 그대로 둔다(30분은 기기·서버 시계 차이 여유).
 function alertHistoryApplyTaps(items){
-  for(const item of items){const at=alertHistoryReadIds.get(item.id)??alertHistoryReadIds.get(item.alertKey);if(at!==undefined&&alertHistoryUnread(item)&&(!item.lastSentAt||Date.parse(item.lastSentAt)<=at+30*60e3))item.readAt=alertHistoryReadStamp(item);}
+  let changed=false;
+  for(const item of items){const at=alertHistoryReadIds.get(item.id)??alertHistoryReadIds.get(item.alertKey);if(at!==undefined&&alertHistoryUnread(item)&&(!item.lastSentAt||Date.parse(item.lastSentAt)<=at+30*60e3)){item.readAt=alertHistoryReadStamp(item);changed=true;}}
+  return changed;
 }
 // 수신함·서버 이력의 새 유입만 마지막 발송(lastSentAt, 없으면 occurredAt)이 90일(retentionMs) 초과면 버린다.
 // 삭제 ID 정리 뒤 오래된 발송의 재등장을 막으며, 동기화로 합치는 기존 items에는 적용하지 않는다.
 function acceptAlertHistory(items){
   const cutoff=Date.now()-alertHistoryStore.retentionMs;
-  const incoming=items.map(item=>alertHistoryStore.received(item)).filter(item=>item&&Date.parse(item.lastSentAt||item.occurredAt)>=cutoff);
+  const incoming=items.map(item=>alertHistoryStore.received(item)).filter(item=>item&&(Date.parse(item.lastSentAt||item.occurredAt)>=cutoff||alertHistoryCheckpoint?.ids.has(item.id)));
   const next=alertHistoryStore.merge(state.alertHistory,{items:incoming});
-  alertHistoryApplyTaps(next.items);
+  alertHistoryTrimHidden(next);
+  const taps=alertHistoryApplyTaps(next.items),visits=alertHistoryApplyVisits(next);
   if(!next.items.length&&!state.alertHistory)return false;
   if(JSON.stringify(state.alertHistory)===JSON.stringify(next))return false;
-  state.alertHistory=next;save();renderAlertHistory();return true;
+  state.alertHistory=next;if(taps||visits)saveAlertHistoryRead();else save();renderAlertHistory();return true;
 }
 // 수신·동기화가 겹쳐도 수신 처리를 마친 이벤트만 수신함에서 제거한다(오래되어 받지 않은 항목 포함).
 async function collectAlertInbox(){
@@ -44,6 +105,7 @@ async function readAlertHistory(){
     const doc=JSON.parse(await response.text());
     if(sync.repo!==repo||sync.token!==token)return false;
     if(doc.history!==undefined&&!Array.isArray(doc.history))throw Error("알림내역 형식 확인 필요");
+    alertHistoryReadCheckpoint(doc,repo);
     alertHistoryMessage="";return acceptAlertHistory(doc.history||[]);
   }catch{if(sync.repo===repo&&sync.token===token){alertHistoryMessage="발송 알림내역을 불러오지 못했습니다. 저장된 내역은 유지하며 다음 동기화에서 다시 확인합니다.";renderAlertHistory();}return false;}
 }
@@ -53,7 +115,9 @@ function alignAlertHistorySnapshots(local,remote,base){
   const sources=docs.slice(0,2).map(doc=>doc?.alertHistory).filter(Boolean);
   if(!sources.length)return {local,remote,base};
   const merged=alertHistoryStore.merge(...sources);
+  alertHistoryTrimHidden(merged);
   alertHistoryApplyTaps(merged.items);
+  alertHistoryApplyVisits(merged);
   const apply=doc=>doc?JSON.stringify({...doc,alertHistory:merged}):null;
   state.alertHistory=merged;
   try{
@@ -71,7 +135,8 @@ function alertHistoryPrice(value,item){
 }
 function alertHistoryCondition(item){
   const target=alertHistoryPrice(item.ma,item);
-  if(item.condition)return `${item.line} · 현재가가 기준값 ${target} ${item.condition==="up"?"이상에 도달":item.condition==="below"?"미만으로 이탈":"이하에 도달"}`;
+  const count=alertHistoryStore.reachCount(item);
+  if(item.condition)return `${item.line} · 현재가가 기준값 ${target} ${item.condition==="up"?"이상에 도달":item.condition==="below"?"미만으로 이탈":"이하에 도달"}${count?` · ${count}개 회차`:""}`;
   if(item.trigger==="near"&&typeof item.tolerancePct==="number")return `${item.line} · 기준선 ${target}의 ±${item.tolerancePct}% 범위에 진입`;
   if(item.trigger==="cross")return `${item.line} · 기준선을 ${item.direction==="up"?"아래에서 위로":item.direction==="down"?"위에서 아래로":"위·아래로"} 통과`;
   return item.body||`${item.line||"기준선"} 알림 · 상세 조건을 발송 내용에서 확인할 수 없습니다.`;
@@ -100,7 +165,7 @@ function alertHistoryCard(item,names=null){
 // 재알림 푸시는 최초 알림 ID(alertKey)로 온다. 최초 항목을 지운 뒤 새로 만든 회차 항목은 alertKey로 찾는다.
 function markAlertHistoryRead(eventId){
   const item=state.alertHistory?.items?.find(item=>item.id===eventId||item.alertKey===eventId);if(!item||!alertHistoryUnread(item))return false;
-  item.readAt=alertHistoryReadStamp(item);save();renderAlertHistory();return true;
+  item.readAt=alertHistoryReadStamp(item);saveAlertHistoryRead();renderAlertHistory();return true;
 }
 function noteAlertHistoryRead(eventId){
   if(typeof eventId!=="string"||!eventId||eventId.length>128)return;
@@ -112,7 +177,8 @@ function removeAlertHistory(eventId){
 }
 function removeAlertHistoryItems(items){
   const deletedIds=items.flatMap(alertHistoryStore.removal),at=new Date().toISOString();
-  state.alertHistory=alertHistoryStore.merge(state.alertHistory,{deletedIds,deletedAt:Object.fromEntries(deletedIds.map(id=>[id,at]))});save();renderAlertHistory();
+  state.alertHistory=alertHistoryStore.merge(state.alertHistory,{deletedIds,deletedAt:Object.fromEntries(deletedIds.map(id=>[id,at]))});
+  alertHistoryTrimHidden(state.alertHistory);saveAlertHistoryRead();renderAlertHistory();
 }
 function renderAlertHistory(){
   const list=$("alertHistoryList");if(!list)return;
@@ -146,7 +212,11 @@ function initializeAlertHistory(){
   $("alertHistoryBtn").onclick=openAlertHistory;$("closeAlertHistory").onclick=()=>$("alertHistoryDialog").close();
   $("openAlertSettings").onclick=()=>{$("alertHistoryDialog").close();openAlertSettings();};
   $$("[data-history-filter]").forEach(button=>button.onclick=()=>{alertHistoryFilter=button.dataset.historyFilter;renderAlertHistory();});
-  $("readAllHistory").onclick=()=>{for(const item of state.alertHistory?.items||[])if(alertHistoryUnread(item))item.readAt=alertHistoryReadStamp(item);save();renderAlertHistory();};
+  $("readAllHistory").onclick=()=>{
+    const ids=new Set(alertHistoryItems().map(item=>item.id));
+    for(const item of state.alertHistory?.items||[])if(ids.has(item.id)&&alertHistoryUnread(item))item.readAt=alertHistoryReadStamp(item);
+    saveAlertHistoryRead();renderAlertHistory();
+  };
   const clearReadBtn=$("clearReadAlertHistory");
   clearReadBtn.onclick=()=>{const run=()=>{const items=alertHistoryItems().filter(item=>!alertHistoryUnread(item));if(!items.length||!confirm(`읽은 알림 ${items.length}개를 삭제할까요?`))return;removeAlertHistoryItems(items);};if(typeof runAlertDelete==="function")runAlertDelete(clearReadBtn,run);else run();};
   const clearAllBtn=$("clearAlertHistory");

@@ -967,23 +967,30 @@ test('분할매수 시세 대기에도 전체 알림을 켜 두면 시세 도착
   const [off]=r.inputs('[data-purchase-alert-all]');assert.equal(off.getAttribute('aria-checked'),'true');assert.equal(off.dataset.on,'off');off.onclick();assert.equal(r.rules().length,0);
 });
 
-for(const manual of [false,true])test(`분할매수 전체 알림은 ${manual?'직접 입력':'이동평균선 돌파'}의 미완료 회차 알림에 맞춘다`,()=>{
+for(const manual of [false,true])test(`분할매수 ${manual?'직접 입력':'이동평균선 돌파'}의 옛 혼합 알림은 ON이고 클릭으로 예외를 지운다`,()=>{
   const r=setup({manual,budget:60,end:17000,names:['25일선','32일선'],ma:{'25일선':10000,'32일선':16000}});
-  if(manual){r.item.buyPlan.stages.push({id:'s2',price:16000,shares:8,amount:12.8});r.render();}
+  const plan=r.item.buyPlan;
+  if(manual)plan.stages.push({id:'s2',price:16000,shares:8,amount:12.8});
+  plan.notify={stages:true};
+  if(manual)plan.stages[0].notify=false;else plan.notify.keys={'25일선:0':false};
+  const before=JSON.stringify(plan);
+  r.render();
+  assert.equal(JSON.stringify(plan),before);
   const toggle=()=>r.input('[data-purchase-alert-all]');
+  assert.equal(r.inputs('[data-purchase-alert-all]').length,1);
+  assert.equal(r.inputs('[data-purchase-alert]').length,0);
+  assert.equal(toggle().getAttribute('aria-checked'),'true');
   toggle().onclick();
-  assert.equal(toggle().getAttribute('aria-checked'),'true');
-  const count=r.rules().length;assert.ok(count>1);
-  r.change('[data-purchase-alert]',false);
-  assert.equal(r.item.buyPlan.notify.stages,true);
-  assert.equal(r.rules().length,count-1);
-  assert.equal(toggle().getAttribute('aria-checked'),'false');
-  assert.equal(toggle().dataset.on,'on');
-  toggle().onclick();assert.equal(r.rules().length,count);
-  assert.equal(toggle().getAttribute('aria-checked'),'true');
-  r.change('[data-purchase-alert]',false);
-  r.change(manual?'[data-purchase-done]':'[data-purchase-buy]',true);
-  assert.equal(toggle().getAttribute('aria-checked'),'true','완료 회차의 알림은 전체 표시에서 제외');
+  assert.deepEqual(JSON.parse(JSON.stringify(plan.notify)),{stages:false});
+  assert.ok(plan.stages?.every(stage=>stage.notify===undefined)??true);
+  assert.equal(r.rules().length,0);
+  toggle().onclick();
+  const stamp=plan.notify.onAt;
+  assert.ok(Number.isFinite(Date.parse(stamp)));
+  assert.ok(r.rules().length>1);
+  assert.ok(r.rules().every(rule=>rule.onAt===stamp));
+  toggle().onclick();
+  assert.equal(plan.notify.onAt,stamp);
 });
 
 test('비트코인(BTC-USD) 이동평균선 돌파: 시선 없이 일선·주선·월선으로 나누고 0.00000001 BTC 단위·달러 알림을 만들며 매수대기는 막는다',()=>{
@@ -1023,7 +1030,7 @@ test('매수대기: 선 위에서 기다리고 선에 닿거나 내려가면 도
   assert.match(waitCard(r),/<div class="buy-wait-track next"[^>]*><i><\/i><\/div><div class="buy-track-row"><div class="buy-track-end"><b>\$100<\/b><small>25월선<\/small><\/div>/,'대기 중엔 낮은 가격인 선이 왼쪽');
   assert.match(waitCard(r),/<span class="buy-track-chip">매수대기<\/span><\/div><div class="buy-track-count next"><b>-9\.1%<\/b><\/div><small>25월선까지 하락<\/small>/,'선 ÷ 현재가 − 1');
   assert.match(waitCard(r),/<div class="buy-track-end r"><b>\$110<\/b><small>현재가<\/small><\/div>/);
-  assert.match(waitCard(r),/<div class="buy-wait-alert"><span>25월선 이하 도달 알림<\/span><label><input type="checkbox" data-purchase-alert="a" data-key="wait" checked><\/label><\/div><\/section>/);
+  assert.match(waitCard(r),/<div class="buy-wait-alert"><button[^>]*aria-checked="true" data-purchase-alert-all="a"[^>]*>알림<\/button>/);
   assert.doesNotMatch(r.html(),/기준선 도달|계산 요약|purchase-summary|purchase-metrics|기준선과 간격/);assert.doesNotMatch(waitCard(r),/buy-track-note/);
   assert.equal(r.input('[data-purchase-buy]'),undefined);assert.equal(r.input('[data-purchase-shares]'),undefined);
   assert.equal(r.rules()[0].label,'매수대기 25개월선');
@@ -1032,8 +1039,8 @@ test('매수대기: 선 위에서 기다리고 선에 닿거나 내려가면 도
     assert.match(waitCard(r),new RegExp(`<div class="buy-wait-track due crossed"[^>]*><i></i></div><div class="buy-track-row"><div class="buy-track-end"><b>\\$${close}</b><small>현재가</small></div>`),'도달하면 현재가가 선 왼쪽으로 넘어간다');
     assert.match(waitCard(r),new RegExp(`<span class="buy-track-chip warn">기준선 도달</span></div><div class="buy-track-count due"><b>${gap}</b></div><small>25월선 ${caption}</small></div><div class="buy-track-end r"><b>\\$100</b><small>25월선</small>`),'도달 뒤에는 현재가 ÷ 선 − 1');}
   assert.equal(JSON.stringify(r.doc),before);assert.equal(r.item.shares,10);
-  r.change('[data-purchase-alert]',false);assert.equal(r.rules().length,0);assert.equal(r.item.buyPlan.notify.keys.wait,false);
-  r.change('[data-purchase-alert]',true);assert.equal(r.rules().length,1);
+  r.input('[data-purchase-alert-all]').onclick();assert.equal(r.rules().length,0);assert.equal(r.item.buyPlan.notify.stages,false);
+  r.input('[data-purchase-alert-all]').onclick();assert.equal(r.rules().length,1);
 });
 
 test('매수대기: 이동평균 시세가 없으면 도달·알림을 만들지 않으며 새 선 값은 같은 알림을 갱신한다',()=>{

@@ -385,7 +385,7 @@ function purchaseAlertRules(assets, prices, quiet=false){
     const plan=it?.buyPlan, ticker=String(it?.ticker||"").trim().toUpperCase(), kind=purchaseQuoteKind(ticker);
     if(!plan||!kind||!it.id||(plan.currency||assetQuote(prices,ticker)?.currency||"KRW")!==(kind==="국내"?"KRW":"USD"))continue;
     const ruleId=key=>`trade:buy:${it.id}:${key}`;
-    const add=(key,label,price,condition,revision,on=true,after=null,hidden=false)=>rules.push({id:ruleId(key),kind:"trade",ticker,label,targetPrice:price,condition,quoteGroup:"stocks",quoteKey:ticker,quoteKind:kind,enabled:true,revision:JSON.stringify(revision),...(on?{}:{notify:false}),...(after?{after}:{}),...(hidden?{hidden:true}:{})});
+    const add=(key,label,price,condition,revision,on=true,after=null,hidden=false)=>rules.push({id:ruleId(key),kind:"trade",ticker,label,targetPrice:price,condition,quoteGroup:"stocks",quoteKey:ticker,quoteKind:kind,enabled:true,revision:JSON.stringify(revision),...(on?typeof plan.notify?.onAt==="string"&&plan.notify.onAt.length<=40?{onAt:plan.notify.onAt}:{}:{notify:false}),...(after?{after}:{}),...(hidden?{hidden:true}:{})});
     let after=null;
     const addRound=(key,label,price,condition,revision,on,hidden=false)=>{if(price&&(on||quiet))add(key,label,price,condition,revision,on,after,hidden);after=ruleId(key);};
     if(plan.wait){

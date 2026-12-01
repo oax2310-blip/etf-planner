@@ -201,7 +201,7 @@ test('카드의 시작 기준가 수정은 종료가를 다시 계산하고 알�
   const m=maPlan();const t2=draw([m],quote(520));t2.handlers['#startPrice']('600');assert.equal(m.endPrice,400,'기준선 계획은 종료 기준가를 그대로 둔다');
   const rules=plain(t.ctx.buildTradeAlertRules({plans:[pctPlan({notify:{start:true,sales:true}})]},quote(520)));
   assert.deepEqual(rules.map(r=>[r.label,r.targetPrice,r.condition]),[['분할매도 첫 매도',500,'down'],['분할매도 2회',475,'down'],['분할매도 3회',450,'down'],['분할매도 4회',425,'down'],['분할매도 5회',400,'down']]);
-  assert.match(t.main,/data-sale-alert="0"/);
+  assert.match(t.main,/data-trade-card-alert="plan"/);assert.doesNotMatch(t.main,/data-sale-alert=/);
 });
 
 test('불러오기·동기화 검증은 하락률과 이전 전액매도 입력 기록을 받고 잘못된 값은 거절한다',()=>{

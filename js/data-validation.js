@@ -37,6 +37,13 @@ const externalData = (()=>{
   function child(v,k,path,check){if(!absent(v[k])){record(v[k],`${path}.${k}`);check?.(v[k],`${path}.${k}`);}}
   function records(v,path,check,nullable=false){list(v,path,(x,p)=>{record(x,p);check?.(x,p);},nullable);}
   function recordMap(v,path,check){if(absent(v))return;record(v,path);for(const x of Object.values(v))if(x!==null){record(x,path);check?.(x,path);}}
+  function notify(v,path){
+    if(v.onAt===undefined)return;
+    const at=v.onAt,day=typeof at==="string"?at.slice(0,10):"";
+    const date=new Date(day+"T00:00:00Z");
+    if(typeof at!=="string"||at.length>40||!(/^(?!0000)\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/).test(at)||
+       !Number.isFinite(Date.parse(at))||!Number.isFinite(date.getTime())||date.toISOString().slice(0,10)!==day)fail(`${path}.onAt`);
+  }
   function trade(v,path){
     numbers(v,["price","execPrice","executionPrice","priceOverride","shares","contracts","qty","plannedQty","plannedShares","plannedValue","value","amount","actual","plannedActual","targetPrice","settlementPrice"],path);
     flags(v,["completed","done","notify","partial"],path);
@@ -65,7 +72,7 @@ const externalData = (()=>{
       if(!["up","down"].includes(d.condition))fail(`${p}.condition`);
       if(!Array.isArray(d.names)||d.names.length>60)fail(`${p}.names`);list(d.names,`${p}.names`,(x,k)=>{if(typeof x!=="string")fail(k);});
     });
-    child(v,"notify",path);child(v,"auto",path);
+    child(v,"notify",path,notify);child(v,"auto",path);
   }
   // 적용 때만 저장하는 이력(최대 200개). 필수 타입·실제 날짜·비율·문자열 길이를 검사하며 없던 배열을 만들지 않는다.
   function splitLog(value){
@@ -101,10 +108,10 @@ const externalData = (()=>{
       numbers(p,["salePct"],path,1,100,true);numbers(p,["endPct"],path,0,100);flags(p,["startAuto"],path);
       list(p.checked,`${path}.checked`,(v,k)=>{if(v!==null&&typeof v!=="boolean")fail(k);});
       records(p.holdings,`${path}.holdings`,(h,k)=>{strings(h,["name"],k);numbers(h,["shares"],k);});
-      recordMap(p.fills,`${path}.fills`,trade);child(p,"auto",path);child(p,"notify",path);child(p,"fullSell",path,(v,k)=>{numbers(v,["price"],k,0);strings(v,["condition"],k);}); // 이전 전액매도 기준가 입력(현재 화면에서 쓰지 않음) 기록 호환
+      recordMap(p.fills,`${path}.fills`,trade);child(p,"auto",path);child(p,"notify",path,notify);child(p,"fullSell",path,(v,k)=>{numbers(v,["price"],k,0);strings(v,["condition"],k);}); // 이전 전액매도 기준가 입력(현재 화면에서 쓰지 않음) 기록 호환
       list(p.sellPriority,`${path}.sellPriority`,(v,k)=>{if(typeof v!=="string")fail(k);});
     });
-    const f=data.futures;
+    const f=data.futures;child(f,"notify","futures",notify);
     numbers(f,["targetPrice","baselinePnl","targetProfit","lossPrice","rollSpread"],"futures");strings(f,["note","targetLine"],"futures");
     records(f.positions,"futures.positions",(v,p)=>{trade(v,p);numbers(v,["contracts"],p,0);if(!absent(v.month)&&!["string","number"].includes(typeof v.month))fail(`${p}.month`);});
     records(f.levels,"futures.levels",(v,p)=>{trade(v,p);strings(v,["unit","label","name"],p);numbers(v,["days"],p,0,400,true);numbers(v,["contracts"],p,0,10000);records(v.tranches,`${p}.tranches`,trade);});
@@ -137,7 +144,7 @@ const externalData = (()=>{
         records(g.items,`${k}.items`,(v,q)=>{
           strings(v,["id","name","ticker","tradeTicker","section","note"],q);numbers(v,["target","amount","shares","base","tradePrice"],q);numbers(v,["averagePrice"],q,Number.MIN_VALUE);
           if(Object.hasOwn(v,"averageCurrency")&&v.averageCurrency!=="KRW")fail(`${q}.averageCurrency`);
-          child(v,"buyPlan",q,(b,t)=>{stages(b.stages,`${t}.stages`);recordMap(b.buys,`${t}.buys`,trade);child(b,"lines",t);child(b,"wait",t);});
+          child(v,"buyPlan",q,(b,t)=>{stages(b.stages,`${t}.stages`);recordMap(b.buys,`${t}.buys`,trade);child(b,"lines",t);child(b,"wait",t);child(b,"notify",t,notify);});
         });
       });
       recordMap(a.trades,`${p}.trades`,v=>records(v.items,`${p}.trades.items`,(x,q)=>{trade(x,q);numbers(x,["exact"],q);flags(x,["avgFresh"],q);}));

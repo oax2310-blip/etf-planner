@@ -24,6 +24,12 @@ const alertHistoryStore = (()=>{
     return item;
   }
   const tradeKind=item=>/^trade:(plan|buy|rebuy|future|future-rebuy):/.exec(item.ruleId)?.[1]||"";
+  const reachGroup=item=>tradeKind(item)?`${tradeKind(item)}:${item.ticker}`:"";
+  function reachCount(item){
+    if(!tradeKind(item)||item.trigger!=="reach"||item.krOpenReminder||item.alertKey)return 0;
+    const count=Number(/ · ([1-9]\d{0,2})개 회차 · 현재 /.exec(item.body)?.[1]);
+    return count<=500?count:0;
+  }
   const sameTrade=(a,b)=>a.ticker===b.ticker&&!!tradeKind(a)&&tradeKind(a)===tradeKind(b);
   function latestSnapshot(data){
     if(!stamp(data?.occurredAt))return null;
@@ -78,7 +84,7 @@ const alertHistoryStore = (()=>{
         readAt(old,item.readAt);follow(old,item.reminderCount,item.lastSentAt);mergeLatest(old,item.latestAlert);
       }}
     }
-    for(const key of deleted)if(deletedAt.has(key)&&Date.parse(deletedAt.get(key))<cutoff){deleted.delete(key);deletedAt.delete(key);}
+    for(const key of deleted)if(deletedAt.has(key)&&Date.parse(deletedAt.get(key))<cutoff&&!reachCount(items.get(key)||{})){deleted.delete(key);deletedAt.delete(key);}
     // 회차 항목을 지울 때 남긴 'alertKey:재알림 횟수'(removal)까지의 후속 알림은 지운 항목에 합쳐 보이지 않는다(표시 없는 옛 삭제는 0회).
     const covered=new Map();
     for(const key of deleted){const mark=/^([0-9a-f]{64}):(\d{1,6})$/.exec(key);if(mark)covered.set(mark[1],Math.max(covered.get(mark[1])||0,Number(mark[2])));}
@@ -97,7 +103,9 @@ const alertHistoryStore = (()=>{
       if(!base){base={...rest,id:key,occurredAt:first||item.occurredAt};delete base.readAt;items.set(key,base);} // 최초 알림을 받지 못한 기기
       readAt(base,stray?.readAt);follow(base,count,item.lastSentAt||item.occurredAt);mergeLatest(base,item.latestAlert);
     }
-    const result={items:[...items.values(),...restarted.values()].filter(item=>!deleted.has(item.id)).sort((a,b)=>latest(b).localeCompare(latest(a))||a.id.localeCompare(b.id)),deletedIds:[...deleted].sort()};
+    // A deleted grouped reach keeps its read proof in the existing item format.
+    // The page hides tombstoned items and trims the proof after a collector checkpoint.
+    const result={items:[...items.values(),...restarted.values()].filter(item=>!deleted.has(item.id)||reachCount(item)).sort((a,b)=>latest(b).localeCompare(latest(a))||a.id.localeCompare(b.id)),deletedIds:[...deleted].sort()};
     const times=result.deletedIds.filter(key=>deletedAt.has(key)).map(key=>[key,deletedAt.get(key)]);
     if(times.length)result.deletedAt=Object.fromEntries(times);
     return result;
@@ -133,5 +141,5 @@ const alertHistoryStore = (()=>{
   }
   const pending=()=>transaction("readonly",(store,done)=>{const request=store.getAll();request.onsuccess=()=>done(request.result);});
   const acknowledge=ids=>transaction("readwrite",store=>{for(const key of ids)store.delete(key);});
-  return {retentionMs,record,received,merge,removal,enqueue,pending,acknowledge};
+  return {retentionMs,record,received,merge,reachCount,reachGroup,removal,enqueue,pending,acknowledge};
 })();
