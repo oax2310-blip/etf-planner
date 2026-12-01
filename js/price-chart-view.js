@@ -77,7 +77,7 @@ const purchaseChartView = (()=>{
       let lastY=-Infinity;
       return ticks.flatMap(value=>{
         const pos=y(value),text=format(value);
-        // 15px 눈금끼리는 15px, 17px 현재가 박스까지는 여유를 포함해 18px 띄운다.
+        // 15px 눈금끼리는 15px, 현재가 박스까지는 여유를 포함해 18px 띄운다.
         if(pos-lastY<15||(markY!==null&&Math.abs(pos-markY)<18)||shown.has(text))return [];
         shown.add(text);
         lastY=pos;
