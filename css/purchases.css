@@ -392,7 +392,7 @@
 .price-chart-legend span{display:inline-flex;align-items:center;gap:4px}
 .price-chart-legend span::before{content:"";width:8px;height:2px;border-radius:2px;background:var(--ma-color)}
 .purchase-price-chart .ma25{--ma-color:var(--chart-ma25)}.purchase-price-chart .ma60{--ma-color:var(--chart-ma60)}.purchase-price-chart .ma120{--ma-color:var(--chart-ma120)}
-.price-chart-quote-note{margin:4px 0 0;color:var(--text-2);font-size:11px;line-height:15px;word-break:keep-all}
+.price-chart-quote-note{margin:4px 0 0;color:var(--text-2);font-size:11px;line-height:15px;word-break:keep-all;text-wrap:pretty}
 .price-chart-quote-note.old{color:var(--warn)}
 .price-chart-graph{display:grid;grid-template-columns:minmax(0,1fr) max-content;margin-top:3px;margin-inline-end:-4px}
 .price-chart-plot{position:relative;height:130px;min-width:0;touch-action:pan-y;user-select:none}
@@ -418,7 +418,7 @@
 .price-chart-average i{flex:1;border-top:1px dashed var(--text-3)}
 .price-chart-average.unavailable{top:4px;transform:none;color:var(--text-2)}
 .price-chart-average.unavailable i{display:none}
-.price-chart-dates{display:flex;justify-content:space-between;color:var(--text-3);font-size:11px;line-height:15px}
+.price-chart-dates{display:flex;justify-content:space-between;padding-top:3px;color:var(--text-3);font-size:11px;line-height:15px}
 .price-chart-fallback{margin:0;color:var(--text-2);font-size:12px;line-height:1.4;word-break:keep-all}
 .bp-sum>.price-chart-fallback{margin-top:9px}
 /* 하단 버튼 */

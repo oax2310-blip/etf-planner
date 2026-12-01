@@ -2602,23 +2602,23 @@ test('오래된 봉도 상단 기준일 없이 표시하되 지난 시세와 조
   assert.match(r.html(),/class="card purchase-price-chart"/);
   assert.match(r.html(),/class="price-chart-header">\s*<div class="price-chart-units"[^>]*>[\s\S]*?<\/div>\s*<div class="price-chart-legend" data-chart-legend><\/div>\s*<\/div>/);
   assert.doesNotMatch(r.html(),/price-chart-fallback|class="card bp-chart"|price-warn|data-chart-(?:menu|mode|options|basis)\b/);
-  assert.equal(note().textContent,'지난 시세 · 01.09 기준');
+  assert.equal(note().textContent,'지난 봉 · 01.09 기준 · 현재가 2026-01-09 기준 · 지난 시세');
   assert.equal(note().hidden,false);
   assert.ok(note().classList.contains('old'));
   quote.asOf='2026-01-13';r.render();
-  assert.match(note().textContent,/^지난 시세 · 01\.09 기준.*봉과 갱신 시점 다름$/,'현재가가 최신이어도 오래된 봉을 알림');
+  assert.match(note().textContent,/^지난 봉 · 01\.09 기준.*봉과 갱신 시점 다름$/,'현재가가 최신이어도 오래된 봉을 알림');
   assert.ok(note().classList.contains('old'));
   quote.asOf='2026-01-09';
   now=new Date(2026,0,12,12).getTime();r.render();
   assert.equal(note().hidden,true,'정확히 3일 지난 시세에는 경고 없음');
   assert.equal(note().classList.contains('old'),false);
   quote.stale=true;r.render();
-  assert.equal(note().textContent,'지난 시세 · 01.09 기준','기준일이 최근이어도 조회 실패를 알림');
+  assert.equal(note().textContent,'현재가 2026-01-09 기준 · 조회 실패','기준일이 최근이어도 조회 실패를 알림');
   assert.equal(note().hidden,false);
   assert.ok(note().classList.contains('old'));
   delete quote.stale;
   quote.asOf='2026-01-08';r.render();
-  assert.match(note().textContent,/^지난 시세 · 01\.08 기준.*봉과 갱신 시점 다름$/,'봉이 최근이어도 오래된 현재가를 알림');
+  assert.equal(note().textContent,'현재가 2026-01-08 기준 · 지난 시세 · 봉과 갱신 시점 다름','봉이 최근이어도 오래된 현재가를 알림');
   assert.ok(note().classList.contains('old'));
   quote.asOf='2026-01-09';r.render();
   assert.equal(note().hidden,true);
@@ -2638,6 +2638,76 @@ test('오래된 봉도 상단 기준일 없이 표시하되 지난 시세와 조
   r.prices.stocks[ticker].close=11000;r.render();
   assert.match(r.chartPart('axis').innerHTML,/class="price-chart-current down below"[^>]*>.*11,000</);
   assert.deepEqual([...r.storage],storage);assert.equal(JSON.stringify(r.doc),doc);
+});
+
+test('봉의 지난 시세와 별도 현재가의 조회 실패가 겹치면 각각의 날짜와 원인을 표시한다',()=>{
+  const r=setup({manual:true,price:12000}),ticker=r.item.ticker;
+  r.ctx.Date=class extends Date{constructor(...args){super(...(args.length?args:[2026,0,15,12]));}};
+  Object.assign(r.prices.stocks[ticker],{asOf:'2026-01-14',stale:true});
+  r.chartSource(sampleChart(ticker));
+  r.ctx.plannerPurchaseQuoteState=()=>"separate";
+  completePriceChartPlan(r);
+  const note=r.chartPart('quote-note');
+  assert.equal(note.textContent,'지난 봉 · 01.09 기준 · 현재가 2026-01-14 기준 · 조회 실패 · 봉과 갱신 시점 다름');
+  assert.ok(note.classList.contains('old'));
+});
+
+test('월봉의 경과일은 다음 달 일봉이 생겨도 해당 월의 마지막 일봉을 기준으로 판단한다',()=>{
+  const r=setup({manual:true,price:12000}),ticker=r.item.ticker,quote=r.prices.stocks[ticker];
+  let day=1;
+  r.ctx.Date=class extends Date{constructor(...args){super(...(args.length?args:[2026,11,day,12]));}};
+  quote.asOf='2026-12-01';
+  const daily=['2026-11-30','2026-12-01'].map(date=>`${date},11900,12100,11800,12000,0`);
+  const monthly=['2026-10-01','2026-11-01'].map(date=>[date,11800,12200,11700,12000,0]);
+  r.chartSource({stocks:{[ticker]:{monthly}},purchaseCharts:{[ticker]:{daily}}});
+  completePriceChartPlan(r);
+  r.input('[data-chart-unit=monthly]').onclick();
+  const note=()=>r.chartPart('quote-note');
+  for(day of [1,3]){
+    quote.asOf=`2026-12-0${day}`;r.render();
+    assert.equal(note().textContent,`현재가 ${quote.asOf} 기준 · 봉과 갱신 시점 다름`);
+    assert.equal(note().classList.contains('old'),false);
+  }
+  day=4;quote.asOf='2026-12-04';r.render();
+  assert.match(note().textContent,/^지난 봉 · 11\.30 기준/);
+  assert.ok(note().classList.contains('old'));
+});
+
+test('일봉이 부족할 때 주봉 시작일로 경과일을 단정하지 않는다',()=>{
+  const r=setup({manual:true,price:12000}),ticker=r.item.ticker,quote=r.prices.stocks[ticker];
+  let day=0;
+  r.ctx.Date=class extends Date{constructor(...args){super(...(args.length?args:[2026,11,day,12]));}};
+  quote.asOf='2026-11-27';
+  const weekly=['2026-11-16','2026-11-23'].map(date=>[date,11800,12200,11700,12000,0]);
+  r.chartSource({stocks:{[ticker]:{weekly}},purchaseCharts:{[ticker]:{incompleteHistory:true,daily:['2026-11-27,11900,12100,11800,12000,0']}}});
+  completePriceChartPlan(r);
+  assert.equal(r.input('[data-chart-unit=daily]').disabled,true);
+  assert.equal(r.input('[data-chart-unit=weekly]').getAttribute('aria-pressed'),'true');
+  const note=()=>r.chartPart('quote-note');
+  assert.equal(note().hidden,true,'3일 전 현재가가 같은 주에 있고 더 오래된 주봉이라는 근거가 없음');
+  day=1;r.render();
+  assert.equal(note().textContent,'현재가 2026-11-27 기준 · 지난 시세','4일 전 현재가에만 경고');
+  day=2;quote.asOf='2026-12-02';r.render();
+  assert.equal(note().textContent,'현재가 2026-12-02 기준 · 봉과 갱신 시점 다름');
+  assert.equal(note().classList.contains('old'),false,'주봉 기간 종료 후 3일까지는 경고 없음');
+  day=3;quote.asOf='2026-12-03';r.render();
+  assert.match(note().textContent,/^지난 봉 · 11\.23 주봉/,'기간 종료 후 4일에는 주봉을 식별해 경고');
+  assert.ok(note().classList.contains('old'));
+});
+
+test('현재가 방향색은 현재가 시점보다 앞선 봉과 비교하고 비교할 봉이 없으면 중립이다',()=>{
+  const r=setup({manual:true,price:100000}),ticker=r.item.ticker,quote=r.prices.stocks[ticker];
+  const rows=[['2026-11-24',110000],['2026-11-25',100000],['2026-11-27',91000],['2026-11-30',90000]];
+  const daily=rows.map(([date,close])=>`${date},${close},${close+100},${close-100},${close},0`);
+  r.chartSource({stocks:{},purchaseCharts:{[ticker]:{daily}}});
+  quote.asOf='2026-11-25';
+  completePriceChartPlan(r);
+  const axis=()=>r.chartPart('axis').innerHTML;
+  assert.match(axis(),/class="price-chart-current down"/);
+  quote.asOf='2026-11-24';r.render();
+  assert.match(axis(),/class="price-chart-current flat"/);
+  quote.asOf='2026-12-01';r.render();
+  assert.match(axis(),/class="price-chart-current up"/);
 });
 
 test('가격축은 범위 밖 현재가를 축 눈금과 구분하고 봉·평단에 맞춘 가격 범위를 유지한다',()=>{
@@ -2661,10 +2731,10 @@ test('가격축은 범위 밖 현재가를 축 눈금과 구분하고 봉·평�
   r.prices.stocks[ticker].close=105;r.render();
   assert.match(axis(),/style="top:46\.00px" aria-label="현재가 105"/);
   r.ctx.plannerPurchaseQuoteState=()=>"separate";r.render();
-  assert.match(r.chartPart('quote-note').textContent,/현재가 2026-01-02 기준 · 봉과 갱신 시점 다름/);
+  assert.match(r.chartPart('quote-note').textContent,/현재가 2026-01-02 기준 · 지난 시세 · 봉과 갱신 시점 다름/);
   delete r.prices.stocks[ticker];r.render();
   assert.doesNotMatch(axis(),/price-chart-current/);
-  assert.equal(r.chartPart('quote-note').textContent,'지난 시세 · 01.09 기준 · 현재가 정보없음');
+  assert.equal(r.chartPart('quote-note').textContent,'지난 봉 · 01.09 기준 · 현재가 정보없음');
   assert.equal(r.chartPart('average-name').textContent,'평단 정보없음');
 });
 
@@ -2752,6 +2822,21 @@ test('긴 정밀도 눈금이 가격축의 너비를 정하고 날짜는 플롯 
   assert.equal(cssRule(css,'.price-chart-current-value::before').inset,'-1px-2px','가로 정렬에 영향을 주지 않고 숫자 뒤에 그림');
   assert.equal(cssRule(css,'.price-chart-quote-note.old').color,'var(--warn)');
   assert.equal(cssRule(css,'.price-chart-dates')['margin-right'],undefined,'그리드 밖 축 너비를 별도로 빼지 않음');
+  assert.equal(cssRule(css,'.price-chart-dates')['padding-top'],'3px','플롯 하한의 20px 평단 라벨이 플롯 밖으로 2px 내려와도 날짜와 분리');
+});
+
+test('달러 범위 밖 현재가와 다른 값의 눈금에 같은 숫자를 쓰지 않는다',()=>{
+  const r=setup({manual:true,currency:'USD',price:1000.006}),ticker=r.item.ticker;
+  for(const [side,low,high,close] of [['아래',1000.0061,1000.018,1000.006],['위',1000.002,1000.0149,1000.01499]]){
+    r.prices.stocks[ticker].close=close;
+    r.chartSource({stocks:{[ticker]:{weekly:[['2026-01-02',low,high,low,low,0],['2026-01-09',low,high,low,high,0]]}}});
+    completePriceChartPlan(r);
+    const axis=r.chartPart('axis').innerHTML;
+    assert.ok(axis.includes(`aria-label="현재가 $1,000.01 · 범위 ${side}"`));
+    const ticks=[...axis.matchAll(/class="price-chart-tick"[^>]*>([^<]+)<\/span>/g)].map(([,text])=>text);
+    assert.ok(ticks.length>=2);
+    assert.ok(!ticks.includes('$1,000.01'),'현재가 숫자와 같은 눈금 없음');
+  }
 });
 
 test('정밀도를 높인 가격축에서 범위 안 현재가와 다른 값의 눈금은 같은 숫자로 표시하지 않는다',()=>{

@@ -1,6 +1,6 @@
 // 분할매수 완료 화면의 캔들 차트. 선택한 단위·범위는 화면 상태다.
 const purchaseChartView = (()=>{
-  const {periods,averages,positive,movingAverages,averagePrice,fitRange,zoomRange,basisDate}=purchaseChartData;
+  const {periods,averages,positive,movingAverages,averagePrice,fitRange,zoomRange,periodEnd,barTiming}=purchaseChartData;
   const unitLabels={daily:["일","일"],weekly:["주","주"],monthly:["월","개월"]};
   const height=130,top=8,bottom=height-top;
   const won=new Intl.NumberFormat("ko-KR",{maximumFractionDigits:0});
@@ -32,10 +32,9 @@ const purchaseChartView = (()=>{
 
   function chartPrice(quote,history,unit){
     if(!positive(quote?.close))return null;
-    const ref=Array.isArray(history.daily)?history.daily:history[unit];
-    const last=ref.at(-1),current=quote.close;
-    const nextDay=ref===history.daily&&quote.asOf>last[0];
-    const previous=(nextDay?last:ref.at(-2))[4];
+    const refUnit=Array.isArray(history.daily)?"daily":unit,current=quote.close;
+    const quoteEnd=periodEnd(quote.asOf,refUnit);
+    const previous=quoteEnd?history[refUnit].findLast(([date])=>periodEnd(date,refUnit)<quoteEnd)?.[4]:undefined;
     return {current,tone:current>previous?"up":current<previous?"down":"flat"};
   }
 
@@ -69,12 +68,12 @@ const purchaseChartView = (()=>{
     return ticks.length>1?ticks.reverse():[high,low];
   }
 
-  function priceAxis({low,high,y},width,markY,priceText,markerPrice,wholeWon){
+  function priceAxis({low,high,y},width,markY,priceText,markerPrice,wholeWon,outside){
     const markerText=markerPrice===undefined?null:priceText(markerPrice);
     const candidates=divisions=>ticksOf(low,high,divisions,wholeWon);
     const labelsOf=(ticks,format=priceText)=>{
-      // 원화에서는 현재가와 눈금이 같은 정수로 보이면 눈금을 생략한다.
-      const shown=new Set(wholeWon?[markerText]:[]);
+      // 현재가의 표기 정밀도가 고정된 경우 같은 숫자로 보이는 눈금을 생략한다.
+      const shown=new Set(wholeWon||outside?[markerText]:[]);
       let lastY=-Infinity;
       return ticks.flatMap(value=>{
         const pos=y(value),text=format(value);
@@ -206,7 +205,7 @@ const purchaseChartView = (()=>{
       svg.setAttribute("viewBox",`0 0 ${width} ${height}`);
       const outside=marker?marker.current>drawing.rangeHigh?"above":marker.current<drawing.rangeLow?"below":"":"";
       const markY=marker?outside==="above"?top:outside==="below"?bottom:drawing.y(marker.current):null;
-      const {labels,grid,axisPrice}=priceAxis(drawing,width,markY,priceText,wholeWon||!outside?marker?.current:undefined,wholeWon);
+      const {labels,grid,axisPrice}=priceAxis(drawing,width,markY,priceText,marker?.current,wholeWon,outside);
       svg.innerHTML=`<path class="price-chart-grid" d="${grid}"/>${drawing.svg}`;
       const markerText=marker?(outside?priceText:axisPrice)(marker.current):"",side=outside==="above"?"범위 위":outside==="below"?"범위 아래":"";
       axis.innerHTML=labels+(marker?`<b class="price-chart-current ${marker.tone}${outside?` ${outside}`:""}" style="top:${markY.toFixed(2)}px" aria-label="현재가 ${markerText}${side?` · ${side}`:""}"><span class="price-chart-current-value">${markerText}</span>${outside?`<span class="price-chart-current-arrow" aria-hidden="true">${outside==="above"?"↑":"↓"}</span>`:""}</b>`:"");
@@ -231,14 +230,15 @@ const purchaseChartView = (()=>{
       const count=saved?.count??periods[unit],start=!saved||saved.start+saved.count===saved.total?bars.length-count:saved.start;
       const next=fitRange(bars.length,start,count);
       state.ranges[unit]=range={...next,total:bars.length};
-      const barDate=basisDate(history,unit),quoteDate=quote?.asOf;
-      const staleQuote=marker&&(quote.stale===true||priceOld(quote));
-      const oldDate=staleQuote?quoteDate:priceOld({asOf:barDate})?barDate:"";
-      const warning=oldDate?`지난 시세 · ${oldDate.slice(5).replace("-",".")} 기준`:"";
-      const separate=quoteSeparate||quoteDate!==barDate;
-      const note=!marker?"현재가 정보없음":separate?`현재가 ${quoteDate} 기준 · 봉과 갱신 시점 다름`:"";
-      quoteNote.textContent=[warning,note].filter(Boolean).join(" · ");
-      quoteNote.classList.toggle("old",!!oldDate);
+      const {date:barDate,end}=barTiming(history,unit),quoteDate=quote?.asOf;
+      const oldBar=priceOld({asOf:barDate??end});
+      const barLabel=(barDate??bars.at(-1)[0]).slice(5).replace("-",".");
+      const warning=oldBar?`지난 봉 · ${barLabel} ${barDate?"기준":`${unitLabels[unit][0]}봉`}`:"";
+      const reason=marker?(quote.stale===true?"조회 실패":priceOld(quote)?"지난 시세":""):"";
+      const separate=marker&&(quoteSeparate||(barDate?quoteDate!==barDate:periodEnd(quoteDate,unit)!==end));
+      const note=!marker?"현재가 정보없음":(reason||separate)?`현재가 ${quoteDate} 기준`:"";
+      quoteNote.textContent=[warning,note,reason,separate&&"봉과 갱신 시점 다름"].filter(Boolean).join(" · ");
+      quoteNote.classList.toggle("old",oldBar||!!reason);
       quoteNote.hidden=!quoteNote.textContent;
       legend.innerHTML=averages.map(n=>`<span class="ma${n}" title="${n}${unitLabels[unit][1]} 종가 단순이동평균">MA${n}</span>`).join("");
       for(const button of unitButtons)button.setAttribute("aria-pressed",String(button.dataset.chartUnit===unit));
