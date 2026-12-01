@@ -140,18 +140,23 @@ const purchaseChartData = (()=>{
     return fitRange(total,anchor-clamp(to,0,1)*count,count);
   }
 
-  // 주·월봉에는 기간 시작 날짜가 있을 수 있다. 같은 기간의 일봉이 있으면 그 날짜를 기준으로 쓴다.
-  function basisDate(history,unit){
-    const last=history[unit].at(-1)[0], daily=Array.isArray(history.daily)?history.daily.at(-1)[0]:last;
-    if(daily<=last||unit==="daily")return last;
-    if(unit==="monthly")return last.slice(0,7)===daily.slice(0,7)?daily:last;
-    const week=date=>{
-      const time=Date.parse(`${date}T00:00:00Z`);
-      return time-(new Date(time).getUTCDay()+6)%7*864e5;
-    };
-    return week(last)===week(daily)?daily:last;
+  function periodEnd(date,unit){
+    if(unit==="daily")return date;
+    const day=new Date(`${date}T00:00:00Z`);
+    if(!Number.isFinite(day.getTime()))return null;
+    if(unit==="monthly")day.setUTCMonth(day.getUTCMonth()+1,0);
+    else day.setUTCDate(day.getUTCDate()+(7-day.getUTCDay())%7);
+    return day.toISOString().slice(0,10);
+  }
+
+  // 주·월봉의 표기일보다 앞선 일봉은 제외한다. 해당 기간에 남은 일봉이 없으면 기간 끝을 경과일의 하한 계산에만 쓴다.
+  function barTiming(history,unit){
+    const last=history[unit].at(-1)[0],end=periodEnd(last,unit);
+    if(unit==="daily")return {date:last,end};
+    const daily=Array.isArray(history.daily)?history.daily.findLast(([date])=>last<=date&&date<=end):null;
+    return {date:daily?.[0]??null,end};
   }
 
   return {key,periods,averages,plannedTickers,extract,parse,covers,forTicker,defaultPeriod,fallbackMessage,
-    positive,movingAverages,averagePrice,fitRange,zoomRange,basisDate};
+    positive,movingAverages,averagePrice,fitRange,zoomRange,periodEnd,barTiming};
 })();
