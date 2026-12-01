@@ -232,10 +232,10 @@ const purchaseChartView = (()=>{
       state.ranges[unit]=range={...next,total:bars.length};
       const {date:barDate,end}=barTiming(history,unit),quoteDate=quote?.asOf;
       const oldBar=priceOld({asOf:barDate??end});
-      const barLabel=(barDate??bars.at(-1)[0]).slice(5).replace("-",".");
+      const lastBarDate=bars.at(-1)[0],barLabel=(barDate??lastBarDate).slice(5).replace("-",".");
       const warning=oldBar?`지난 봉 · ${barLabel} ${barDate?"기준":`${unitLabels[unit][0]}봉`}`:"";
       const reason=marker?(quote.stale===true?"조회 실패":priceOld(quote)?"지난 시세":""):"";
-      const separate=marker&&(quoteSeparate||(barDate?quoteDate!==barDate:periodEnd(quoteDate,unit)!==end));
+      const separate=marker&&(quoteSeparate||(barDate?quoteDate!==barDate:quoteDate<lastBarDate||quoteDate>end));
       const note=!marker?"현재가 정보없음":(reason||separate)?`현재가 ${quoteDate} 기준`:"";
       quoteNote.textContent=[warning,note,reason,separate&&"봉과 갱신 시점 다름"].filter(Boolean).join(" · ");
       quoteNote.classList.toggle("old",oldBar||!!reason);

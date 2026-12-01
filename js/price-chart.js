@@ -149,12 +149,12 @@ const purchaseChartData = (()=>{
     return day.toISOString().slice(0,10);
   }
 
-  // 주·월봉의 표기일은 기간 시작일일 수 있다. 같은 기간의 마지막 일봉이 없으면 기간 끝을 경과일의 하한을 계산하는 데만 쓴다.
+  // 주·월봉의 표기일보다 앞선 일봉은 제외한다. 해당 기간에 남은 일봉이 없으면 기간 끝을 경과일의 하한 계산에만 쓴다.
   function barTiming(history,unit){
     const last=history[unit].at(-1)[0],end=periodEnd(last,unit);
     if(unit==="daily")return {date:last,end};
-    const daily=Array.isArray(history.daily)?history.daily.findLast(([date])=>date<=end)?.[0]:null;
-    return {date:daily&&periodEnd(daily,unit)===end?daily:null,end};
+    const daily=Array.isArray(history.daily)?history.daily.findLast(([date])=>last<=date&&date<=end):null;
+    return {date:daily?.[0]??null,end};
   }
 
   return {key,periods,averages,plannedTickers,extract,parse,covers,forTicker,defaultPeriod,fallbackMessage,

@@ -2652,6 +2652,27 @@ test('봉의 지난 시세와 별도 현재가의 조회 실패가 겹치면 각
   assert.ok(note.classList.contains('old'));
 });
 
+for(const {label,unit,today,bars,dailyDates,earlierQuote} of [
+  {label:'주봉',unit:'weekly',today:'2026-11-30',bars:['2026-11-20','2026-11-27'],dailyDates:['2026-11-23','2026-11-24'],earlierQuote:'2026-11-26'},
+  {label:'월봉',unit:'monthly',today:'2026-12-01',bars:['2026-10-30','2026-11-30'],dailyDates:['2026-11-24','2026-11-25'],earlierQuote:'2026-11-29'}
+])test(`${label} 표기일보다 앞선 같은 기간 일봉은 기준일에 쓰지 않는다`,()=>{
+  const r=setup({manual:true,price:12000}),ticker=r.item.ticker,quote=r.prices.stocks[ticker];
+  r.ctx.Date=class extends Date{constructor(...args){super(...(args.length?args:[`${today}T12:00:00`]));}};
+  quote.asOf=bars.at(-1);
+  const daily=dailyDates.map(date=>`${date},11900,12100,11800,12000,0`);
+  const series=bars.map(date=>[date,11800,12200,11700,12000,0]);
+  r.chartSource({stocks:{[ticker]:{[unit]:series}},purchaseCharts:{[ticker]:{incompleteHistory:true,daily}}});
+  completePriceChartPlan(r);
+  assert.equal(r.input('[data-chart-unit=daily]').disabled,false,'유효한 일봉 두 개는 불완전 이력에서도 남음');
+  r.input(`[data-chart-unit=${unit}]`).onclick();
+  const note=()=>r.chartPart('quote-note');
+  assert.equal(note().textContent,'','표기일과 같은 최신 현재가에 경고나 시점 차이 없음');
+  assert.equal(note().hidden,true);
+  assert.equal(note().classList.contains('old'),false);
+  quote.asOf=earlierQuote;r.render();
+  assert.match(note().textContent,/봉과 갱신 시점 다름$/,'현재가가 봉 표기일보다 이르면 같은 기간이어도 안내');
+});
+
 test('월봉의 경과일은 다음 달 일봉이 생겨도 해당 월의 마지막 일봉을 기준으로 판단한다',()=>{
   const r=setup({manual:true,price:12000}),ticker=r.item.ticker,quote=r.prices.stocks[ticker];
   let day=1;
