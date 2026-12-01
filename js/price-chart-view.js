@@ -49,14 +49,21 @@ const purchaseChartView = (()=>{
     return path;
   }
 
-  function ticksOf(low,high,divisions){
+  function ticksOf(low,high,divisions,wholeWon){
+    // 원화 눈금은 실제 범위 안의 정수 가격에만 놓는다.
+    if(wholeWon){
+      low=Math.ceil(low);
+      high=Math.floor(high);
+      if(low>high)return [];
+    }
     if(low===high)return [low];
     const span=high-low,interval=span/divisions;
     // 가격에 비해 간격이 너무 작으면 큰 배수를 세는 대신 양 끝에서 범위를 나눈다.
-    if(interval<=high*Number.EPSILON)return Array.from({length:divisions+1},(_,i)=>i===0?high:low+span*((divisions-i)/divisions));
+    if(!wholeWon&&interval<=high*Number.EPSILON)return Array.from({length:divisions+1},(_,i)=>i===0?high:low+span*((divisions-i)/divisions));
     const magnitude=10**Math.floor(Math.log10(interval));
     if(!magnitude)return [high,low];
-    const step=magnitude*([1,2,2.5,5,10].find(n=>n>=interval/magnitude)??10);
+    const niceStep=magnitude*([1,2,2.5,5,10].find(n=>n>=interval/magnitude)??10);
+    const step=wholeWon?Math.ceil(niceStep):niceStep;
     const first=Math.ceil(low/step);
     const ticks=Array.from({length:divisions+1},(_,i)=>(first+i)*step).filter(n=>n>=low&&n<=high);
     return ticks.length>1?ticks.reverse():[high,low];
@@ -64,23 +71,24 @@ const purchaseChartView = (()=>{
 
   function priceAxis({low,high,y},width,markY,priceText,markerPrice,wholeWon){
     const markerText=markerPrice===undefined?null:priceText(markerPrice);
+    const candidates=divisions=>ticksOf(low,high,divisions,wholeWon);
     const labelsOf=(ticks,format=priceText)=>{
       // 원화에서는 현재가와 눈금이 같은 정수로 보이면 눈금을 생략한다.
       const shown=new Set(wholeWon?[markerText]:[]);
       let lastY=-Infinity;
       return ticks.flatMap(value=>{
         const pos=y(value),text=format(value);
-        // 15px 눈금끼리의 거리와 21px 현재가까지의 거리를 각각 확보한다.
+        // 15px 눈금끼리는 15px, 17px 현재가 박스까지는 여유를 포함해 18px 띄운다.
         if(pos-lastY<15||(markY!==null&&Math.abs(pos-markY)<18)||shown.has(text))return [];
         shown.add(text);
         lastY=pos;
         return [{value,pos,text}];
       });
     };
-    let ticks=ticksOf(low,high,4),labels=labelsOf(ticks),axisPrice=priceText;
+    let ticks=candidates(4),labels=labelsOf(ticks),axisPrice=priceText;
     if(labels.length<2){
       // 눈금 후보를 늘린 뒤에도 실제 좌표 간격을 확인한다.
-      ticks=ticksOf(low,high,8);
+      ticks=candidates(8);
       labels=labelsOf(ticks);
     }
     if(!wholeWon&&(labels.length<2||labels.some(({value,text})=>value!==markerPrice&&text===markerText))){
@@ -91,7 +99,8 @@ const purchaseChartView = (()=>{
       labels=labelsOf(ticks,axisPrice);
     }
     const markup=labels.map(({pos,text})=>`<span class="price-chart-tick" style="top:${pos.toFixed(2)}px">${text}</span>`).join("");
-    const grid=[...new Set(ticks.map(value=>y(value).toFixed(2)))].map(pos=>`M0 ${pos}H${width}`).join("");
+    // 범위 안에 표시할 정수 가격이 없을 때도 차트 위아래의 가이드는 남긴다.
+    const grid=[...new Set((ticks.length?ticks:[high,low]).map(value=>y(value).toFixed(2)))].map(pos=>`M0 ${pos}H${width}`).join("");
     return {labels:markup,axisPrice,grid};
   }
 
@@ -183,7 +192,7 @@ const purchaseChartView = (()=>{
     const unitButtons=card.querySelectorAll("[data-chart-unit]");
     const wholeWon=currency!=="USD";
     const priceText=wholeWon?wonText:(value,format)=>`$${format?format.format(value):dollarNumber(value)}`;
-    let bars,mas,average,marker,range,barDate;
+    let bars,mas,average,marker,range;
     const cancelGesture=bindPlot(plot,()=>range,compute=>{
       const next=compute(bars.length);
       if(next.start===range.start&&next.count===range.count)return;
@@ -200,10 +209,7 @@ const purchaseChartView = (()=>{
       const {labels,grid,axisPrice}=priceAxis(drawing,width,markY,priceText,wholeWon||!outside?marker?.current:undefined,wholeWon);
       svg.innerHTML=`<path class="price-chart-grid" d="${grid}"/>${drawing.svg}`;
       const markerText=marker?(outside?priceText:axisPrice)(marker.current):"",side=outside==="above"?"범위 위":outside==="below"?"범위 아래":"";
-      axis.innerHTML=labels+(marker?`<b class="price-chart-current ${marker.tone}${outside?` ${outside}`:""}" style="top:${markY.toFixed(2)}px" aria-label="현재가 ${markerText}${side?` · ${side}`:""}">${outside?`<span aria-hidden="true">${outside==="above"?"↑":"↓"}</span>`:""}${markerText}</b>`:"");
-      const quoteDate=quote?.asOf, separate=quoteSeparate||quoteDate!==barDate;
-      quoteNote.textContent=!marker?"현재가 정보없음":separate?`현재가 ${quoteDate} 기준 · 봉과 갱신 시점 다름`:"";
-      quoteNote.hidden=!quoteNote.textContent;
+      axis.innerHTML=labels+(marker?`<b class="price-chart-current ${marker.tone}${outside?` ${outside}`:""}" style="top:${markY.toFixed(2)}px" aria-label="현재가 ${markerText}${side?` · ${side}`:""}"><span class="price-chart-current-value">${markerText}</span>${outside?`<span class="price-chart-current-arrow" aria-hidden="true">${outside==="above"?"↑":"↓"}</span>`:""}</b>`:"");
       const currentName=marker?`현재가 ${markerText}${side?` · ${side}`:""}`:"현재가 정보없음";
       graph.setAttribute("aria-label",`${unitLabels[state.unit][0]}봉 캔들 차트 · ${currentName} · ${avgName.textContent}`);
       avg.classList.toggle("unavailable",average===null);
@@ -225,7 +231,15 @@ const purchaseChartView = (()=>{
       const count=saved?.count??periods[unit],start=!saved||saved.start+saved.count===saved.total?bars.length-count:saved.start;
       const next=fitRange(bars.length,start,count);
       state.ranges[unit]=range={...next,total:bars.length};
-      barDate=basisDate(history,unit);
+      const barDate=basisDate(history,unit),quoteDate=quote?.asOf;
+      const staleQuote=marker&&(quote.stale===true||priceOld(quote));
+      const oldDate=staleQuote?quoteDate:priceOld({asOf:barDate})?barDate:"";
+      const warning=oldDate?`지난 시세 · ${oldDate.slice(5).replace("-",".")} 기준`:"";
+      const separate=quoteSeparate||quoteDate!==barDate;
+      const note=!marker?"현재가 정보없음":separate?`현재가 ${quoteDate} 기준 · 봉과 갱신 시점 다름`:"";
+      quoteNote.textContent=[warning,note].filter(Boolean).join(" · ");
+      quoteNote.classList.toggle("old",!!oldDate);
+      quoteNote.hidden=!quoteNote.textContent;
       legend.innerHTML=averages.map(n=>`<span class="ma${n}" title="${n}${unitLabels[unit][1]} 종가 단순이동평균">MA${n}</span>`).join("");
       for(const button of unitButtons)button.setAttribute("aria-pressed",String(button.dataset.chartUnit===unit));
       cancelGesture();

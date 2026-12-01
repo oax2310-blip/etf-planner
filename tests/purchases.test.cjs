@@ -2590,15 +2590,39 @@ test('일봉이 아직 없어도 받은 주봉으로 시작하며 달러 차트 
   r.prices.fx=null;r.render();assert.equal(r.chartPart('average-name').textContent,'평단 정보없음');
 });
 
-test('오래된 봉도 상단 기준일 없이 표시하고 이동평균 범례와 봉 단위 선택을 같은 줄에 둔다',()=>{
+test('오래된 봉도 상단 기준일 없이 표시하되 지난 시세와 조회 실패는 안내 줄에서 알린다',()=>{
   const r=setup({manual:true,price:12000}),ticker=r.item.ticker;
-  r.prices.stocks[ticker].asOf='2026-01-09';
+  const quote=r.prices.stocks[ticker],note=()=>r.chartPart('quote-note');
+  let now=new Date(2026,0,13,12).getTime();
+  r.ctx.Date=class extends Date{constructor(...args){super(...(args.length?args:[now]));}};
+  quote.asOf='2026-01-09';
   r.chartSource(sampleChart(ticker));
   completePriceChartPlan(r);
   const storage=[...r.storage],doc=JSON.stringify(r.doc),svg=()=>r.chartPart('marks').innerHTML,press=selector=>r.input(selector).onclick();
   assert.match(r.html(),/class="card purchase-price-chart"/);
   assert.match(r.html(),/class="price-chart-header">\s*<div class="price-chart-units"[^>]*>[\s\S]*?<\/div>\s*<div class="price-chart-legend" data-chart-legend><\/div>\s*<\/div>/);
   assert.doesNotMatch(r.html(),/price-chart-fallback|class="card bp-chart"|price-warn|data-chart-(?:menu|mode|options|basis)\b/);
+  assert.equal(note().textContent,'지난 시세 · 01.09 기준');
+  assert.equal(note().hidden,false);
+  assert.ok(note().classList.contains('old'));
+  quote.asOf='2026-01-13';r.render();
+  assert.match(note().textContent,/^지난 시세 · 01\.09 기준.*봉과 갱신 시점 다름$/,'현재가가 최신이어도 오래된 봉을 알림');
+  assert.ok(note().classList.contains('old'));
+  quote.asOf='2026-01-09';
+  now=new Date(2026,0,12,12).getTime();r.render();
+  assert.equal(note().hidden,true,'정확히 3일 지난 시세에는 경고 없음');
+  assert.equal(note().classList.contains('old'),false);
+  quote.stale=true;r.render();
+  assert.equal(note().textContent,'지난 시세 · 01.09 기준','기준일이 최근이어도 조회 실패를 알림');
+  assert.equal(note().hidden,false);
+  assert.ok(note().classList.contains('old'));
+  delete quote.stale;
+  quote.asOf='2026-01-08';r.render();
+  assert.match(note().textContent,/^지난 시세 · 01\.08 기준.*봉과 갱신 시점 다름$/,'봉이 최근이어도 오래된 현재가를 알림');
+  assert.ok(note().classList.contains('old'));
+  quote.asOf='2026-01-09';r.render();
+  assert.equal(note().hidden,true);
+  assert.equal(note().classList.contains('old'),false);
   assert.match(r.chartPart('legend').innerHTML,/25일 종가 단순이동평균/);
   assert.match(svg(),/price-chart-candle/);
   press('[data-chart-unit=weekly]');assert.match(r.chartPart('legend').innerHTML,/60주 종가 단순이동평균/);
@@ -2608,7 +2632,7 @@ test('오래된 봉도 상단 기준일 없이 표시하고 이동평균 범례�
   assert.match(svg(),/price-chart-candle/);
   assert.match(svg(),/price-chart-ma ma120/);
   assert.match(r.chartPart('graph').getAttribute('aria-label'),/^월봉 캔들 차트/);
-  assert.match(r.chartPart('axis').innerHTML,/class="price-chart-current up"[^>]*>12,000</);
+  assert.match(r.chartPart('axis').innerHTML,/class="price-chart-current up"[^>]*><span class="price-chart-current-value">12,000</);
   r.render();
   assert.equal(r.input('[data-chart-unit=monthly]').getAttribute('aria-pressed'),'true','같은 화면 다시 그리기');
   r.prices.stocks[ticker].close=11000;r.render();
@@ -2618,6 +2642,8 @@ test('오래된 봉도 상단 기준일 없이 표시하고 이동평균 범례�
 
 test('가격축은 범위 밖 현재가를 축 눈금과 구분하고 봉·평단에 맞춘 가격 범위를 유지한다',()=>{
   const r=setup({manual:true,price:150}),ticker=r.item.ticker;
+  const now=new Date(2026,0,13,12).getTime();
+  r.ctx.Date=class extends Date{constructor(...args){super(...(args.length?args:[now]));}};
   r.chartSource({stocks:{[ticker]:{}},purchaseCharts:{[ticker]:{daily:['2026-01-08,96,110,95,103,','2026-01-09,103,109,98,107,']}}});
   r.item.averagePrice=100;completePriceChartPlan(r);
   const axis=()=>r.chartPart('axis').innerHTML,svg=()=>r.chartPart('marks').innerHTML;
@@ -2626,8 +2652,10 @@ test('가격축은 범위 밖 현재가를 축 눈금과 구분하고 봉·평�
   assert.match(axis(),/style="top:122\.00px">95</);
   assert.equal(avg,'84.00px');
   assert.match(axis(),/above" style="top:8\.00px" aria-label="현재가 150 · 범위 위"/);
+  assert.match(axis(),/<span class="price-chart-current-value">150<\/span><span class="price-chart-current-arrow" aria-hidden="true">↑<\/span>/);
   r.prices.stocks[ticker].close=80;r.render();
   assert.match(axis(),/below" style="top:122\.00px" aria-label="현재가 80 · 범위 아래"/);
+  assert.match(axis(),/<span class="price-chart-current-value">80<\/span><span class="price-chart-current-arrow" aria-hidden="true">↓<\/span>/);
   assert.match(axis(),/style="top:8\.00px">110</);
   assert.equal(svg(),grid);assert.equal(r.chartPart('average').style.top,avg);
   r.prices.stocks[ticker].close=105;r.render();
@@ -2636,7 +2664,7 @@ test('가격축은 범위 밖 현재가를 축 눈금과 구분하고 봉·평�
   assert.match(r.chartPart('quote-note').textContent,/현재가 2026-01-02 기준 · 봉과 갱신 시점 다름/);
   delete r.prices.stocks[ticker];r.render();
   assert.doesNotMatch(axis(),/price-chart-current/);
-  assert.equal(r.chartPart('quote-note').textContent,'현재가 정보없음');
+  assert.equal(r.chartPart('quote-note').textContent,'지난 시세 · 01.09 기준 · 현재가 정보없음');
   assert.equal(r.chartPart('average-name').textContent,'평단 정보없음');
 });
 
@@ -2686,8 +2714,27 @@ test('원화는 좁은 가격 범위에서도 정수로 표시하고 현재가�
   assert.ok(ticks.every(text=>/^[\d,]+$/.test(text)&&text!=='1,000'));
   r.prices.stocks[ticker].close=1004.495;r.render();
   assert.match(r.chartPart('axis').innerHTML,/aria-label="현재가 1,004 · 범위 위"/);
-  assert.doesNotMatch(r.chartPart('axis').innerHTML,/>1,004<\/span>/);
+  assert.doesNotMatch(r.chartPart('axis').innerHTML,/class="price-chart-tick"[^>]*>1,004<\/span>/);
 });
+
+for(const [low,high,price,minTicks] of [[9995.3,10004.7,10000,2],[99.2,100.8,99.21,1],[9995,10005,10000,2]])
+  test(`원화 눈금 숫자와 격자가 실제 정수 가격에 놓인다 (${low}~${high})`,()=>{
+    const r=setup({manual:true,price}),ticker=r.item.ticker;
+    r.chartSource({stocks:{[ticker]:{weekly:[['2026-01-02',low,high,low,low,0],['2026-01-09',low,high,low,high,0]]}}});
+    completePriceChartPlan(r);
+    const marks=r.chartPart('marks').innerHTML;
+    const [,top,bottom]=marks.match(/class="price-chart-candle [^"]+ wick" d="M[\d.]+ ([\d.]+)V([\d.]+)/).map(Number);
+    const grid=[...marks.matchAll(/M0 ([\d.]+)H276/g)].map(([,y])=>y);
+    const ticks=[...r.chartPart('axis').innerHTML.matchAll(/class="price-chart-tick" style="top:([\d.]+)px">([\d,]+)<\/span>/g)];
+    const priceAt=y=>high-(Number(y)-top)/(bottom-top)*(high-low);
+    assert.ok(ticks.length>=minTicks,'표시 가능한 눈금이 모두 빠지면 안 됨');
+    for(const [,y,label] of ticks){
+      const shown=Number(label.replaceAll(',',''));
+      assert.ok(Math.abs(shown-priceAt(y))<.01,`${label} 눈금의 실제 가격 ${priceAt(y)}`);
+      assert.ok(grid.includes(y),'표시된 눈금 위치에 격자선이 있음');
+    }
+    assert.ok(grid.every(y=>Math.abs(priceAt(y)-Math.round(priceAt(y)))<.01),'격자선도 정수 가격에 놓임');
+  });
 
 test('긴 정밀도 눈금이 가격축의 너비를 정하고 날짜는 플롯 열에 놓인다',()=>{
   const low=1234567.890123,high=1234567.890456;
@@ -2700,6 +2747,10 @@ test('긴 정밀도 눈금이 가격축의 너비를 정하고 날짜는 플롯 
   assert.equal(cssRule(css,'.price-chart-graph')['grid-template-columns'],'minmax(0,1fr)max-content');
   assert.equal(cssRule(css,'.price-chart-tick,.price-chart-current').position,'relative','숫자 너비가 축 열의 크기에 포함');
   assert.equal(cssRule(css,'.price-chart-tick,.price-chart-current')['grid-area'],'1/1','눈금과 현재가가 같은 칸에 배치');
+  assert.equal(cssRule(css,'.price-chart-tick,.price-chart-current')['justify-self'],'start','현재가와 눈금 숫자가 같은 위치에서 시작');
+  assert.equal(cssRule(css,'.price-chart-current')['font-weight'],'435');
+  assert.equal(cssRule(css,'.price-chart-current-value::before').inset,'-1px-2px','가로 정렬에 영향을 주지 않고 숫자 뒤에 그림');
+  assert.equal(cssRule(css,'.price-chart-quote-note.old').color,'var(--warn)');
   assert.equal(cssRule(css,'.price-chart-dates')['margin-right'],undefined,'그리드 밖 축 너비를 별도로 빼지 않음');
 });
 
