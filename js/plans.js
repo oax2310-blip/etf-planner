@@ -94,13 +94,30 @@ function planStageProgress(p,i){
   return {target,amount:amount||0,remaining,recorded:!!fill||!!p.checked?.[i],done:!!p.checked?.[i],byValue,
     qty:byValue?null:amount||0,trade:{...planned,price:fill?.price??planned.price,qty:byValue?null:amount||0,value:byValue?amount||0:null}};
 }
+function planTradeKeySafe(p){
+  return !!p&&state.plans.includes(p)&&typeof p.id==="string"&&p.id.trim()!==""&&planById(state.plans,p.id)===p;
+}
+function planTradeKeyReadable(p){
+  if(!p||typeof p.id!=="string"||!p.id.trim())return false;
+  const matches=state.plans.filter(x=>x.id===p.id);
+  return matches.length===0||matches.length===1&&matches[0]===p;
+}
+function uniquePlanSaleItem(targetId){
+  if(typeof targetId!=="string"||!targetId.trim())return null;
+  const matches=planSaleItems().filter(x=>x.it.id===targetId);
+  return matches.length===1?matches[0]:null;
+}
+function warnDuplicatePlanTrade(){
+  if(typeof alert==="function")alert("같은 ID이거나 ID가 없는 분할매도 계획이 있어 체결을 기록할 수 없습니다.");
+}
 // 누적 체결 입력·전량 체크 공통. 추가 체결은 기존 반영 키를 rescale해 차이만 반영하고, 0이면 기존 자산 반영을 되돌린다.
 function recordPlanFill(p,i,n,redraw=renderPlans,quantity=null){
+  if(!planTradeKeySafe(p)){warnDuplicatePlanTrade();return redraw();}
   const r=planStageProgress(p,i),key=`sell:${p.id}:${i}`;
   if(!Number.isFinite(n)||n<0||n>0&&!(r.trade.price>0)||!quantity&&n>(r.target||0)||!r.byValue&&n>0&&!hasPlanShares(p.ticker,n))return redraw();
   if(n===0&&!quantity?.qty){p.checked[i]=false;if(p.fills){delete p.fills[i];if(!Object.keys(p.fills).length)delete p.fills;}save();planLink("uncheck",key);return redraw();}
   const fill={price:r.trade.price,...(r.byValue?{plannedValue:r.target,value:n,...(quantity?{plannedQty:quantity.target,qty:quantity.qty}:{})}:{plannedQty:r.target,qty:n})},trade={...r.trade,...(r.byValue?{value:n,...(quantity?{qty:quantity.qty}:{})}:{qty:n})};
-  const commit=()=>{if(!state.plans.includes(p)||i>=p.stages)return false;p.fills={...(p.fills||{}),[i]:fill};p.checked[i]=quantity?quantity.qty>=quantity.target:n>=r.target;save();return key;};
+  const commit=()=>{if(!planTradeKeySafe(p)||i>=p.stages)return false;p.fills={...(p.fills||{}),[i]:fill};p.checked[i]=quantity?quantity.qty>=quantity.target:n>=r.target;save();return key;};
   if(r.recorded){if(commit())planLink("rescale",key,trade);redraw();}
   else planLink("check",{ticker:planTicker(p.ticker),trade,label:`${p.title} ${i+1}회 매도`,prefer:[`sell:${p.id}:`],redraw,commit});
 }
@@ -109,7 +126,7 @@ function recordPlanFill(p,i,n,redraw=renderPlans,quantity=null){
 function planSourceQuantityProgress(p,i,referenceOnly=false){
   const r=planStageProgress(p,i);if(!r.byValue)return r;
   const scale=10**planShareDigits(p),rate=p.currency==="USD"?Number(p.fx):1,price=r.trade.price,cost=price*rate;
-  const rec=typeof assetStore==="object"?assetStore.doc?.allocation?.trades?.[`sell:${p.id}:${i}`]:null,items=Array.isArray(rec?.items)?rec.items:[];
+  const rec=planTradeKeyReadable(p)&&typeof assetStore==="object"?assetStore.doc?.allocation?.trades?.[`sell:${p.id}:${i}`]:null,items=Array.isArray(rec?.items)?rec.items:[];
   const applied=Number.isFinite(rec?.qty)?rec.qty:items.length&&items.every(e=>Number.isFinite(e.shares))?Math.abs(items.reduce((n,e)=>n+e.shares,0)):null;
   const target=p.fills?.[i]?.plannedQty??(cost>0?referenceOnly?r.target*1e4/cost:Math.floor(r.target*1e4/cost*scale+1e-9)/scale:null);
   const amount=p.fills?.[i]?.qty??applied??(cost>0?Math.round(r.amount*1e4/cost*scale)/scale:0);
@@ -132,7 +149,7 @@ function planRecordedSaleRows(p,i){
   const e=p.fills?.[i]?.execution;
   if(e?.group)return e.rows;
   if(e)return [e];
-  const rec=planSaleAssets()?.trades?.[`sell:${p.id}:${i}`];
+  const rec=planTradeKeyReadable(p)?planSaleAssets()?.trades?.[`sell:${p.id}:${i}`]:null;
   return (rec?.items||[]).filter(r=>Number.isFinite(r.shares)&&r.shares<0).map(r=>({targetId:r.id,qty:-r.shares,plannedQty:-r.shares}));
 }
 function planSaleHolding(found,p){
@@ -176,7 +193,7 @@ function planLinkedSaleExecution(p,i){
   const stored=p.fills?.[i]?.execution;
   let rows;
   if(stored?.group){
-    rows=stored.rows.map(row=>{const found=planSaleItems().find(x=>x.it.id===row.targetId);
+    rows=stored.rows.map(row=>{const found=uniquePlanSaleItem(row.targetId);
       return row.qty||!found?{...row}:{...row,...planSaleHolding(found,p),plannedQty:row.plannedQty,qty:0};});
   }else{
     const schedule=planLinkedSaleSchedule(p);if(!schedule)return null;
@@ -187,6 +204,7 @@ function planLinkedSaleExecution(p,i){
 }
 // 각 계좌의 누적 체결을 그대로 반영한다. 회차 전체 체크는 모든 계좌의 잔량을 채우며, 정정은 이전 반영을 되돌린 뒤 정확한 계좌별 양으로 다시 반영한다.
 function recordPlanGroupFill(p,i,changes,complete=false,redraw=renderPlans){
+  if(!planTradeKeySafe(p)){warnDuplicatePlanTrade();return redraw();}
   const e=planSaleExecution(p,i);if(!e?.group||!(e.sourcePrice>0))return redraw();
   const key=`sell:${p.id}:${i}`,rows=e.rows.map(row=>({...row,qty:changes?.has(row.targetId)?changes.get(row.targetId):row.qty}));
   if(rows.some(r=>!Number.isSafeInteger(r.qty)||r.qty<0||r.plannedQty===null||r.qty>r.plannedQty))return redraw();
@@ -195,13 +213,13 @@ function recordPlanGroupFill(p,i,changes,complete=false,redraw=renderPlans){
   const picks=[];let value=0;
   for(const row of rows){
     if(!row.qty)continue;
-    const found=planSaleItems().find(x=>x.it.id===row.targetId),old=e.rows.find(r=>r.targetId===row.targetId)?.qty||0,held=found?planSaleHolding(found,p).held:null,rate=row.currency==="USD"?row.fx:1;
+    const found=uniquePlanSaleItem(row.targetId),old=e.rows.find(r=>r.targetId===row.targetId)?.qty||0,held=found?planSaleHolding(found,p).held:null,rate=row.currency==="USD"?row.fx:1;
     if(!found||linkTicker(assetTradeTicker(found.it))!==linkTicker(row.ticker)||!(row.price>0)||!(rate>0)||held===null||row.qty-old>held)return redraw();
     const amount=row.qty*row.price*rate/1e4;value+=amount;picks.push({id:row.targetId,unit:row.unit,n:row.unit==="shares"?row.qty:amount});
   }
   const source=planStageProgress(p,i),ratio=e.plannedQty>0?qty/e.plannedQty:1;
   const fill={price:e.sourcePrice,...(source.byValue?{plannedValue:source.target,value:source.target*ratio}:{plannedQty:source.target,qty:(source.target||0)*ratio}),execution:{group:true,sourcePrice:e.sourcePrice,plannedQty:e.plannedQty,qty,rows:rows.map(({held,...row})=>row)}};
-  const commit=()=>{if(!state.plans.includes(p))return false;p.fills={...(p.fills||{}),[i]:fill};p.checked[i]=rows.every(r=>r.qty>=r.plannedQty);save();return key;};
+  const commit=()=>{if(!planTradeKeySafe(p))return false;p.fills={...(p.fills||{}),[i]:fill};p.checked[i]=rows.every(r=>r.qty>=r.plannedQty);save();return key;};
   planLink("check",{trade:{sign:-1,qty:qty||null,value:value||null,currency:"KRW"},picks,label:`${p.title} ${i+1}회 통합 매도`,redraw,commit});
 }
 // 기존 자산 id에서 실제 ETF 코드·현재가를 읽고 기준 ETF 현재가×주수×환율을 실제 ETF 정수 주로 내림(보유량 한도).
@@ -213,7 +231,7 @@ function planSaleExecution(p,i){
   if(planStageProgress(p,i).recorded)return null; // 옛 체결은 당시 기준 ETF 단위 유지
   const linked=planLinkedSaleExecution(p,i);if(linked)return linked;
   if(!p.sellTargetId)return null;
-  const found=planSaleItems().find(x=>x.it.id===p.sellTargetId),quote=found&&assetTradeQuote(planSalePrices(),found.it),q=quote?.kind===purchaseQuoteKind(assetTradeTicker(found?.it))?quote:null,fx=Number(p.fx),price=q?krwPrice(q,fx):null;
+  const found=uniquePlanSaleItem(p.sellTargetId),quote=found&&assetTradeQuote(planSalePrices(),found.it),q=quote?.kind===purchaseQuoteKind(assetTradeTicker(found?.it))?quote:null,fx=Number(p.fx),price=q?krwPrice(q,fx):null;
   const same=found&&linkTicker(assetTradeTicker(found.it))===planTicker(p.ticker),source=planSourceQuantityProgress(p,i,!same);
   const sourceQuote=assetQuote(planSalePrices(),planTicker(p.ticker)),reference=sourceQuote?.kind===planQuoteKind(p.ticker,p.currency)?sourceQuote:null,referencePrice=Number(reference?.close)>0?Number(reference.close):source.trade.price;
   const sourceRate=p.currency==="USD"?fx:1,budget=source.target!==null&&sourceRate>0?source.target*referencePrice*sourceRate:null;
@@ -229,17 +247,19 @@ function planQuantityProgress(p,i){
   return raw;
 }
 function recordPlanExecution(p,i,n,redraw){
+  if(!planTradeKeySafe(p)){warnDuplicatePlanTrade();return redraw();}
   const r=planQuantityProgress(p,i),e=r.execution,key=`sell:${p.id}:${i}`;
   if(!e||!Number.isSafeInteger(n)||n<0||n>0&&!(e.sourcePrice>0)||e.plannedQty===null||n>e.plannedQty)return redraw();
   if(n===0){p.checked[i]=false;if(p.fills){delete p.fills[i];if(!Object.keys(p.fills).length)delete p.fills;}save();planLink("uncheck",key);return redraw();}
-  if(!planSaleItems().some(x=>x.it.id===e.targetId))return redraw();
+  if(!uniquePlanSaleItem(e.targetId))return redraw();
   const source=planStageProgress(p,i),rate=e.currency==="USD"?e.fx:1,trade={sign:-1,qty:n,price:e.price,currency:e.currency,value:Number((n*e.price*rate/1e4).toFixed(8))};
   const fill={price:e.sourcePrice,...(source.byValue?{plannedValue:source.target,value:source.target*n/e.plannedQty}:{plannedQty:e.sourceQty,qty:e.sourceQty*n/e.plannedQty}),execution:{...e,qty:n}};delete fill.execution.recorded;
-  const commit=()=>{if(!state.plans.includes(p))return false;p.fills={...(p.fills||{}),[i]:fill};p.checked[i]=n>=e.plannedQty;save();return key;};
+  const commit=()=>{if(!planTradeKeySafe(p))return false;p.fills={...(p.fills||{}),[i]:fill};p.checked[i]=n>=e.plannedQty;save();return key;};
   if(e.recorded){if(commit())planLink("rescale",key,trade);redraw();}
   else planLink("check",{ticker:e.ticker,ownId:e.targetId,targetId:e.targetId,trade,label:`${p.title} ${i+1}회 매도`,redraw,commit});
 }
 function recordPlanQuantity(p,i,n,redraw=renderPlans){
+  if(!planTradeKeySafe(p)){warnDuplicatePlanTrade();return redraw();}
   const execution=planSaleExecution(p,i);
   if(execution?.group){
     if(n!==0&&n!==execution.plannedQty&&execution.rows.length!==1)return redraw();
@@ -507,8 +527,9 @@ function renderPlans(){
   $$("#planMain [data-stage]").forEach(el=>el.onchange=()=>{const i=Number(el.dataset.stage), pid=p.id, key=`sell:${pid}:${i}`;
     if(!el.checked)return recordPlanQuantity(p,i,0);
     const r=planQuantityProgress(p,i);if(!(r.trade.price>0))return renderPlans();if(r.execution?.group)return recordPlanGroupFill(p,i,new Map(r.execution.rows.map(row=>[row.targetId,row.plannedQty])),true);if(r.target>0)return recordPlanQuantity(p,i,r.target);if(r.target===null||r.execution||r.pendingAccount)return renderPlans();
+    if(!planTradeKeySafe(p)){warnDuplicatePlanTrade();return renderPlans();}
     planLink("check",{ticker:planTicker(p.ticker),trade:{...planTrade(p,i),qty:0,value:null},label:`${p.title} ${i+1}회 매도`,prefer:[`sell:${pid}:`],redraw:renderPlans,
-      commit:()=>{if(!state.plans.includes(p)||i>=p.checked.length)return false;p.checked[i]=true;save();return key;}});});
+      commit:()=>{if(!planTradeKeySafe(p)||i>=p.checked.length)return false;p.checked[i]=true;save();return key;}});});
   onEdit("#planMain [data-sale-filled]",(v,el)=>{recordPlanQuantity(p,Number(el.dataset.saleFilled),String(v).trim()===""?NaN:Number(v));return false;});
   onEdit("#planMain [data-sale-member]",(v,el)=>{recordPlanGroupFill(p,Number(el.dataset.saleStage),new Map([[el.dataset.saleMember,String(v).trim()===""?NaN:Number(v)]]));return false;});
   $$("#planMain [data-sale-partial]").forEach(el=>{el.indeterminate=true;});
@@ -516,8 +537,17 @@ function renderPlans(){
   if(typeof bindTradeCardSwitch==="function")bindTradeCardSwitch("plan",planTicker(p.ticker),renderPlans);
   fitNames();
 }
-const planDialog=$("planDialog"); let editingId=null, editingPlan=null, dialogBase={};
-const editingTarget=()=>editingPlan&&state.plans.includes(editingPlan)?editingPlan:planById(state.plans,editingId);
+const planDialog=$("planDialog"); let editingId=null, editingPlan=null, editingSnap=null, dialogBase={};
+function resolvePlanTarget(opened,openedId,snap){
+  if(!opened)return null;
+  if(state.plans.includes(opened))return opened;
+  const matches=planCardMatches(state.plans,opened);
+  if(matches.length!==1)return null;
+  const candidate=matches[0];
+  if(openedId)return planById(state.plans,openedId)===candidate?candidate:null;
+  return snap&&JSON.stringify(candidate)===snap?candidate:null;
+}
+const editingTarget=()=>editingPlan?resolvePlanTarget(editingPlan,editingId,editingSnap):editingId?planById(state.plans,editingId):null;
 // 자산 배분의 기준 종목을 코드별로 한 번씩 보여 준다. 추종 ETF는 기준 코드로 고르고 같은 코드의 모든 계좌를 합산한다.
 // 창을 열거나 종목을 고르는 동안 원본 자산·계획은 바꾸지 않고, 저장할 때 기존 계획 필드에만 반영한다.
 function planAllocOptions(){
@@ -629,7 +659,7 @@ function planLive(fill=[]){
 $("planForm").addEventListener("input",e=>{if(e.target===planPicker().input)return;const n=e.target.name;if(n==="startUnit")startMode(e.target.form.elements,true);
   if(n==="endUnit")endMode(e.target.form.elements);
   planLive(n==="ticker"||n==="currency"?["start","end"]:n==="startN"||n==="startUnit"?["start"]:n==="endN"||n==="endUnit"?["end"]:[]);});
-function openPlanDialog(p){editingPlan=p||null;editingId=p?.id||null; const form=$("planForm"), f=form.elements;form.reset();planPicker().clear();planPick=p&&planAllocOptions().some(o=>o.ticker===linkTicker(p.ticker))?linkTicker(p.ticker):null;$("dialogTitle").textContent=p?`${p.ticker} 계획 수정`:"새 분할매도 계획";$("deletePlanBtn").classList.toggle("hidden",!p);
+function openPlanDialog(p){editingPlan=p||null;editingId=p?.id||null;editingSnap=p?JSON.stringify(p):null; const form=$("planForm"), f=form.elements;form.reset();planPicker().clear();planPick=p&&planAllocOptions().some(o=>o.ticker===linkTicker(p.ticker))?linkTicker(p.ticker):null;$("dialogTitle").textContent=p?`${p.ticker} 계획 수정`:"새 분할매도 계획";$("deletePlanBtn").classList.toggle("hidden",!p);
   f.valueKrw.readOnly=false;f.valueKrw.dataset.typed="";
   if(p){for(const [k,v] of Object.entries({ticker:p.ticker,title:p.title,cardName:p.cardName??"",currency:p.currency,startLabel:p.startLabel,startPrice:p.startPrice??"",endPrice:p.endPrice??"",stages:p.stages,valueKrw:p.valueKrw??"",fx:p.fx})){if(f[k])f[k].value=["fx","startPrice","endPrice","valueKrw"].includes(k)?moneyInputText(v):v;}f.shares.value=p.holdings[0]?.shares||"";f.salePct.value=planSalePct(p);
     const m=/^(\d+)(일선|주선|개월선)$/.exec(maKey(p.endLabel));f.endN.value=m?m[1]:"";f.endUnit.value=m?m[2]:"";if(planEndPct(p)){f.endN.value=planEndPct(p);f.endUnit.value="pct";}else if(!m)f.endLabel.value=p.endLabel??"";
@@ -639,18 +669,33 @@ function openPlanDialog(p){editingPlan=p||null;editingId=p?.id||null; const form
   startMode(f);endMode(f);dialogBase={start:f.startPrice.value,end:f.endPrice.value};planLive();planDialog.showModal();
   if(!p&&typeof matchMedia==="function"&&matchMedia("(hover:hover) and (pointer:fine)").matches)planPicker().focus();} // 새 계획은 분할매수 창처럼 PC에서만 검색 칸에
 $("addPlanBtn").onclick=()=>openPlanDialog();
-$("deletePlanBtn").onclick=()=>{const p=editingTarget();if(!p||!confirm(`${p.ticker} 계획을 삭제할까요?`))return;state.plans=state.plans.filter(x=>x!==p);selectPlanCard(state.plans[0]||null,false);save();planDialog.close();render();};
-planDialog.querySelectorAll("[data-close-plan]").forEach(b=>b.onclick=()=>planDialog.close());
-const nameDialog=$("nameDialog"); let namingId=null,namingPlan=null,namingSave=null; // 카드 이름만 고치는 창(규칙은 renderPlans 위 주석). 분할매수는 저장 콜백으로 자기 계획만 수정하고 비웠을 때 보일 이름(name)을 넘긴다.
-function openNameDialog(pid,options=null){const obj=pid&&typeof pid==="object"?pid:null,p=options||obj||planById(state.plans,pid);if(!p||nameDialog.open)return;namingPlan=options?null:p;namingId=obj?obj.id:pid;namingSave=typeof options?.onSave==="function"?options.onSave:null;const input=$("nameForm").elements.cardName,shownName=options?String(options.name||"").trim():planShownName(p);$("nameTitle").textContent=`${shownName} 카드 이름`;input.value=p.cardName??"";input.placeholder=shownName;nameDialog.showModal();input.focus();input.select();}
-nameDialog.querySelector("[data-close-name]").onclick=()=>nameDialog.close();
-$("nameForm").addEventListener("submit",e=>{e.preventDefault();const p=namingPlan&&state.plans.includes(namingPlan)?namingPlan:planById(state.plans,namingId),v=String(e.target.elements.cardName.value).trim(),commit=namingSave;namingPlan=null;namingSave=null;nameDialog.close();if(commit){commit(v);return;}if(!p||v===String(p.cardName||"").trim())return;if(v)p.cardName=v;else delete p.cardName;save();renderPlans();});
+$("deletePlanBtn").onclick=()=>{
+  const p=editingTarget();
+  if(!p){if(editingPlan&&typeof alert==="function")alert("동기화에서 분할매도 계획이 바뀌었거나 삭제되어 삭제하지 않았습니다. 창을 닫고 다시 열어 주세요.");return;}
+  if(!confirm(`${p.ticker} 계획을 삭제할까요?`))return;
+  state.plans=state.plans.filter(x=>x!==p);selectPlanCard(state.plans[0]||null,false);editingPlan=null;editingId=null;editingSnap=null;save();planDialog.close();render();
+};
+planDialog.querySelectorAll("[data-close-plan]").forEach(b=>b.onclick=()=>{editingPlan=null;editingId=null;editingSnap=null;planDialog.close();});
+const nameDialog=$("nameDialog"); let namingId=null,namingPlan=null,namingSnap=null,namingSave=null; // 카드 이름만 고치는 창(규칙은 renderPlans 위 주석). 분할매수는 저장 콜백으로 자기 계획만 수정하고 비웠을 때 보일 이름(name)을 넘긴다.
+function openNameDialog(pid,options=null){const obj=pid&&typeof pid==="object"?pid:null,p=options||obj||planById(state.plans,pid);if(!p||nameDialog.open)return;namingPlan=options?null:p;namingId=obj?obj.id:pid;namingSnap=options?null:JSON.stringify(p);namingSave=typeof options?.onSave==="function"?options.onSave:null;const input=$("nameForm").elements.cardName,shownName=options?String(options.name||"").trim():planShownName(p);$("nameTitle").textContent=`${shownName} 카드 이름`;input.value=p.cardName??"";input.placeholder=shownName;nameDialog.showModal();input.focus();input.select();}
+nameDialog.querySelector("[data-close-name]").onclick=()=>{namingPlan=null;namingId=null;namingSnap=null;namingSave=null;nameDialog.close();};
+$("nameForm").addEventListener("submit",e=>{
+  e.preventDefault();
+  const opened=namingPlan,openedId=namingId,openedSnap=namingSnap,v=String(e.target.elements.cardName.value).trim(),commit=namingSave;
+  namingPlan=null;namingId=null;namingSnap=null;namingSave=null;nameDialog.close();
+  if(commit){commit(v);return;}
+  const p=resolvePlanTarget(opened,openedId,openedSnap);
+  if(!p){if(opened&&typeof alert==="function")alert("동기화에서 분할매도 계획이 바뀌었거나 삭제되어 이름을 바꾸지 않았습니다. 창을 닫고 다시 열어 주세요.");return;}
+  if(v===String(p.cardName||"").trim())return;
+  if(v)p.cardName=v;else delete p.cardName;save();renderPlans();
+});
 // 저장: 종목·자동 기준선·통화를 바꿨거나 새 계획이면 auto를 지금 시세 기준으로 다시 표시한다(창에서 채운 값과 같음 — 창에서 직접 고친 기준가는 그 칸 시세가 다음에 바뀔 때까지 둠).
 // 평가액만 넣은 계획은 평가액·종목·통화를 바꿨거나 새 계획일 때만 valueBase를 지금 시세로 다시 둔다(시세가 없으면 delete). 수량을 넣거나 평가액을 비우면 delete.
 // 빈 자동 기준가는 저장하지 않고 다음 시세를 기다린다. 이전 auto 표시도 비워 같은 값의 시세가 다시 들어오면 채울 수 있게 한다.
 $("planForm").addEventListener("submit",e=>{
   e.preventDefault();planLive();if(!e.target.reportValidity())return;
   const f=new FormData(e.target), val=k=>String(f.get(k)||"").trim(), ticker=planTicker(val("ticker")), stages=Math.max(2,Math.min(250,Number(val("stages"))||30)), old=editingTarget();
+  if(editingPlan&&!old){if(typeof alert==="function")alert("동기화에서 분할매도 계획이 바뀌었거나 삭제되어 저장하지 않았습니다. 창을 닫고 다시 열어 주세요.");return;}
   const endPct=val("endUnit")==="pct"?Number(val("endN")):null, shares=Number(val("shares")), held=hasPlanShares(ticker,shares), endLabel=endPct?pctEndLabel(endPct):!val("endUnit")?val("endLabel"):lineOf(e.target.elements,"end"), startAuto=!endPct&&!!val("startUnit"), startLabel=startAuto?lineOf(e.target.elements,"start"):val("startLabel"), currency=val("currency")==="KRW"?"KRW":"USD", moved=old&&(old.ticker!==ticker||old.endLabel!==endLabel||old.currency!==currency||!!old.startAuto!==startAuto||startAuto&&old.startLabel!==startLabel);
   const valueKrw=held?null:moneyInputNumber(val("valueKrw")), locked=old&&(old.checked.some(Boolean)||Object.keys(old.fills||{}).length>0);
   if(locked&&(ticker!==old.ticker||currency!==old.currency||stages!==old.stages||shares!==Number(old.holdings[0]?.shares||0)||planSalePct({salePct:Number(val("salePct"))})!==planSalePct(old)||valueKrw!==(old.valueKrw??null))){
@@ -661,7 +706,7 @@ $("planForm").addEventListener("submit",e=>{
   for(const key of ["startPrice","endPrice"])if(val(key)===""){delete p[key];if(p.auto)delete p.auto[key];}
   if(rebase||valueKrw==null){const base=valueKrw==null?null:priceRound(planQuote(ticker,currency)?.close,currency==="KRW"?0:2);if(base)p.valueBase=base;else delete p.valueBase;} // 평가액 기준 가격(규칙은 stageWorth 위 주석)
   if(moved||!old){delete p.auto;const mark=JSON.parse(JSON.stringify(p));if(fillPrices({plans:[mark],futures:state.futures},priceData))p.auto=mark.auto;}
-  if(!old)state.plans.push(p);selectPlanCard(p);save();planDialog.close();render();});
+  if(!old)state.plans.push(p);editingPlan=null;editingId=null;editingSnap=null;selectPlanCard(p);save();planDialog.close();render();});
 // 자산 페이지에서 계좌·보유량 또는 실제 ETF 시세가 바뀌면 분할매도에도 반영한다. 입력 중에는 다시 그리지 않는다.
 if(typeof assetStore==="object"&&typeof assetStore.subscribe==="function")assetStore.subscribe(type=>{
   if(!["change","prices"].includes(type)||state.tab!=="plans")return;

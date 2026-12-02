@@ -1,0 +1,924 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const root = path.join(__dirname, '..');
+const loadFile = name => fs.readFileSync(path.join(root, 'js', name), 'utf8');
+const plain = v => JSON.parse(JSON.stringify(v));
+
+function makeEl(id = '', tag = 'div') {
+  const listeners = new Map();
+  const classes = new Set();
+  const attrs = new Map();
+  const el = {
+    id, tagName: tag.toUpperCase(), value: '', textContent: '', innerHTML: '', placeholder: '',
+    hidden: false, disabled: false, readOnly: false, required: false, checked: false, open: false,
+    dataset: {}, style: {setProperty() {}},
+    classList: {
+      add: (...xs) => xs.forEach(x => classes.add(x)),
+      remove: (...xs) => xs.forEach(x => classes.delete(x)),
+      toggle: (x, on) => on === undefined ? (classes.has(x) ? (classes.delete(x), false) : (classes.add(x), true)) : (on ? classes.add(x) : classes.delete(x), !!on),
+      contains: x => classes.has(x),
+    },
+    setAttribute(k, v) { attrs.set(k, String(v)); },
+    getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+    addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
+    dispatch(type, ev = {}) {
+      ev.currentTarget = el; ev.target = ev.target || el;
+      ev.preventDefault = ev.preventDefault || (() => { ev.defaultPrevented = true; });
+      if (type === 'submit' && typeof el.onsubmit === 'function') el.onsubmit(ev);
+      if (type === 'click' && typeof el.onclick === 'function') el.onclick(ev);
+      if (type === 'change' && typeof el.onchange === 'function') el.onchange(ev);
+      for (const fn of listeners.get(type) || []) fn(ev);
+      return ev;
+    },
+    showModal() { el.open = true; },
+    close() { el.open = false; for (const fn of listeners.get('close') || []) fn({target: el}); },
+    focus() {}, select() {}, blur() {}, scrollIntoView() {},
+    setCustomValidity(m) { el._validity = m; },
+    checkValidity() { return !el._validity; },
+    reportValidity() { return !el._validity; },
+    closest() { return null; },
+    contains() { return false; },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    getClientRects() { return []; },
+    append() {}, replaceChildren() {},
+  };
+  return el;
+}
+
+function makeStorage(seed = {}) {
+  const map = new Map(Object.entries(seed));
+  return {
+    getItem: k => map.has(k) ? map.get(k) : null,
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: k => map.delete(k),
+    dump: () => Object.fromEntries(map),
+  };
+}
+
+function parseAttr(tag, name) {
+  const m = new RegExp(`\\b${name}="([^"]*)"`).exec(tag);
+  return m ? m[1] : undefined;
+}
+
+function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null} = {}) {
+  const storage = makeStorage();
+  const alerts = [], confirms = [], toasts = [];
+  let confirmAnswer = true;
+  const nodes = {};
+  const getNode = id => (nodes[id] ||= makeEl(id));
+  for (const id of [
+    'planList', 'planMain', 'planDialog', 'planForm', 'dialogTitle', 'deletePlanBtn',
+    'addPlanBtn', 'planItemSearch', 'planAllocPickerHint', 'planAllocHold', 'endLineName',
+    'startNote', 'endNote', 'sharesLabel', 'tickerNote', 'worthNote', 'saleNote',
+    'nameDialog', 'nameForm', 'nameTitle',
+    'linkDialog', 'linkForm', 'linkWhat', 'linkHint', 'linkRows', 'linkSkip',
+    'rebuyList', 'rebuyMain', 'addRebuyBtn', 'rebuyDialog', 'rebuyForm', 'rebuyTitle',
+    'deleteRebuyBtn', 'rebuyItemSearch', 'rebuyHoldingHint', 'rebuyRuleDialog', 'rebuyRuleError',
+    'syncStatus', 'syncSummary', 'syncBtn', 'localSaveWarning', 'plannerLocalSaveWarning',
+    'assetLocalSaveWarning', 'plannerLocalSaveMessage', 'assetLocalSaveMessage',
+    'conflictDialog', 'recoveryNotice',
+  ]) getNode(id);
+
+  // Plan form fields
+  const planFieldNames = ['ticker', 'title', 'cardName', 'currency', 'startLabel', 'startPrice', 'endLabel', 'endPrice', 'stages', 'valueKrw', 'fx', 'shares', 'salePct', 'startN', 'startUnit', 'endN', 'endUnit'];
+  nodes.planForm.elements = {};
+  for (const name of planFieldNames) {
+    const f = makeEl(`pf_${name}`, 'input'); f.name = name;
+    nodes.planForm.elements[name] = f;
+  }
+  nodes.planForm.reset = () => {
+    for (const f of Object.values(nodes.planForm.elements)) { f.value = ''; f.disabled = false; f.hidden = false; f.readOnly = false; }
+    nodes.planForm.elements.currency.value = 'KRW';
+    nodes.planForm.elements.stages.value = '2';
+    nodes.planForm.elements.salePct.value = '100';
+  };
+  nodes.planForm.reportValidity = () => true;
+  nodes.planDialog.querySelectorAll = sel => sel === '[data-close-plan]' ? [] : [];
+
+  // Name form fields
+  nodes.nameForm.elements = {cardName: makeEl('nf_cardName', 'input')};
+  nodes.nameDialog.querySelector = sel => sel === '[data-close-name]' ? makeEl('closeName', 'button') : null;
+
+  // Rebuy form fields
+  const rebuyFieldNames = ['name', 'ticker', 'holding'];
+  nodes.rebuyForm.elements = {};
+  for (const name of rebuyFieldNames) {
+    const f = makeEl(`rf_${name}`, 'input'); f.name = name;
+    nodes.rebuyForm.elements[name] = f;
+  }
+  nodes.rebuyForm.reset = () => { for (const f of Object.values(nodes.rebuyForm.elements)) { f.value = ''; f.readOnly = false; } };
+  nodes.rebuyDialog.querySelectorAll = () => [];
+  nodes.rebuyRuleDialog.querySelectorAll = () => [];
+  const rebuyRuleForm = makeEl('rebuyRuleForm', 'form');
+  rebuyRuleForm.elements = {};
+  for (const name of ['lowPrice', 'stepPct', 'sellPct', 'steps']) {
+    const f = makeEl(`rrf_${name}`, 'input'); f.name = name;
+    rebuyRuleForm.elements[name] = f;
+  }
+  nodes.rebuyRuleForm = rebuyRuleForm;
+  nodes.linkDialog.querySelectorAll = () => [];
+
+  // Parse planList buttons and rebuyList / card switch buttons dynamically
+  let planButtons = [], planRenameButtons = [], tradeSwitchButtons = [], linkPickInputs = [];
+  Object.defineProperty(nodes.planList, 'innerHTML', {
+    get() { return this._html || ''; },
+    set(v) {
+      this._html = String(v);
+      planButtons = [...this._html.matchAll(/<button class="plan-item[^"]*"[^>]*>/g)].map(m => {
+        const b = makeEl('', 'button');
+        b.dataset.plan = parseAttr(m[0], 'data-plan');
+        const idx = parseAttr(m[0], 'data-plan-index');
+        if (idx !== undefined) b.dataset.planIndex = idx;
+        return b;
+      });
+      planRenameButtons = [...this._html.matchAll(/<button class="plan-rename"[^>]*>/g)].map(m => {
+        const b = makeEl('', 'button');
+        b.dataset.rename = parseAttr(m[0], 'data-rename');
+        const idx = parseAttr(m[0], 'data-rename-index');
+        if (idx !== undefined) b.dataset.renameIndex = idx;
+        return b;
+      });
+    },
+  });
+  nodes.planList.querySelectorAll = sel => sel === '[data-plan]' ? planButtons : sel === '[data-rename]' ? planRenameButtons : [];
+
+  const updateTradeSwitches = html => {
+    tradeSwitchButtons = [...String(html).matchAll(/<button class="purchase-alert-switch"[^>]*>/g)].map(m => {
+      const b = makeEl('', 'button');
+      b.dataset.tradeCardAlert = parseAttr(m[0], 'data-trade-card-alert');
+      b.setAttribute('aria-checked', parseAttr(m[0], 'aria-checked') || 'false');
+      return b;
+    });
+  };
+  for (const id of ['planMain', 'rebuyMain']) {
+    Object.defineProperty(nodes[id], 'innerHTML', {
+      get() { return this._html || ''; },
+      set(v) { this._html = String(v); updateTradeSwitches(this._html); },
+    });
+  }
+
+  let rebuyButtons = [];
+  Object.defineProperty(nodes.rebuyList, 'innerHTML', {
+    get() { return this._html || ''; },
+    set(v) {
+      this._html = String(v);
+      rebuyButtons = [...this._html.matchAll(/<button class="plan-item[^"]*"[^>]*>/g)].map(m => {
+        const b = makeEl('', 'button');
+        b.dataset.rebuy = parseAttr(m[0], 'data-rebuy');
+        return b;
+      });
+    },
+  });
+
+  const allocDoc = alloc || {
+    groups: [
+      {id: 'g1', name: '계좌A', items: [
+        {id: 'a1', name: '종목111111', ticker: '111111', shares: 20},
+        {id: 'a2', name: '종목069500', ticker: '069500', shares: 20},
+      ]},
+    ],
+    classes: [], cash: [], cashFx: 1400,
+  };
+  const priceDoc = prices || {
+    updatedAt: '2026-10-09T01:00:00Z',
+    fx: {close: 1400, asOf: '2026-10-09'},
+    stocks: {
+      '111111': {kind: '국내', asOf: '2026-10-09', close: 10000, ma: {'60일선': 10000, '25개월선': 9000}},
+      '069500': {kind: '국내', asOf: '2026-10-09', close: 20000, ma: {'60일선': 20000, '25개월선': 18000}},
+    },
+  };
+  const assetSubscribers = [];
+  const assetSaves = [];
+  const assetStore = {
+    doc: {allocation: allocDoc},
+    prices: priceDoc,
+    subscribe(fn) { assetSubscribers.push(fn); },
+    saveSection(section) { assetSaves.push(section); },
+  };
+
+  class FakeFormData {
+    constructor(form) { this.els = form.elements; }
+    get(k) { return this.els[k]?.value ?? ''; }
+  }
+
+  const topBar = makeEl('topBar', 'header');
+  const topTabs = makeEl('topTabs', 'nav');
+  topTabs.offsetTop = 0;
+  topBar.querySelector = sel => sel === '.tabs' ? topTabs : null;
+
+  const windowListeners = new Map();
+  let seq = 0;
+  const ctx = vm.createContext({
+    console, Math, Date, JSON, Number, String, Boolean, Array, Object, Map, Set, RegExp, Error, Promise,
+    Intl, encodeURIComponent, decodeURIComponent, URLSearchParams, FormData: FakeFormData,
+    setTimeout: fn => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {}, requestAnimationFrame: fn => 1, cancelAnimationFrame() {},
+    localStorage: storage,
+    matchMedia: () => ({matches: false}),
+    getComputedStyle: () => ({paddingTop: '0', getPropertyValue: () => '0'}),
+    scrollTo() {},
+    alert: msg => alerts.push(String(msg)),
+    confirm: msg => { confirms.push(String(msg)); return confirmAnswer; },
+    location: {hash: '#plans', href: 'https://example.test/#plans', origin: 'https://example.test', pathname: '/'},
+    history: {replaceState() {}},
+    navigator: {},
+    crypto: {randomUUID: () => `gen-${++seq}`},
+    document: {
+      hidden: false, readyState: 'complete', activeElement: null,
+      body: {append: el => toasts.push(el)},
+      createElement: tag => makeEl('', tag),
+      createRange: () => ({selectNodeContents() {}, getBoundingClientRect: () => ({width: 0})}),
+      getElementById: id => getNode(id),
+      querySelector: sel => sel === '.top' ? topBar : sel.startsWith('#') ? getNode(sel.slice(1)) : null,
+      querySelectorAll: sel => {
+        if (sel === '#rebuyList [data-rebuy]') return rebuyButtons;
+        if (sel.startsWith('[data-trade-card-alert=')) {
+          const kind = sel.slice(24, -2);
+          return tradeSwitchButtons.filter(b => b.dataset.tradeCardAlert === kind);
+        }
+        if (sel === '[data-link-n]') return linkPickInputs;
+        return [];
+      },
+      addEventListener() {},
+    },
+    window: null,
+    addEventListener(type, fn) { if (!windowListeners.has(type)) windowListeners.set(type, []); windowListeners.get(type).push(fn); },
+    assetStore,
+    priceData: priceDoc,
+    PENCIL: '',
+    fitNames() {},
+    render() {},
+    renderHeader() {},
+    renderFutures() {},
+    renderAlerts() {},
+    renderAlertHistory() {},
+    renderPushSetup() {},
+    stockNames: {clashes: () => () => false, titleParts: s => ({main: s, tag: ''}), lookup: t => t, lineText: s => s, planName: p => p.title || p.ticker, remember() {}, save() {}},
+    itemSearch: {create: () => ({input: null, clear() {}, render() {}, focus() {}})},
+    id: () => `gen-${++seq}`,
+    setConfirmAnswer(v) { confirmAnswer = v; },
+  });
+  ctx.window = ctx;
+
+  for (const file of [
+    'repo-security.js', 'money-input.js', 'ma-ladder.js', 'split-auto.js', 'data-validation.js',
+    'core.js', 'prices.js', 'price-chart.js', 'assets-calc.js', 'sync.js', 'alloc-link.js',
+    'rebuy.js', 'trade-alerts.js', 'plans.js',
+  ]) {
+    vm.runInContext(loadFile(file), ctx, {filename: file});
+  }
+  ctx.priceData = priceDoc;
+  vm.runInContext('allocLink.initialize()', ctx);
+  const externalData = vm.runInContext('externalData', ctx);
+
+  // Validate seed through real externalData.planner & externalData.assets
+  const seedPlanner = {plans, futures: vm.runInContext('defaultFutures()', ctx), tab: 'plans', selectedPlan: null, ...(rebuy ? {rebuy} : {})};
+  ctx._seedPlanner = externalData.planner(plain(seedPlanner));
+  assetStore.doc = externalData.assets(plain({allocation: allocDoc}));
+  vm.runInContext('state=_seedPlanner;delete globalThis._seedPlanner;normalize(state);sync.stored=JSON.stringify(state);localStorage.setItem(STORAGE_KEY,sync.stored);', ctx);
+  Object.defineProperty(ctx, 'state', {
+    get: () => vm.runInContext('state', ctx),
+    set: v => { ctx._nextState = v; vm.runInContext('state=_nextState;delete globalThis._nextState;', ctx); },
+  });
+  ctx.render = () => {
+    if (ctx.state.tab === 'plans') ctx.renderPlans();
+    else if (ctx.state.tab === 'rebuy') ctx.renderRebuy();
+  };
+
+  return {
+    ctx, nodes, storage, alerts, confirms, assetStore, assetSaves,
+    applyRemote: obj => ctx.applyRemote(JSON.stringify({plans: [], futures: vm.runInContext('defaultFutures()', ctx), ...obj})),
+    planButtons: () => planButtons,
+    planRenameButtons: () => planRenameButtons,
+    rebuyButtons: () => rebuyButtons,
+    tradeSwitchButtons: () => tradeSwitchButtons,
+    setConfirmAnswer: v => { confirmAnswer = v; },
+    findAllocItem: ticker => assetStore.doc.allocation.groups[0].items.find(x => x.ticker === ticker),
+  };
+}
+
+function makePurchaseHarness({items, trades = null, prices = null} = {}) {
+  const alerts = [], confirms = [], renameDialogs = [], saves = [];
+  let confirmAnswer = true;
+  const nodes = {};
+  const getNode = id => (nodes[id] ||= makeEl(id));
+  for (const id of [
+    'buysView', 'purchaseDialog', 'purchaseForm', 'purchaseTitle', 'purchaseDelete',
+    'purchaseItemSearch', 'purchaseStageRows', 'purchaseTrackingInfo', 'purchaseTargetInfo',
+    'purchaseSaveStatus', 'purchaseSyncDialogStatus', 'purchaseRecovery', 'assetSyncNotice',
+    'purchaseNoteDialog', 'purchaseNoteCancel', 'purchaseNoteConfirm',
+    'purchaseAccountDialog', 'purchaseAccountForm', 'purchaseAccountCancel',
+    'purchaseAccountAdd', 'purchaseAccountDeleteToggle', 'purchaseAccountToggle', 'purchaseAccountSort',
+    'purchaseMemo', 'purchaseMemoCount', 'savePurchaseNote', 'purchaseMemoEdit', 'purchaseMemoCancel',
+    'addPurchase', 'purchaseGoAlloc', 'purchasePlansToggle', 'purchasePlansBackdrop',
+    'purchasePlanSearch', 'purchasePlanNone', 'purchaseList', 'purchaseTable', 'purchaseMain',
+    'lineEndNote', 'lineTargetNote', 'lineBudgetNote', 'linePreview', 'lineList',
+    'waitLineNote', 'waitPreview', 'manualRowsBox', 'linesFields', 'waitFields', 'manualFields',
+    'linkDialog', 'linkForm', 'linkWhat', 'linkHint', 'linkRows', 'linkSkip',
+  ]) getNode(id);
+
+  // Purchase form fields
+  const pf = nodes.purchaseForm;
+  pf.elements = {};
+  for (const name of ['item', 'mode', 'cardName', 'note', 'waitPeriod', 'waitUnit', 'lineSet', 'lineEnd', 'lineBudget', 'lineStartPeriod', 'lineStartUnit', 'lineLastPeriod', 'lineLastUnit', 'lineTarget', 'manualCurrency']) {
+    const f = makeEl(`puf_${name}`, 'input'); f.name = name;
+    pf.elements[name] = f; pf[name] = f;
+  }
+  pf.mode.value = 'manual';
+  nodes.purchaseDialog.querySelectorAll = () => [];
+  nodes.purchaseAccountForm.accountName = makeEl('paf_name', 'input');
+  nodes.purchaseAccountForm.group = makeEl('paf_group', 'select');
+  nodes.linkDialog.querySelectorAll = () => [];
+
+  // Dynamic parsed controls inside buysView
+  let parsed = {};
+  const parseControls = html => {
+    const mk = (re, extract) => [...String(html).matchAll(re)].map(m => {
+      const b = makeEl('', 'button');
+      extract(b, m[0]);
+      return b;
+    });
+    parsed = {
+      '[data-purchase-select]': mk(/<button class="plan-item[^"]*"[^>]*data-purchase-select="[^"]*"[^>]*>/g, (b, t) => {
+        b.dataset.purchaseSelect = parseAttr(t, 'data-purchase-select');
+      }),
+      '[data-purchase-rename]': mk(/<button class="plan-rename"[^>]*data-purchase-rename="[^"]*"[^>]*>/g, (b, t) => {
+        b.dataset.purchaseRename = parseAttr(t, 'data-purchase-rename');
+      }),
+      '[data-purchase-edit]': mk(/<button[^>]*data-purchase-edit="[^"]*"[^>]*>/g, (b, t) => {
+        b.dataset.purchaseEdit = parseAttr(t, 'data-purchase-edit');
+      }),
+      '[data-purchase-alert-all]': mk(/<button class="purchase-alert-switch"[^>]*data-purchase-alert-all="[^"]*"[^>]*>/g, (b, t) => {
+        b.dataset.purchaseAlertAll = parseAttr(t, 'data-purchase-alert-all');
+        b.dataset.on = parseAttr(t, 'data-on');
+        b.setAttribute('aria-checked', parseAttr(t, 'aria-checked') || 'false');
+      }),
+      '[data-purchase-done], [data-purchase-buy]': mk(/<input[^>]*data-purchase-(?:done|buy)="[^"]*"[^>]*>/g, (b, t) => {
+        const done = parseAttr(t, 'data-purchase-done');
+        const buy = parseAttr(t, 'data-purchase-buy');
+        if (done !== undefined) b.dataset.purchaseDone = done;
+        if (buy !== undefined) b.dataset.purchaseBuy = buy;
+        const st = parseAttr(t, 'data-stage'); if (st !== undefined) b.dataset.stage = st;
+        const k = parseAttr(t, 'data-key'); if (k !== undefined) b.dataset.key = k;
+        b.checked = /\bchecked\b/.test(t);
+      }),
+      '[data-purchase-shares], [data-purchase-buy-shares]': mk(/<input[^>]*data-purchase-(?:shares|buy-shares)="[^"]*"[^>]*>/g, (b, t) => {
+        const sh = parseAttr(t, 'data-purchase-shares');
+        const bsh = parseAttr(t, 'data-purchase-buy-shares');
+        if (sh !== undefined) b.dataset.purchaseShares = sh;
+        if (bsh !== undefined) b.dataset.purchaseBuyShares = bsh;
+        const st = parseAttr(t, 'data-stage'); if (st !== undefined) b.dataset.stage = st;
+        const k = parseAttr(t, 'data-key'); if (k !== undefined) b.dataset.key = k;
+        b.value = parseAttr(t, 'value') || '';
+      }),
+      '[data-purchase-exec]': mk(/<input[^>]*data-purchase-exec="[^"]*"[^>]*>/g, (b, t) => {
+        b.dataset.purchaseExec = parseAttr(t, 'data-purchase-exec');
+        const st = parseAttr(t, 'data-stage'); if (st !== undefined) b.dataset.stage = st;
+        const k = parseAttr(t, 'data-key'); if (k !== undefined) b.dataset.key = k;
+        b.value = parseAttr(t, 'value') || '';
+      }),
+      '[data-purchase-target]': mk(/<input[^>]*data-purchase-target="[^"]*"[^>]*>/g, (b, t) => {
+        b.dataset.purchaseTarget = parseAttr(t, 'data-purchase-target');
+        b.value = parseAttr(t, 'value') || '';
+      }),
+      '[data-purchase-account-delete]': mk(/<button[^>]*data-purchase-account-delete="[^"]*"[^>]*>/g, (b, t) => {
+        b.dataset.purchaseAccountDelete = parseAttr(t, 'data-purchase-account-delete');
+      }),
+      '[data-purchase-priority]': mk(/<button[^>]*data-purchase-priority="[^"]*"[^>]*>/g, (b, t) => {
+        b.dataset.purchasePriority = parseAttr(t, 'data-purchase-priority');
+        b.dataset.purchaseDirection = parseAttr(t, 'data-purchase-direction');
+        b.disabled = /\bdisabled\b/.test(t);
+      }),
+    };
+    const memoMatch = /<textarea id="purchaseMemo"[^>]*>([\s\S]*?)<\/textarea>/.exec(html);
+    if (memoMatch) nodes.purchaseMemo.value = memoMatch[1];
+  };
+  Object.defineProperty(nodes.buysView, 'innerHTML', {
+    get() { return this._html || ''; },
+    set(v) { this._html = String(v); parseControls(this._html); },
+  });
+
+  const priceDoc = prices || {
+    updatedAt: '2026-10-09T01:00:00Z',
+    fx: {close: 1400, asOf: '2026-10-09'},
+    stocks: {
+      '111111': {kind: '국내', asOf: '2026-10-09', close: 10000, ma: {'20일선': 10000, '60일선': 9500}},
+      '069500': {kind: '국내', asOf: '2026-10-09', close: 20000, ma: {'20일선': 20000, '60일선': 19000}},
+    },
+  };
+  const rawAssets = {
+    allocation: {
+      groups: [{id: 'g1', name: '계좌A', items}],
+      classes: [], cash: [], cashFx: 1400,
+      ...(trades ? {trades} : {}),
+    },
+  };
+  const subscribers = [];
+  const assetStore = {
+    doc: rawAssets,
+    prices: priceDoc,
+    status: {state: 'off'},
+    localSaveFailed: false,
+    recovery: () => [],
+    subscribe(fn) { subscribers.push(fn); },
+    saveSection(section) { saves.push(section); },
+  };
+  const storage = makeStorage();
+  const ctx = vm.createContext({
+    console, Math, Date, JSON, Number, String, Boolean, Array, Object, Map, Set, RegExp, Error, Promise,
+    Intl, setTimeout: fn => 1, clearTimeout() {},
+    localStorage: storage,
+    matchMedia: () => ({matches: false}),
+    alert: msg => alerts.push(String(msg)),
+    confirm: msg => { confirms.push(String(msg)); return confirmAnswer; },
+    location: {hash: '#buys', href: 'https://example.test/#buys'},
+    document: {
+      activeElement: null,
+      body: {append() {}},
+      createElement: tag => makeEl('', tag),
+      getElementById: id => getNode(id),
+      querySelector: sel => sel.startsWith('#') ? getNode(sel.slice(1)) : null,
+      querySelectorAll: sel => parsed[sel] || [],
+      addEventListener() {},
+    },
+    assetStore,
+    priceData: priceDoc,
+    PENCIL: '',
+    state: {tab: 'buys', plans: []},
+    stockNames: {clashes: () => () => false, titleParts: s => ({main: s, tag: ''}), lookup: t => t, lineText: s => s},
+    itemSearch: {create: () => ({input: null, clear() {}, render() {}, focus() {}})},
+    openNameDialog: (id, options) => renameDialogs.push({id, ...options}),
+    priceText: (v, cur) => `${cur === 'USD' ? '$' : '₩'}${v}`,
+    priceStamp: () => '',
+    priceWarning: () => '',
+    priceAge: () => 0,
+    PRICE_STALE_DAYS: 7,
+    tradeQuoteLine: () => '',
+    tradeStageEditorCard: (a, b, c) => `${a}${b}${c}`,
+    plannerPurchaseHistory: () => null,
+    esc: s => String(s ?? ''),
+    $: id => getNode(id),
+    $$: sel => parsed[sel] || [],
+  });
+  ctx.window = ctx;
+
+  for (const file of [
+    'money-input.js', 'ma-ladder.js', 'split-auto.js', 'data-validation.js',
+    'prices.js', 'assets-calc.js', 'alloc-link.js', 'price-chart.js', 'price-chart-view.js', 'purchases.js',
+  ]) {
+    vm.runInContext(loadFile(file), ctx, {filename: file});
+  }
+  const externalData = vm.runInContext('externalData', ctx);
+  ctx.purchasePlanner = vm.runInContext('purchasePlanner', ctx);
+  assetStore.doc = externalData.assets(plain(rawAssets));
+  vm.runInContext('allocLink.initialize()', ctx);
+
+  return {
+    ctx, nodes, alerts, confirms, renameDialogs, saves, assetStore,
+    controls: sel => parsed[sel] || [],
+    setConfirmAnswer: v => { confirmAnswer = v; },
+    items: () => assetStore.doc.allocation.groups[0].items,
+    syncDoc: next => { assetStore.doc = externalData.assets(plain(next)); subscribers.forEach(fn => fn('change')); },
+  };
+}
+
+const makeSellPlan = (id, ticker, extra = {}) => ({
+  id, ticker, title: `${ticker} 계획`, currency: 'KRW',
+  holdings: [{name: ticker, shares: 20}],
+  startLabel: '60일선', endLabel: '25개월선', startPrice: 10000, endPrice: 8000,
+  stages: 2, checked: [false, false], valueKrw: null, fx: 1400, note: '',
+  ...extra,
+});
+
+const makeBuyItem = (id, ticker, extra = {}) => ({
+  id, name: `종목 ${ticker}`, ticker, shares: 20,
+  buyPlan: {
+    notify: {stages: false},
+    stages: [{id: 's1', price: ticker === '111111' ? 10000 : 20000, shares: 10, amount: ticker === '111111' ? 10 : 20}],
+    ...(extra.buyPlan || {}),
+  },
+  ...extra,
+  ...(extra.buyPlan ? {buyPlan: {notify: {stages: false}, stages: [{id: 's1', price: ticker === '111111' ? 10000 : 20000, shares: 10, amount: ticker === '111111' ? 10 : 20}], ...extra.buyPlan}} : {}),
+});
+
+// ============================================================
+// [1] 중복/누락 ID 체결 키 및 자산 귀속 보호
+// ============================================================
+
+test('[1] 중복 ID 분할매도에서 다른 계획 체결 시 기존 계획의 자산 반영을 취소하거나 기록을 쓰지 않는다', () => {
+  // 1-A: 이미 111111의 10주 체결이 sell:same:0에 반영된 상태에서 중복 ID 069500이 5주 부분 체결 시도
+  const p1 = makeSellPlan('same', '111111', {
+    fills: {0: {price: 10000, plannedQty: 10, qty: 10}},
+    checked: [true, false],
+  });
+  const p2 = makeSellPlan('same', '069500');
+  const alloc = {
+    groups: [{id: 'g1', name: '계좌A', items: [
+      {id: 'a1', name: '종목111111', ticker: '111111', shares: 10},
+      {id: 'a2', name: '종목069500', ticker: '069500', shares: 20},
+    ]}],
+    classes: [], cash: [], cashFx: 1400,
+    trades: {'sell:same:0': {label: '111111 1회 매도', at: '2026-10-09T01:00:00Z', qty: 10, price: 10000, items: [{id: 'a1', shares: -10}]}},
+  };
+  const h = makePlanHarness({plans: [p1, p2], alloc});
+  const live1 = h.ctx.state.plans[0], live2 = h.ctx.state.plans[1];
+  h.ctx.selectPlanCard(live2);
+  h.ctx.recordPlanFill(live2, 0, 5);
+  assert.equal(h.findAllocItem('111111').shares, 10, '111111 자산 반영이 취소되어 20주로 되돌아가면 안 된다');
+  assert.equal(h.findAllocItem('069500').shares, 20, '중복 ID 069500도 자산 쓰기를 보류해야 한다');
+  assert.equal(live2.fills, undefined, '중복 ID 069500에 체결 기록도 남기지 않아야 한다');
+  assert.equal(h.assetStore.doc.allocation.trades['sell:same:0'].items[0].id, 'a1', '기존 자산 체결 기록을 덮어쓰지 않아야 한다');
+
+  // 1-B: 처음부터 중복 ID 두 계획(다른 종목 / 같은 종목) 및 누락 ID에서의 체결·취소·정정·통합·추종 매도 모두 차단
+  const fresh = makePlanHarness({plans: [makeSellPlan('same', '111111'), makeSellPlan('same', '069500')]});
+  fresh.ctx.recordPlanFill(fresh.ctx.state.plans[0], 0, 10);
+  fresh.ctx.recordPlanFill(fresh.ctx.state.plans[1], 0, 5);
+  assert.equal(fresh.findAllocItem('111111').shares, 20);
+  assert.equal(fresh.findAllocItem('069500').shares, 20);
+  assert.equal(fresh.ctx.state.plans[0].fills, undefined);
+  assert.equal(fresh.ctx.state.plans[1].fills, undefined);
+
+  // 취소(n=0)와 수량 정정(rescale)도 중복 ID에서 111111 자산 반영을 건드리지 않아야 한다
+  const hCancel = makePlanHarness({plans: [p1, p2], alloc: plain(alloc)});
+  hCancel.ctx.recordPlanFill(hCancel.ctx.state.plans[1], 0, 0);
+  assert.equal(hCancel.findAllocItem('111111').shares, 10, '중복 ID 069500 취소로 111111 자산 반영을 되돌리면 안 된다');
+  hCancel.ctx.recordPlanFill(hCancel.ctx.state.plans[0], 0, 5);
+  assert.equal(hCancel.findAllocItem('111111').shares, 10, '중복 ID 111111 정정도 차단');
+  assert.equal(hCancel.ctx.state.plans[0].fills[0].qty, 10);
+
+  // 같은 종목 중복 ID & 누락 ID
+  const sameTicker = makePlanHarness({plans: [makeSellPlan('dup', '069500'), makeSellPlan('dup', '069500')]});
+  sameTicker.ctx.recordPlanFill(sameTicker.ctx.state.plans[0], 0, 5);
+  assert.equal(sameTicker.findAllocItem('069500').shares, 20);
+  assert.equal(sameTicker.ctx.state.plans[0].fills, undefined);
+
+  const missingId = makePlanHarness({plans: [makeSellPlan('', '069500')]});
+  missingId.ctx.recordPlanFill(missingId.ctx.state.plans[0], 0, 5);
+  assert.equal(missingId.findAllocItem('069500').shares, 20);
+  assert.equal(missingId.ctx.state.plans[0].fills, undefined);
+
+  // 통합 매도(recordPlanGroupFill) & 추종 ETF 매도(recordPlanExecution) 중복 ID 차단
+  const grp = makePlanHarness({plans: [p1, p2], alloc: plain(alloc)});
+  grp.ctx.recordPlanGroupFill(grp.ctx.state.plans[1], 0, new Map([['a2', 5]]), false);
+  assert.equal(grp.findAllocItem('111111').shares, 10, '통합 매도 중복 ID에서도 111111 자산 반영을 취소하면 안 된다');
+  assert.equal(grp.findAllocItem('069500').shares, 20);
+  assert.equal(grp.ctx.state.plans[1].fills, undefined);
+
+  const execAlloc = plain(alloc);
+  execAlloc.groups[0].items.push({id: 't2', name: '추종069500', ticker: '069500', shares: 20});
+  const exec = makePlanHarness({plans: [p1, makeSellPlan('same', '069500', {sellTargetId: 't2'})], alloc: execAlloc});
+  exec.ctx.recordPlanExecution(exec.ctx.state.plans[1], 0, 5, () => {});
+  assert.equal(exec.findAllocItem('111111').shares, 10, '추종 ETF 매도 중복 ID에서도 111111 자산 반영 유지');
+  assert.equal(exec.ctx.state.plans[1].fills, undefined);
+
+  // 대조군: 유일한 정상 ID는 10주 / 5주 정상 반영 (10주 / 15주)
+  const normal = makePlanHarness({plans: [makeSellPlan('p1', '111111'), makeSellPlan('p2', '069500')]});
+  normal.ctx.recordPlanFill(normal.ctx.state.plans[0], 0, 10);
+  normal.ctx.selectPlanCard(normal.ctx.state.plans[1]);
+  normal.ctx.recordPlanFill(normal.ctx.state.plans[1], 0, 5);
+  assert.equal(normal.findAllocItem('111111').shares, 10);
+  assert.equal(normal.findAllocItem('069500').shares, 15);
+  assert.equal(normal.ctx.state.plans[0].fills[0].qty, 10);
+  assert.equal(normal.ctx.state.plans[1].fills[0].qty, 5);
+});
+
+test('[1-짝경로] 분할매수 buy: 및 재매수 cut:·rebuy: 중복 ID도 다른 종목 자산 반영을 취소·덮어쓰지 않는다', () => {
+  // 분할매수 buy: 중복 ID
+  const buyH = makePurchaseHarness({
+    items: [
+      makeBuyItem('same', '111111', {shares: 30, buyPlan: {notify: {stages: false}, stages: [{id: 's1', price: 10000, shares: 10, plannedShares: 10, actual: 10, done: true}]}}),
+      makeBuyItem('same', '069500', {shares: 20, buyPlan: {notify: {stages: false}, stages: [{id: 's1', price: 20000, shares: 10, amount: 20}]}}),
+    ],
+    trades: {'buy:same:s1': {label: '111111 분할매수 1차', at: '2026-10-09T01:00:00Z', qty: 10, price: 10000, items: [{id: 'same', shares: 10}]}},
+  });
+  buyH.ctx.purchasePlanner.selectRecord(buyH.items()[1]);
+  buyH.ctx.purchasePlanner.render();
+  const cb = buyH.controls('[data-purchase-done], [data-purchase-buy]')[0];
+  cb.checked = true;
+  cb.dispatch('change');
+  assert.equal(buyH.items()[0].shares, 30, '중복 ID 분할매수 체결 시 111111 보유가 되돌아가지 않아야 한다');
+  assert.equal(buyH.items()[1].shares, 20, '중복 ID 069500 자산 반영도 보류');
+  assert.equal(buyH.items()[1].buyPlan.stages[0].done, undefined, '중복 ID 069500 체결 기록도 보류');
+
+  // 분할매수 buy: 중복 ID 취소(uncheck) 및 체결가 정정(reprice) 차단 + 유일 ID 대조군
+  const buyUncheck = makePurchaseHarness({
+    items: [
+      makeBuyItem('same', '111111', {shares: 30, buyPlan: {notify: {stages: false}, stages: [{id: 's1', price: 10000, shares: 10, plannedShares: 10, actual: 10, done: true}]}}),
+      makeBuyItem('same', '069500', {shares: 30, buyPlan: {notify: {stages: false}, stages: [{id: 's1', price: 20000, shares: 10, plannedShares: 10, actual: 20, done: true}]}}),
+    ],
+    trades: {'buy:same:s1': {label: '111111 분할매수 1차', at: '2026-10-09T01:00:00Z', qty: 10, price: 10000, items: [{id: 'same', shares: 10}]}},
+  });
+  buyUncheck.ctx.purchasePlanner.selectRecord(buyUncheck.items()[1]);
+  buyUncheck.ctx.purchasePlanner.render();
+  const cbOff = buyUncheck.controls('[data-purchase-done], [data-purchase-buy]')[0];
+  cbOff.checked = false;
+  cbOff.dispatch('change');
+  assert.equal(buyUncheck.items()[0].shares, 30, '중복 ID 분할매수 취소 시 111111 보유를 되돌리면 안 된다');
+  assert.equal(buyUncheck.items()[1].buyPlan.stages[0].done, true, '중복 ID 분할매수 취소 기록 쓰기도 보류');
+  const execInput = buyUncheck.controls('[data-purchase-exec]')[0];
+  execInput.value = '19500';
+  execInput.onchange();
+  assert.equal(buyUncheck.items()[1].buyPlan.stages[0].execPrice, undefined, '중복 ID 체결가 정정도 보류');
+
+  const buyOk = makePurchaseHarness({
+    items: [
+      makeBuyItem('u1', '111111', {shares: 20}),
+      makeBuyItem('u2', '069500', {shares: 20}),
+    ],
+  });
+  buyOk.ctx.purchasePlanner.selectRecord(buyOk.items()[1]);
+  buyOk.ctx.purchasePlanner.render();
+  const cbOk = buyOk.controls('[data-purchase-done], [data-purchase-buy]')[0];
+  cbOk.checked = true;
+  cbOk.dispatch('change');
+  assert.equal(buyOk.items()[1].shares, 30, '유일 ID 분할매수 체결은 정상 반영');
+  assert.equal(buyOk.items()[0].shares, 20);
+
+  // 재매수 cut:·rebuy: 중복 ID
+  const r1 = {
+    id: 'same', name: '재매수111111', ticker: '111111', lowPrice: 10000, shares: 100, stepPct: 1, sellPct: 10, steps: 5, currentPrice: 9500,
+    cuts: [{shares: 10, price: 9900}],
+    stages: [{name: '25선', price: 9600, buys: [{shares: 5, price: 9600}]}, {name: '60선', price: 9800}],
+  };
+  const r2 = {
+    id: 'same', name: '재매수069500', ticker: '069500', lowPrice: 20000, shares: 100, stepPct: 1, sellPct: 10, steps: 5, currentPrice: 19000,
+    cuts: [{shares: 10, price: 19800}],
+    stages: [{name: '25선', price: 19200}, {name: '60선', price: 19600}],
+  };
+  const rebuyAlloc = {
+    groups: [{id: 'g1', name: '계좌A', items: [
+      {id: 'a1', name: '종목111111', ticker: '111111', shares: 10},
+      {id: 'a2', name: '종목069500', ticker: '069500', shares: 20},
+    ]}],
+    classes: [], cash: [], cashFx: 1400,
+    trades: {
+      'cut:same:0': {label: '재매수111111 손절 1회', at: '2026-10-09T01:00:00Z', qty: 10, price: 9900, items: [{id: 'a1', shares: -10}]},
+      'rebuy:same:25선:0': {label: '재매수111111 25선 1차 재매수', at: '2026-10-09T01:00:00Z', qty: 5, price: 9600, items: [{id: 'a1', shares: 5}]},
+    },
+  };
+  const rh = makePlanHarness({rebuy: {items: [r1, r2]}, alloc: rebuyAlloc});
+  rh.ctx.state.tab = 'rebuy';
+  rh.ctx.selectRebuyCard(rh.ctx.state.rebuy.items[1]);
+  rh.ctx.applyRebuyCut(0, {shares: 5, price: 19800});
+  assert.equal(rh.findAllocItem('111111').shares, 10, '중복 ID 재매수 손절 시 111111 자산 반영이 되돌아가지 않아야 한다');
+  assert.equal(rh.findAllocItem('069500').shares, 20);
+  rh.ctx.applyRebuyBuy(0, 0, {shares: 3, price: 19200});
+  assert.equal(rh.findAllocItem('111111').shares, 10, '중복 ID 재매수 매수 시 111111 자산 반영을 되돌리면 안 된다');
+  assert.equal(rh.ctx.state.rebuy.items[1].stages[0].buys, undefined);
+});
+
+// ============================================================
+// [2] 분할매수 카드 알림 스위치 및 ID 기반 입력 보호
+// ============================================================
+
+test('[2] 중복 ID 분할매수 카드 알림 스위치와 ID 기반 입력이 다른 종목(111111)을 변경하지 않는다', () => {
+  const h = makePurchaseHarness({
+    items: [
+      makeBuyItem('same', '111111', {buyPlan: {notify: {stages: false}, note: '원본111111'}}),
+      makeBuyItem('same', '069500', {buyPlan: {notify: {stages: false}, note: '원본069500'}}),
+    ],
+  });
+  const [it111, it069] = h.items();
+  h.ctx.purchasePlanner.selectRecord(it069);
+  h.ctx.purchasePlanner.render();
+
+  // 카드 알림 스위치 ON: 069500만 ON + onAt, 111111은 false·onAt 없음
+  const swOn = h.controls('[data-purchase-alert-all]')[0];
+  assert.ok(swOn, '알림 스위치 버튼 존재');
+  swOn.onclick();
+  assert.equal(it069.buyPlan.notify.stages, true, '069500만 ON');
+  assert.equal(typeof it069.buyPlan.notify.onAt, 'string', '069500 onAt 기록');
+  assert.equal(it111.buyPlan.notify.stages, false, '111111은 OFF 유지');
+  assert.equal(it111.buyPlan.notify.onAt, undefined, '111111에 onAt을 기록하면 안 된다');
+
+  // 카드 알림 스위치 OFF: 069500만 OFF, 111111 무변경
+  const swOff = h.controls('[data-purchase-alert-all]')[0];
+  swOff.onclick();
+  assert.equal(it069.buyPlan.notify.stages, false);
+  assert.equal(it111.buyPlan.notify.stages, false);
+  assert.equal(it111.buyPlan.notify.onAt, undefined);
+
+  // 메모 저장: 069500만 변경, 111111 무변경
+  h.nodes.purchaseMemo.value = '새메모069500';
+  h.nodes.savePurchaseNote.onclick();
+  assert.equal(it069.buyPlan.note, '새메모069500');
+  assert.equal(it111.buyPlan.note, '원본111111', '111111 메모를 덮어쓰면 안 된다');
+
+  // 카드 이름 변경 버튼(두 번째 버튼 = 069500): 069500만 변경, 111111 무변경
+  const renameBtns = h.controls('[data-purchase-rename]');
+  assert.equal(renameBtns.length, 2);
+  renameBtns[1].onclick();
+  assert.equal(h.renameDialogs.length, 1);
+  h.renameDialogs[0].onSave('별명069500');
+  assert.equal(it069.buyPlan.cardName, '별명069500');
+  assert.equal(it111.buyPlan.cardName, undefined, '111111 카드 이름을 바꾸면 안 된다');
+
+  // 목표 비중 입력: 069500만 변경, 111111 무변경
+  const targetInput = h.controls('[data-purchase-target]')[0];
+  targetInput.value = '25';
+  targetInput.onchange();
+  assert.equal(it069.target, 25);
+  assert.equal(it111.target, undefined, '111111 목표 비중을 바꾸면 안 된다');
+
+  // 계좌 추가 창: 069500에 계좌 추가 시 111111이 아니라 069500 티커 계좌가 추가됨
+  h.nodes.purchaseAccountAdd.onclick();
+  h.nodes.purchaseAccountForm.accountName.value = '연금';
+  h.nodes.purchaseAccountForm.group.value = 'g1';
+  h.nodes.purchaseAccountForm.dispatch('submit');
+  assert.equal(h.items().length, 3);
+  assert.equal(h.items()[2].ticker, '069500', '069500 계좌가 추가되어야 한다');
+
+  // 계획 수정 창 열기: 069500 수정 저장 시 111111 무변경
+  const editBtn = h.controls('[data-purchase-edit]')[0];
+  editBtn.onclick();
+  h.nodes.purchaseForm.note.value = '수정창069500';
+  h.nodes.purchaseForm.dispatch('submit');
+  assert.equal(it069.buyPlan.note, '수정창069500');
+  assert.equal(it111.buyPlan.note, '원본111111');
+
+  // 대상이 동기화로 교체되어 구분 불가 시 옛 스위치 버튼 클릭은 쓰기 보류
+  const staleBtn = h.controls('[data-purchase-alert-all]')[0];
+  h.syncDoc({
+    allocation: {
+      groups: [{id: 'g1', name: '계좌A', items: [
+        makeBuyItem('same', '111111', {buyPlan: {notify: {stages: false}}}),
+        makeBuyItem('same', '069500', {buyPlan: {notify: {stages: false}}}),
+      ]}],
+      classes: [], cash: [], cashFx: 1400,
+    },
+  });
+  staleBtn.onclick();
+  assert.equal(h.items()[0].buyPlan.notify.stages, false, '구분 불가 상태의 옛 스위치 클릭은 쓰기 보류');
+  assert.equal(h.items()[1].buyPlan.notify.stages, false, '구분 불가 상태의 옛 스위치 클릭은 쓰기 보류');
+});
+
+test('[2-짝경로] 분할매도·재매수 카드 알림 스위치는 중복 ID에서도 선택된 종목만 ON/OFF한다', () => {
+  const p1 = makeSellPlan('same', '111111', {notify: {start: false, sales: false}});
+  const p2 = makeSellPlan('same', '069500', {notify: {start: false, sales: false}});
+  const r1 = {id: 'same', name: '재1', ticker: '111111', lowPrice: 10000, shares: 10, stepPct: 1, sellPct: 10, steps: 2, notify: {breakdown: false, cuts: false, buys: false}, cuts: [], stages: [{name: '25선', price: 9500}]};
+  const r2 = {id: 'same', name: '재2', ticker: '069500', lowPrice: 20000, shares: 10, stepPct: 1, sellPct: 10, steps: 2, notify: {breakdown: false, cuts: false, buys: false}, cuts: [], stages: [{name: '25선', price: 19500}]};
+  const h = makePlanHarness({plans: [p1, p2], rebuy: {items: [r1, r2]}});
+  h.ctx.selectPlanCard(h.ctx.state.plans[1]);
+  h.ctx.renderPlans();
+  h.tradeSwitchButtons()[0].onclick();
+  assert.equal(h.ctx.state.plans[1].notify.start, true);
+  assert.equal(typeof h.ctx.state.plans[1].notify.onAt, 'string');
+  assert.equal(h.ctx.state.plans[0].notify.start, false);
+  assert.equal(h.ctx.state.plans[0].notify.onAt, undefined);
+
+  h.ctx.state.tab = 'rebuy';
+  h.ctx.selectRebuyCard(h.ctx.state.rebuy.items[1]);
+  h.ctx.renderRebuy();
+  h.tradeSwitchButtons()[0].onclick();
+  assert.equal(h.ctx.state.rebuy.items[1].notify.buys, true);
+  assert.equal(typeof h.ctx.state.rebuy.items[1].notify.onAt, 'string');
+  assert.equal(h.ctx.state.rebuy.items[0].notify.buys, false);
+  assert.equal(h.ctx.state.rebuy.items[0].notify.onAt, undefined);
+});
+
+// ============================================================
+// [3] 동기화 전 열어 둔 창이 교체된 다른 종목을 수정·삭제하지 않음
+// ============================================================
+
+test('[3] 분할매도 수정·삭제·이름 변경 창을 연 뒤 applyRemote·absorbPlanner로 다른 종목 교체 시 수정·삭제·신규 생성을 차단한다', () => {
+  // 3-A: applyRemote로 같은 ID의 111111로 교체 후 수정 창 submit 차단
+  const hEdit = makePlanHarness({plans: [makeSellPlan('stable', '069500')]});
+  hEdit.ctx.openPlanDialog(hEdit.ctx.state.plans[0]);
+  hEdit.nodes.planForm.elements.title.value = '잘못된수정';
+  hEdit.applyRemote({plans: [makeSellPlan('stable', '111111', {title: '원본111111'})]});
+  hEdit.nodes.planForm.dispatch('submit');
+  assert.equal(hEdit.ctx.state.plans.length, 1, '신규 계획을 추가하면 안 된다');
+  assert.equal(hEdit.ctx.state.plans[0].ticker, '111111');
+  assert.equal(hEdit.ctx.state.plans[0].title, '원본111111', '교체된 111111을 수정하면 안 된다');
+  assert.ok(hEdit.alerts.length > 0, '창을 다시 열도록 안내해야 한다');
+
+  // 3-B: applyRemote로 같은 ID의 111111로 교체 후 삭제 버튼 차단
+  const hDel = makePlanHarness({plans: [makeSellPlan('stable', '069500')]});
+  hDel.ctx.openPlanDialog(hDel.ctx.state.plans[0]);
+  hDel.applyRemote({plans: [makeSellPlan('stable', '111111', {title: '원본111111'})]});
+  hDel.nodes.deletePlanBtn.onclick();
+  assert.equal(hDel.ctx.state.plans.length, 1, '교체된 111111을 삭제하면 안 된다');
+  assert.equal(hDel.ctx.state.plans[0].ticker, '111111');
+  assert.equal(hDel.confirms.length, 0, '교체된 대상에는 삭제 확인창도 띄우지 않는다');
+
+  // 3-C: absorbPlanner(다른 탭 storage 쓰기)로 같은 ID의 111111로 교체 후 이름 변경 창 차단
+  const hName = makePlanHarness({plans: [makeSellPlan('stable', '069500')]});
+  hName.ctx.openNameDialog(hName.ctx.state.plans[0]);
+  hName.nodes.nameForm.elements.cardName.value = '잘못된이름';
+  const otherTab = plain(hName.ctx.state);
+  otherTab.plans = [makeSellPlan('stable', '111111', {title: '원본111111'})];
+  const storageKey = vm.runInContext('STORAGE_KEY', hName.ctx);
+  hName.storage.setItem(storageKey, JSON.stringify(otherTab));
+  assert.equal(hName.ctx.absorbPlanner(), true, 'absorbPlanner가 다른 탭 교체를 반영해야 한다');
+  hName.nodes.nameForm.dispatch('submit');
+  assert.equal(hName.ctx.state.plans[0].ticker, '111111');
+  assert.equal(hName.ctx.state.plans[0].cardName, undefined, '교체된 111111의 카드 이름을 바꾸면 안 된다');
+
+  // 3-D: 동기화로 대상 삭제 후 수정 창 제출 시 신규 계획 생성도 차단
+  const hGone = makePlanHarness({plans: [makeSellPlan('stable', '069500')]});
+  hGone.ctx.openPlanDialog(hGone.ctx.state.plans[0]);
+  hGone.applyRemote({plans: [makeSellPlan('other', '111111')]});
+  hGone.nodes.planForm.dispatch('submit');
+  assert.equal(hGone.ctx.state.plans.length, 1, '삭제된 계획의 수정 창 제출이 새 계획을 만들면 안 된다');
+  assert.equal(hGone.ctx.state.plans[0].id, 'other');
+
+  // 3-E: 대조군 — 동일 자료(같은 유일 ID·같은 종목)의 정상 복제는 수정·이름 변경·삭제 허용
+  const hClone = makePlanHarness({plans: [makeSellPlan('stable', '069500', {title: '원본'})]});
+  hClone.ctx.openPlanDialog(hClone.ctx.state.plans[0]);
+  hClone.nodes.planForm.elements.title.value = '정상수정';
+  hClone.applyRemote({plans: [makeSellPlan('stable', '069500', {title: '원본'})]});
+  hClone.nodes.planForm.dispatch('submit');
+  assert.equal(hClone.ctx.state.plans.length, 1);
+  assert.equal(hClone.ctx.state.plans[0].title, '정상수정', '동일 자료 정상 복제는 수정이 통과해야 한다');
+});
+
+test('[3-짝경로] 분할매수·재매수 수정 창도 동기화 교체 시 다른 종목 수정·삭제·신규 생성을 차단한다', () => {
+  // 분할매수 수정·삭제 창
+  const pH = makePurchaseHarness({items: [makeBuyItem('stable', '069500', {buyPlan: {note: '원본069'}})]});
+  pH.ctx.purchasePlanner.selectRecord(pH.items()[0]);
+  pH.ctx.purchasePlanner.render();
+  pH.controls('[data-purchase-edit]')[0].onclick();
+  pH.nodes.purchaseForm.note.value = '잘못된메모';
+  // 동기화로 같은 ID의 111111로 교체 (assetStore.doc 갱신)
+  pH.syncDoc({
+    allocation: {
+      groups: [{id: 'g1', name: '계좌A', items: [makeBuyItem('stable', '111111', {buyPlan: {note: '원본111'}})]}],
+      classes: [], cash: [], cashFx: 1400,
+    },
+  });
+  pH.nodes.purchaseForm.dispatch('submit');
+  assert.equal(pH.items()[0].ticker, '111111');
+  assert.equal(pH.items()[0].buyPlan.note, '원본111', '교체된 111111 분할매수를 수정하면 안 된다');
+  pH.nodes.purchaseDelete.onclick();
+  assert.ok(pH.items()[0].buyPlan, '교체된 111111 분할매수를 삭제하면 안 된다');
+
+  // 분할매수 정상 복제 대조군
+  const pClone = makePurchaseHarness({items: [makeBuyItem('stable', '069500', {buyPlan: {note: '원본069'}})]});
+  pClone.ctx.purchasePlanner.selectRecord(pClone.items()[0]);
+  pClone.ctx.purchasePlanner.render();
+  pClone.controls('[data-purchase-edit]')[0].onclick();
+  pClone.nodes.purchaseForm.note.value = '정상복제수정';
+  pClone.syncDoc({
+    allocation: {
+      groups: [{id: 'g1', name: '계좌A', items: [makeBuyItem('stable', '069500', {buyPlan: {note: '원본069'}})]}],
+      classes: [], cash: [], cashFx: 1400,
+    },
+  });
+  pClone.nodes.purchaseForm.dispatch('submit');
+  assert.equal(pClone.items()[0].buyPlan.note, '정상복제수정', '동일 분할매수 정상 복제는 수정 허용');
+
+  // 분할매수 이름 변경 창
+  const pName = makePurchaseHarness({items: [makeBuyItem('stable', '069500')]});
+  pName.ctx.purchasePlanner.selectRecord(pName.items()[0]);
+  pName.ctx.purchasePlanner.render();
+  pName.controls('[data-purchase-rename]')[0].onclick();
+  pName.syncDoc({
+    allocation: {
+      groups: [{id: 'g1', name: '계좌A', items: [makeBuyItem('stable', '111111')]}],
+      classes: [], cash: [], cashFx: 1400,
+    },
+  });
+  pName.renameDialogs[0].onSave('잘못된카드이름');
+  assert.equal(pName.items()[0].buyPlan.cardName, undefined, '교체된 111111 분할매수 카드 이름을 바꾸면 안 된다');
+
+  // 재매수 수정·삭제 창 및 손절 기준 창
+  const r0 = {id: 'stable', name: '원본069', ticker: '069500', lowPrice: 20000, shares: 10, stepPct: 1, sellPct: 10, steps: 2, cuts: [], stages: [{name: '25선', price: 19500}]};
+  const r1 = {id: 'stable', name: '원본111', ticker: '111111', lowPrice: 10000, shares: 10, stepPct: 1, sellPct: 10, steps: 2, cuts: [], stages: [{name: '25선', price: 9500}]};
+  const rH = makePlanHarness({rebuy: {items: [r0]}});
+  rH.ctx.state.tab = 'rebuy';
+  rH.ctx.selectRebuyCard(rH.ctx.state.rebuy.items[0]);
+  rH.ctx.openRebuyDialog(rH.ctx.state.rebuy.items[0]);
+  rH.nodes.rebuyForm.elements.name.value = '잘못된재매수';
+  rH.applyRemote({rebuy: {items: [r1]}});
+  rH.nodes.rebuyForm.dispatch('submit');
+  assert.equal(rH.ctx.state.rebuy.items.length, 1, '교체된 재매수 수정 창이 새 항목을 만들면 안 된다');
+  assert.equal(rH.ctx.state.rebuy.items[0].name, '원본111', '교체된 111111 재매수를 수정하면 안 된다');
+  rH.nodes.deleteRebuyBtn.onclick();
+  assert.equal(rH.ctx.state.rebuy.items.length, 1, '교체된 111111 재매수를 삭제하면 안 된다');
+
+  // 재매수 손절 기준 창(openRebuyRuleDialog) 교체 차단
+  const rRule = makePlanHarness({rebuy: {items: [plain(r0)]}});
+  rRule.ctx.state.tab = 'rebuy';
+  rRule.ctx.selectRebuyCard(rRule.ctx.state.rebuy.items[0]);
+  rRule.ctx.openRebuyRuleDialog({low: 20000, cur: 21000, step: 1, sellPct: 10, steps: 2, opt: v => v, usdMode: false, unitWord: '원', autoTag: () => '', ticker: '069500', holdText: '10주', holdTag: '', holdHint: '', priceHint: ''});
+  rRule.nodes.rebuyRuleForm.elements.lowPrice.value = '18000';
+  rRule.applyRemote({rebuy: {items: [plain(r1)]}});
+  rRule.nodes.rebuyRuleForm.dispatch('submit');
+  assert.equal(rRule.ctx.state.rebuy.items.length, 1);
+  assert.equal(rRule.ctx.state.rebuy.items[0].lowPrice, 10000, '교체된 111111의 손절 기준을 바꾸면 안 된다');
+
+  // 재매수 정상 복제 대조군
+  const rClone = makePlanHarness({rebuy: {items: [plain(r0)]}});
+  rClone.ctx.state.tab = 'rebuy';
+  rClone.ctx.selectRebuyCard(rClone.ctx.state.rebuy.items[0]);
+  rClone.ctx.openRebuyDialog(rClone.ctx.state.rebuy.items[0]);
+  rClone.nodes.rebuyForm.elements.name.value = '정상재매수';
+  rClone.applyRemote({rebuy: {items: [plain(r0)]}});
+  rClone.nodes.rebuyForm.dispatch('submit');
+  assert.equal(rClone.ctx.state.rebuy.items.length, 1);
+  assert.equal(rClone.ctx.state.rebuy.items[0].name, '정상재매수', '동일 재매수 정상 복제는 수정 허용');
+});
