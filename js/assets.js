@@ -240,8 +240,9 @@ function renderAlloc(tab="alloc"){
       if(!list.length)return "";
       const kind=key==="plans"?"sell":"buy";
       const guess=list.some(x=>x.how==="name"||x.how==="fuzzy"), many=list.length>1;
-      const tip=`${name} 탭 · ${list.map(x=>x.label).join(" · ")}${many?" (눌러서 첫 번째로 이동)":" (눌러서 이동)"}${guess?" · 이름이 비슷해 같은 종목으로 추정했습니다. 확인하세요.":""}`;
-      return `<a class="alloc-chip on ${kind}${guess?" guess":""}" href="${escA(memberLink.href(key,list[0].id))}" title="${escA(tip)}" aria-label="${escA(`${name} 편입됨${many?` ${list.length}개`:""}${guess?" 추정":""}, 누르면 ${name} 탭으로 이동`)}"><span aria-hidden="true">✓</span>${name}${many?`<b class="chip-count">${list.length}</b>`:""}${guess?'<i class="chip-guess">추정</i>':""}</a>`;
+      const href=memberLink.href(key,list[0].id), tag=href?"a":"span";
+      const tip=`${name} 탭 · ${list.map(x=>x.label).join(" · ")}${href?(many?" (눌러서 첫 번째로 이동)":" (눌러서 이동)"):" · 이동할 계좌를 확인할 수 없습니다."}${guess?" · 이름이 비슷해 같은 종목으로 추정했습니다. 확인하세요.":""}`;
+      return `<${tag} class="alloc-chip on ${kind}${guess?" guess":""}"${href?` href="${escA(href)}"`:""} title="${escA(tip)}" aria-label="${escA(`${name} 편입됨${many?` ${list.length}개`:""}${guess?" 추정":""}${href?`, 누르면 ${name} 탭으로 이동`: ", 이동할 계좌를 확인할 수 없음"}`)}"><span aria-hidden="true">✓</span>${name}${many?`<b class="chip-count">${list.length}</b>`:""}${guess?'<i class="chip-guess">추정</i>':""}</${tag}>`;
     }).join("")}</span>`;
   };
   const memberPanel=()=>{

@@ -31,12 +31,24 @@ function nameRelation(entryNames, itemNames){
 }
 // 분할매도 계획 완료: 모든 회차가 체크(전량 체결)됨 — plans.js의 '매도 완료'와 같고, 회차 수는 core.js normalize처럼 1~250 정수가 아니면 2.
 const sellDone = p => { const n=Number(p.stages), count=Number.isInteger(n)&&n>=1&&n<=250?n:2; return Array.from({length:count},(_,i)=>p.checked?.[i]===true).every(Boolean); };
+// '#순번'을 명시적 ID로도 받으면 예전 익명 링크가 목록 변경 뒤 다른 계좌를 열 수 있다.
+// 예전 '#0' 링크는 ID 없는 옛 단일 재매수 기록에만 이어진다.
+function cardTargets(state, tab){
+  const rb=state?.rebuy, legacy=tab==="rebuy"&&obj(rb)&&!Array.isArray(rb.items);
+  const raw=tab==="plans"?state?.plans:legacy?[rb]:rb?.items;
+  const records=Array.isArray(raw)?raw.filter(obj):[];
+  const ids=records.map(r=>legacy&&!r.id?"#0":
+    typeof r.id==="string"&&r.id.trim()&&!/^#\d+$/.test(r.id)?r.id:null);
+  const counts=new Map();
+  for(const id of ids)counts.set(id,(counts.get(id)||0)+1);
+  return records.map((record,i)=>({record,id:counts.get(ids[i])===1?ids[i]:null}));
+}
+const cardTarget = (state, tab, id) => cardTargets(state,tab).find(x=>x.id===id)?.record;
 // 플래너 기록(localStorage 원문)에서 분할매도 계획·재매수 종목을 읽는다. 타입이 맞지 않는 값은 건너뛰고, 같은 원문이면 다시 해석하지 않는다.
 let lastRaw=null, lastLists={plans:[],rebuy:[]};
 function lists(state){
-  const plans=(Array.isArray(state?.plans)?state.plans:[]).map((p,i)=>obj(p)?{kind:"plans",id:text(p.id)||`#${i}`,code:text(p.ticker),names:[text(p.cardName),text(p.title)].filter(Boolean),label:text(p.cardName)||text(p.title)||text(p.ticker)||"이름 없음",done:sellDone(p)}:null).filter(Boolean);
-  const rb=state?.rebuy, items=!obj(rb)?[]:Array.isArray(rb.items)?rb.items.filter(obj):[rb];
-  const rebuy=items.map((r,i)=>({kind:"rebuy",id:text(r.id)||`#${i}`,code:text(r.ticker),names:[text(r.name),text(r.cardName)].filter(Boolean),label:text(r.name)||text(r.ticker)||"이름 없음"}));
+  const plans=cardTargets(state,"plans").map(({record:p,id})=>({kind:"plans",id,code:text(p.ticker),names:[text(p.cardName),text(p.title)].filter(Boolean),label:text(p.cardName)||text(p.title)||text(p.ticker)||"이름 없음",done:sellDone(p)}));
+  const rebuy=cardTargets(state,"rebuy").map(({record:r,id})=>({kind:"rebuy",id,code:text(r.ticker),names:[text(r.name),text(r.cardName)].filter(Boolean),label:text(r.name)||text(r.ticker)||"이름 없음"}));
   return {plans,rebuy};
 }
 function read(){
@@ -84,11 +96,11 @@ function match(entry, items){
 // done은 끝난 분할매수·분할매도 계획에만 true로 붙는다. stocks는 이동평균선 돌파 분할매수의 완료 판단에 쓰는 플래너 시세(readStocks).
 function collect(alloc, prices, planner=read(), stocks=readStocks()){
   const items=(alloc?.groups||[]).flatMap(g=>(g.items||[]).map(it=>({g,it}))), out=new Map(items.map(({it})=>[it.id,{buys:[],plans:[],rebuy:[]}]));
-  const guesses=[], unlinked=[], seen=new Set();
+  const guesses=[], unlinked=[];
   const add=(tab,it,entry,how)=>{
-    const list=out.get(it.id)?.[tab];if(!list||list.some(x=>x.id===entry.id))return;
+    const list=out.get(it.id)?.[tab];if(!list||entry.id&&list.some(x=>x.id===entry.id))return;
     list.push({id:entry.id,label:entry.label,how,...(entry.done?{done:true}:{})});
-    if(how==="name"||how==="fuzzy"){const k=`${tab}\u0000${entry.id}\u0000${it.id}`;if(!seen.has(k)){seen.add(k);guesses.push({item:it,tab,label:entry.label,how});}}
+    if(how==="name"||how==="fuzzy")guesses.push({item:it,tab,label:entry.label,how});
   };
   const summary=items.some(({it})=>it.buyPlan)?allocationSummary(alloc,prices):null;
   for(const {it} of items){
@@ -110,11 +122,11 @@ function collect(alloc, prices, planner=read(), stocks=readStocks()){
 // 자산 배분의 '매수중'·'매도중': 끝나지 않은 분할매수·분할매도 연결(collect의 한 종목 결과 m). 재매수는 보지 않는다.
 const trading = m => ({buy:(m?.buys||[]).filter(x=>!x.done), sell:(m?.plans||[]).filter(x=>!x.done)});
 // 자산 배분 → 플래너 이동 주소. 도착한 플래너가 탭을 열고 그 카드로 이동한다(member-go.js).
-const href = (tab, id) => `index.html#go?${new URLSearchParams({tab,id})}`;
+const href = (tab, id) => id ? `index.html#go?${new URLSearchParams({tab,id})}` : null;
 function parse(hash){
   if(typeof hash!=="string"||!hash.startsWith("#go?")||hash.length>600)return null;
   const p=new URLSearchParams(hash.slice(4)), tab=p.get("tab"), id=p.get("id");
   return TABS.some(t=>t.key===tab)&&id&&id.length<=200 ? {tab,id} : null;
 }
-return {TABS,HOW_TEXT,PLANNER_KEY,PRICE_KEY,read,lists,collect,trading,match,href,parse,norm};
+return {TABS,HOW_TEXT,PLANNER_KEY,PRICE_KEY,read,lists,collect,trading,match,href,parse,norm,cardTarget};
 })();

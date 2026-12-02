@@ -21,12 +21,10 @@ function setup(tab, id, rebuy={items:[{id:'r0'},{id:'r1'}]}) {
 
 for (const [tab, field, ids] of [['plans', 'selectedPlan', ['p0', 'p1']], ['rebuy', 'selectedRebuy', ['r0', 'r1']]]) {
   test(`${tab}: 정상 id는 해당 항목을 선택한다`, () => {
-    const cases=ids.map(id=>[id,id]);
-    if(tab==='plans')cases.push(['#0',ids[0]],['#1',ids[1]],['#01',ids[1]]);
-    for (const [id, expected] of cases) {
+    for (const id of ids) {
       const {memberGo, state, tabs, replacements, purchases} = setup(tab, id);
       assert.equal(memberGo.open(), true, id);
-      assert.equal(state[field], expected, id);
+      assert.equal(state[field], id);
       assert.equal(state[tab === 'plans' ? 'selectedRebuy' : 'selectedPlan'], tab === 'plans' ? 'keep-rebuy' : 'keep-plan');
       assert.deepEqual(tabs, [tab]);
       assert.deepEqual(replacements, []);
@@ -34,15 +32,14 @@ for (const [tab, field, ids] of [['plans', 'selectedPlan', ['p0', 'p1']], ['rebu
     }
   });
 
-  for (const id of ['#', '#1.5', '#-1', '#abc', '# 1', '#0x1', '#2', '#99', '#9007199254740993', 'missing']) {
+  for (const id of ['#', '#0', '#1', '#01', '#1.5', '#-1', '#abc', '# 1', '#0x1', '#2', '#99', '#9007199254740993', 'missing']) {
     test(`${tab}: ${JSON.stringify(id)}는 다른 항목을 선택하지 않는다`, () => {
       const {memberGo, state, tabs, replacements, purchases} = setup(tab, id);
       const before = structuredClone(state);
       assert.doesNotThrow(() => assert.equal(memberGo.open(), true));
-      const expectedTab=tab==='rebuy'?before.tab:tab;
-      assert.deepEqual(state, {...before, tab:expectedTab});
-      assert.deepEqual(tabs, [expectedTab]);
-      assert.deepEqual(replacements, [[null, '', `#${expectedTab}`]]);
+      assert.deepEqual(state, before);
+      assert.deepEqual(tabs, []);
+      assert.deepEqual(replacements, [[null, '', `#${before.tab}`]]);
       assert.deepEqual(purchases, []);
     });
   }

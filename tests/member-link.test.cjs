@@ -92,13 +92,34 @@ test('플래너 기록 읽기는 깨진 값에도 안전하고 입력을 바꾸�
   store[m.PLANNER_KEY] = before;
   const lists = m.read();
   assert.equal(JSON.stringify(state), before);
-  assert.deepEqual(lists.plans.map(p => [p.id, p.code, p.label]), [['p1', 'SPY', '카드'], ['5', 'QQQ', 'QQQ']]);
+  assert.deepEqual(lists.plans.map(p => [p.id, p.code, p.label]), [['p1', 'SPY', '카드'], [null, 'QQQ', 'QQQ']]);
   assert.deepEqual(lists.rebuy.map(r => [r.id, r.code, r.label]), [['#0', 'A069500', '옛 재매수']]);
   assert.equal(m.read(), lists, '같은 원문은 다시 해석하지 않는다');
   store[m.PLANNER_KEY] = JSON.stringify({plans: [], rebuy: {items: [{id: 'r', name: '목록'}, 'x']}});
   assert.deepEqual(m.read().rebuy.map(r => r.id), ['r']);
   store[m.PLANNER_KEY] = JSON.stringify({plans: 'x', rebuy: 3});
   assert.deepEqual(m.read(), {plans: [], rebuy: []});
+});
+
+test('계좌를 식별할 수 없는 재매수·분할매도 항목은 편입 수에 포함하되 주소를 만들지 않는다', () => {
+  const a=alloc([{id:'one',ticker:'111111',name:'첫 종목'},{id:'two',ticker:'069500',name:'둘째 종목'}]);
+  for(const [id,reverse] of [['#1',false],['#0',true],['same',false]]){
+    const first={id,ticker:'111111',name:'계좌 A'}, second={ticker:'069500',name:'계좌 B'};
+    if(id==='same')second.id=id;
+    const accounts=reverse?[second,first]:[first,second];
+    const planner=m.lists({rebuy:{items:accounts},plans:accounts});
+    const matches=m.collect(a,null,planner);
+    for(const tab of ['plans','rebuy']){
+      assert.equal(matches.items.get('one')[tab].length,1);
+      assert.equal(matches.items.get('two')[tab].length,1);
+      assert.deepEqual(planner[tab].map(x=>m.href(tab,x.id)),[null,null]);
+    }
+  }
+  const same=m.collect(a,null,m.lists({rebuy:{items:[{id:'#1',ticker:'111111'},{ticker:'111111'}]}}));
+  assert.equal(same.items.get('one').rebuy.length,2,'같은 종목의 서로 다른 계좌도 편입 수에 각각 포함한다');
+  const stable=m.lists({rebuy:{items:[{ticker:'111111'},{id:' #1 ',ticker:'069500'}]}});
+  assert.equal(stable.rebuy[1].id,' #1 ','ID의 공백을 지워 다른 계좌의 ID로 바꾸지 않는다');
+  assert.equal(m.parse(new URL(m.href('rebuy',stable.rebuy[1].id),'https://example.test/').hash).id,' #1 ');
 });
 
 test('collect는 자산 기록과 플래너 입력을 바꾸지 않고, 추가·삭제 뒤 다시 계산하면 바로 달라진다', () => {

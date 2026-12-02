@@ -6,6 +6,7 @@ const alertHistoryReadIds=new Map(); // 푸시를 눌러 연 항목 ID → 누�
 const alertHistoryCards=new Map(),alertHistoryVisits=new Map();
 let alertHistoryVisit=0,alertHistoryDeletions=new Map();
 let alertHistoryCheckpoint=null;
+let alertCardVisitsHeld=false;
 const alertHistoryItems=()=>{
   const history=alertHistoryStore.merge(state.alertHistory),deleted=new Set(history.deletedIds);
   return history.items.filter(item=>!deleted.has(item.id));
@@ -20,11 +21,14 @@ function saveAlertHistoryRead(){
   if(typeof scheduleSync==="function")scheduleSync(0);
 }
 function leaveAlertCard(kind){
+  alertCardVisitsHeld=false;
   if(kind)alertHistoryCards.delete(kind);else alertHistoryCards.clear();
 }
+// 잘못된 편입 주소로 앱을 시작하면 기존 탭을 표시하되, 다음 직접 방문까지 복원·동기화로 읽음을 만들지 않는다.
+function holdAlertCardVisits(){alertCardVisitsHeld=true;}
 function visitAlertCard(kind,ticker){
   ticker=String(ticker||"").trim().toUpperCase();
-  if(!/^[A-Z0-9][A-Z0-9.\/-]{0,11}$/.test(ticker)||document.hidden)return;
+  if(!/^[A-Z0-9][A-Z0-9.\/-]{0,11}$/.test(ticker)||document.hidden||alertCardVisitsHeld)return;
   if(state.tab!==({plan:"plans",buy:"buys",future:"futures","future-rebuy":"futures",rebuy:"rebuy"})[kind])return;
   if(typeof pushAllowsAlertCardVisit==="function"&&!pushAllowsAlertCardVisit(kind))return;
   const key=`${kind}:${ticker}`;

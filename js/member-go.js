@@ -2,30 +2,41 @@
 // 선택은 목록을 직접 누를 때와 같은 화면 상태(selectedPlan·selectedRebuy·분할매수 선택)만 바꾸고 새 저장 필드를 만들지 않는다. 주소 형식은 member-link.js.
 const memberGo = (()=>{
 let pending=null, frame=0, waitingLoad=false;
-// 분할매도: 주소의 id(없던 옛 항목은 '#순번')가 가리키는 목록 위치. 순번은 목록 범위 안의 0 이상 정수만 허용하며, 없으면 -1.
-const indexOf = (list, id) => id.startsWith("#") ? (/^#\d+$/.test(id)&&Number(id.slice(1))<list.length ? Number(id.slice(1)) : -1) : list.findIndex(x=>x&&x.id===id);
 function select(t){
-  if(t.tab==="plans"){const i=indexOf(state.plans,t.id);if(i<0)return false;state.selectedPlan=state.plans[i].id;return true;}
-  if(t.tab==="rebuy"){
-    const list=rebuyItems(state);
-    const record=t.id==="#0"&&!Array.isArray(state.rebuy?.items)&&!list[0]?.id?list[0]:rebuyById(list,t.id);
+  if(t.tab==="plans"||t.tab==="rebuy"){
+    const record=memberLink.cardTarget(state,t.tab,t.id);
     if(!record)return false;
-    selectRebuyCard(record);return true;
+    if(t.tab==="plans")state.selectedPlan=record.id;
+    else selectRebuyCard(record);
+    return true;
   }
   const it=(assetStore.doc.allocation?.groups||[]).flatMap(g=>g.items||[]).find(x=>x.id===t.id&&x.buyPlan);
   if(!it)return false;purchasePlanner.select(it.id);return true;
 }
-// 해시가 이동 주소면 true. 확인할 수 없는 재매수 링크는 현재 탭을 유지한다.
-function open(){
+// 해시가 이동 주소면 true. 계좌가 확인되지 않으면 주소를 소비하고 기존 탭을 새로 방문하지 않는다.
+function open(initial=false){
   const t=memberLink.parse(location.hash);if(!t)return false;
   pending=select(t)?t:null;
-  const tab=t.tab==="rebuy"&&!pending?state.tab:t.tab;
-  if(!pending)history.replaceState(null,"",`#${tab}`);
-  openTab(tab);return true;
+  if(!pending&&t.tab!=="buys"){
+    if(initial){
+      openTab(state.tab,false);
+      if(typeof holdAlertCardVisits==="function")holdAlertCardVisits();
+      render();
+    }
+    history.replaceState(null,"",`#${state.tab}`);
+    return true;
+  }
+  if(!pending)history.replaceState(null,"",`#${t.tab}`);
+  openTab(t.tab);return true;
 }
 function nodeOf(t){
-  if(t.tab==="plans")return [...$$("[data-plan]")].find(x=>x.dataset.plan===state.selectedPlan);
-  if(t.tab==="rebuy")return [...$$("[data-rebuy]")].find(x=>rebuyItems(state)[Number(x.dataset.rebuy)]===rebuyPick());
+  if(t.tab==="plans"||t.tab==="rebuy"){
+    const record=memberLink.cardTarget(state,t.tab,t.id);
+    if(!record)return;
+    if(t.tab==="plans"&&record.id===state.selectedPlan)return [...$$("[data-plan]")].find(x=>x.dataset.plan===record.id);
+    if(t.tab==="rebuy"&&record===rebuyPick())return [...$$("[data-rebuy]")].find(x=>rebuyItems(state)[Number(x.dataset.rebuy)]===record);
+    return;
+  }
   return [...$$("[data-purchase-select]")].find(x=>x.dataset.purchaseSelect===t.id);
 }
 // 화면 렌더링 뒤마다 부른다. 페이지 로딩·폰트가 끝나 위치가 정해진 다음에 한 번만 이동한다.

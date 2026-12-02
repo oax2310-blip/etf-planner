@@ -33,15 +33,15 @@ function normalize(target=state){
 }
 normalize();
 function openTab(tab,redraw=true){ if(typeof leaveAlertCard==="function")leaveAlertCard();state.tab=["plans","buys","futures","rebuy"].includes(tab)?tab:"plans"; tab=state.tab; save(); $$("nav.tabs .tab[data-tab]").forEach(b=>{ const active=b.dataset.tab===tab; b.classList.toggle("active",active); if(active)b.setAttribute("aria-current","page"); else b.removeAttribute("aria-current"); }); ["plans","buys","futures","rebuy"].forEach(x=>$(x+"View").classList.toggle("hidden",x!==tab)); if(redraw)render(); }
-function openPlannerLocation(){
+function openPlannerLocation(initial=false){
   if(typeof absorbPlanner==="function")absorbPlanner(); // 알림으로 다시 연 옛 화면이면 다른 페이지가 저장한 체결부터 받는다(sync.js)
   if(typeof openPushAlertFromHash==="function"&&openPushAlertFromHash())return;
   if(typeof clearPushAlertTarget==="function")clearPushAlertTarget();
-  if(typeof memberGo==="object"&&memberGo.open())return; // 자산 배분의 편입 표시에서 온 이동(#go?…)
+  if(typeof memberGo==="object"&&memberGo.open(initial))return; // 자산 배분의 편입 표시에서 온 이동(#go?…)
   openTab(location.hash.slice(1)||state.tab);
 }
 $$(".tab[data-tab]").forEach(b=>b.addEventListener("click",()=>{ if(typeof clearPushAlertTarget==="function")clearPushAlertTarget(); openTab(b.dataset.tab); history.replaceState(null,"",`#${state.tab}`); scrollTo(0,0); })); // .tab-link(자산 페이지로 가는 링크)는 제외
-addEventListener("hashchange",openPlannerLocation);
+addEventListener("hashchange",()=>openPlannerLocation());
 const topBar=document.querySelector(".top"), topTabs=topBar.querySelector(".tabs");
 // 모바일 top의 음수 top(--tuck): 스크롤하면 탭 위 8px만 남긴다. 실제 padding에서 기본 여백(--top-pad)을 빼면 지금 화면의 안전 여백이다.
 // 전환 중 resize가 와도 최종 env() 값 대신 현재 그려진 padding을 빼서 접는 높이를 유지한다. 탭 클릭은 위의 핸들러에서 맨 위로 이동한다.
