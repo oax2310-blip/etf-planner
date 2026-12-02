@@ -34,7 +34,6 @@ function acceptLocal(next,raw){
 }
 function withAssetStorage(change){
   if(!linkedStorage)return change();
-  if(!linkedStorage.supported()){setLocalSaveFailed(true);return false;}
   return linkedStorage.run(change);
 }
 function checkAssetStorage(expected){
@@ -113,7 +112,7 @@ function currentAssetPriceConnection(cfg){
 const toB64A = text => { const bytes=new TextEncoder().encode(text); let bin=""; for(let i=0;i<bytes.length;i+=0x8000) bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+0x8000)); return btoa(bin); };
 const fromB64A = b64 => repoSecurity.decodeBase64Text(b64);
 async function aGh(cfg,path,options={},expected){
-  const send=()=>repoSecurity.dataRequest(cfg,path,options,{unauthorized:"GitHub 토큰이 맞지 않거나 만료됐습니다. 메인 플래너의 동기화 설정에서 새 토큰을 넣어 주세요."});
+  const send=signal=>repoSecurity.dataRequest(cfg,path,signal?{...options,signal}:options,{unauthorized:"GitHub 토큰이 맞지 않거나 만료됐습니다. 메인 플래너의 동기화 설정에서 새 토큰을 넣어 주세요."});
   return linkedStorage?linkedStorage.request(send,{expected,write:options.method==="PUT"}):send();
 }
 async function readAssetRemote(cfg,expected){
@@ -238,14 +237,55 @@ function renderNotice(box,download){
     btn("저장소 기록 사용",()=>choose("remote")),btn("이 기기 기록 사용",()=>choose("local")));
   else show(`다른 기기와 같은 칸을 함께 고친 ${n.count}곳은 나중에 저장한 값을 썼습니다. 이전 값은 이 기기에 보관했습니다.`,btn("보관 기록 내려받기",download),btn("확인",()=>{localStorage.removeItem(A_NOTICE_KEY);emit("recovery");}));
 }
+function acceptRecords(cfg,next,raw,result){
+  if(next){acceptLocal(next,raw);emit("change");}
+  if(result)keepMerged(result);
+  clearTimeout(aSync.timer);aSync.timer=null;
+  writeBase(cfg.repo,next||doc);aSync.choice=false;setAssetSync("done");
+}
+async function syncAssetRecords(cfg,skipPrices){
+  cfg.current=currentAssetPriceConnection(cfg);
+  const withLocal=()=>{
+    checkAssetStorage();absorbLocal();
+    if(localSaveFailed)throw Error(linkedStorage.message);
+    return {expected:recordsSync.stamp(),local:JSON.parse(JSON.stringify(doc)),base:recordsSync.base(cfg,"assets")};
+  };
+  if(!skipPrices){await withAssetStorage(withLocal);await readAssetPrices(cfg);}
+  const {expected,local,base}=await withAssetStorage(withLocal);
+  let result;
+  await recordsSync.run(cfg,expected,remote=>{
+    const A=remote.assets?cleanAssets(externalData.assets(remote.assets)):null;
+    const plannerBase=recordsSync.base(cfg,"planner");
+    const localPlanner=parseJson(expected[1],null);
+    if(linkedRecords.overlap({assets:local,planner:localPlanner},{assets:A,planner:remote.planner},{assets:base,planner:plannerBase}).changed){
+      throw Error("플래너 화면에서 체결과 자산 기록을 함께 동기화해 주세요.");
+    }
+    aSync.remote={repo:cfg.repo,doc:A};
+    if(!base&&A&&differing(local,A).length){aSync.choice=true;setAssetSync("choose");return null;}
+    result=mergeAssets(local,A,base);
+    if(!skipPrices&&result.doc.allocation&&fillBases(result.doc.allocation,visiblePrices())){
+      result.doc.allocation.savedAt=new Date().toISOString();
+    }
+    return {assets:A||!assetsBlank(result.doc)?result.doc:undefined};
+  },(next,stamp)=>withAssetStorage(()=>{
+    recordsSync.verify(stamp);
+    if(next.assets&& !recordsSync.same(next.assets,doc)){
+      const before=assetRaw(),after=JSON.stringify(next.assets),committed=linkedStorage.commit([{name:A_KEY,before,after}]);
+      if(!committed){setLocalSaveFailed(true);throw Error(linkedStorage.message);}
+      acceptRecords(cfg,next.assets,committed[0],result);
+    }else acceptRecords(cfg,null,null,result);
+    if(next.assets)recordsSync.markBase(cfg,{assets:next.assets});
+  }));
+}
 async function syncAssets(beforePriceCollection=false,{skipPrices=false}={}){
   const cfg=assetConfig();
   if(!cfg){ clearTimeout(aSync.timer); aSync.timer=null; aSync.choice=false; setAssetSync("off"); return; }
+  if(typeof syncPlannerRecords==="function"&&typeof recordsSync==="object")return syncPlannerRecords(beforePriceCollection,skipPrices);
   if(aSync.busy||(priceRefreshBusy&&beforePriceCollection!==true)){ aSync.again=true; return; }
   let finish;assetSyncRunning=new Promise(resolve=>finish=resolve);
   aSync.busy=true; aSync.again=false; clearTimeout(aSync.timer); aSync.timer=null; setAssetSync("busy");
   try{
-    if(linkedStorage&&!linkedStorage.supported())throw Error(linkedStorage.unsupported);
+    if(typeof recordsSync==="object")return await syncAssetRecords(cfg,skipPrices);
     const expected=linkedStorage?await withAssetStorage(()=>checkAssetStorage()):undefined;
     if(aSync.checked!==cfg.repo){
       const send=()=>repoSecurity.checkPrivateDataRepo(cfg,{
@@ -367,5 +407,6 @@ function start(readPlannerPrices=null){
 return {get doc(){return doc;},get localSaveFailed(){return localSaveFailed;},get prices(){return visiblePrices();},get corporateActions(){return corporateActions();},get priceMessage(){return priceMessage;},get missingPriceMessage(){return missingPriceMessage();},get priceRefreshing(){return priceRefreshBusy;},get status(){return {...aSync};},
   get notice(){return notice();},config:assetConfig,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,acceptPrices,choose,renderNotice,absorbLocal,
   stageTrade,acceptTrade,tradeStamp:()=>JSON.stringify([lastRaw,doc]),tradeCurrent:()=>lastRaw===assetRaw(),tradeSaveFailed:()=>setLocalSaveFailed(true),
+  recordsStatus:setAssetSync,acceptRecords,keepMerged,
   recovery:()=>readJson(A_RECOVERY_KEY,[]),subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);}};
 })();

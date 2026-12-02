@@ -67,6 +67,7 @@ const plannerTradeStorage=typeof tradeStorage==="object"?tradeStorage:null;
 const plannerLocalRaw=()=>typeof readPlannerLocal==="function"?readPlannerLocal():localStorage.getItem(STORAGE_KEY);
 let linkedTrade=null;
 const sync = {token:"",repo:"",sha:"",base:"",baseSha:"",running:null,busy:false,again:false,blocked:false,failed:false,localFailed:false,checked:false,timer:null,redraw:false,waitTyping:false,stored:plannerLocalRaw()};
+let tradeWaiting=0, plannerStatus="";
 // 순서는 plans → futures → actions → rebuy → alerts → alertHistory → splitLog(readRemote도 같음). 미입력 선택 필드는 JSON에서 빠진다.
 // tab·selectedPlan·selectedRebuy는 이 기기에만; 시세 캐시·화면 상태도 동기화 밖.
 function snapshotOf(d){return JSON.stringify({plans:d.plans,futures:d.futures,actions:d.actions,rebuy:d.rebuy,alerts:d.alerts,alertHistory:d.alertHistory,splitLog:d.splitLog});} // 맨 위 initialSnapshot보다 먼저 쓰이므로 함수 선언
@@ -76,7 +77,11 @@ const connected = () => !!(sync.token && sync.repo);
 // 빈 기기만 처음 연결 때 자동 수신. rebuy·alerts가 있으면 비어 있지 않다.
 // 옛 futures.rolls·targetProfit·actions도 이 판정에 보존한다(화면·계산에 다시 넣지 않음).
 const isBlank = json => {const d=JSON.parse(json),f=d.futures||{},a=d.actions||{},al=a.allocation||{};return !(d.plans||[]).length&&!(f.positions||[]).length&&!(f.rolls||[]).length&&!Number(f.baselinePnl)&&!Number(f.targetProfit)&&!f.note&&!f.rebuy&&!f.buyPlan&&!(f.levels||[]).some(l=>Number(l.contracts)>0||Number(l.price)>0)&&!(a.buys||[]).some(b=>b.completed||b.actualKrw)&&!(a.adobeSales||[]).some(s=>s.completed||s.plannedShares||s.soldShares||s.priceUsd)&&!a.buyNote&&!a.adobeNote&&!al.completed&&!al.note&&!al.targetNasdaqPct&&!al.targetCoveredCallPct&&!d.rebuy&&!d.alerts&&!(d.splitLog||[]).length;};
-function syncStatus(message){$("syncStatus").textContent=message;$("syncDialogStatus").textContent=message;const btn=$("syncBtn");btn.title=message;syncBadge();}
+function syncStatus(message){plannerStatus=message;renderSyncStatus();syncBadge();}
+function renderSyncStatus(){
+  const message=tradeWaiting?"체결 저장 대기 중…":plannerStatus;
+  $("syncStatus").textContent=message;$("syncDialogStatus").textContent=message;$("syncBtn").title=message;
+}
 // 동기화 버튼 아이콘 상태: off(연결 안 됨, 회전 아이콘 대신 빨간 ! 표시) · busy(도는 중) · ok(초록 점) · warn(주황 점, 확인 필요)
 function syncBadge(){$("syncBtn").className="btn mini sync-btn "+(!connected()?"off":sync.failed||sync.blocked?"warn":sync.busy?"busy":"ok");priceRefreshControls();if(typeof renderPushConnectionStatus==="function")renderPushConnectionStatus();if(typeof splitDialog==="object")splitDialog.updateStatus();}
 function priceRefreshControls(){
@@ -106,7 +111,6 @@ function mergePlannerPages(mine,theirs,base,preferMine){
 // 기기 기록에 쓴다. 다른 페이지가 그사이 쓴 기록이 있으면 합친 뒤 쓰고 true. 브라우저 저장이 실패하면 예외를 던지고 state도 바꾸지 않는다.
 function withPlannerStorage(change){
   if(!plannerTradeStorage)return change();
-  if(!plannerTradeStorage.supported())throw Error(plannerTradeStorage.unsupported);
   return plannerTradeStorage.run(change);
 }
 function storePlanner(next,preferMine=true,expected){
@@ -166,9 +170,6 @@ function renderLocalSaveWarning(){
 }
 function save(next){
   if(linkedTrade){linkedTrade.planner=next??state;return true;}
-  if(plannerTradeStorage&&!plannerTradeStorage.supported()){
-    setLocalSaveFailed(true);return false;
-  }
   return withPlannerStorage(()=>savePlannerNow(next??state));
 }
 function savePlannerNow(next){
@@ -185,21 +186,24 @@ function afterPlannerSave(merged=false){
 // 연동 체결을 준비하는 동안 일반 저장·동기화·성공 안내는 보류한다. 이미 입력 중이던 다른 값은 원복본에 포함한다.
 function saveLinkedTrade(change){
   if(typeof assetStore.stageTrade!=="function")return change();
-  if(!plannerTradeStorage?.supported()){
-    alert(plannerTradeStorage?.unsupported||"체결 저장을 준비하지 못했습니다. 페이지를 새로고침해 주세요.");return false;
+  if(!plannerTradeStorage){
+    alert("체결 저장을 준비하지 못했습니다. 페이지를 새로고침해 주세요.");return false;
   }
   const raw=sync.stored, allocation=assetStore.tradeStamp();
   let warning="";
-  const result=withPlannerStorage(()=>{
+  const result=plannerTradeStorage.saveWhenReady(()=>{
     if(!plannerTradeStorage.recover()){warning=plannerTradeStorage.message;return false;}
     if(raw!==plannerLocalRaw()||allocation!==assetStore.tradeStamp()||!assetStore.tradeCurrent()){
       absorbPlanner();assetStore.absorbLocal();
       warning="다른 화면에서 기록이 바뀌었습니다. 확인한 뒤 체결을 다시 입력해 주세요.";return false;
     }
     return saveLinkedTradeNow(change,raw,()=>{warning=plannerTradeStorage.message;});
-  });
+  },waiting=>{tradeWaiting+=waiting?1:-1;renderSyncStatus();});
   const finish=saved=>{if(warning)alert(warning);return saved;};
-  return result?.then?result.then(saved=>{sync.redraw=true;redrawIdle();return finish(saved);}):finish(result);
+  return result?.then?result.then(saved=>{sync.redraw=true;redrawIdle();return finish(saved);},error=>{
+    if(error.message!==plannerTradeStorage.deferred)console.error(error);
+    warning=plannerTradeStorage.deferred;return finish(false);
+  }):finish(result);
 }
 function saveLinkedTradeNow(change,raw,warn){
   const before=JSON.parse(JSON.stringify(state)), draft={notices:[]};
@@ -256,7 +260,7 @@ function checkPlannerStorage(expected){
 }
 async function gh(path,options={},expected){
   const cfg={repo:sync.repo,token:sync.token};
-  const send=()=>{if(sync.repo!==cfg.repo||sync.token!==cfg.token)throw Error("동기화 연결이 바뀌었습니다.");return repoSecurity.dataRequest(cfg,path,options);};
+  const send=signal=>{if(sync.repo!==cfg.repo||sync.token!==cfg.token)throw Error("동기화 연결이 바뀌었습니다.");return repoSecurity.dataRequest(cfg,path,signal?{...options,signal}:options);};
   return plannerTradeStorage?plannerTradeStorage.request(send,{expected,write:options.method==="PUT"}):send();
 }
 // 업로드 전 비공개 저장소인지 확인하고 공개 저장소면 거부한다.
@@ -432,7 +436,114 @@ function chooseConflict(local,remote,overlap=[]){return new Promise(resolve=>{
   $("keepLocal").onclick=()=>finish("local");$("keepRemote").onclick=()=>finish("remote");$("conflictLater").onclick=()=>finish("later");
   dialog.onclose=()=>finish("later");dialog.showModal();
 });}
+function installRecords(cfg,next,expected,assetMerge){
+  return withPlannerStorage(()=>{
+    recordsSync.verify(expected);
+    const planner={...state,...next.planner};normalize(planner);
+    const beforePlanner=plannerLocalRaw(),beforeAssets=tradeStorage.read(recordsSync.localKeys.assets);
+    const plannerChanged=dataSnapshot()!==snapshotOf(planner),assetChanged=!recordsSync.same(next.assets,assetStore.doc);
+    const changes=[];
+    if(plannerChanged)changes.push({name:STORAGE_KEY,before:beforePlanner,after:JSON.stringify(planner)});
+    if(assetChanged)changes.push({name:recordsSync.localKeys.assets,before:beforeAssets,after:JSON.stringify(next.assets)});
+    const written=changes.length?tradeStorage.commit(changes):[];
+    if(!written){setLocalSaveFailed(true);assetStore.tradeSaveFailed();throw Error(tradeStorage.message);}
+    if(plannerChanged){state=planner;sync.stored=written[0];sync.redraw=true;}
+    // 현재 기기에 두 문서를 반영한 뒤 원격 기준도 한 키에 함께 기록한다.
+    recordsSync.markBase(cfg,next);
+    setLocalSaveFailed(false);
+    markSynced(snapshotOf(next.planner),"");
+    assetStore.acceptRecords(cfg,assetChanged?next.assets:null,written.at(-1),assetMerge);
+    sync.blocked=false;
+    return true;
+  });
+}
+function syncPlannerRecords(beforePriceCollection=false,skipPrices=false){
+  if(!connected()||sync.blocked)return;
+  if(sync.running)return sync.running;
+  if(priceRefreshBusy&&beforePriceCollection!==true){sync.again=true;return;}
+  const revision=plannerConnectionRevision,cfg={repo:sync.repo,token:sync.token},same=()=>revision===plannerConnectionRevision&&sync.repo===cfg.repo&&sync.token===cfg.token;
+  cfg.current=same;
+  sync.busy=true;sync.again=false;sync.failed=false;sync.waitTyping=false;clearTimeout(sync.timer);
+  syncStatus("동기화 확인 중…");assetStore.recordsStatus("busy");
+  sync.running=(async()=>{
+    const capture=()=>withPlannerStorage(()=>{
+      checkPlannerStorage();absorbPlanner();assetStore.absorbLocal();
+      if(sync.localFailed||assetStore.localSaveFailed)throw Error(tradeStorage.message);
+      return recordsSync.stamp();
+    });
+    const opening=await capture();
+    if(!skipPrices){
+      if(await readPrices(false,opening[0]))sync.redraw=true;
+      if(typeof readPushConfig==="function")await readPushConfig(opening[0]);
+      if(typeof readAlertHistory==="function")await readAlertHistory(opening[0]);
+    }
+    const expected=await capture();
+    if(!same())return;
+    const local={planner:JSON.parse(dataSnapshot()),assets:JSON.parse(JSON.stringify(assetStore.doc))};
+    const base={planner:recordsSync.base(cfg,"planner"),assets:recordsSync.base(cfg,"assets")};
+    let assetMerge;
+    await recordsSync.run(cfg,expected,async raw=>{
+      if(!same())return null;
+      if(raw.planner)externalData.planner(raw.planner);
+      if(raw.assets)externalData.assets(raw.assets);
+      const remote={planner:raw.planner,assets:cleanAssets(raw.assets)};
+      if(!remote.planner){
+        const last=localStorage.getItem(LAST_REPO_KEY);
+        if(last&&last!==cfg.repo&&!confirm(`이전에 쓰던 저장소(${last})와 다릅니다. 이 기기 기록을 ${cfg.repo}에 새로 저장할까요?`)){
+          sync.blocked=true;syncStatus("다른 저장소 확인 전 · 이 기기에만 저장 중");return null;
+        }
+      }
+      let l=pricedSnapshot(snapshotOf(local.planner),priceData),r=remote.planner?pricedSnapshot(snapshotOf(remote.planner),priceData):null;
+      let b=base.planner?pricedSnapshot(snapshotOf(base.planner),priceData):null;
+      if(typeof alignAlertHistorySnapshots==="function")({local:l,remote:r,base:b}=alignAlertHistorySnapshots(l,r,b,false));
+      const L={...local,planner:JSON.parse(l)},R={...remote,planner:r?JSON.parse(r):null},B={...base,planner:b?JSON.parse(b):null};
+      const units=linkedRecords.overlap(L,R,B);
+      const assetContent=assets=>assets?cleanAssets(JSON.parse(JSON.stringify(assets))):null;
+      const initialAssets=R.assets&&!B.assets&&ASSET_SECTIONS.some(section=>L.assets?.[section]&&R.assets[section]&&
+        !recordsSync.same({...L.assets[section],savedAt:""},{...R.assets[section],savedAt:""}));
+      const noPlannerBase=R.planner&&!B.planner&&l!==r&&!isBlank(l)&&!(!hadStoredState&&l===initialSnapshot);
+      const merged=R.planner&&B.planner?mergeThreeWay(L.planner,R.planner,B.planner):null;
+      const overlaps=[...(merged?.conflicts||[]),...units.conflicts];
+      let side;
+      if(noPlannerBase||initialAssets||overlaps.length){
+        if(holdForTyping())return null;
+        sync.blocked=true;syncStatus("기록 차이 확인 필요 · 자동 저장 대기");
+        side=await chooseConflict(l,r||l,overlaps);
+        if(side==="later"){syncStatus("기록 차이 확인 전 · 이 기기에만 저장 중");return null;}
+        recordsSync.verify(expected);
+        if(!same())return null;
+        backupRecord(side==="local"?r||l:l,side==="local"?"이 기기 기록을 선택하기 전 저장소 기록":"저장소 기록을 선택하기 전 이 기기 기록");
+        if(side==="local"&&!R.planner&&initialAssets)sync.blocked=false;
+      }
+      if(!same())return null;
+      const source=!R.planner?L.planner:!B.planner&&side?(side==="local"?L.planner:R.planner):
+        merged?(side==="remote"?mergeThreeWay(L.planner,R.planner,B.planner,false).value:merged.value):R.planner;
+      const planner=JSON.parse(JSON.stringify(source)), choices=units.select(planner,side);
+      const assetBasis=initialAssets?(side==="local"?R.assets:L.assets):B.assets;
+      assetMerge=mergeAssets(assetContent(L.assets),assetContent(R.assets),assetContent(assetBasis),B.assets?choices:undefined);
+      // 기준이 없는 최초 선택은 연동 반영과 그 보유량을 같은 쪽에서 가져온다.
+      if(initialAssets&&choices.size){
+        const allocation=(side==="local"?L:R).assets?.allocation;
+        if(allocation)assetMerge.doc.allocation=assetContent({allocation}).allocation;else delete assetMerge.doc.allocation;
+      }
+      if(!skipPrices&&assetMerge.doc.allocation&&fillBases(assetMerge.doc.allocation,assetStore.prices))assetMerge.doc.allocation.savedAt=new Date().toISOString();
+      if((!recordsSync.same(L.planner,planner)||!recordsSync.same(L.assets,assetMerge.doc))&&holdForTyping())return null;
+      return {planner,assets:assetMerge.doc};
+    },(next,stamp)=>same()?installRecords(cfg,next,stamp,assetMerge):false);
+  })().catch(error=>{
+    if(!same())return;
+    if(error.stale){sync.again=true;syncStatus("다른 기기 저장 확인 중…");}
+    else{sync.failed=true;syncStatus(`${sync.localFailed?"이 기기 저장 실패":"이 기기 저장됨"} · ${error.message}`);}
+    assetStore.recordsStatus("error",error.message);
+  }).finally(()=>{
+    sync.running=null;sync.busy=false;syncBadge();if(sync.redraw)redrawIdle();
+    if(typeof renderPushSetup==="function")renderPushSetup();
+    if(sync.again&&!sync.blocked&&!sync.failed&&!sync.waitTyping)scheduleSync(300);
+  });
+  return sync.running;
+}
 async function syncNow(beforePriceCollection=false){
+  if(typeof recordsSync==="object")return syncPlannerRecords(beforePriceCollection);
   if(!connected())return;
   if(sync.busy||(priceRefreshBusy&&beforePriceCollection!==true)){sync.again=true;return;}
   const repo=sync.repo,token=sync.token,same=()=>sync.repo===repo&&sync.token===token;
@@ -504,6 +615,12 @@ async function syncNow(beforePriceCollection=false){
 // 올렸는데 페이지가 닫혀 응답을 못 받으면 다음 동기화가 저장소=이 기기 기록으로 보고 기준만 맞춘다. 올렸으면 true.
 function plannerLeavePending(){return !plannerTradeStorage?.pending()&&connected()&&!sync.blocked&&(sync.busy||dataSnapshot()!==sync.base);}
 async function flushPlanner(){
+  if(typeof recordsSync==="object"){
+    if(plannerTradeStorage.pending()||!connected()||sync.blocked||sync.localFailed||assetStore.localSaveFailed)return false;
+    if(sync.running)return sync.running;
+    if(dataSnapshot()===sync.base&&assetStore.status.state!=="pending")return false;
+    return syncPlannerRecords(false,true);
+  }
   while(sync.running)await sync.running;
   if(plannerTradeStorage?.pending()||!connected()||sync.blocked||!sync.checked||!sync.baseSha)return false;
   const repo=sync.repo,token=sync.token,same=()=>sync.repo===repo&&sync.token===token;

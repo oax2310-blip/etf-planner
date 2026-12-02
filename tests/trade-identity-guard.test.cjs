@@ -255,6 +255,7 @@ function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null,
   let seq = 0;
   const ctx = vm.createContext({
     console, Math, Date, JSON, Number, String, Boolean, Array, Object, Map, Set, RegExp, Error, Promise,
+    AbortController, AbortSignal, TextEncoder, TextDecoder, Uint8Array, atob, btoa,
     Intl, encodeURIComponent, decodeURIComponent, URLSearchParams, FormData: FakeFormData,
     setTimeout: fn => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {}, requestAnimationFrame: fn => 1, cancelAnimationFrame() {},
     localStorage: storage,
@@ -1355,6 +1356,231 @@ const revisionTradeKey=journalTradeKey+':revision';
 const lockIdle=h=>Promise.resolve(h.storage.locks.request(journalTradeKey,{},()=>true));
 const cancelSale=h=>h.ctx.recordPlanFill(h.ctx.state.plans[0],0,0);
 
+const recordsRepo='owner/fixture', dataToken='가짜 데이터', issuesToken='가짜 이슈';
+const recordsFiles=['etf-planner-data.json','etf-planner-assets.json'];
+function gitRecords(pair){
+  let sequence=0,head;
+  const blobs=new Map(),trees=new Map(),commits=new Map(),requests=[],published=[];
+  const id=()=> (++sequence).toString(16).padStart(40,'0');
+  const putBlob=content=>{const sha=id();blobs.set(sha,content);return sha;};
+  const treeOf=entries=>{const sha=id();trees.set(sha,entries);return sha;};
+  function add(changes){
+    const entries={...(head?trees.get(commits.get(head).tree):{}),...changes};
+    const next=id();commits.set(next,{tree:treeOf(entries),parent:head});head=next;
+  }
+  const file=value=>putBlob(Buffer.from(JSON.stringify(value)).toString('base64'));
+  add(Object.fromEntries(recordsFiles.flatMap((name,i)=>pair[i]===null?[]:[[name,file(pair[i])]])));
+  const server={requests,published,beforeRef:null,public:false,change:changes=>add(Object.fromEntries(Object.entries(changes).map(([key,value])=>[key,file(value)])))};
+  server.fetch=async (url,options={})=>{
+    const path=new URL(url).pathname.slice(`/repos/${recordsRepo}`.length),method=options.method||'GET';
+    const body=options.body?JSON.parse(options.body):null;
+    requests.push({path,method,body});
+    const reply=(v,status=200)=>new Response(JSON.stringify(v),{status});
+    if(path==='')return reply({private:!server.public,full_name:recordsRepo,default_branch:'main'});
+    if(path.startsWith('/contents/'))return reply({},404);
+    if(path==='/git/ref/heads/main')return reply({object:{sha:head}});
+    if(path.startsWith('/git/commits/'))return reply({tree:{sha:commits.get(path.split('/').at(-1)).tree}});
+    if(path.startsWith('/git/trees/'))return reply({tree:Object.entries(trees.get(path.split('/').at(-1))).map(([path,sha])=>({path,sha,mode:'100644',type:'blob'}))});
+    if(path.startsWith('/git/blobs/'))return reply({encoding:'base64',content:blobs.get(path.split('/').at(-1))});
+    if(path==='/git/blobs'&&method==='POST')return reply({sha:putBlob(body.content)},201);
+    if(path==='/git/trees'&&method==='POST')return reply({sha:treeOf({...trees.get(body.base_tree),...Object.fromEntries(body.tree.map(entry=>[entry.path,entry.sha]))})},201);
+    if(path==='/git/commits'&&method==='POST'){
+      const sha=id();commits.set(sha,{tree:body.tree,parent:body.parents[0]});return reply({sha},201);
+    }
+    if(path==='/git/refs/heads/main'&&method==='PATCH'){
+      assert.equal(body.force,false);
+      if(server.beforeRef){const alternate=await server.beforeRef(options.signal);if(alternate)return alternate;}
+      if(commits.get(body.sha).parent!==head)return reply({},409);
+      head=body.sha;published.push(head);return reply({object:{sha:head}});
+    }
+    throw Error(`Unexpected ${method} ${path}`);
+  };
+  server.record=name=>{
+    const sha=trees.get(commits.get(head).tree)[name];return sha?JSON.parse(Buffer.from(blobs.get(sha),'base64')):null;
+  };
+  return server;
+}
+function connectRecords(h,server,base){
+  for(const file of ['records-sync.js','linked-records.js'])vm.runInContext(loadFile(file),h.ctx,{filename:file});
+  h.storage.setItem('etf-planner-data-repo',recordsRepo);
+  h.storage.setItem('etf-planner-github-token',dataToken);
+  h.storage.setItem('etf-planner-collection-request-token',issuesToken);
+  if(base){
+    h.storage.setItem('etf-planner-sync-base:'+recordsRepo,JSON.stringify(base[0]));
+    h.storage.setItem('etf-planner-assets-sync-base:'+recordsRepo,JSON.stringify(base[1]));
+  }
+  h.ctx.fetch=server.fetch;
+  runTrade(h,'loadConfig()');
+}
+const recordsOutcome=server=>{
+  const [planner,assets]=recordsFiles.map(server.record);
+  return [planner.plans[0].fills?.[0]?.qty||0,assets.allocation.groups[0].items[0].shares,assets.allocation.trades?.[saleKey]?.qty??null];
+};
+const eventually=async check=>{
+  for(let i=0;i<100&&!check();i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.ok(check());
+};
+
+test('12차 두 기기에서 고른 매도 체결과 계좌 반영은 저장 순서에 상관없이 함께 남는다',async()=>{
+  for(const first of ['phone','pc'])for(const keep of ['local','remote']){
+    const phone=makeStorageSale(),pc=makeStorageSale(),base=readPair(phone),server=gitRecords(base);
+    connectRecords(phone,server,base);connectRecords(pc,server,base);
+    cancelSale(phone);pc.ctx.recordPlanFill(pc.ctx.state.plans[0],0,5);
+    const [before,after]=first==='phone'?[phone,pc]:[pc,phone];
+    await before.ctx.syncNow();
+    const wait=after.assetStore.sync();await eventually(()=>after.nodes.conflictDialog?.open);
+    after.nodes[keep==='local'?'keepLocal':'keepRemote'].dispatch('click');await wait;
+    const cancelWon=(first==='phone')===(keep==='remote');
+    assert.deepEqual(recordsOutcome(server),cancelWon?[0,20,null]:[5,15,5]);
+    assert.deepEqual(saleStorageOutcome(after),cancelWon?[0,20,false]:[5,15,true]);
+    const count=server.published.length;await after.ctx.syncNow();assert.equal(server.published.length,count);
+  }
+});
+
+test('12차 수집기 HEAD만 바뀌면 같은 쌍을 재게시하고, 상한에 닿으면 ref를 변경하지 않는다',async()=>{
+  for(const exhaustion of [false,true]){
+    const h=makeStorageSale(),base=readPair(h),server=gitRecords(base);
+    connectRecords(h,server,base);cancelSale(h);
+    let hits=0;
+    server.beforeRef=()=>{if(++hits===1||exhaustion)server.change({'etf-planner-alert-state.json':{count:hits}});};
+    await h.ctx.syncNow();
+    assert.equal(hits,exhaustion?4:2);
+    assert.equal(server.published.length,exhaustion?0:1);
+    assert.equal(h.nodes.conflictDialog?.open||false,false);
+    assert.deepEqual(recordsOutcome(server),exhaustion?[10,10,10]:[0,20,null]);
+    assert.equal(server.record('etf-planner-alert-state.json').count,exhaustion?4:1);
+    if(exhaustion)assert.match(h.nodes.syncStatus.textContent,/다시 동기화/);
+  }
+});
+
+test('12차 ref 경합으로 대상 파일이 바뀌면 예전 업로드를 멈추고 최신 쌍을 고른다',async()=>{
+  const h=makeStorageSale(),pc=makeStorageSale(),base=readPair(h),server=gitRecords(base);
+  connectRecords(h,server,base);cancelSale(h);pc.ctx.recordPlanFill(pc.ctx.state.plans[0],0,5);
+  const corrected=readPair(pc);let times=0;
+  server.beforeRef=()=>{if(++times===1)server.change(Object.fromEntries(recordsFiles.map((name,i)=>[name,corrected[i]])));};
+  const pending=h.ctx.syncNow();await eventually(()=>h.nodes.conflictDialog?.open);
+  assert.deepEqual(recordsOutcome(server),[5,15,5]);
+  h.nodes.keepRemote.dispatch('click');await pending;
+  assert.deepEqual(saleStorageOutcome(h),[5,15,true]);
+  assert.deepEqual(recordsOutcome(server),[5,15,5]);
+  assert.equal(times,2); // 기기 전용 화면 필드를 정리한 커밋도 최신 쌍만 참조한다.
+});
+
+test('12차 서로 다른 기기의 카드 OFF와 새 ON 시각은 선택한 한쪽 그대로 게시한다',async()=>{
+  for(const keep of ['local','remote']){
+    const [seedPlanner,seedAssets]=readPair(makeStorageSale());
+    const old='2026-10-01T00:00:00.000Z';
+    seedPlanner.plans[0].notify={start:true,sales:true,onAt:old};
+    const base=[seedPlanner,seedAssets];
+    const fromBase=()=>makeStorageSale(true,makeStorage({[plannerTradeKey]:JSON.stringify(seedPlanner),[assetTradeKey]:JSON.stringify(seedAssets)}));
+    const phone=fromBase(),pc=fromBase(),server=gitRecords(base);
+    connectRecords(phone,server,base);connectRecords(pc,server,base);
+    for(const [page,checked] of [[phone,'true'],[pc,'false']]){
+      page.ctx.renderPlans();const button=page.tradeSwitchButtons()[0];
+      button.setAttribute('aria-checked',checked);button.onclick();
+    }
+    const onAt=pc.ctx.state.plans[0].notify.onAt;assert.notEqual(onAt,old);
+    await pc.ctx.syncNow();
+    const pending=phone.ctx.syncNow();await eventually(()=>phone.nodes.conflictDialog?.open);
+    phone.nodes[keep==='local'?'keepLocal':'keepRemote'].dispatch('click');await pending;
+    const notify=server.record(recordsFiles[0]).plans[0].notify;
+    assert.deepEqual(notify,{start:keep==='remote',sales:keep==='remote',onAt:keep==='remote'?onAt:old});
+  }
+});
+
+test('12차 읽음과 다른 기기의 삭제는 알림을 되살리지 않으며 읽음 근거를 보존한다',async()=>{
+  const item={id:'a'.repeat(64),ruleId:'trade:plan:stable:1',ticker:'111111',kind:'trade',line:'25일선',label:'가짜',
+    occurredAt:new Date().toISOString(),trigger:'reach',condition:'below',price:9000,ma:10000,body:'가짜 · 2개 회차 · 현재 9,000원'};
+  const [p,a]=readPair(makeStorageSale());p.alertHistory={items:[item]};
+  const fromBase=()=>makeStorageSale(true,makeStorage({[plannerTradeKey]:JSON.stringify(p),[assetTradeKey]:JSON.stringify(a)}));
+  const phone=fromBase(),pc=fromBase(),server=gitRecords([p,a]);
+  for(const h of [phone,pc]){
+    connectRecords(h,server,[p,a]);const get=h.ctx.document.getElementById;
+    h.ctx.document.getElementById=id=>id==='alertHistoryList'?null:get(id);
+    for(const file of ['alert-history-store.js','alert-history.js'])vm.runInContext(loadFile(file),h.ctx,{filename:file});
+  }
+  assert.equal(phone.ctx.markAlertHistoryRead(item.id),true);
+  assert.equal(pc.ctx.removeAlertHistory(item.id),true);
+  await pc.ctx.syncNow();await phone.ctx.syncNow();
+  const history=server.record(recordsFiles[0]).alertHistory;
+  assert.ok(history.deletedIds.includes(item.id));assert.ok(history.items.find(row=>row.id===item.id)?.readAt);
+  assert.equal(runTrade(phone,'alertHistoryItems().length'),0);
+});
+
+test('12차 두 파일이 없는 첫 동기화와 동시 시작은 한 번의 ref 갱신으로 게시한다',async()=>{
+  const h=makeStorageSale(),server=gitRecords([null,null]);connectRecords(h,server);
+  await Promise.all([h.ctx.syncNow(),h.assetStore.sync()]);
+  assert.equal(server.published.length,1);
+  assert.deepEqual(recordsOutcome(server),[10,10,10]);
+  assert.equal(server.requests.filter(r=>r.path==='').length,1);
+  assert.equal(server.requests.filter(r=>r.method==='PATCH').length,1);
+});
+
+test('12차 짝 저장과 원복 실패 중 동기화·이탈은 새 요청을 보내지 않고 복구 뒤 한 번만 게시한다',async()=>{
+  for(const point of [plannerTradeKey,assetTradeKey,'both',journalTradeKey,'rollback']){
+    const h=makeStorageSale(),base=readPair(h),server=gitRecords(base);connectRecords(h,server,base);
+    let plannerWrites=0;
+    const restore=failTradeWrite(h,key=>key===point||point==='both'&&[plannerTradeKey,assetTradeKey].includes(key)||
+      point==='rollback'&&(key===assetTradeKey||key===plannerTradeKey&&++plannerWrites>1));
+    cancelSale(h);
+    assert.deepEqual(plain(runTrade(h,'[STORAGE_KEY,"etf-planner-assets-v1"].map(key=>JSON.parse(tradeStorage.read(key)))')),base);
+    await h.ctx.syncNow();await h.assetStore.sync();await h.ctx.flushPlanner();
+    assert.equal(server.requests.length,0,point);
+    restore();h.ctx.absorbPlanner();cancelSale(h);cancelSale(h);
+    await h.ctx.syncNow();
+    assert.deepEqual(saleStorageOutcome(h),[0,20,false],point);
+    assert.deepEqual(recordsOutcome(server),[0,20,null],point);
+    assert.equal(server.published.length,1,point);
+  }
+});
+
+test('12차 Records Git API는 다른 저장소·수집 토큰의 호출을 전송 전에 막는다',async()=>{
+  const h=makeStorageSale(),server=gitRecords(readPair(h));connectRecords(h,server);
+  for(const [repo,token] of [['owner/other',dataToken],['oax2310-blip/etf-planner-data',dataToken],[recordsRepo,issuesToken]]){
+    h.ctx.bad={repo,token};
+    assert.throws(()=>runTrade(h,'repoSecurity.recordsRequest(bad,"GET","/git/ref/heads/main")'));
+  }
+  h.storage.setItem('etf-planner-github-token',issuesToken);h.ctx.bad={repo:recordsRepo,token:issuesToken};
+  assert.throws(()=>runTrade(h,'repoSecurity.recordsRequest(bad,"GET","/git/ref/heads/main")'));
+  h.ctx.document.defaultView=h.ctx.window;
+  await assert.rejects(runTrade(h,'repoSecurity.dataRequest({repo:"owner/fixture",token:"가짜 데이터"},"/repos/owner/fixture/contents/etf-planner-data.json",{method:"PUT"})'),/함께 게시/);
+  assert.deepEqual(server.requests,[]);
+});
+
+test('12차 게시 대기 표시 뒤 응답이 오면 기다리던 체결을 한 번 저장한다',async()=>{
+  const h=makeStorageSale(),server=gitRecords([null,null]);connectRecords(h,server);
+  let respond;server.beforeRef=()=>new Promise(resolve=>{respond=resolve;});
+  const sync=h.ctx.syncNow();await eventually(()=>respond);
+  const before=diskPair(h);let journalWrites=0;
+  const write=h.storage.setItem;
+  h.storage.setItem=(key,value)=>{if(key===journalTradeKey)journalWrites++;return write(key,value);};
+  cancelSale(h);await eventually(()=>/체결 저장 대기/.test(h.nodes.syncStatus?.textContent));
+  assert.deepEqual(diskPair(h),before);
+  respond();await sync;await lockIdle(h);
+  assert.deepEqual(saleStorageOutcome(h),[0,20,false]);
+  assert.equal(journalWrites,1);
+  assert.equal(server.published.length,1);
+  assert.doesNotMatch(h.nodes.syncStatus.textContent,/체결 저장 대기/);
+});
+
+test('12차 AbortSignal.timeout 없이 게시가 멈추면 30초 뒤 잠금을 풀고 대기 체결을 보류한다',async()=>{
+  const h=makeStorageSale(),server=gitRecords([null,null]);connectRecords(h,server);
+  h.ctx.AbortSignal={};
+  const timers=new Map();let seq=0;
+  h.ctx.setTimeout=(fn,delay)=>{const id=++seq;timers.set(id,{fn,delay});return id;};h.ctx.clearTimeout=id=>timers.delete(id);
+  let signal;
+  server.beforeRef=s=>{signal=s;return new Promise(()=>{});};
+  const sync=h.ctx.syncNow();await eventually(()=>signal);
+  const timeout=[...timers.values()].find(t=>t.delay===30000);assert.ok(timeout);
+  const before=diskPair(h);cancelSale(h);
+  await eventually(()=>/체결 저장 대기/.test(h.nodes.syncStatus?.textContent));
+  timeout.fn();
+  await sync;await lockIdle(h);
+  assert.equal(signal.aborted,true);assert.equal(server.published.length,0);assert.deepEqual(diskPair(h),before);
+  assert.match(h.alerts.at(-1),/체결 저장을 보류/);
+  cancelSale(h);assert.deepEqual(saleStorageOutcome(h),[0,20,false]);
+});
+
 test('12차 복구 기록을 쓰기 직전 두 탭이 같은 취소를 제출해도 성공한 취소가 한 번만 남는다',async()=>{
   const a=makeStorageSale(),b=makeStorageSale(true,a.storage),write=a.storage.setItem;
   const at=Date.parse('2026-10-05T10:00:00Z');
@@ -1377,7 +1603,7 @@ test('12차 복구 기록을 쓰기 직전 두 탭이 같은 취소를 제출해
   assert.equal(attempted,true);
   assert.equal(journals,1);
   assert.deepEqual(saleStorageOutcome(a),[0,20,false]);
-  assert.ok(b.alerts.some(x=>x.includes('다른 화면')));
+  await eventually(()=>b.alerts.some(x=>x.includes('다른 화면')));
 });
 
 test('12차 첫째·둘째 키 쓰기와 확정 직전에는 다른 탭의 일반 저장도 잠금을 기다린다',async()=>{
@@ -1576,12 +1802,16 @@ test('12차 발송한 PUT의 응답이 오기 전에는 같은 출처의 체결�
   }
 });
 
-test('12차 Web Lock이 없는 브라우저는 체결 원본·반영을 그대로 유지한다',()=>{
-  const h=makeStorageSale(),before=diskPair(h);
-  delete h.ctx.navigator.locks;
-  cancelSale(h);
-  assert.deepEqual(diskPair(h),before);
-  assert.match(h.alerts.at(-1),/최신 브라우저/);
+test('12차 Web Lock 부재·요청 거부 뒤 단일 탭은 실패한 체결을 한 번만 복구한다',async()=>{
+  for(const locks of [undefined,{request:()=>Promise.reject(Error('가짜 잠금 거부'))}]){
+    const h=makeStorageSale(),before=diskPair(h);
+    h.ctx.navigator.locks=locks;
+    const restore=failTradeWrite(h,key=>key===assetTradeKey);
+    cancelSale(h);await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(diskPair(h),before);
+    restore();cancelSale(h);cancelSale(h);
+    assert.deepEqual(saleStorageOutcome(h),[0,20,false]);
+  }
 });
 
 test('12차 원복 대상 한쪽이 외부 값이면 자기 표식이 남은 다른 쪽도 먼저 되돌리지 않는다',()=>{

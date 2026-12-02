@@ -127,7 +127,7 @@ async function readAlertHistory(expected){
   }catch{if(sync.repo===repo&&sync.token===token){alertHistoryMessage="발송 알림내역을 불러오지 못했습니다. 저장된 내역은 유지하며 다음 동기화에서 다시 확인합니다.";renderAlertHistory();}return false;}
 }
 // 알림내역만 자동 병합한다. 거래 입력의 충돌 선택·복구 기록 정책은 기존 sync.js를 따른다.
-function alignAlertHistorySnapshots(local,remote,base){
+function alignAlertHistorySnapshots(local,remote,base,store=true){
   const docs=[local,remote,base].map(raw=>raw?JSON.parse(raw):null);
   const sources=docs.slice(0,2).map(doc=>doc?.alertHistory).filter(Boolean);
   if(!sources.length)return {local,remote,base};
@@ -136,6 +136,7 @@ function alignAlertHistorySnapshots(local,remote,base){
   alertHistoryApplyTaps(merged.items);
   alertHistoryApplyVisits(merged);
   const apply=doc=>doc?JSON.stringify({...doc,alertHistory:merged}):null;
+  if(!store)return {local:apply(docs[0]),remote:apply(docs[1]),base:apply(docs[2])};
   state.alertHistory=merged;
   try{
     if(typeof storePlanner==="function")storePlanner(state);else localStorage.setItem(STORAGE_KEY,JSON.stringify(state));

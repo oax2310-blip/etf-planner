@@ -10,6 +10,10 @@ const repoSecurity=(()=>{
   // 데이터 PAT로 읽고 쓰는 요청만 공유한다. 수집 저장소 Issues 요청은 price-collection.js에 둔다.
   async function dataRequest(cfg,path,options={},messages={}){
     assertDataRepo(cfg.repo);
+    // 페이지에서 파일 하나만 올리면 수집기가 서로 다른 시점의 체결을 읽을 수 있다.
+    if(globalThis.document?.defaultView&&options.method==="PUT"&&/\/contents\/etf-planner-(?:data|assets)\.json(?:[?#]|$)/.test(path)){
+      throw Error("플래너와 자산 기록을 함께 게시하려면 페이지를 새로고침해 주세요.");
+    }
     const networkError=error=>{
       if(error?.name==="AbortError"||error?.name==="TimeoutError")return Error("GitHub 응답이 늦어 동기화를 멈췄습니다. 네트워크를 확인한 뒤 다시 시도해 주세요.");
       if(error?.name==="TypeError")return Error("네트워크 연결을 확인해 주세요.");
@@ -35,7 +39,20 @@ const repoSecurity=(()=>{
     const response=await dataRequest(cfg,`/repos/${cfg.repo}`,{},messages);
     if(response.status===404)throw Error(messages.notFound);
     if(!response.ok)throw Error(`저장소 확인 실패 (${response.status})`);
-    if(!(await response.json()).private)throw Error(messages.publicRepo);
+    const repo=await response.json();
+    if(!repo.private)throw Error(messages.publicRepo);
+    return repo;
+  }
+  // 두 Records 파일의 Git 요청에는 연결된 데이터 PAT만 사용한다.
+  function recordsRequest(cfg,method,path,body,signal){
+    assertDataRepo(cfg.repo);
+    const token=localStorage.getItem("etf-planner-github-token");
+    if(!token||token!==cfg.token||token===localStorage.getItem(tokenKey)||cfg.repo!==localStorage.getItem("etf-planner-data-repo")?.trim()||cfg.current?.()===false){
+      throw Error("현재 연결된 데이터 저장소와 데이터 전용 토큰을 확인해 주세요.");
+    }
+    const allowed={GET:/^(?:|\/git\/ref\/heads\/[A-Za-z0-9._%/-]+|\/git\/(?:commits|trees|blobs)\/[0-9a-f]{40,64})$/,POST:/^\/git\/(?:blobs|trees|commits)$/,PATCH:/^\/git\/refs\/heads\/[A-Za-z0-9._%/-]+$/};
+    if(!allowed[method]?.test(path)||path.includes(".."))throw Error("기록 동기화 요청 경로를 확인할 수 없습니다.");
+    return dataRequest(cfg,`/repos/${cfg.repo}${path}`,{method,redirect:"error",signal,...(body===undefined?{}:{headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})});
   }
   const decodeBase64Text=text=>new TextDecoder().decode(Uint8Array.from(atob(text.replace(/\s/g,"")),c=>c.charCodeAt(0)));
   // 새로 저장할 때만 fine-grained PAT(github_pat_)인지 본다. classic PAT(ghp_)·OAuth 토큰은 고른 저장소 밖
@@ -53,5 +70,5 @@ const repoSecurity=(()=>{
     if(token===cfg.token)throw Error("데이터 토큰과 즉시수집 토큰은 서로 달라야 합니다.");
     return {repo:collector,token};
   }
-  return {collector,defaultData,tokenKey,repoKey,assertDataRepo,dataRequest,checkPrivateDataRepo,decodeBase64Text,assertTokens,requestConfig};
+  return {collector,defaultData,tokenKey,repoKey,assertDataRepo,dataRequest,checkPrivateDataRepo,recordsRequest,decodeBase64Text,assertTokens,requestConfig};
 })();
