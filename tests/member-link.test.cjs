@@ -191,3 +191,19 @@ test('이동평균선 돌파 분할매수의 완료는 플래너 시세 캐시�
   }
   store[m.PRICE_KEY] = null;
 });
+
+test('분할매수 편입 링크도 중복 ID와 #순번 ID는 이동 주소를 만들지 않고 유일 ID만 찾는다', () => {
+  const a = alloc([
+    {id: 'same', name: '첫 종목', ticker: '111111', amount: 10, buyPlan: {wait: {line: '25일선'}}},
+    {id: 'same', name: '둘째 종목', ticker: '069500', amount: 10, buyPlan: {wait: {line: '25일선'}}},
+    {id: '#1', name: '순번 종목', ticker: '222222', amount: 10, buyPlan: {wait: {line: '25일선'}}},
+    {id: 'unique', name: '정상 종목', ticker: '333333', amount: 10, buyPlan: {wait: {line: '25일선'}}},
+  ]);
+  const r = m.collect(a, null, {plans: [], rebuy: []});
+  assert.equal(r.items.get('same').buys.every(x => x.id === null), true);
+  assert.equal(r.items.get('#1').buys[0].id, null);
+  assert.equal(r.items.get('unique').buys[0].id, 'unique');
+  assert.equal(m.buyTarget(a, 'same'), undefined);
+  assert.equal(m.buyTarget(a, '#1'), undefined);
+  assert.equal(m.buyTarget(a, 'unique')?.ticker, '333333');
+});

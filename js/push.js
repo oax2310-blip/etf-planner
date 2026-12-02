@@ -20,14 +20,28 @@ function pushAlertTab(target){
 }
 function pushAlertDestination(target){
   const same=ticker=>linkTicker(ticker)===linkTicker(target.ticker), tab=pushAlertTab(target);
-  const pick=(items,prefix)=>target.ruleId?items.find(x=>target.ruleId.startsWith(`${prefix}${x.key}:`)):items.length===1?items[0]:null;
-  const plans=(state.plans||[]).filter(p=>same(p.ticker)).map(p=>({key:p.id,value:p}));
+  const allPlans=Array.isArray(state.plans)?state.plans:[];
+  const plans=allPlans.filter(p=>same(p.ticker)).map(p=>({key:p.id,value:p}));
   const rebuyRecords=rebuyItems(state);
   const rebuys=rebuyRecords.map((r,i)=>({key:r.id||`legacy-${i}`,value:r})).filter(x=>same(x.value.ticker));
-  const buys=(assetStore.doc.allocation?.groups||[]).flatMap(g=>g.items||[]).filter(it=>it.buyPlan&&same(it.ticker)).map(it=>({key:it.id,value:it}));
+  const allBuys=(assetStore.doc.allocation?.groups||[]).flatMap(g=>g.items||[]).filter(it=>it.buyPlan);
+  const buys=allBuys.filter(it=>same(it.ticker)).map(it=>({key:it.id,value:it}));
+  const uniqueId=(list,id)=>typeof id==="string"&&id&&list.filter(x=>x.id===id).length===1;
   const forTab=kind=>{
-    if(kind==="plans"){const p=pick(plans,"trade:plan:");if(p)return {tab:kind,planId:p.value.id};}
-    if(kind==="buys"){const it=pick(buys,"trade:buy:");if(it)return {tab:kind,itemId:it.value.id};}
+    if(kind==="plans"){
+      const matches=target.ruleId?plans.filter(p=>typeof p.key==="string"&&p.key&&target.ruleId.startsWith(`trade:plan:${p.key}:`)&&/^\d+$/.test(target.ruleId.slice(`trade:plan:${p.key}:`.length))):plans;
+      if(matches.length!==1)return null;
+      const record=matches[0].value;
+      if(target.ruleId&&!uniqueId(allPlans,record.id))return null;
+      return {tab:kind,planId:record.id,planRecord:record};
+    }
+    if(kind==="buys"){
+      const matches=target.ruleId?buys.filter(it=>typeof it.key==="string"&&it.key&&target.ruleId.startsWith(`trade:buy:${it.key}:`)):buys;
+      if(matches.length!==1)return null;
+      const record=matches[0].value;
+      if(target.ruleId&&!uniqueId(allBuys,record.id))return null;
+      return {tab:kind,itemId:record.id,buyRecord:record};
+    }
     if(kind==="rebuy"){
       const matches=target.ruleId?rebuys.filter(r=>target.ruleId.startsWith(`trade:rebuy:${r.key}:`)):rebuys;
       if(matches.length!==1)return null;
@@ -59,27 +73,38 @@ function openPushAlertFromHash(){
   if(typeof noteAlertHistoryRead==="function")noteAlertHistoryRead(target.eventId);
   clearPushAlertTarget();pendingPushTarget=target;
   const tab=pushAlertTab(target);
-  // 재매수는 계좌를 골랐을 때만 탭을 연다. 선택은 applyPendingPushAlert가 맡는다.
-  openTab(tab==="rebuy"?state.tab:tab||state.tab);return true;
+  // 분할매도·재매수와 기존 계획이 있는 분할매수는 계좌를 골랐을 때만 탭을 연다. 선택은 applyPendingPushAlert가 맡는다.
+  const hasBuys=tab==="buys"&&(assetStore.doc.allocation?.groups||[]).some(g=>(g.items||[]).some(it=>it.buyPlan));
+  openTab(tab==="plans"||tab==="rebuy"||hasBuys?state.tab:tab||state.tab);return true;
 }
 // render 전에는 대상 선택만 준비한다. 재귀 render나 DOM 유무만으로 이동을 완료하지 않는다.
 // 알림은 미완료 회차에만 오므로 완료 회차 접기는 사용자가 둔 상태 그대로 둔다. 달러선물 손절만 접힌 한 줄에 회차가 없어 펼친다.
 function applyPendingPushAlert(){
   if(!pendingPushTarget)return false;
   const found=pushAlertDestination(pendingPushTarget);if(!found)return false;
-  if(found.planId)state.selectedPlan=found.planId;
-  if(found.itemId)purchasePlanner.select(found.itemId);
+  if(found.planRecord&&typeof selectPlanCard==="function")selectPlanCard(found.planRecord);
+  else if(found.planId)state.selectedPlan=found.planId;
+  if(found.buyRecord&&typeof purchasePlanner.selectRecord==="function")purchasePlanner.selectRecord(found.buyRecord);
+  else if(found.itemId)purchasePlanner.select(found.itemId);
   if(found.rebuyRecord)selectRebuyCard(found.rebuyRecord);
   if(found.futureRebuy)futureRebuyExpanded=true;
   openTab(found.tab,false);
   return true;
 }
 function pushAllowsAlertCardVisit(kind){
-  if(!pendingPushTarget||pushAlertTab(pendingPushTarget)!=="rebuy")return true;
-  return kind==="rebuy"&&pushAlertDestination(pendingPushTarget)?.rebuyRecord===rebuyPick();
+  if(!pendingPushTarget)return true;
+  const found=pushAlertDestination(pendingPushTarget);
+  if(!found)return false;
+  if(found.planRecord)return kind==="plan"&&(typeof selected==="function"?found.planRecord===selected():found.planId===state.selectedPlan);
+  if(found.buyRecord)return kind==="buy"&&(typeof purchasePlanner==="object"&&typeof purchasePlanner.picked==="function"?found.buyRecord===purchasePlanner.picked():true);
+  if(found.rebuyRecord)return kind==="rebuy"&&found.rebuyRecord===rebuyPick();
+  if(found.tab==="futures")return kind===(found.futureRebuy?"future-rebuy":"future");
+  return false;
 }
 function pushAlertNode(found){
   if(found.ruleId)return [...$$("[data-alert-rule]")].find(x=>x.dataset.alertRule===found.ruleId);
+  if(found.planRecord&&typeof selected==="function"&&found.planRecord!==selected())return null;
+  if(found.buyRecord&&typeof purchasePlanner==="object"&&typeof purchasePlanner.picked==="function"&&found.buyRecord!==purchasePlanner.picked())return null;
   if(found.itemId)return [...$$("[data-purchase-item]")].find(x=>x.dataset.purchaseItem===found.itemId);
   if(found.rebuyRecord&&found.rebuyRecord!==rebuyPick())return null;
   return $(found.tab==="plans"?"planMain":found.tab==="rebuy"?"rebuyMain":found.futureRebuy?"futureRebuyPanel":"futureBuyCard");

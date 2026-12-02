@@ -22,7 +22,48 @@ const saleShares = (shares, p) => { const scale=10**planShareDigits(p); return M
 // 자동 기준가가 비어 있으면 보간하지 않는다. 두 기준가가 모두 준비된 뒤 회차 가격을 계산한다.
 const stagePrice = (plan, stage) => plan.startPrice>0&&plan.endPrice>0?plan.startPrice - (plan.startPrice - plan.endPrice) * stage / Math.max(plan.stages - 1, 1):null;
 const defaultPlan = (ticker, title, opts) => ({id:id(), ticker, title, currency:"USD", holdings:[], startLabel:"60일선", endLabel:"25개월선", startPrice:100, endPrice:80, stages:30, checked:Array(30).fill(false), valueKrw:null, fx:1354.91, note:"", ...opts});
-function selected(){ return state.plans.find(p=>p.id===state.selectedPlan) || state.plans[0] || null; }
+let planSelection=null; // 현재 페이지의 분할매도 카드와 방문 근거. 기록에는 기존 selectedPlan만 쓴다.
+function planById(list,id){
+  if(typeof id!=="string"||!id)return null;
+  const matches=list.filter(x=>x.id===id);
+  return matches.length===1?matches[0]:null;
+}
+function planCardTicker(record){
+  return typeof planTicker==="function"?planTicker(record?.ticker):typeof linkTicker==="function"?linkTicker(record?.ticker):String(record?.ticker||"").trim().toUpperCase();
+}
+function planCardMatches(list,record){
+  const ticker=planCardTicker(record);
+  if(!record?.id&&!ticker)return [];
+  return list.filter(x=>planCardTicker(x)===ticker&&(!record.id?!x.id:x.id===record.id));
+}
+function rememberPlanCard(list,record,confirmed){
+  planSelection=record?{record,confirmed,savedId:state.selectedPlan,unique:planCardMatches(list,record).length===1}
+    :state.selectedPlan?{record:null,confirmed:false,savedId:state.selectedPlan,unique:false}:null;
+  return record;
+}
+function selectPlanCard(record,confirmed=true){
+  const list=Array.isArray(state.plans)?state.plans:[];
+  state.selectedPlan=record?.id&&planById(list,record.id)===record?record.id:null;
+  rememberPlanCard(list,record,confirmed);
+}
+function selected(){
+  const list=Array.isArray(state.plans)?state.plans:[];
+  if(planSelection&&planSelection.savedId===state.selectedPlan){
+    const {record,confirmed,unique}=planSelection;
+    if(record){
+      if(list.includes(record))return rememberPlanCard(list,record,confirmed);
+      const matches=unique?planCardMatches(list,record):[];
+      const replacement=matches.length===1?matches[0]:null;
+      if(replacement&&(record.id||JSON.stringify(replacement)===JSON.stringify(record))){
+        return rememberPlanCard(list,replacement,confirmed);
+      }
+      planSelection.unique=false;
+    }
+    return null;
+  }
+  const record=state.selectedPlan?planById(list,state.selectedPlan):list[0]||null;
+  return rememberPlanCard(list,record,!!state.selectedPlan||list.length===1);
+}
 // 계획 종목 시세(prices.js): 통화가 맞을 때만(국내=원화 계획, 해외·비트코인=달러 계획)
 const planQuote = (ticker, currency) => { const e=stockEntry(priceData,planTicker(ticker));return e&&e.kind===planQuoteKind(ticker,currency)?e:null; };
 // 평가액(만원) = 수량 × 현재가(달러 계획은 × 환율) ÷ 1만. 시세가 없으면 null. 화면에만 쓰고 저장하지 않는다(현재가처럼).
@@ -59,7 +100,7 @@ function recordPlanFill(p,i,n,redraw=renderPlans,quantity=null){
   if(!Number.isFinite(n)||n<0||n>0&&!(r.trade.price>0)||!quantity&&n>(r.target||0)||!r.byValue&&n>0&&!hasPlanShares(p.ticker,n))return redraw();
   if(n===0&&!quantity?.qty){p.checked[i]=false;if(p.fills){delete p.fills[i];if(!Object.keys(p.fills).length)delete p.fills;}save();planLink("uncheck",key);return redraw();}
   const fill={price:r.trade.price,...(r.byValue?{plannedValue:r.target,value:n,...(quantity?{plannedQty:quantity.target,qty:quantity.qty}:{})}:{plannedQty:r.target,qty:n})},trade={...r.trade,...(r.byValue?{value:n,...(quantity?{qty:quantity.qty}:{})}:{qty:n})};
-  const commit=()=>{const q=state.plans.find(x=>x.id===p.id);if(q!==p||i>=q.stages)return false;q.fills={...(q.fills||{}),[i]:fill};q.checked[i]=quantity?quantity.qty>=quantity.target:n>=r.target;save();return key;};
+  const commit=()=>{if(!state.plans.includes(p)||i>=p.stages)return false;p.fills={...(p.fills||{}),[i]:fill};p.checked[i]=quantity?quantity.qty>=quantity.target:n>=r.target;save();return key;};
   if(r.recorded){if(commit())planLink("rescale",key,trade);redraw();}
   else planLink("check",{ticker:planTicker(p.ticker),trade,label:`${p.title} ${i+1}회 매도`,prefer:[`sell:${p.id}:`],redraw,commit});
 }
@@ -160,7 +201,7 @@ function recordPlanGroupFill(p,i,changes,complete=false,redraw=renderPlans){
   }
   const source=planStageProgress(p,i),ratio=e.plannedQty>0?qty/e.plannedQty:1;
   const fill={price:e.sourcePrice,...(source.byValue?{plannedValue:source.target,value:source.target*ratio}:{plannedQty:source.target,qty:(source.target||0)*ratio}),execution:{group:true,sourcePrice:e.sourcePrice,plannedQty:e.plannedQty,qty,rows:rows.map(({held,...row})=>row)}};
-  const commit=()=>{if(state.plans.find(x=>x.id===p.id)!==p)return false;p.fills={...(p.fills||{}),[i]:fill};p.checked[i]=rows.every(r=>r.qty>=r.plannedQty);save();return key;};
+  const commit=()=>{if(!state.plans.includes(p))return false;p.fills={...(p.fills||{}),[i]:fill};p.checked[i]=rows.every(r=>r.qty>=r.plannedQty);save();return key;};
   planLink("check",{trade:{sign:-1,qty:qty||null,value:value||null,currency:"KRW"},picks,label:`${p.title} ${i+1}회 통합 매도`,redraw,commit});
 }
 // 기존 자산 id에서 실제 ETF 코드·현재가를 읽고 기준 ETF 현재가×주수×환율을 실제 ETF 정수 주로 내림(보유량 한도).
@@ -194,7 +235,7 @@ function recordPlanExecution(p,i,n,redraw){
   if(!planSaleItems().some(x=>x.it.id===e.targetId))return redraw();
   const source=planStageProgress(p,i),rate=e.currency==="USD"?e.fx:1,trade={sign:-1,qty:n,price:e.price,currency:e.currency,value:Number((n*e.price*rate/1e4).toFixed(8))};
   const fill={price:e.sourcePrice,...(source.byValue?{plannedValue:source.target,value:source.target*n/e.plannedQty}:{plannedQty:e.sourceQty,qty:e.sourceQty*n/e.plannedQty}),execution:{...e,qty:n}};delete fill.execution.recorded;
-  const commit=()=>{if(state.plans.find(x=>x.id===p.id)!==p)return false;p.fills={...(p.fills||{}),[i]:fill};p.checked[i]=n>=e.plannedQty;save();return key;};
+  const commit=()=>{if(!state.plans.includes(p))return false;p.fills={...(p.fills||{}),[i]:fill};p.checked[i]=n>=e.plannedQty;save();return key;};
   if(e.recorded){if(commit())planLink("rescale",key,trade);redraw();}
   else planLink("check",{ticker:e.ticker,ownId:e.targetId,targetId:e.targetId,trade,label:`${p.title} ${i+1}회 매도`,redraw,commit});
 }
@@ -409,23 +450,30 @@ function planTrackCard(p,{status,value,valueTitle,startText,fxAuto,px,label}){
 }
 function renderPlans(){
   const list=$("planList"), pencil=PENCIL;
-  const shownNames=new Map(state.plans.map(p=>[p,planShownName(p)])), auto=state.plans.filter(p=>!String(p.cardName||"").trim()).map(p=>({name:shownNames.get(p),code:p.ticker})), clash=stockNames.clashes(auto);
-  list.innerHTML=state.plans.length?state.plans.map(p=>{const n=p.checked.filter(Boolean).length, sub=String(p.ticker||"").trim(), card=String(p.cardName||"").trim(), main=card||shownNames.get(p), showCode=!card&&sub&&sub!==main&&clash(main), fullDue=planFullSellState(p)?.due===true;
-    return `<div class="plan-cell"><button class="plan-item ${p.id===state.selectedPlan?"active":""}${showCode?" show-code":""}" type="button" data-plan="${esc(p.id)}" aria-pressed="${p.id===state.selectedPlan}" aria-controls="planMain" title="${esc(main)}${sub&&sub!==main?` (${esc(sub)})`:""} · ${n} / ${esc(p.stages)}회 완료${fullDue?" · 전액매도 시점":""}"><span class="plan-row"><strong>${esc(main)}</strong><span class="plan-count${fullDue?" due":""}">${n}/${esc(p.stages)}<span class="plan-unit">회</span></span></span><span class="plan-title">${sub&&sub!==main?esc(sub):""}</span><span class="plan-bar"><i style="width:${Math.round(n/Math.max(p.stages,1)*100)}%"></i></span></button><button class="plan-rename" type="button" data-rename="${esc(p.id)}" aria-label="${esc(main)} 카드 이름 변경" title="카드 이름 변경">${pencil}</button></div>`;}).join(""):"<div class='empty'>계획 없음</div>";
-  list.querySelectorAll("[data-plan]").forEach(b=>{b.onclick=()=>{if(typeof leaveAlertCard==="function")leaveAlertCard("plan");state.selectedPlan=b.dataset.plan;save();renderPlans();[...list.querySelectorAll("[data-plan]")].find(x=>x.dataset.plan===state.selectedPlan)?.focus();};
+  let p=selected();
+  if(p&&planSelection?.confirmed&&typeof visitAlertCard==="function"){
+    visitAlertCard("plan",planTicker(p.ticker));
+    p=selected(); // 읽음 저장이 다른 탭 자료를 합쳤으면 현재 객체로 화면·버튼을 연결한다.
+  }
+  const plans=state.plans;
+  const shownNames=new Map(plans.map(x=>[x,planShownName(x)])), auto=plans.filter(x=>!String(x.cardName||"").trim()).map(x=>({name:shownNames.get(x),code:x.ticker})), clash=stockNames.clashes(auto);
+  list.innerHTML=plans.length?plans.map((x,i)=>{const n=x.checked.filter(Boolean).length, sub=String(x.ticker||"").trim(), card=String(x.cardName||"").trim(), main=card||shownNames.get(x), showCode=!card&&sub&&sub!==main&&clash(main), fullDue=planFullSellState(x)?.due===true;
+    return `<div class="plan-cell"><button class="plan-item ${x===p?"active":""}${showCode?" show-code":""}" type="button" data-plan="${esc(x.id)}" data-plan-index="${i}" aria-pressed="${x===p}" aria-controls="planMain" title="${esc(main)}${sub&&sub!==main?` (${esc(sub)})`:""} · ${n} / ${esc(x.stages)}회 완료${fullDue?" · 전액매도 시점":""}"><span class="plan-row"><strong>${esc(main)}</strong><span class="plan-count${fullDue?" due":""}">${n}/${esc(x.stages)}<span class="plan-unit">회</span></span></span><span class="plan-title">${sub&&sub!==main?esc(sub):""}</span><span class="plan-bar"><i style="width:${Math.round(n/Math.max(x.stages,1)*100)}%"></i></span></button><button class="plan-rename" type="button" data-rename="${esc(x.id)}" data-rename-index="${i}" aria-label="${esc(main)} 카드 이름 변경" title="카드 이름 변경">${pencil}</button></div>`;}).join(""):"<div class='empty'>계획 없음</div>";
+  list.querySelectorAll("[data-plan]").forEach((b,i)=>{const item=plans[b.dataset.planIndex!==undefined?Number(b.dataset.planIndex):i];
+    b.onclick=()=>{if(!state.plans.includes(item))return;if(typeof clearPushAlertTarget==="function")clearPushAlertTarget();if(typeof leaveAlertCard==="function")leaveAlertCard("plan");selectPlanCard(item);save();renderPlans();const next=selected(),idx=state.plans.indexOf(next);if(idx>=0)[...list.querySelectorAll("[data-plan]")][idx]?.focus();};
     // 길게 누르기(터치만): 0.5초 또는 안드로이드 길게 누르기 메뉴(contextmenu) 중 먼저 오는 때에 이름 창을 연다. 10px 넘게 움직이면(스크롤) 취소.
     // 창을 연 뒤 손을 뗄 때의 클릭·움직임은 막는다(창 바깥을 누른 것으로 처리되거나 화면이 밀리지 않게).
-    let timer=0,opened=false,x=0,y=0; const stop=()=>{clearTimeout(timer);timer=0;}, open=()=>{stop();opened=true;openNameDialog(b.dataset.plan);};
+    let timer=0,opened=false,x=0,y=0; const stop=()=>{clearTimeout(timer);timer=0;}, open=()=>{stop();opened=true;openNameDialog(item);};
     b.ontouchstart=e=>{({clientX:x,clientY:y}=e.touches[0]);opened=false;timer=setTimeout(open,500);};
     b.ontouchmove=e=>{const t=e.touches[0];if(opened){if(e.cancelable)e.preventDefault();}else if(timer&&Math.hypot(t.clientX-x,t.clientY-y)>10)stop();};
     b.ontouchcancel=stop;
     b.ontouchend=e=>{stop();if(opened){opened=false;e.preventDefault();}};
     b.oncontextmenu=e=>{if(timer){e.preventDefault();open();}else if(opened)e.preventDefault();};
   });
-  list.querySelectorAll("[data-rename]").forEach(b=>b.onclick=()=>openNameDialog(b.dataset.rename));
-  if(typeof keepPlanListView==="function")keepPlanListView(list,state.selectedPlan); // PC 목록 스크롤 위치 유지(core.js)
-  const p=selected(); const main=$("planMain");
-  if(!p){main.innerHTML="<div class='card empty'><h2>분할매도 계획을 추가하세요</h2></div>";return;}
+  list.querySelectorAll("[data-rename]").forEach((b,i)=>{const item=plans[b.dataset.renameIndex!==undefined?Number(b.dataset.renameIndex):i];b.onclick=()=>openNameDialog(item);});
+  if(typeof keepPlanListView==="function")keepPlanListView(list,p?.id||null); // PC 목록 스크롤 위치 유지(core.js)
+  const main=$("planMain");
+  if(!p){main.innerHTML=`<div class='card empty'><h2>${plans.length?"목록에서 분할매도 계획을 선택하세요":"분할매도 계획을 추가하세요"}</h2></div>`;return;}
   const done=p.checked.filter(Boolean).length, shares=p.holdings.reduce((s,h)=>s+Number(h.shares||0),0), ready=stagePrice(p,0)!=null;
   const completedOpen=openCompletedSales.has(p.id);
   const linkedSchedule=planLinkedSaleSchedule(p),linkedHeld=linkedSchedule?.rows.reduce((n,r)=>n+(r.held||0),0);
@@ -460,16 +508,16 @@ function renderPlans(){
     if(!el.checked)return recordPlanQuantity(p,i,0);
     const r=planQuantityProgress(p,i);if(!(r.trade.price>0))return renderPlans();if(r.execution?.group)return recordPlanGroupFill(p,i,new Map(r.execution.rows.map(row=>[row.targetId,row.plannedQty])),true);if(r.target>0)return recordPlanQuantity(p,i,r.target);if(r.target===null||r.execution||r.pendingAccount)return renderPlans();
     planLink("check",{ticker:planTicker(p.ticker),trade:{...planTrade(p,i),qty:0,value:null},label:`${p.title} ${i+1}회 매도`,prefer:[`sell:${pid}:`],redraw:renderPlans,
-      commit:()=>{const q=state.plans.find(x=>x.id===pid);if(!q||i>=q.checked.length)return false;q.checked[i]=true;save();return key;}});});
+      commit:()=>{if(!state.plans.includes(p)||i>=p.checked.length)return false;p.checked[i]=true;save();return key;}});});
   onEdit("#planMain [data-sale-filled]",(v,el)=>{recordPlanQuantity(p,Number(el.dataset.saleFilled),String(v).trim()===""?NaN:Number(v));return false;});
   onEdit("#planMain [data-sale-member]",(v,el)=>{recordPlanGroupFill(p,Number(el.dataset.saleStage),new Map([[el.dataset.saleMember,String(v).trim()===""?NaN:Number(v)]]));return false;});
   $$("#planMain [data-sale-partial]").forEach(el=>{el.indeterminate=true;});
   $("editPlan").onclick=()=>openPlanDialog(p);
   if(typeof bindTradeCardSwitch==="function")bindTradeCardSwitch("plan",planTicker(p.ticker),renderPlans);
-  if(typeof visitAlertCard==="function")visitAlertCard("plan",planTicker(p.ticker));
   fitNames();
 }
-const planDialog=$("planDialog"); let editingId=null, dialogBase={};
+const planDialog=$("planDialog"); let editingId=null, editingPlan=null, dialogBase={};
+const editingTarget=()=>editingPlan&&state.plans.includes(editingPlan)?editingPlan:planById(state.plans,editingId);
 // 자산 배분의 기준 종목을 코드별로 한 번씩 보여 준다. 추종 ETF는 기준 코드로 고르고 같은 코드의 모든 계좌를 합산한다.
 // 창을 열거나 종목을 고르는 동안 원본 자산·계획은 바꾸지 않고, 저장할 때 기존 계획 필드에만 반영한다.
 function planAllocOptions(){
@@ -481,7 +529,7 @@ function planAllocOptions(){
   }
   return [...options.values()];
 }
-function planAllocLocked(){const p=state.plans.find(x=>x.id===editingId);return !!p&&(p.checked.some(Boolean)||Object.keys(p.fills||{}).length>0);}
+function planAllocLocked(){const p=editingTarget();return !!p&&(p.checked.some(Boolean)||Object.keys(p.fills||{}).length>0);}
 // 종목 검색(item-search.js, 분할매수 창과 공통). planPick = 고른 자산 배분 기준 코드(창에서만 사용). 고른 동안 종목 코드 칸은 잠그고 '변경'으로 다시 검색한다.
 // 계획을 열 때 종목 코드가 목록에 있으면 고른 상태로 보여 준다. 목록에 없는 종목은 아래 칸에 직접 입력하며, 맞는 종목이 없을 때 검색어를 종목 코드로 넘길 수 있다.
 let planPick=null, planPickerUi=null;
@@ -490,7 +538,7 @@ function planOptionInfo(o){
   return [o.ticker,o.groups.join(", "),o.accounts.size>1?`${o.accounts.size}개 계좌`:"",amount].filter(Boolean).join(" · ");
 }
 const planPicker=()=>planPickerUi||=itemSearch.create($("planItemSearch"),{id:"plan",label:"planItemLabel",empty:"자산 배분에 불러올 종목이 없습니다. 아래에 직접 입력하세요.",
-  rows:()=>{const planned=new Set(state.plans.filter(p=>p.id!==editingId).map(p=>linkTicker(p.ticker)));return planAllocOptions().map(o=>({id:o.ticker,name:o.name,info:planOptionInfo(o),badge:planned.has(o.ticker)?"계획 있음":"",words:o.words}));},
+  rows:()=>{const cur=editingTarget(),planned=new Set(state.plans.filter(p=>cur?p!==cur:p.id!==editingId).map(p=>linkTicker(p.ticker)));return planAllocOptions().map(o=>({id:o.ticker,name:o.name,info:planOptionInfo(o),badge:planned.has(o.ticker)?"계획 있음":"",words:o.words}));},
   current:()=>{
     const o=planPick&&planAllocOptions().find(x=>x.ticker===planPick);if(o)return {name:o.name,info:planOptionInfo(o)};
     const f=$("planForm").elements;return planAllocLocked()?{name:f.title.value||f.ticker.value,info:`${f.ticker.value} · 직접 입력`}:null;
@@ -581,7 +629,7 @@ function planLive(fill=[]){
 $("planForm").addEventListener("input",e=>{if(e.target===planPicker().input)return;const n=e.target.name;if(n==="startUnit")startMode(e.target.form.elements,true);
   if(n==="endUnit")endMode(e.target.form.elements);
   planLive(n==="ticker"||n==="currency"?["start","end"]:n==="startN"||n==="startUnit"?["start"]:n==="endN"||n==="endUnit"?["end"]:[]);});
-function openPlanDialog(p){editingId=p?.id||null; const form=$("planForm"), f=form.elements;form.reset();planPicker().clear();planPick=p&&planAllocOptions().some(o=>o.ticker===linkTicker(p.ticker))?linkTicker(p.ticker):null;$("dialogTitle").textContent=p?`${p.ticker} 계획 수정`:"새 분할매도 계획";$("deletePlanBtn").classList.toggle("hidden",!p);
+function openPlanDialog(p){editingPlan=p||null;editingId=p?.id||null; const form=$("planForm"), f=form.elements;form.reset();planPicker().clear();planPick=p&&planAllocOptions().some(o=>o.ticker===linkTicker(p.ticker))?linkTicker(p.ticker):null;$("dialogTitle").textContent=p?`${p.ticker} 계획 수정`:"새 분할매도 계획";$("deletePlanBtn").classList.toggle("hidden",!p);
   f.valueKrw.readOnly=false;f.valueKrw.dataset.typed="";
   if(p){for(const [k,v] of Object.entries({ticker:p.ticker,title:p.title,cardName:p.cardName??"",currency:p.currency,startLabel:p.startLabel,startPrice:p.startPrice??"",endPrice:p.endPrice??"",stages:p.stages,valueKrw:p.valueKrw??"",fx:p.fx})){if(f[k])f[k].value=["fx","startPrice","endPrice","valueKrw"].includes(k)?moneyInputText(v):v;}f.shares.value=p.holdings[0]?.shares||"";f.salePct.value=planSalePct(p);
     const m=/^(\d+)(일선|주선|개월선)$/.exec(maKey(p.endLabel));f.endN.value=m?m[1]:"";f.endUnit.value=m?m[2]:"";if(planEndPct(p)){f.endN.value=planEndPct(p);f.endUnit.value="pct";}else if(!m)f.endLabel.value=p.endLabel??"";
@@ -591,18 +639,18 @@ function openPlanDialog(p){editingId=p?.id||null; const form=$("planForm"), f=fo
   startMode(f);endMode(f);dialogBase={start:f.startPrice.value,end:f.endPrice.value};planLive();planDialog.showModal();
   if(!p&&typeof matchMedia==="function"&&matchMedia("(hover:hover) and (pointer:fine)").matches)planPicker().focus();} // 새 계획은 분할매수 창처럼 PC에서만 검색 칸에
 $("addPlanBtn").onclick=()=>openPlanDialog();
-$("deletePlanBtn").onclick=()=>{const p=state.plans.find(x=>x.id===editingId);if(!p||!confirm(`${p.ticker} 계획을 삭제할까요?`))return;state.plans=state.plans.filter(x=>x.id!==p.id);state.selectedPlan=state.plans[0]?.id||null;save();planDialog.close();render();};
+$("deletePlanBtn").onclick=()=>{const p=editingTarget();if(!p||!confirm(`${p.ticker} 계획을 삭제할까요?`))return;state.plans=state.plans.filter(x=>x!==p);selectPlanCard(state.plans[0]||null,false);save();planDialog.close();render();};
 planDialog.querySelectorAll("[data-close-plan]").forEach(b=>b.onclick=()=>planDialog.close());
-const nameDialog=$("nameDialog"); let namingId=null,namingSave=null; // 카드 이름만 고치는 창(규칙은 renderPlans 위 주석). 분할매수는 저장 콜백으로 자기 계획만 수정하고 비웠을 때 보일 이름(name)을 넘긴다.
-function openNameDialog(pid,options=null){const p=options||state.plans.find(x=>x.id===pid);if(!p||nameDialog.open)return;namingId=pid;namingSave=typeof options?.onSave==="function"?options.onSave:null;const input=$("nameForm").elements.cardName,shownName=options?String(options.name||"").trim():planShownName(p);$("nameTitle").textContent=`${shownName} 카드 이름`;input.value=p.cardName??"";input.placeholder=shownName;nameDialog.showModal();input.focus();input.select();}
+const nameDialog=$("nameDialog"); let namingId=null,namingPlan=null,namingSave=null; // 카드 이름만 고치는 창(규칙은 renderPlans 위 주석). 분할매수는 저장 콜백으로 자기 계획만 수정하고 비웠을 때 보일 이름(name)을 넘긴다.
+function openNameDialog(pid,options=null){const obj=pid&&typeof pid==="object"?pid:null,p=options||obj||planById(state.plans,pid);if(!p||nameDialog.open)return;namingPlan=options?null:p;namingId=obj?obj.id:pid;namingSave=typeof options?.onSave==="function"?options.onSave:null;const input=$("nameForm").elements.cardName,shownName=options?String(options.name||"").trim():planShownName(p);$("nameTitle").textContent=`${shownName} 카드 이름`;input.value=p.cardName??"";input.placeholder=shownName;nameDialog.showModal();input.focus();input.select();}
 nameDialog.querySelector("[data-close-name]").onclick=()=>nameDialog.close();
-$("nameForm").addEventListener("submit",e=>{e.preventDefault();const p=state.plans.find(x=>x.id===namingId),v=String(e.target.elements.cardName.value).trim(),commit=namingSave;namingSave=null;nameDialog.close();if(commit){commit(v);return;}if(!p||v===String(p.cardName||"").trim())return;if(v)p.cardName=v;else delete p.cardName;save();renderPlans();});
+$("nameForm").addEventListener("submit",e=>{e.preventDefault();const p=namingPlan&&state.plans.includes(namingPlan)?namingPlan:planById(state.plans,namingId),v=String(e.target.elements.cardName.value).trim(),commit=namingSave;namingPlan=null;namingSave=null;nameDialog.close();if(commit){commit(v);return;}if(!p||v===String(p.cardName||"").trim())return;if(v)p.cardName=v;else delete p.cardName;save();renderPlans();});
 // 저장: 종목·자동 기준선·통화를 바꿨거나 새 계획이면 auto를 지금 시세 기준으로 다시 표시한다(창에서 채운 값과 같음 — 창에서 직접 고친 기준가는 그 칸 시세가 다음에 바뀔 때까지 둠).
 // 평가액만 넣은 계획은 평가액·종목·통화를 바꿨거나 새 계획일 때만 valueBase를 지금 시세로 다시 둔다(시세가 없으면 delete). 수량을 넣거나 평가액을 비우면 delete.
 // 빈 자동 기준가는 저장하지 않고 다음 시세를 기다린다. 이전 auto 표시도 비워 같은 값의 시세가 다시 들어오면 채울 수 있게 한다.
 $("planForm").addEventListener("submit",e=>{
   e.preventDefault();planLive();if(!e.target.reportValidity())return;
-  const f=new FormData(e.target), val=k=>String(f.get(k)||"").trim(), ticker=planTicker(val("ticker")), stages=Math.max(2,Math.min(250,Number(val("stages"))||30)), old=editingId?state.plans.find(p=>p.id===editingId):null;
+  const f=new FormData(e.target), val=k=>String(f.get(k)||"").trim(), ticker=planTicker(val("ticker")), stages=Math.max(2,Math.min(250,Number(val("stages"))||30)), old=editingTarget();
   const endPct=val("endUnit")==="pct"?Number(val("endN")):null, shares=Number(val("shares")), held=hasPlanShares(ticker,shares), endLabel=endPct?pctEndLabel(endPct):!val("endUnit")?val("endLabel"):lineOf(e.target.elements,"end"), startAuto=!endPct&&!!val("startUnit"), startLabel=startAuto?lineOf(e.target.elements,"start"):val("startLabel"), currency=val("currency")==="KRW"?"KRW":"USD", moved=old&&(old.ticker!==ticker||old.endLabel!==endLabel||old.currency!==currency||!!old.startAuto!==startAuto||startAuto&&old.startLabel!==startLabel);
   const valueKrw=held?null:moneyInputNumber(val("valueKrw")), locked=old&&(old.checked.some(Boolean)||Object.keys(old.fills||{}).length>0);
   if(locked&&(ticker!==old.ticker||currency!==old.currency||stages!==old.stages||shares!==Number(old.holdings[0]?.shares||0)||planSalePct({salePct:Number(val("salePct"))})!==planSalePct(old)||valueKrw!==(old.valueKrw??null))){
@@ -613,7 +661,7 @@ $("planForm").addEventListener("submit",e=>{
   for(const key of ["startPrice","endPrice"])if(val(key)===""){delete p[key];if(p.auto)delete p.auto[key];}
   if(rebase||valueKrw==null){const base=valueKrw==null?null:priceRound(planQuote(ticker,currency)?.close,currency==="KRW"?0:2);if(base)p.valueBase=base;else delete p.valueBase;} // 평가액 기준 가격(규칙은 stageWorth 위 주석)
   if(moved||!old){delete p.auto;const mark=JSON.parse(JSON.stringify(p));if(fillPrices({plans:[mark],futures:state.futures},priceData))p.auto=mark.auto;}
-  if(!old)state.plans.push(p);state.selectedPlan=p.id;save();planDialog.close();render();});
+  if(!old)state.plans.push(p);selectPlanCard(p);save();planDialog.close();render();});
 // 자산 페이지에서 계좌·보유량 또는 실제 ETF 시세가 바뀌면 분할매도에도 반영한다. 입력 중에는 다시 그리지 않는다.
 if(typeof assetStore==="object"&&typeof assetStore.subscribe==="function")assetStore.subscribe(type=>{
   if(!["change","prices"].includes(type)||state.tab!=="plans")return;

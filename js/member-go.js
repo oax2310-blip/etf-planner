@@ -6,18 +6,23 @@ function select(t){
   if(t.tab==="plans"||t.tab==="rebuy"){
     const record=memberLink.cardTarget(state,t.tab,t.id);
     if(!record)return false;
-    if(t.tab==="plans")state.selectedPlan=record.id;
-    else selectRebuyCard(record);
+    if(t.tab==="plans"){
+      if(typeof selectPlanCard==="function")selectPlanCard(record);
+      else state.selectedPlan=record.id;
+    }else selectRebuyCard(record);
     return true;
   }
-  const it=(assetStore.doc.allocation?.groups||[]).flatMap(g=>g.items||[]).find(x=>x.id===t.id&&x.buyPlan);
-  if(!it)return false;purchasePlanner.select(it.id);return true;
+  const it=memberLink.buyTarget(assetStore.doc.allocation,t.id);
+  if(!it)return false;
+  if(typeof purchasePlanner.selectRecord==="function")purchasePlanner.selectRecord(it);
+  else purchasePlanner.select(it.id);
+  return true;
 }
 // 해시가 이동 주소면 true. 계좌가 확인되지 않으면 주소를 소비하고 기존 탭을 새로 방문하지 않는다.
 function open(initial=false){
   const t=memberLink.parse(location.hash);if(!t)return false;
   pending=select(t)?t:null;
-  if(!pending&&t.tab!=="buys"){
+  if(!pending){
     if(initial){
       openTab(state.tab,false);
       if(typeof holdAlertCardVisits==="function")holdAlertCardVisits();
@@ -26,18 +31,23 @@ function open(initial=false){
     history.replaceState(null,"",`#${state.tab}`);
     return true;
   }
-  if(!pending)history.replaceState(null,"",`#${t.tab}`);
   openTab(t.tab);return true;
 }
 function nodeOf(t){
   if(t.tab==="plans"||t.tab==="rebuy"){
     const record=memberLink.cardTarget(state,t.tab,t.id);
     if(!record)return;
-    if(t.tab==="plans"&&record.id===state.selectedPlan)return [...$$("[data-plan]")].find(x=>x.dataset.plan===record.id);
+    if(t.tab==="plans"&&(typeof selected==="function"?record===selected():record.id===state.selectedPlan)){
+      const i=state.plans.indexOf(record);
+      return [...$$("[data-plan]")].find(x=>x.dataset.planIndex!==undefined?Number(x.dataset.planIndex)===i:x.dataset.plan===record.id);
+    }
     if(t.tab==="rebuy"&&record===rebuyPick())return [...$$("[data-rebuy]")].find(x=>rebuyItems(state)[Number(x.dataset.rebuy)]===record);
     return;
   }
-  return [...$$("[data-purchase-select]")].find(x=>x.dataset.purchaseSelect===t.id);
+  const it=memberLink.buyTarget(assetStore.doc.allocation,t.id);
+  if(!it)return;
+  if(typeof purchasePlanner.picked==="function"&&purchasePlanner.picked()!==it)return;
+  return [...$$("[data-purchase-select]")].find(x=>x.dataset.purchaseSelect===it.id);
 }
 // 화면 렌더링 뒤마다 부른다. 페이지 로딩·폰트가 끝나 위치가 정해진 다음에 한 번만 이동한다.
 function schedule(){

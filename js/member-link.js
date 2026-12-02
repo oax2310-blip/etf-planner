@@ -44,6 +44,11 @@ function cardTargets(state, tab){
   return records.map((record,i)=>({record,id:counts.get(ids[i])===1?ids[i]:null}));
 }
 const cardTarget = (state, tab, id) => cardTargets(state,tab).find(x=>x.id===id)?.record;
+function buyTarget(alloc, id){
+  if(typeof id!=="string"||!id.trim()||/^#\d+$/.test(id))return undefined;
+  const matches=(alloc?.groups||[]).flatMap(g=>g.items||[]).filter(x=>obj(x)&&x.buyPlan&&x.id===id);
+  return matches.length===1?matches[0]:undefined;
+}
 // 플래너 기록(localStorage 원문)에서 분할매도 계획·재매수 종목을 읽는다. 타입이 맞지 않는 값은 건너뛰고, 같은 원문이면 다시 해석하지 않는다.
 let lastRaw=null, lastLists={plans:[],rebuy:[]};
 function lists(state){
@@ -103,10 +108,16 @@ function collect(alloc, prices, planner=read(), stocks=readStocks()){
     if(how==="name"||how==="fuzzy")guesses.push({item:it,tab,label:entry.label,how});
   };
   const summary=items.some(({it})=>it.buyPlan)?allocationSummary(alloc,prices):null;
+  const buyCounts=new Map();
+  for(const {it} of items)if(it.buyPlan){
+    const key=typeof it.id==="string"&&it.id.trim()&&!/^#\d+$/.test(it.id)?it.id:null;
+    if(key)buyCounts.set(key,(buyCounts.get(key)||0)+1);
+  }
   for(const {it} of items){
     if(!it.buyPlan)continue;
     const rows=purchaseTargets(alloc,prices,it,it.buyPlan,summary),lead=rows[0]?.it||it;
-    const entry={id:it.id,label:text(it.buyPlan.cardName)||text(lead.name)||text(lead.ticker)||"이름 없음",done:buyDone(alloc,prices,it,summary,stocks)};
+    const key=typeof it.id==="string"&&it.id.trim()&&!/^#\d+$/.test(it.id)&&buyCounts.get(it.id)===1?it.id:null;
+    const entry={id:key,label:text(it.buyPlan.cardName)||text(lead.name)||text(lead.ticker)||"이름 없음",done:buyDone(alloc,prices,it,summary,stocks)};
     for(const row of rows)add("buys",row.it,entry,row.it.id===it.id?"id":"code");
   }
   for(const tab of ["plans","rebuy"])for(const entry of planner[tab]){
@@ -128,5 +139,5 @@ function parse(hash){
   const p=new URLSearchParams(hash.slice(4)), tab=p.get("tab"), id=p.get("id");
   return TABS.some(t=>t.key===tab)&&id&&id.length<=200 ? {tab,id} : null;
 }
-return {TABS,HOW_TEXT,PLANNER_KEY,PRICE_KEY,read,lists,collect,trading,match,href,parse,norm,cardTarget};
+return {TABS,HOW_TEXT,PLANNER_KEY,PRICE_KEY,read,lists,collect,trading,match,href,parse,norm,cardTarget,buyTarget};
 })();

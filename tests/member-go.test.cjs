@@ -71,3 +71,23 @@ test('재매수 편입 링크는 중복 ID와 익명 목록의 순번을 보류�
   assert.equal(p.state.tab,'rebuy');
   assert.equal(p.rebuyPick().ticker,'069500');
 });
+
+test('분할매수 편입 링크도 중복 ID·순번 ID·없는 ID는 기존 탭과 선택을 유지한다', () => {
+  for (const id of ['same', '#0', 'missing']) {
+    const location = {hash: ''}, tabs = [], replacements = [], purchases = [];
+    const state = {tab: 'plans', plans: [{id: 'p0'}], rebuy: {items: []}, selectedPlan: 'p0', selectedRebuy: null};
+    const assetStore = {doc: {allocation: {groups: [{items: [
+      {id: 'same', ticker: '111111', buyPlan: {}},
+      {id: 'same', ticker: '069500', buyPlan: {}},
+      {id: '#0', ticker: '222222', buyPlan: {}},
+    ]}]}}};
+    const {memberLink, memberGo} = load(location, {replaceState: (...args) => replacements.push(args)}, state,
+      t => {tabs.push(t); state.tab = t;}, assetStore, {select: x => purchases.push(x)});
+    location.hash = new URL(memberLink.href('buys', id), 'https://example.test/').hash;
+    assert.equal(memberGo.open(), true, id);
+    assert.equal(state.tab, 'plans');
+    assert.deepEqual(tabs, []);
+    assert.deepEqual(purchases, []);
+    assert.deepEqual(replacements, [[null, '', '#plans']]);
+  }
+});

@@ -259,12 +259,12 @@ function bindPurchaseAccounts(it){
     const notes=[keep.moved.length?"분할매수 계획과 체결 기록은 같은 종목의 남은 계좌로 옮깁니다.":keep.lost.length?"연결할 계좌가 없어 분할매수 계획도 삭제됩니다.":"",goals.length?"목표 비중은 같은 그룹·소분류의 남은 계좌로 옮깁니다.":finite(found.it.target)!==null?"이 계좌의 목표 비중도 삭제됩니다.":""].filter(Boolean);
     if(!confirm(`'${found.it.name}' 계좌 항목과 현재 보유량을 자산 배분에서도 삭제할까요?\n${notes.join("\n")}`))return;
     const result=allocLink.keepBuyPlans(a,removed);allocLink.keepTargets(a,removed,result.moved);
-    if(selectedPurchaseId===found.it.id)selectedPurchaseId=result.moved[0]?.to.id||null;
+    if(purchaseSelection?.record===found.it||selectedPurchaseId===found.it.id){if(result.moved[0]?.to)selectPurchaseRecord(result.moved[0].to,true);else selectPurchaseRecord(null,false);}
     if(openPurchaseAccounts.delete(found.it.id)&&result.moved[0]?.to.id)openPurchaseAccounts.add(result.moved[0].to.id); // 계획이 옮겨 가도 계좌 펼침 유지
     // 대표 계좌(계획을 둔 계좌)를 지우면 삭제 모드는 끝낸다(기존 규칙). 지운 계좌 id의 화면 상태는 남기지 않는다.
     if(purchaseAccountDeletingId===found.it.id)purchaseAccountDeletingId=null;sortingPurchaseAccounts.delete(found.it.id);editingPurchaseMemos.delete(found.it.id);purchaseMemoDrafts.delete(found.it.id);
     found.g.items=found.g.items.filter(x=>x.id!==found.it.id);saveSection("allocation");render();
-    if(purchaseAccountDeletingId&&purchaseAccountDeletingId===selectedPurchaseId)el("purchaseAccountDeleteToggle")?.focus({preventScroll:true});
+    if(purchaseAccountDeletingId&&purchaseAccountDeletingId===(purchaseSelection?.record?.id||selectedPurchaseId))el("purchaseAccountDeleteToggle")?.focus({preventScroll:true});
   }));
 }
 // 순서는 사용자가 화살표를 누를 때만 저장한다. 자산 배열·다른 계획·완료/부분 체결 회차는 그대로 두고 다음 매수 대상만 바꾼다.
@@ -299,7 +299,54 @@ function openPurchaseName(id){
 const purchaseItems = () => (doc.allocation?.groups||[]).flatMap(g=>(g.items||[]).map(it=>({g,it})));
 const purchaseMode = plan => plan?.wait?"wait":plan?.lines?"lines":Array.isArray(plan?.stages)?"manual":"lines";
 // 목록 선택은 화면에만 유지한다. 알림·계획 저장도 같은 종목 id를 선택하며 자산·동기화 기록에는 필드를 추가하지 않는다.
-const selectPurchase=id=>{selectedPurchaseId=id;};
+let purchaseSelection=null; // 현재 페이지의 분할매수 카드와 방문 근거. 자산·동기화 기록에는 필드를 추가하지 않는다.
+const purchaseById=(plans,id)=>{if(typeof id!=="string"||!id)return null;const matches=plans.filter(({it})=>it.id===id);return matches.length===1?matches[0]:null;};
+const purchaseCardTicker=it=>linkTicker(it?.ticker);
+const purchaseCardMatches=(plans,record)=>{
+  const ticker=purchaseCardTicker(record);
+  if(!record?.id&&!ticker)return [];
+  return plans.filter(({it})=>purchaseCardTicker(it)===ticker&&(!record.id?!it.id:it.id===record.id));
+};
+function rememberPurchaseCard(plans,entry,confirmed){
+  const record=entry?.it||null;
+  purchaseSelection=record?{record,confirmed,savedId:selectedPurchaseId,unique:purchaseCardMatches(plans,record).length===1}
+    :selectedPurchaseId?{record:null,confirmed:false,savedId:selectedPurchaseId,unique:false}:null;
+  return entry||null;
+}
+function selectPurchaseRecord(record,confirmed=true){
+  doc=assetStore.doc;
+  const plans=purchaseItems().filter(({it})=>it.buyPlan);
+  const entry=plans.find(({it})=>it===record)||null;
+  selectedPurchaseId=entry?.it.id&&purchaseById(plans,entry.it.id)===entry?entry.it.id:null;
+  rememberPurchaseCard(plans,entry,confirmed);
+}
+function selectPurchase(id){
+  doc=assetStore.doc;
+  const plans=purchaseItems().filter(({it})=>it.buyPlan);
+  const entry=purchaseById(plans,id);
+  if(entry){selectPurchaseRecord(entry.it,true);return;}
+  selectedPurchaseId=typeof id==="string"&&id?id:null;
+  purchaseSelection=null;
+}
+function pickPurchase(plans=purchaseItems().filter(({it})=>it.buyPlan)){
+  if(purchaseSelection&&purchaseSelection.savedId===selectedPurchaseId){
+    const {record,confirmed,unique}=purchaseSelection;
+    if(record){
+      const same=plans.find(({it})=>it===record);
+      if(same)return rememberPurchaseCard(plans,same,confirmed);
+      const matches=unique?purchaseCardMatches(plans,record):[];
+      const replacement=matches.length===1?matches[0]:null;
+      if(replacement&&(record.id||JSON.stringify(replacement.it)===JSON.stringify(record))){
+        return rememberPurchaseCard(plans,replacement,confirmed);
+      }
+      // 선택했던 계획이 사라지거나 교체·중복되면 다른 카드에 확인된 방문을 넘기지 않고 미확인 표시로만 전환한다.
+      return rememberPurchaseCard(plans,plans[0]||null,false);
+    }
+    return null;
+  }
+  const entry=selectedPurchaseId?purchaseById(plans,selectedPurchaseId):plans[0]||null;
+  return rememberPurchaseCard(plans,entry,!!selectedPurchaseId||plans.length===1);
+}
 // 분할매도와 같은 제목·시세·자산 배분 순서. 자산 배분 줄은 연결된 전체 계좌 합계 비중(아래 보유 목록 요약과 같은 값)이라 꼬리표·계좌 글자 없이 쓰고, 목표 도달·까지·초과 글자는 분할매도·재매수 줄(alloc-link.js line)과 같다. 계획 선택·화면 표시로 저장 필드를 만들지 않는다. 목표 출처 표시는 alloc-link.js 줄과 같다(옛 계획 목표만 '계획 목표').
 const TARGET_SCOPE={section:" (소분류)",plan:" (계획 목표)"};
 const MOBILE_TARGET_SCOPE={section:"소분류 목표",plan:"계획 목표"};
@@ -565,8 +612,10 @@ function renderPurchases(){
   if(purchasePointerDown||purchaseChartDragging){redrawLater=true;return;}redrawLater=false;
   doc=assetStore.doc;prices=assetStore.prices;
   const view=el("buysView"), items=purchaseItems(), plans=items.filter(({it})=>it.buyPlan), fills=new Map(), rowData=new Map();
-  const selected=plans.find(({it})=>it.id===selectedPurchaseId)||plans[0];selectedPurchaseId=selected?.it.id||null;if(purchaseAccountDeletingId!==selectedPurchaseId)purchaseAccountDeletingId=null;
-  if(priceChartState&&(priceChartState.id!==selectedPurchaseId||priceChartState.ticker!==selected?.it.ticker))priceChartState=null;
+  const selected=pickPurchase(plans);
+  const activeId=selected?.it.id&&purchaseById(plans,selected.it.id)===selected?selected.it.id:null;
+  if(purchaseAccountDeletingId!==activeId)purchaseAccountDeletingId=null;
+  if(priceChartState&&(priceChartState.id!==activeId||priceChartState.ticker!==selected?.it.ticker))priceChartState=null;
   let chartOptions=null;
   const s=allocationSummary(doc.allocation,prices), summaries=plans.map(({it})=>purchaseSummary(it.buyPlan,lineEntry(it),lineOptions(it)));
   const currentNotes=new Map(plans.map(({it})=>[it.id,purchaseNotes(it.buyPlan,it)]));cleanDismissedNotes(currentNotes);
@@ -732,23 +781,23 @@ function renderPurchases(){
     const progress=wait?wait.gapPct===null?"시세 대기":wait.reached?"도달":"대기":p.count?`${p.done}/${p.count}`:it.buyPlan.lines&&purchaseAllocationSummary(doc.allocation,prices,it,it.buyPlan,s).buyable===0?"목표 도달":it.buyPlan.lines&&!(it.buyPlan.lines.budget>0)?"예산 대기":"시세 대기",reached=!!wait?.reached;
     const context=[g.name,it.section,it.ticker].filter(Boolean).join(" · "),mode=wait?"매수대기":it.buyPlan.lines?"이동평균선 돌파":"직접 입력",{card,code,name,sub,clashed}=displayRows[i],showCode=!!sub&&sub!==name&&clashed;
     const words=[name,sub,autoName(it),g.name,it.section,it.ticker,it.name,mode].filter(Boolean).join(" ").toLowerCase();
-    return `<div class="plan-cell" data-plan-search="${escA(words)}"><button class="plan-item${it.id===selectedPurchaseId?" active":""}${showCode?" show-code":""}" type="button" data-purchase-select="${escA(it.id)}" aria-pressed="${it.id===selectedPurchaseId}" aria-controls="purchaseMain" title="${escA(`${name}${card&&sub?` · ${sub}`:""} · ${context} · ${mode} · ${progress}${!wait&&p.count?"회 완료":""}`)}"><span class="plan-row"><strong>${escA(name)}</strong><span class="plan-count${reached?" due":""}">${progress}${!wait&&p.count?'<span class="plan-unit">회</span>':""}</span></span><span class="plan-title">${sub&&sub!==name?escA(sub):""}</span>${wait?"":`<span class="plan-bar"><i style="width:${Math.round(p.done/Math.max(p.count,1)*100)}%"></i></span>`}</button><button class="plan-rename" type="button" data-purchase-rename="${escA(it.id)}" aria-label="${escA(name)} 카드 이름 변경" title="카드 이름 변경">${PEN}</button></div>`;
+    return `<div class="plan-cell" data-plan-search="${escA(words)}"><button class="plan-item${it===selected?.it?" active":""}${showCode?" show-code":""}" type="button" data-purchase-select="${escA(it.id)}" aria-pressed="${it===selected?.it}" aria-controls="purchaseMain" title="${escA(`${name}${card&&sub?` · ${sub}`:""} · ${context} · ${mode} · ${progress}${!wait&&p.count?"회 완료":""}`)}"><span class="plan-row"><strong>${escA(name)}</strong><span class="plan-count${reached?" due":""}">${progress}${!wait&&p.count?'<span class="plan-unit">회</span>':""}</span></span><span class="plan-title">${sub&&sub!==name?escA(sub):""}</span>${wait?"":`<span class="plan-bar"><i style="width:${Math.round(p.done/Math.max(p.count,1)*100)}%"></i></span>`}</button><button class="plan-rename" type="button" data-purchase-rename="${escA(it.id)}" aria-label="${escA(name)} 카드 이름 변경" title="카드 이름 변경">${PEN}</button></div>`;
   }).join("");
-  const empty=items.length?emptyCard("아직 분할매수 계획이 없습니다","저장된 계획의 ＋ 추가를 눌러 종목과 매수 방식을 고르세요.",""):emptyCard("분할매수할 종목을 추가하세요","자산 배분에서 종목을 등록하면 목표 비중과 연결해 분할매수 계획을 만들 수 있습니다.",`<button class="btn primary" id="purchaseGoAlloc" type="button">자산 배분으로</button>`);
+  const empty=plans.length?emptyCard("목록에서 분할매수 계획을 선택하세요","왼쪽 저장된 계획에서 확인할 종목을 고르세요.",""):items.length?emptyCard("아직 분할매수 계획이 없습니다","저장된 계획의 ＋ 추가를 눌러 종목과 매수 방식을 고르세요.",""):emptyCard("분할매수할 종목을 추가하세요","자산 배분에서 종목을 등록하면 목표 비중과 연결해 분할매수 계획을 만들 수 있습니다.",`<button class="btn primary" id="purchaseGoAlloc" type="button">자산 배분으로</button>`);
   unmountPriceChart?.();unmountPriceChart=null;
   view.innerHTML=`<div class="layout${selected?" has-plans":""}${selected&&purchasePlansOpen?" plans-open":""}"><aside class="side card" id="purchasePlans" aria-label="저장된 분할매수 계획"><div class="side-head"><h2>저장된 계획</h2><button class="btn primary mini" id="addPurchase" type="button" aria-label="새 분할매수 계획 추가">＋ 추가</button></div>${plans.length>1?`<label class="plan-search"><span aria-hidden="true">⌕</span><input type="search" id="purchasePlanSearch" value="${escA(purchasePlanQuery)}" placeholder="종목·계좌·코드 검색" aria-label="저장된 계획 검색" autocomplete="off" enterkeyhint="search"></label>`:""}<div id="purchaseList" class="plan-list">${list||"<div class='empty'>계획 없음</div>"}</div>${plans.length>1?'<p class="plan-none" id="purchasePlanNone" hidden>검색한 계획이 없습니다.</p>':""}<p class="hint purchase-save-status" id="purchaseSaveStatus" role="status"></p></aside>${selected&&purchasePlansOpen?'<button class="bp-plans-backdrop" type="button" id="purchasePlansBackdrop" tabindex="-1" aria-label="저장된 계획 목록 닫기"></button>':""}
     <section id="purchaseMain">${selected?card(selected):empty}</section></div>`;
   if(chartOptions){const host=view.querySelector("[data-purchase-price-chart]");if(host)unmountPriceChart=purchaseChartView.mount(host,chartOptions,bindPurchaseAccountAction,startPurchaseChartInteraction);}
   const plotNow=view.querySelector?.(".bp-plot")?.clientWidth; // 곡선 그래프 실제 폭이 그린 폭과 다르면(첫 렌더·화면 폭 변경) 그 폭으로 한 번 다시 그린다
   if(plotNow>0&&Math.abs(plotNow-purchasePlotW)>1&&!purchasePlotFixing){purchasePlotW=plotNow;purchasePlotFixing=true;try{return renderPurchases();}finally{purchasePlotFixing=false;}}
-  if(selected&&typeof visitAlertCard==="function")visitAlertCard("buy",selected.it.ticker);
-  updateStatus();if(typeof keepPlanListView==="function")keepPlanListView(el("purchaseList"),selectedPurchaseId); // 새로 만든 목록도 보던 위치 유지(core.js)
+  if(selected&&purchaseSelection?.confirmed&&typeof visitAlertCard==="function")visitAlertCard("buy",selected.it.ticker);
+  updateStatus();if(typeof keepPlanListView==="function")keepPlanListView(el("purchaseList"),activeId); // 새로 만든 목록도 보던 위치 유지(core.js)
   el("addPurchase").onclick=()=>{if(items.length)openPurchase(null);else location.href="assets.html#alloc";};
   if(!items.length)el("purchaseGoAlloc").onclick=()=>{location.href="assets.html#alloc";};
   // 모바일 제목 ▾: 목록을 이름 바로 아래에 펼친다(위치는 제목 버튼 아래로 맞춤). 편집 입력의 blur 저장 뒤 실행한다.
   const plansToggle=el("purchasePlansToggle"),plansMobile=()=>typeof matchMedia==="function"&&matchMedia("(max-width:700px)").matches;
   if(plansToggle?.dataset?.purchasePlans!==undefined)bindPurchaseAccountAction(plansToggle,()=>{
-    if(!plansMobile()){[...all("[data-purchase-select]")].find(x=>x.dataset.purchaseSelect===selectedPurchaseId)?.focus?.();return;}
+    if(!plansMobile()){const idx=plans.findIndex(({it})=>it===selected?.it);if(idx>=0)[...all("[data-purchase-select]")][idx]?.focus?.();return;}
     purchasePlansOpen=!purchasePlansOpen;render();el("purchasePlansToggle")?.focus?.({preventScroll:true});
   });
   // 저장된 계획 검색: 이름·카드 이름·계좌·종목 코드·방식으로 거른다(화면 상태, 다시 그리지 않고 칸만 숨김).
@@ -772,8 +821,9 @@ function renderPurchases(){
   }));
   const plansBackdrop=el("purchasePlansBackdrop");if(plansBackdrop)plansBackdrop.onclick=()=>{purchasePlansOpen=false;render();}; // 목록 바깥을 누르면 닫는다
   if(purchasePlansOpen&&plansToggle?.getBoundingClientRect){const box=view.querySelector?.(".layout");if(box?.style)box.style.setProperty("--plans-top",`${Math.round(plansToggle.getBoundingClientRect().bottom-box.getBoundingClientRect().top+6)}px`);}
-  all("[data-purchase-select]").forEach(b=>{
-    b.onclick=()=>{if(typeof leaveAlertCard==="function")leaveAlertCard("buy");selectPurchase(b.dataset.purchaseSelect);purchasePlansOpen=false;purchasePlanQuery="";render();[...all("[data-purchase-select]")].find(x=>x.dataset.purchaseSelect===selectedPurchaseId)?.focus?.();};
+  all("[data-purchase-select]").forEach((b,i)=>{
+    const item=plans[i]?.it;
+    b.onclick=()=>{if(!item||!purchaseItems().some(({it})=>it===item&&it.buyPlan))return;if(typeof clearPushAlertTarget==="function")clearPushAlertTarget();if(typeof leaveAlertCard==="function")leaveAlertCard("buy");selectPurchaseRecord(item);purchasePlansOpen=false;purchasePlanQuery="";render();const next=pickPurchase(),idx=purchaseItems().filter(({it})=>it.buyPlan).findIndex(({it})=>it===next?.it);if(idx>=0)[...all("[data-purchase-select]")][idx]?.focus?.();};
     let timer=0,opened=false,x=0,y=0;const stop=()=>{clearTimeout(timer);timer=0;},open=()=>{stop();opened=true;openPurchaseName(b.dataset.purchaseSelect);};
     b.ontouchstart=e=>{({clientX:x,clientY:y}=e.touches[0]);opened=false;timer=setTimeout(open,500);};
     b.ontouchmove=e=>{const t=e.touches[0];if(opened){if(e.cancelable)e.preventDefault();}else if(timer&&Math.hypot(t.clientX-x,t.clientY-y)>10)stop();};
@@ -1117,7 +1167,7 @@ function openPurchase(id){
   f.cardName.value=purchaseDraft.cardName||"";f.note.value=inlineNote??purchaseDraft.note??"";renderDraft();
   el("purchaseDelete").hidden=!found;
   // 계획 삭제는 실제 체결로 바뀐 자산 보유량을 되돌리지 않고, 그 계획의 반영 기록만 함께 지운다(dropTrades). 그 종목의 화면 상태도 지운다(clearPurchaseScreen).
-  el("purchaseDelete").onclick=()=>{if(!confirm(`'${found.it.name}' 분할매수 계획과 체결 기록을 삭제할까요?`))return;delete found.it.buyPlan;clearPurchaseScreen(found.it.id);dropTrades(k=>k.startsWith(`buy:${found.it.id}:`));saveSection("allocation");d.close();render();};
+  el("purchaseDelete").onclick=()=>{if(!confirm(`'${found.it.name}' 분할매수 계획과 체결 기록을 삭제할까요?`))return;delete found.it.buyPlan;clearPurchaseScreen(found.it.id);dropTrades(k=>k.startsWith(`buy:${found.it.id}:`));saveSection("allocation");doc=assetStore.doc;selectPurchaseRecord(purchaseItems().find(({it})=>it.buyPlan)?.it||null,false);d.close();render();};
   f.onsubmit=e=>{e.preventDefault();const item=pickedItem()?.it;if(!item){alert("분할매수할 종목을 고르세요.");picker().focus();return;}
     if(!editing&&linkedPlans(item,allocationSummary(doc.allocation,prices)).length){alert("같은 종목의 다른 계좌 줄에 분할매수 계획이 있습니다. 기존 계획을 수정하세요.");return;}
     const draft=purchaseDraft;
@@ -1147,7 +1197,7 @@ function openPurchase(id){
       delete draft.wait;delete draft.lines;delete draft.buys;delete draft.ladder;if(draft.notify){delete draft.notify.keys;if(!Object.keys(draft.notify).length)delete draft.notify;}
       if(draftCurrency()==="USD"&&draft.stages.some(x=>finite(x.price)!==null))draft.currency="USD";else delete draft.currency;
     }
-    setText(draft,"cardName",f.cardName.value);setText(draft,"note",f.note.value);item.buyPlan=draft;clearPurchaseMemoEdit(item.id);if(editing)clearPurchaseMemoEdit(editing.it.id);selectPurchase(item.id);saveSection("allocation");d.close();render();};
+    setText(draft,"cardName",f.cardName.value);setText(draft,"note",f.note.value);item.buyPlan=draft;clearPurchaseMemoEdit(item.id);if(editing)clearPurchaseMemoEdit(editing.it.id);selectPurchaseRecord(item);saveSection("allocation");d.close();render();};
   if(!d.open)d.showModal();
   if(!found&&matchMedia("(hover:hover) and (pointer:fine)").matches)picker().focus();
 }
@@ -1252,5 +1302,5 @@ function purchaseCardSwitch(it,alertable){
   const on=purchaseOnTickers().has(purchaseAlertTicker(it));
   return `<button class="purchase-alert-switch" type="button" role="switch" aria-label="분할매수 알림" aria-checked="${on}" ${alertable?`data-purchase-alert-all="${escA(it.id)}" data-on="${on?"off":"on"}"`:`disabled title="휴대폰 알림은 자산 배분에서 시세 종목 코드를 넣으면 켤 수 있습니다"`}>알림</button>`;
 }
-return {render:renderPurchases,select:selectPurchase,initialize,alertCount:()=>purchaseOnTickers().size};
+return {render:renderPurchases,select:selectPurchase,selectRecord:selectPurchaseRecord,picked:()=>{doc=assetStore.doc;const entry=pickPurchase();return entry&&purchaseSelection?.confirmed?entry.it:null;},initialize,alertCount:()=>purchaseOnTickers().size};
 })();

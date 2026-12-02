@@ -28,7 +28,7 @@ function normalize(target=state){
   target.plans.forEach(p=>{const n=Number(p.stages),count=Number.isInteger(n)&&n>=1&&n<=250?n:2;if(p.stages!==undefined)p.stages=count;p.checked=Array.from({length:count},(_,i)=>p.checked?.[i]===true);p.holdings=Array.isArray(p.holdings)?p.holdings:[];p.note=p.note||"";});
   target.futures = target.futures || defaultFutures(); target.futures.positions = Array.isArray(target.futures.positions) ? target.futures.positions : []; target.actions = target.actions || {};
   ensureFutureMovingLines(target.futures);
-  if(!target.selectedPlan || !target.plans.some(p=>p.id===target.selectedPlan)) target.selectedPlan=target.plans[0]?.id||null;
+  if(target.selectedPlan===undefined) target.selectedPlan=null;
   target.tab = target.tab || "plans";
 }
 normalize();

@@ -22,6 +22,7 @@ function saveAlertHistoryRead(){
 }
 function leaveAlertCard(kind){
   alertCardVisitsHeld=false;
+  if(kind&&typeof clearPushAlertTarget==="function")clearPushAlertTarget();
   if(kind)alertHistoryCards.delete(kind);else alertHistoryCards.clear();
 }
 // 잘못된 편입 주소로 앱을 시작하면 기존 탭을 표시하되, 다음 직접 방문까지 복원·동기화로 읽음을 만들지 않는다.
