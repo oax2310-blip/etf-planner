@@ -110,16 +110,36 @@ function uniquePlanSaleItem(targetId){
 function warnDuplicatePlanTrade(){
   if(typeof alert==="function")alert("같은 ID이거나 ID가 없는 분할매도 계획이 있어 체결을 기록할 수 없습니다.");
 }
+function preparePlanTrade(p,i){
+  if(typeof absorbPlanner==="function")absorbPlanner();
+  if(!planTradeKeySafe(p)){warnDuplicatePlanTrade();return false;}
+  return typeof allocLink!=="object"||!allocLink.prepareTrade||allocLink.prepareTrade(`sell:${p.id}:${i}`);
+}
+function livePlanTrade(p,snapshot){
+  if(typeof absorbPlanner==="function")absorbPlanner();
+  if(planTradeKeySafe(p)&&JSON.stringify(p)===snapshot)return true;
+  if(typeof alert==="function")alert("체결을 시작한 계획이 바뀌었습니다. 카드를 확인하고 다시 입력해 주세요.");
+  return false;
+}
 // 누적 체결 입력·전량 체크 공통. 추가 체결은 기존 반영 키를 rescale해 차이만 반영하고, 0이면 기존 자산 반영을 되돌린다.
 function recordPlanFill(p,i,n,redraw=renderPlans,quantity=null){
-  if(!planTradeKeySafe(p)){warnDuplicatePlanTrade();return redraw();}
+  if(!preparePlanTrade(p,i))return redraw();
   const r=planStageProgress(p,i),key=`sell:${p.id}:${i}`;
   if(!Number.isFinite(n)||n<0||n>0&&!(r.trade.price>0)||!quantity&&n>(r.target||0)||!r.byValue&&n>0&&!hasPlanShares(p.ticker,n))return redraw();
   if(n===0&&!quantity?.qty){p.checked[i]=false;if(p.fills){delete p.fills[i];if(!Object.keys(p.fills).length)delete p.fills;}save();planLink("uncheck",key);return redraw();}
   const fill={price:r.trade.price,...(r.byValue?{plannedValue:r.target,value:n,...(quantity?{plannedQty:quantity.target,qty:quantity.qty}:{})}:{plannedQty:r.target,qty:n})},trade={...r.trade,...(r.byValue?{value:n,...(quantity?{qty:quantity.qty}:{})}:{qty:n})};
-  const commit=()=>{if(!planTradeKeySafe(p)||i>=p.stages)return false;p.fills={...(p.fills||{}),[i]:fill};p.checked[i]=quantity?quantity.qty>=quantity.target:n>=r.target;save();return key;};
-  if(r.recorded){if(commit())planLink("rescale",key,trade);redraw();}
-  else planLink("check",{ticker:planTicker(p.ticker),trade,label:`${p.title} ${i+1}회 매도`,prefer:[`sell:${p.id}:`],redraw,commit});
+  const snapshot=JSON.stringify(p);
+  const commit=()=>{if(!livePlanTrade(p,snapshot)||i>=p.stages)return false;p.fills={...(p.fills||{}),[i]:fill};p.checked[i]=quantity?quantity.qty>=quantity.target:n>=r.target;save();return key;};
+  if(r.recorded){
+    if(commit()){
+      const rec=typeof assetStore==="object"?assetStore.doc?.allocation?.trades?.[key]:null;
+      const needsQty=rec&&rec.qty==null&&quantity?.previousQty>0;
+      if(needsQty)rec.qty=quantity.previousQty;
+      planLink("rescale",key,trade,!!needsQty);
+    }
+    redraw();
+  }
+  else planLink("check",{key,ticker:planTicker(p.ticker),trade,label:`${p.title} ${i+1}회 매도`,prefer:[`sell:${p.id}:`],redraw,commit});
 }
 // 체결 입력은 수량만. 평가액만 있는 옛 계획도 회차 가격·환율로 계획 주수를 내림해 표시하고, 금액은 수량에서 자동 계산한다.
 // 추종 ETF 환산(referenceOnly)은 기준 ETF 수량의 소수부를 유지하고, 실제 ETF 주수를 계산할 때만 내림한다.
@@ -204,7 +224,7 @@ function planLinkedSaleExecution(p,i){
 }
 // 각 계좌의 누적 체결을 그대로 반영한다. 회차 전체 체크는 모든 계좌의 잔량을 채우며, 정정은 이전 반영을 되돌린 뒤 정확한 계좌별 양으로 다시 반영한다.
 function recordPlanGroupFill(p,i,changes,complete=false,redraw=renderPlans){
-  if(!planTradeKeySafe(p)){warnDuplicatePlanTrade();return redraw();}
+  if(!preparePlanTrade(p,i))return redraw();
   const e=planSaleExecution(p,i);if(!e?.group||!(e.sourcePrice>0))return redraw();
   const key=`sell:${p.id}:${i}`,rows=e.rows.map(row=>({...row,qty:changes?.has(row.targetId)?changes.get(row.targetId):row.qty}));
   if(rows.some(r=>!Number.isSafeInteger(r.qty)||r.qty<0||r.plannedQty===null||r.qty>r.plannedQty))return redraw();
@@ -219,8 +239,9 @@ function recordPlanGroupFill(p,i,changes,complete=false,redraw=renderPlans){
   }
   const source=planStageProgress(p,i),ratio=e.plannedQty>0?qty/e.plannedQty:1;
   const fill={price:e.sourcePrice,...(source.byValue?{plannedValue:source.target,value:source.target*ratio}:{plannedQty:source.target,qty:(source.target||0)*ratio}),execution:{group:true,sourcePrice:e.sourcePrice,plannedQty:e.plannedQty,qty,rows:rows.map(({held,...row})=>row)}};
-  const commit=()=>{if(!planTradeKeySafe(p))return false;p.fills={...(p.fills||{}),[i]:fill};p.checked[i]=rows.every(r=>r.qty>=r.plannedQty);save();return key;};
-  planLink("check",{trade:{sign:-1,qty:qty||null,value:value||null,currency:"KRW"},picks,label:`${p.title} ${i+1}회 통합 매도`,redraw,commit});
+  const snapshot=JSON.stringify(p);
+  const commit=()=>{if(!livePlanTrade(p,snapshot))return false;p.fills={...(p.fills||{}),[i]:fill};p.checked[i]=rows.every(r=>r.qty>=r.plannedQty);save();return key;};
+  planLink("check",{key,trade:{sign:-1,qty:qty||null,value:value||null,currency:"KRW"},picks,label:`${p.title} ${i+1}회 통합 매도`,redraw,commit});
 }
 // 기존 자산 id에서 실제 ETF 코드·현재가를 읽고 기준 ETF 현재가×주수×환율을 실제 ETF 정수 주로 내림(보유량 한도).
 // 기준 시세가 없으면 회차 기준가. 첫 체결 execution={targetId,ticker,account,name,price,currency,fx,sourceQty,sourcePrice,referencePrice,plannedQty,qty,…} 고정.
@@ -247,19 +268,20 @@ function planQuantityProgress(p,i){
   return raw;
 }
 function recordPlanExecution(p,i,n,redraw){
-  if(!planTradeKeySafe(p)){warnDuplicatePlanTrade();return redraw();}
+  if(!preparePlanTrade(p,i))return redraw();
   const r=planQuantityProgress(p,i),e=r.execution,key=`sell:${p.id}:${i}`;
   if(!e||!Number.isSafeInteger(n)||n<0||n>0&&!(e.sourcePrice>0)||e.plannedQty===null||n>e.plannedQty)return redraw();
   if(n===0){p.checked[i]=false;if(p.fills){delete p.fills[i];if(!Object.keys(p.fills).length)delete p.fills;}save();planLink("uncheck",key);return redraw();}
   if(!uniquePlanSaleItem(e.targetId))return redraw();
   const source=planStageProgress(p,i),rate=e.currency==="USD"?e.fx:1,trade={sign:-1,qty:n,price:e.price,currency:e.currency,value:Number((n*e.price*rate/1e4).toFixed(8))};
   const fill={price:e.sourcePrice,...(source.byValue?{plannedValue:source.target,value:source.target*n/e.plannedQty}:{plannedQty:e.sourceQty,qty:e.sourceQty*n/e.plannedQty}),execution:{...e,qty:n}};delete fill.execution.recorded;
-  const commit=()=>{if(!planTradeKeySafe(p))return false;p.fills={...(p.fills||{}),[i]:fill};p.checked[i]=n>=e.plannedQty;save();return key;};
+  const snapshot=JSON.stringify(p);
+  const commit=()=>{if(!livePlanTrade(p,snapshot))return false;p.fills={...(p.fills||{}),[i]:fill};p.checked[i]=n>=e.plannedQty;save();return key;};
   if(e.recorded){if(commit())planLink("rescale",key,trade);redraw();}
-  else planLink("check",{ticker:e.ticker,ownId:e.targetId,targetId:e.targetId,trade,label:`${p.title} ${i+1}회 매도`,redraw,commit});
+  else planLink("check",{key,ticker:e.ticker,ownId:e.targetId,targetId:e.targetId,trade,label:`${p.title} ${i+1}회 매도`,redraw,commit});
 }
 function recordPlanQuantity(p,i,n,redraw=renderPlans){
-  if(!planTradeKeySafe(p)){warnDuplicatePlanTrade();return redraw();}
+  if(!preparePlanTrade(p,i))return redraw();
   const execution=planSaleExecution(p,i);
   if(execution?.group){
     if(n!==0&&n!==execution.plannedQty&&execution.rows.length!==1)return redraw();
@@ -270,11 +292,7 @@ function recordPlanQuantity(p,i,n,redraw=renderPlans){
   const raw=planStageProgress(p,i);if(!raw.byValue)return recordPlanFill(p,i,n,redraw);
   const r=planQuantityProgress(p,i);if(!Number.isFinite(n)||n<0||r.target===null||n>r.target||n>0&&!hasPlanShares(p.ticker,n))return redraw();
   const value=Number((n*r.trade.price*(p.currency==="USD"?p.fx:1)/1e4).toFixed(8));
-  if(raw.recorded&&typeof assetStore==="object"){
-    const rec=assetStore.doc?.allocation?.trades?.[`sell:${p.id}:${i}`];
-    if(rec&&rec.qty==null&&r.amount>0){rec.qty=r.amount;assetStore.saveSection("allocation");}
-  }
-  return recordPlanFill(p,i,value,redraw,{qty:n,target:r.target});
+  return recordPlanFill(p,i,value,redraw,{qty:n,target:r.target,previousQty:r.amount});
 }
 // 도달 = 완료 전 회차 중 현재가(통화가 맞는 계획 종목 시세)가 회차 기준가에 닿은 회차(종료가 시작보다 높으면 현재가 ≥ 기준가, 아니면 ≤ — trade-alerts.js 알림 방향과 같음).
 // 계획 진행 카드(띠·칩·범례)와 회차표가 같은 기준을 쓴다. 회차표는 체결 기록이 없는 도달 회차만 줄 강조·회차 번호 아래·상태 칸에 '도달'로 보이고 부분 체결 회차는 부분 체결로 둔다.
@@ -527,9 +545,10 @@ function renderPlans(){
   $$("#planMain [data-stage]").forEach(el=>el.onchange=()=>{const i=Number(el.dataset.stage), pid=p.id, key=`sell:${pid}:${i}`;
     if(!el.checked)return recordPlanQuantity(p,i,0);
     const r=planQuantityProgress(p,i);if(!(r.trade.price>0))return renderPlans();if(r.execution?.group)return recordPlanGroupFill(p,i,new Map(r.execution.rows.map(row=>[row.targetId,row.plannedQty])),true);if(r.target>0)return recordPlanQuantity(p,i,r.target);if(r.target===null||r.execution||r.pendingAccount)return renderPlans();
-    if(!planTradeKeySafe(p)){warnDuplicatePlanTrade();return renderPlans();}
-    planLink("check",{ticker:planTicker(p.ticker),trade:{...planTrade(p,i),qty:0,value:null},label:`${p.title} ${i+1}회 매도`,prefer:[`sell:${pid}:`],redraw:renderPlans,
-      commit:()=>{if(!planTradeKeySafe(p)||i>=p.checked.length)return false;p.checked[i]=true;save();return key;}});});
+    if(!preparePlanTrade(p,i))return renderPlans();
+    const snapshot=JSON.stringify(p);
+    planLink("check",{key,ticker:planTicker(p.ticker),trade:{...planTrade(p,i),qty:0,value:null},label:`${p.title} ${i+1}회 매도`,prefer:[`sell:${pid}:`],redraw:renderPlans,
+      commit:()=>{if(!livePlanTrade(p,snapshot)||i>=p.checked.length)return false;p.checked[i]=true;save();return key;}});});
   onEdit("#planMain [data-sale-filled]",(v,el)=>{recordPlanQuantity(p,Number(el.dataset.saleFilled),String(v).trim()===""?NaN:Number(v));return false;});
   onEdit("#planMain [data-sale-member]",(v,el)=>{recordPlanGroupFill(p,Number(el.dataset.saleStage),new Map([[el.dataset.saleMember,String(v).trim()===""?NaN:Number(v)]]));return false;});
   $$("#planMain [data-sale-partial]").forEach(el=>{el.indeterminate=true;});

@@ -772,7 +772,7 @@ function rebuyTradeKeySafe(r){
   if(!r)return false;
   const list=rebuyItems(state);
   if(!list.includes(r))return false;
-  if(typeof r.id==="string"&&r.id.trim()!=="")return rebuyById(list,r.id)===r;
+  if(r.id)return typeof r.id==="string"&&!!r.id.trim()&&rebuyById(list,r.id)===r;
   return !Array.isArray(state.rebuy?.items);
 }
 function warnDuplicateRebuyTrade(){
@@ -788,13 +788,25 @@ function resolveOpenedRebuy(opened){
   if(opened.id)return rebuyById(list,opened.id)===candidate?candidate:null;
   return opened.raw&&JSON.stringify(candidate)===opened.raw?candidate:null;
 }
+const rebuyTradeOwner=r=>typeof r?.id==="string"&&r.id.trim()?r.id:"legacy-0";
+function liveRebuyTrade(record,snapshot){
+  if(typeof absorbPlanner==="function")absorbPlanner();
+  if(!rebuyTradeKeySafe(record)){warnDuplicateRebuyTrade();return false;}
+  if(rebuyPick()!==record||JSON.stringify(record)!==snapshot){
+    if(typeof alert==="function")alert("체결을 시작한 종목 기록이 바뀌었습니다. 카드를 확인하고 다시 입력해 주세요.");
+    return false;
+  }
+  return true;
+}
+const prepareRebuyTrade=(record,snapshot,keys)=>liveRebuyTrade(record,snapshot)&&rebuyLink("prepareTrade",keys)!==false;
 // 새 체결은 계좌 선택 흐름으로 반영하고, 누적량 수정은 같은 출처 키로 재계산한다. 0·체크 해제는 자산 반영까지 되돌린다.
 function applyRebuyCut(i,rec){
   if(rec===false)return false;
   const src=rebuyPick(),had=!!src?.cuts?.[i];if(!rec&&!had)return false;
-  if(!rebuyTradeKeySafe(src)){warnDuplicateRebuyTrade();renderRebuy();return false;}
-  const commit=()=>{const cur=rebuyPick();if(!rebuyTradeKeySafe(cur))return false;const r=editRebuy();while(r.cuts.length<i)r.cuts.push(null);r.cuts[i]=rec;while(r.cuts.length&&!r.cuts.at(-1))r.cuts.pop();save();return `cut:${r.id}:${i}`;};
-  if(rec&&!had)rebuyLink("check",{ticker:src.ticker,trade:rebuyFill(src,rec,-1),label:`${src.name||"재매수"} 손절 ${i+1}회`,prefer:rebuyPrefer(src,"cut"),commit,redraw:renderRebuy});
+  const snapshot=JSON.stringify(src),key=`cut:${rebuyTradeOwner(src)}:${i}`;
+  const commit=()=>{if(!liveRebuyTrade(src,snapshot))return false;const r=editRebuy();while(r.cuts.length<i)r.cuts.push(null);r.cuts[i]=rec;while(r.cuts.length&&!r.cuts.at(-1))r.cuts.pop();save();return `cut:${r.id}:${i}`;};
+  if(!prepareRebuyTrade(src,snapshot,key)){renderRebuy();return false;}
+  if(rec&&!had)rebuyLink("check",{key,ticker:src.ticker,trade:rebuyFill(src,rec,-1),label:`${src.name||"재매수"} 손절 ${i+1}회`,prefer:rebuyPrefer(src,"cut"),commit,redraw:renderRebuy});
   else{const key=commit();if(key)rebuyLink(rec?"rescale":"uncheck",key,...(rec?[rebuyFill(src,rec,-1)]:[]));renderRebuy();}
   return false; // 저장은 commit에서 수행(계좌 선택 취소 때 저장하지 않음)
 }
@@ -803,9 +815,10 @@ function applyRebuyBuy(i,t,rec){
   const src=rebuyPick();if(!src)return false;
   const view=rebuySummary(src),stage=view.stages[i];if(!stage)return false;
   const had=!!(stage.done||stage.buys?.[t]);if(!rec&&!had)return false;
-  if(!rebuyTradeKeySafe(src)){warnDuplicateRebuyTrade();renderRebuy();return false;}
+  const snapshot=JSON.stringify(src),key=`rebuy:${rebuyTradeOwner(src)}:${stage.name}:${t}`;
+  if(view.stages.filter(x=>x.name===stage.name).length!==1||!prepareRebuyTrade(src,snapshot,key)){renderRebuy();return false;}
   const commit=()=>{
-    const cur=rebuyPick();if(!rebuyTradeKeySafe(cur))return false;
+    if(!liveRebuyTrade(src,snapshot))return false;
     const r=editRebuy(),st=r.stages[i];if(!st)return false;
     if(rec){
       // 재이탈 뒤 첫 재매수 때 이번 범위를 고정한다. 앞 재매수의 고정값(plannedEndLine)은 남겨 둔다.
@@ -821,7 +834,7 @@ function applyRebuyBuy(i,t,rec){
     if(!r.stages.some(stageTouched)){delete r.planned;delete r.plannedEndLine;delete r.resumeEndLine;}
     save();return `rebuy:${r.id}:${st.name}:${t}`;
   };
-  if(rec&&!had)rebuyLink("check",{ticker:src.ticker,trade:rebuyFill(src,rec,1),label:`${src.name||"재매수"} ${stage.name} ${t+1}차 재매수`,prefer:rebuyPrefer(src,"buy"),commit,redraw:renderRebuy});
+  if(rec&&!had)rebuyLink("check",{key,ticker:src.ticker,trade:rebuyFill(src,rec,1),label:`${src.name||"재매수"} ${stage.name} ${t+1}차 재매수`,prefer:rebuyPrefer(src,"buy"),commit,redraw:renderRebuy});
   else{const key=commit();if(key)rebuyLink(rec?"rescale":"uncheck",key,...(rec?[rebuyFill(src,{shares:rec.shares,price:stage.done?rec.execPrice:rec.price},1)]:[]));renderRebuy();}
   return false;
 }
@@ -1248,15 +1261,36 @@ function renderRebuy(){
   // 회차 체결 수량·가격: 옛 통째 기록은 단계의 shares·execPrice, 새 기록은 buys[t]의 shares·price
   const fillOf=(key,el)=>{const [i,t]=el.dataset[key].split(":").map(Number),st=editRebuy().stages[i];return !st?null:st.done?[st,"execPrice"]:st.buys?.[t]?[st.buys[t],"price"]:null;};
   onEdit("[data-stage-price]",(v,el)=>{if(!moneyInputValidate(el)){el.reportValidity();return false;}v=moneyInputNumber(v)??0;editRebuy().stages[Number(el.dataset.stagePrice)].price=v;},renderRebuy);
-  const fillKey=(key,el)=>{const [i,t]=el.dataset[key].split(":").map(Number),x=editRebuy();return `rebuy:${x.id}:${x.stages[i]?.name}:${t}`;};
-  onEdit("[data-tranche-exec]",(v,el)=>{if(!moneyInputValidate(el)){el.reportValidity();return false;}v=moneyInputNumber(v);if(!(Number.isFinite(v)&&v>0))return false;if(!rebuyTradeKeySafe(rebuyPick())){warnDuplicateRebuyTrade();return false;}const rec=fillOf("trancheExec",el);if(!rec)return false;rec[0][rec[1]]=v;rebuyLink("rescale",fillKey("trancheExec",el),rebuyFill(rebuyPick(),{shares:rec[0].shares,price:rec[0][rec[1]]},1));},renderRebuy);
+  onEdit("[data-tranche-exec]",(v,el)=>{
+    if(!moneyInputValidate(el)){el.reportValidity();return false;}
+    const qty=moneyInputNumber(v),[i,t]=el.dataset.trancheExec.split(":").map(Number),src=rebuyPick();
+    if(!(qty>0)||!src)return false;
+    const stages=stagesOf(src),name=stages[i]?.name,key=`rebuy:${rebuyTradeOwner(src)}:${name}:${t}`;
+    if(!name||stages.filter(x=>x.name===name).length!==1||!prepareRebuyTrade(src,JSON.stringify(src),key))return false;
+    const rec=fillOf("trancheExec",el);if(!rec)return false;
+    rec[0][rec[1]]=qty;rebuyLink("rescale",key,rebuyFill(src,{shares:rec[0].shares,price:qty},1));
+  },renderRebuy);
   onEdit("[data-tranche-qty]",(v,el)=>{const [i,t]=el.dataset.trancheQty.split(":").map(Number);return applyRebuyBuy(i,t,rebuyBuyRecord(rebuyPick(),i,t,v));},renderRebuy);
   $("rTimeframes").onclick=()=>{const r=editRebuy(),stages=completeMovingStages(r.stages);if(stages.length>80){alert("재매수 단계는 80개까지 설정할 수 있습니다.");return;}r.stages=stages;if(priceData)fillPrices({rebuy:r},priceData);save();renderRebuy();};
   $("rStages").onclick=e=>{e?.preventDefault?.();openRebuyStages();};
   // 초기화: 자산 배분에 반영한 손절·재매수가 있으면 되돌릴지 한 번 더 묻는다(취소하면 자산 배분은 그대로 두고 반영 기록만 지움 — 새로 체크할 때 겹치지 않게).
-  $("rReset").onclick=()=>{if(!confirm(`${title} 손절·재매수 체크 기록을 모두 지울까요?\n신저점·규칙·단계·메모는 남기고, 이탈 전 보유는 다시 자산 배분에서 불러옵니다.`))return;const safe=rebuyTradeKeySafe(rebuyPick()),r=editRebuy();
-    const keys=safe?r.cuts.map((c,i)=>c&&`cut:${r.id}:${i}`).concat(r.stages.flatMap(x=>(Array.isArray(x.buys)?x.buys:[]).map((b,t)=>b&&`rebuy:${r.id}:${x.name}:${t}`))).filter(Boolean):[];
-    r.cuts=[];r.stages.forEach(x=>{Object.assign(x,{done:false,shares:null,execPrice:null});delete x.buys;delete x.partial;delete x.plannedShares;});delete r.planned;delete r.plannedEndLine;delete r.resumeEndLine;save();if(keys.length)rebuyLink("forget",keys,`${title} 손절·재매수`);renderRebuy();};
+  $("rReset").onclick=()=>{
+    const src=rebuyPick();if(!src)return;
+    const owner=rebuyTradeOwner(src),snapshot=JSON.stringify(src);
+    const keys=(src.cuts||[]).map((c,i)=>c&&`cut:${owner}:${i}`).concat(stagesOf(src).flatMap(x=>
+      (x.done?[x]:Array.isArray(x.buys)?x.buys:[]).map((b,t)=>b&&`rebuy:${owner}:${x.name}:${t}`))).filter(Boolean);
+    if(!prepareRebuyTrade(src,snapshot,keys))return;
+    if(!confirm(`${title} 손절·재매수 체크 기록을 모두 지울까요?\n신저점·규칙·단계·메모는 남기고, 이탈 전 보유는 다시 자산 배분에서 불러옵니다.`))return;
+    const commit=()=>{
+      if(!liveRebuyTrade(src,snapshot))return false;
+      const r=editRebuy();
+      r.cuts=[];r.stages.forEach(x=>{Object.assign(x,{done:false,shares:null,execPrice:null});delete x.buys;delete x.partial;delete x.plannedShares;});
+      delete r.planned;delete r.plannedEndLine;delete r.resumeEndLine;save();return true;
+    };
+    if(typeof allocLink==="object"&&allocLink.prepareTrade)rebuyLink("forget",keys,`${title} 손절·재매수`,commit);
+    else if(commit()&&keys.length)rebuyLink("forget",keys,`${title} 손절·재매수`);
+    renderRebuy();
+  };
   const note=$("rNote");note.oninput=()=>$("rNoteCount").textContent=memoCount(note.value);
   onEdit("#rNote",v=>{editRebuy().note=v;});
   $("rSave").onclick=()=>{const x=editRebuy();if(note.value!==(x.note||""))x.note=note.value;save();renderRebuy();}; // 메모 저장(분할매도·분할매수와 같은 자리). editRebuy가 이탈 전 보유도 자산 배분에 맞춘다

@@ -527,10 +527,15 @@ function openItem(id, groupId){
     const a=allocationForWrite(), current=findItem(id);
     if(!current){alert("이 보유 항목은 이미 삭제되었습니다.");dlg("itemDialog").close();return;}
     const {g,it}=current;
-    const removed=new Set([it]), keep=keepBuyPlans(a,removed,true), to=keep.moved[0]?.to, goal=keepTargets(a,removed,keep.moved,true)[0], code=linkTicker(it.ticker), trade=linkTicker(assetTradeTicker(it)), twins=!!(code||trade)&&a.groups.some(g=>g.items.some(x=>x!==it&&linkTicker(x.ticker)===code&&(code||linkTicker(assetTradeTicker(x))===trade)));
+    const removed=new Set([it]),keep=keepBuyPlans(a,removed,true);
+    if(keep.blocked){alert("계좌 또는 체결 기록을 구분할 수 없어 삭제를 보류했습니다.");return;}
+    const to=keep.moved[0]?.to, goal=keepTargets(a,removed,keep.moved,true)[0], code=linkTicker(it.ticker), trade=linkTicker(assetTradeTicker(it)), twins=!!(code||trade)&&a.groups.some(g=>g.items.some(x=>x!==it&&linkTicker(x.ticker)===code&&(code||linkTicker(assetTradeTicker(x))===trade)));
     const notes=[to?`분할매수 계획과 체결 기록은 같은 종목의 '${to.name}' 줄로 옮겨 유지합니다.`:"",goal?`목표 비중 ${pc(goal.target)}는 '${goal.to.name}' 줄로 옮깁니다.`:twins&&finite(it.target)!==null?`이 줄의 목표 비중 ${pc(it.target)}는 함께 지워집니다.`:""].filter(Boolean);
     if(!confirm(`'${it.name}' 종목${keep.lost.length?"과 분할매수 계획":""}을 삭제할까요?${notes.map(n=>`\n${n}`).join("")}`)) return;
-    keepTargets(a,removed,keepBuyPlans(a,removed).moved); g.items=g.items.filter(x=>x!==it); saveSection("allocation"); dlg("itemDialog").close(); render();
+    assetStore.absorbLocal?.();
+    if(assetStore.doc.allocation!==a){alert("자산 기록이 바뀌었습니다. 수정 창을 다시 열어 주세요.");return;}
+    const result=keepBuyPlans(a,removed);if(result.blocked)return;
+    keepTargets(a,removed,result.moved);g.items=g.items.filter(x=>x!==it); saveSection("allocation"); dlg("itemDialog").close(); render();
   };
   f.onsubmit=e=>{
     e.preventDefault();
@@ -692,9 +697,13 @@ function openGroup(id){
     const a=allocationForWrite(), g=a?.groups.find(x=>x.id===id);
     if(!g){alert("이 그룹은 이미 삭제되었습니다.");dlg("groupDialog").close();return;}
     const removed=new Set(g.items), keep=keepBuyPlans(a,removed,true);
+    if(keep.blocked){alert("계좌 또는 체결 기록을 구분할 수 없어 삭제를 보류했습니다.");return;}
     const notes=[keep.moved.length?`분할매수 계획은 같은 종목의 다른 계좌 줄로 옮겨 유지합니다: ${keep.moved.map(m=>`${m.from.name} → ${m.to.name}`).join(", ")}`:"",keep.lost.length?`분할매수 계획도 함께 삭제됩니다: ${keep.lost.map(x=>x.name).join(", ")}`:""].filter(Boolean);
     if(!confirm(`'${g.name}' 그룹${g.items.length?`과 종목 ${g.items.length}개`:""}를 삭제할까요?${notes.map(n=>`\n${n}`).join("")}`)) return;
-    keepBuyPlans(a,removed); a.groups=a.groups.filter(x=>x!==g); saveSection("allocation"); dlg("groupDialog").close(); render();
+    assetStore.absorbLocal?.();
+    if(assetStore.doc.allocation!==a){alert("자산 기록이 바뀌었습니다. 수정 창을 다시 열어 주세요.");return;}
+    const result=keepBuyPlans(a,removed);if(result.blocked)return;
+    a.groups=a.groups.filter(x=>x!==g); saveSection("allocation"); dlg("groupDialog").close(); render();
   };
   f.onsubmit=e=>{
     e.preventDefault();

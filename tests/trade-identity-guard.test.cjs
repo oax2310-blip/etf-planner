@@ -145,6 +145,18 @@ function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null}
       });
     },
   });
+  Object.defineProperty(nodes.linkRows,'innerHTML',{
+    get() { return this._html || ''; },
+    set(html) {
+      this._html=html;
+      linkPickInputs=[...html.matchAll(/<input[^>]*data-link-n="(\d+)"[^>]*>/g)].map(([,i])=>{
+        const input=makeEl('', 'input');
+        input.dataset.linkN=i;
+        input.value=i==='0'?'5':'';
+        return input;
+      });
+    },
+  });
   nodes.planList.querySelectorAll = sel => sel === '[data-plan]' ? planButtons : sel === '[data-rename]' ? planRenameButtons : [];
 
   const updateTradeSwitches = html => {
@@ -921,4 +933,126 @@ test('[3-짝경로] 분할매수·재매수 수정 창도 동기화 교체 시 �
   rClone.nodes.rebuyForm.dispatch('submit');
   assert.equal(rClone.ctx.state.rebuy.items.length, 1);
   assert.equal(rClone.ctx.state.rebuy.items[0].name, '정상재매수', '동일 재매수 정상 복제는 수정 허용');
+});
+
+const tradeRecord = (id,qty=10,sign=-1)=>({qty,price:10000,items:[{id,shares:qty*sign}]});
+const testAsset = (id,ticker,shares=20)=>({id,ticker,shares,name:ticker});
+const testAllocation = (items,trades={})=>({groups:[{id:'g1',name:'가짜 계좌',items}],trades});
+
+test('10차 매도 취소·정정·신규 반영은 기존 반영 계좌가 중복이면 원본과 보유량을 함께 보존한다',()=>{
+  for(const mode of ['취소','정정','신규']){
+    const recorded=mode!=='신규',p=makeSellPlan('stable','111111',recorded?
+      {checked:[true,false],fills:{0:{plannedQty:10,qty:10,price:10000}}}:{});
+    const key='sell:stable:0';
+    const alloc=testAllocation([testAsset('a','333333',10),testAsset('a','069500'),testAsset('new','111111')],{[key]:tradeRecord('a')});
+    const h=makePlanHarness({plans:[p],alloc});
+    const before=plain([h.ctx.state,h.assetStore.doc,h.storage.dump()]);
+    h.ctx.recordPlanFill(h.ctx.state.plans[0],0,mode==='취소'?0:5);
+    assert.deepEqual(plain([h.ctx.state,h.assetStore.doc,h.storage.dump()]),before,mode);
+    assert.deepEqual(h.assetSaves,[],mode);
+  }
+});
+
+test('10차 매수 취소·수량·가격 정정은 기존 반영 계좌가 중복이면 같은 저장의 원본을 보존한다',()=>{
+  const stage={id:'s1',price:10000,shares:5,plannedShares:10,actual:5,partial:true,tradeTargetId:'stable'};
+  const owner=makeBuyItem('stable','111111',{buyPlan:{stages:[stage]}});
+  for(const [selector,value] of [['[data-purchase-shares], [data-purchase-buy-shares]','0'],
+    ['[data-purchase-shares], [data-purchase-buy-shares]','8'],['[data-purchase-exec]','9500']]){
+    const h=makePurchaseHarness({items:[owner,testAsset('a','222222'),testAsset('a','069500')],trades:{'buy:stable:s1':tradeRecord('a',5,1)}});
+    h.ctx.purchasePlanner.render();
+    const previous=plain(h.assetStore.doc),input=h.controls(selector)[0];
+    assert.ok(input,selector);
+    input.value=value;input.dispatch('change');
+    assert.deepEqual(plain(h.assetStore.doc),previous,value);
+    assert.deepEqual(h.saves,[],value);
+  }
+});
+
+const rebuyForTrade=(id,ticker,recorded=false)=>({id,ticker,name:ticker,shares:40,lowPrice:10000,steps:2,stepPct:1,sellPct:25,
+  cuts:recorded?[{shares:10,price:9900}]:[],stages:[{name:'25일선',price:9000,...(recorded?{buys:[{shares:5,price:9000}]}:{})}]});
+
+test('10차 재매수 초기화는 출처 키 중복과 안전한 키가 섞인 자산 중복에서 두 기록을 보존한다',()=>{
+  for(const sourceDuplicate of [true,false]){
+    const records=[rebuyForTrade('a','111111',true),rebuyForTrade(sourceDuplicate?'a':'b','069500')];
+    const items=[testAsset('valid','111111',15),testAsset('target','111111',25)];
+    if(!sourceDuplicate)items.push(testAsset('target','069500'));
+    const alloc=testAllocation(items,{'cut:a:0':tradeRecord('valid'),'rebuy:a:25일선:0':tradeRecord('target',5,1)});
+    const h=makePlanHarness({rebuy:{items:records},alloc});
+    h.ctx.selectRebuyCard(h.ctx.state.rebuy.items[0]);h.ctx.renderRebuy();
+    const before=plain([h.ctx.state,h.assetStore.doc,h.storage.dump()]);
+    h.ctx.document.getElementById('rReset').dispatch('click');
+    assert.deepEqual(plain([h.ctx.state,h.assetStore.doc,h.storage.dump()]),before);
+    assert.deepEqual(h.assetSaves,[]);
+    assert.deepEqual(h.confirms,[]);
+  }
+});
+
+test('10차 정상 재매수 초기화는 보유량 복구 또는 보유량 유지 선택에 따라 두 반영을 함께 정리한다',()=>{
+  for(const revert of [true,false]){
+    const alloc=testAllocation([testAsset('target','111111',15)],{'cut:a:0':tradeRecord('target'),'rebuy:a:25일선:0':tradeRecord('target',5,1)});
+    const h=makePlanHarness({rebuy:{items:[rebuyForTrade('a','111111',true)]},alloc});
+    let confirms=0;h.ctx.confirm=()=>++confirms===1||revert;
+    h.ctx.renderRebuy();h.ctx.document.getElementById('rReset').dispatch('click');
+    assert.equal(confirms,2);
+    assert.deepEqual(plain(h.ctx.state.rebuy.items[0].cuts),[]);
+    assert.equal(h.ctx.state.rebuy.items[0].stages[0].buys,undefined);
+    assert.equal(h.assetStore.doc.allocation.trades,undefined);
+    assert.equal(h.findAllocItem('111111').shares,revert?20:15);
+  }
+});
+
+test('10차 열린 계좌 선택의 재매수 손절·매수 제출은 바뀐 카드에 기록하지 않는다',()=>{
+  for(const buy of [false,true]){
+    const records=[rebuyForTrade('a','111111'),rebuyForTrade('b','069500')];
+    if(buy)records[0].cuts=[{shares:10,price:9900}];
+    const alloc=testAllocation([testAsset('first','111111'),testAsset('next','111111'),testAsset('other','069500')]);
+    const h=makePlanHarness({rebuy:{items:records},alloc});
+    h.ctx.selectRebuyCard(h.ctx.state.rebuy.items[0]);
+    if(buy)h.ctx.applyRebuyBuy(0,0,{shares:5,price:9000});else h.ctx.applyRebuyCut(0,{shares:5,price:9900});
+    assert.equal(h.nodes.linkDialog.open,true);
+    h.ctx.selectRebuyCard(h.ctx.state.rebuy.items[1]);
+    const before=plain([h.ctx.state,h.assetStore.doc,h.storage.dump()]);
+    h.nodes.linkForm.dispatch('submit');
+    assert.deepEqual(plain([h.ctx.state,h.assetStore.doc,h.storage.dump()]),before);
+    assert.deepEqual(h.assetSaves,[]);
+  }
+});
+
+test('10차 계좌 선택 중 중복·삭제·종목 교체 또는 저장 직전 플래너 교체는 원본 쓰기를 보류한다',()=>{
+  for(const change of ['duplicate','removed','replacement','old-target','storage']){
+    const alloc=testAllocation([testAsset('first','111111'),testAsset('next','111111'),testAsset('previous','222222')],
+      change==='old-target'?{'sell:stable:0':tradeRecord('previous')}:{});
+    const h=makePlanHarness({plans:[makeSellPlan('stable','111111')],alloc});
+    h.ctx.recordPlanFill(h.ctx.state.plans[0],0,5);
+    assert.equal(h.nodes.linkDialog.open,true);
+    const items=h.assetStore.doc.allocation.groups[0].items;
+    if(change==='duplicate')items.push(testAsset('first','069500'));
+    if(change==='removed')items.shift();
+    if(change==='replacement')items[0]=testAsset('first','069500');
+    if(change==='old-target')items[2]=testAsset('previous','069500');
+    if(change==='storage'){
+      const copy=plain(h.ctx.state);copy.plans[0].ticker='069500';
+      h.storage.setItem('etf-exit-planner-standalone-v1',JSON.stringify(copy));
+    }
+    const before=plain(h.assetStore.doc);
+    h.nodes.linkForm.dispatch('submit');
+    assert.equal(h.ctx.state.plans[0].fills,undefined,change);
+    assert.deepEqual(plain(h.assetStore.doc),before,change);
+    assert.deepEqual(h.assetSaves,[],change);
+  }
+  const normal=makePlanHarness({plans:[makeSellPlan('stable','111111')],alloc:testAllocation([testAsset('first','111111'),testAsset('next','111111')])});
+  normal.ctx.recordPlanFill(normal.ctx.state.plans[0],0,5);
+  normal.nodes.linkSkip.dispatch('click');
+  assert.equal(normal.ctx.state.plans[0].fills[0].qty,5);
+  assert.deepEqual(normal.assetSaves,[]);
+});
+
+test('10차 매수 계획 이동은 일부만 가능한 경우에도 계획과 반영 키 전체를 보존한다',()=>{
+  const items=[makeBuyItem('first','111111'),testAsset('next','111111'),makeBuyItem('second','069500'),testAsset('dup','069500'),testAsset('dup','333333')];
+  const alloc=testAllocation(items,{'buy:first:s1':tradeRecord('first',5,1),'buy:second:s1':tradeRecord('second',5,1)});
+  const h=makePlanHarness({alloc});
+  const a=h.assetStore.doc.allocation,before=plain(a);
+  h.ctx.fixtureAllocation=a;
+  assert.equal(vm.runInContext('allocLink.keepBuyPlans(fixtureAllocation,new Set([fixtureAllocation.groups[0].items[0],fixtureAllocation.groups[0].items[2]])).blocked',h.ctx),true);
+  assert.deepEqual(plain(a),before);
 });

@@ -20,7 +20,7 @@ const purchaseItems = () => (doc.allocation?.groups||[]).flatMap(g=>(g.items||[]
 function findItem(id){for(const g of doc.allocation?.groups||[]){const it=g.items.find(x=>x.id===id);if(it)return {g,it};}return null;}
 function findItemByRef(record){if(!record||typeof record!=="object")return null;for(const g of doc.allocation?.groups||[]){const it=(g.items||[]).find(x=>x===record);if(it)return {g,it};}return null;}
 function uniqueItem(id){if(typeof id!=="string"||!id.trim())return null;const matches=purchaseItems().filter(({it})=>it.id===id);return matches.length===1?matches[0]:null;}
-function purchaseTradeKeySafe(it){return !!it&&!!findItemByRef(it)&&typeof it.id==="string"&&it.id.trim()!==""&&uniqueItem(it.id)?.it===it;}
+function purchaseTradeKeySafe(it){return !!it&&!!findItemByRef(it)&&allocLink.buyKeyOwnerUnique(doc.allocation,it.id);}
 function warnDuplicatePurchaseTrade(){if(typeof alert==="function")alert("같은 ID이거나 ID가 없는 분할매수 종목이 있어 체결을 기록할 수 없습니다.");}
 function resolveOpenedPurchase(opened){
   if(!opened)return null;
@@ -275,10 +275,16 @@ function bindPurchaseAccounts(it){
   const ordered=targetsOf(it);
   all("[data-purchase-account-delete]").forEach((b,idx)=>bindPurchaseAccountAction(b,()=>{
     const row=ordered[idx],found=(row&&row.it.id===b.dataset.purchaseAccountDelete?findItemByRef(row.it):null)||uniqueItem(b.dataset.purchaseAccountDelete);if(!found)return;
-    const a=doc.allocation,removed=new Set([found.it]),keep=allocLink.keepBuyPlans(a,removed,true),goals=allocLink.keepTargets(a,removed,keep.moved,true);
+    assetStore.absorbLocal?.();doc=assetStore.doc;
+    if(!findItemByRef(found.it)){warnDuplicatePurchaseTrade();return render();}
+    const a=doc.allocation,removed=new Set([found.it]),keep=allocLink.keepBuyPlans(a,removed,true);
+    if(keep.blocked){warnDuplicatePurchaseTrade();return;}
+    const goals=allocLink.keepTargets(a,removed,keep.moved,true);
     const notes=[keep.moved.length?"분할매수 계획과 체결 기록은 같은 종목의 남은 계좌로 옮깁니다.":keep.lost.length?"연결할 계좌가 없어 분할매수 계획도 삭제됩니다.":"",goals.length?"목표 비중은 같은 그룹·소분류의 남은 계좌로 옮깁니다.":finite(found.it.target)!==null?"이 계좌의 목표 비중도 삭제됩니다.":""].filter(Boolean);
     if(!confirm(`'${found.it.name}' 계좌 항목과 현재 보유량을 자산 배분에서도 삭제할까요?\n${notes.join("\n")}`))return;
-    const result=allocLink.keepBuyPlans(a,removed);allocLink.keepTargets(a,removed,result.moved);
+    assetStore.absorbLocal?.();doc=assetStore.doc;if(doc.allocation!==a){warnDuplicatePurchaseTrade();return render();}
+    const result=allocLink.keepBuyPlans(a,removed);if(result.blocked){warnDuplicatePurchaseTrade();return;}
+    allocLink.keepTargets(a,removed,result.moved);
     if(purchaseSelection?.record===found.it||selectedPurchaseId===found.it.id){if(result.moved[0]?.to)selectPurchaseRecord(result.moved[0].to,true);else selectPurchaseRecord(null,false);}
     if(openPurchaseAccounts.delete(found.it.id)&&result.moved[0]?.to.id)openPurchaseAccounts.add(result.moved[0].to.id); // 계획이 옮겨 가도 계좌 펼침 유지
     // 대표 계좌(계획을 둔 계좌)를 지우면 삭제 모드는 끝낸다(기존 규칙). 지운 계좌 id의 화면 상태는 남기지 않는다.
@@ -898,6 +904,12 @@ function renderPurchases(){
     }
   }
   const activeFound=id=>selected&&id===String(selected.it.id??"")?findItemByRef(selected.it):uniqueItem(id);
+  function preparePurchaseTrade(it,key,ids=[]){
+    if(!allocLink.prepareTrade(key,ids))return false;
+    doc=assetStore.doc;
+    if(purchaseTradeKeySafe(it))return true;
+    warnDuplicatePurchaseTrade();return false;
+  }
   const planOf=id=>activeFound(id)?.it.buyPlan, stageOf=x=>planOf(x.dataset.purchaseDone||x.dataset.purchaseShares)?.stages?.[Number(x.dataset.stage)];
   all("[data-purchase-fold]").forEach(b=>b.onclick=()=>{
     if(b.disabled)return;
@@ -916,25 +928,28 @@ function renderPurchases(){
     const found=activeFound(id),plan=found?.it.buyPlan;if(!plan||!r)return;
     if(!purchaseTradeKeySafe(found.it)){warnDuplicatePurchaseTrade();return render();}
     const trade=buyTrade(found.it,plan,oldBuy(plan,r)),lead=leadOf(found.it,plan),back=followsLead(r,lead)?{key:r.key,ticker:assetTradeTicker(r.tradeItem),targetId:lead.id,trade:{...trade,sign:-1,qty:r.shares,value:r.actual},total:{qty:0,value:0}}:null;
-    if(back&&!uniqueItem(lead.id)){warnDuplicatePurchaseTrade();return render();}
+    if(!preparePurchaseTrade(found.it,r.key,back?[lead.id]:[]))return rejectPurchaseEdit();
     if(r.line){const buys={...purchaseBuys(plan)};delete buys[r.line.key];if(Object.keys(buys).length)plan.buys=buys;else delete plan.buys;}
     else{const b=r.stage;if(Object.hasOwn(b,"sourceShares")){if(finite(b.sourceShares)!==null)b.shares=b.sourceShares;else delete b.shares;}else if(finite(b.plannedShares)!==null)b.shares=b.plannedShares;for(const key of ["plannedShares","sourceShares","done","partial","actual","execPrice","tradeTicker","tradePrice","tradeCurrency","tradeTargetId"])delete b[key];}
-    saveSection("allocation");if(back)allocLink.shift(back);else allocLink.uncheck(r.key,trade);render();
+    if(back)allocLink.shift({...back,saveSource:true});else allocLink.uncheck(r.key,trade,true);render();
   }
   function writeFill(id,r,b,lead=null){
     const found=activeFound(id),plan=found?.it.buyPlan;if(!plan)return render();
-    if(!purchaseTradeKeySafe(found.it)){warnDuplicatePurchaseTrade();return render();}
-    const commit=()=>{if(!purchaseTradeKeySafe(found.it)||found.it.buyPlan!==plan)return false;
+    const ids=lead?[lead.id]:[];
+    if(!preparePurchaseTrade(found.it,r.key,ids))return rejectPurchaseEdit();
+    const snapshot=JSON.stringify(plan);
+    const commit=()=>{if(!preparePurchaseTrade(found.it,r.key,ids)||found.it.buyPlan!==plan||JSON.stringify(plan)!==snapshot)return false;
+      if(r.recorded&&(r.line||finite(b.plannedShares)!==null))keepShares(r.key,oldBuy(plan,r));
       if(!r.recorded)dropTrades(k=>k===r.key); // 체결 기록이 없는 회차의 반영 기록은 지운 계획의 것(dropTrades 주석)
       if(r.line)plan.buys={...purchaseBuys(plan),[r.line.key]:b};
       else{delete r.stage.done;delete r.stage.partial;Object.assign(r.stage,b);}
-      saveSection("allocation");return r.key;};
-    if(r.recorded){if(r.line||finite(b.plannedShares)!==null)keepShares(r.key,oldBuy(plan,r));
+      return r.key;};
+    if(r.recorded){
       if(commit()){const t=buyTrade(found.it,plan,b),dq=(finite(b.shares)||0)-r.shares,dv=(finite(b.actual)||0)-(r.actual||0);
-        if(lead)allocLink.shift({key:r.key,ticker:assetTradeTicker(r.tradeItem),targetId:lead.id,trade:{...t,sign:dq<0||!dq&&dv<0?-1:1,qty:Math.abs(dq),value:Math.abs(dv)},total:{qty:t.qty,value:t.value}});
-        else allocLink.rescale(r.key,t);}
+        if(lead)allocLink.shift({key:r.key,ticker:assetTradeTicker(r.tradeItem),targetId:lead.id,trade:{...t,sign:dq<0||!dq&&dv<0?-1:1,qty:Math.abs(dq),value:Math.abs(dv)},total:{qty:t.qty,value:t.value},saveSource:true});
+        else allocLink.rescale(r.key,t,true);}
       render();}
-    else allocLink.check({ticker:b.tradeTicker||found.it.ticker,ownId:r.targetId||id,targetId:r.targetId||id,trade:buyTrade(found.it,plan,b),label:`${found.it.name} 분할매수 ${r.label}`,prefer:[`buy:${id}:`],redraw:render,commit});
+    else allocLink.check({key:r.key,saveSource:true,ticker:b.tradeTicker||found.it.ticker,ownId:r.targetId||id,targetId:r.targetId||id,trade:buyTrade(found.it,plan,b),label:`${found.it.name} 분할매수 ${r.label}`,prefer:[`buy:${id}:`],redraw:render,commit});
   }
   // 체크 전에도 누적 주수만 입력한다(체결 금액 칸 없음). 기준가가 있어야 새 체결을 기록하고, 예정액이 없는 직접 입력은 가격·수량·환율로 금액을 계산한다.
   // 금액은 양수만 기록하며 잔량은 유지한다. 체크는 잔량까지 전부 체결한 상태만 표시한다. 0·체크 해제는 기준가 없이도 취소한다.
@@ -995,9 +1010,10 @@ function renderPurchases(){
     const n=numIn(v);if(n!==null&&n<=0){purchaseEditRejected=true;x.setCustomValidity("체결가는 0보다 큰 숫자로 입력해 주세요.");x.reportValidity();return false;}
     const id=x.dataset.purchaseExec,found=activeFound(id),plan=found?.it.buyPlan,b=x.dataset.key!==undefined?purchaseBuys(plan)[x.dataset.key]:plan?.stages?.[Number(x.dataset.stage)];
     if(!b||x.dataset.key===undefined&&!purchaseStageRecorded(b)){purchaseEditRejected=true;return false;}
-    if(!purchaseTradeKeySafe(found.it)){warnDuplicatePurchaseTrade();purchaseEditRejected=true;return false;}
+    const key=`buy:${id}:${x.dataset.key??b.id??`#${x.dataset.stage}`}`;
+    if(!preparePurchaseTrade(found.it,key)){purchaseEditRejected=true;return false;}
     if(n===null||n===finite(execBase(b)))delete b.execPrice;else b.execPrice=n;
-    allocLink.reprice(`buy:${id}:${x.dataset.key??b.id??`#${x.dataset.stage}`}`,buyTrade(found.it,plan,b));return false;
+    allocLink.reprice(key,buyTrade(found.it,plan,b));return false;
   });
   all("[data-purchase-alert-all]").forEach(button=>button.onclick=()=>{
     const item=selected&&button.dataset.purchaseAlertAll===String(selected.it.id??"")?findItemByRef(selected.it)?.it:uniqueItem(button.dataset.purchaseAlertAll)?.it;
@@ -1203,11 +1219,14 @@ function openPurchase(target){
   el("purchaseDelete").hidden=!found;
   // 계획 삭제는 실제 체결로 바뀐 자산 보유량을 되돌리지 않고, 그 계획의 반영 기록만 함께 지운다(dropTrades). 그 종목의 화면 상태도 지운다(clearPurchaseScreen).
   el("purchaseDelete").onclick=()=>{
+    assetStore.absorbLocal?.();
     const live=resolveOpenedPurchase(editingOpened);
     if(!live){if(typeof alert==="function")alert("동기화에서 분할매수 계획이 바뀌었거나 삭제되어 삭제하지 않았습니다. 창을 닫고 다시 열어 주세요.");return;}
+    const openedDoc=doc,prefix=`buy:${live.it.id}:`,keys=Object.keys(doc.allocation?.trades||{}).filter(k=>k.startsWith(prefix));
+    if(!purchaseTradeKeySafe(live.it)||!allocLink.prepareTrade(keys)||assetStore.doc!==openedDoc){warnDuplicatePurchaseTrade();return;}
     if(!confirm(`'${live.it.name}' 분할매수 계획과 체결 기록을 삭제할까요?`))return;
-    const safeDrop=purchaseTradeKeySafe(live.it);
-    delete live.it.buyPlan;clearPurchaseScreen(live.it.id);if(safeDrop)dropTrades(k=>k.startsWith(`buy:${live.it.id}:`));saveSection("allocation");doc=assetStore.doc;editing=null;editingOpened=null;selectPurchaseRecord(purchaseItems().find(({it})=>it.buyPlan)?.it||null,false);d.close();render();
+    if(!allocLink.prepareTrade(keys)||assetStore.doc!==openedDoc){warnDuplicatePurchaseTrade();return;}
+    delete live.it.buyPlan;clearPurchaseScreen(live.it.id);dropTrades(k=>k.startsWith(prefix));saveSection("allocation");doc=assetStore.doc;editing=null;editingOpened=null;selectPurchaseRecord(purchaseItems().find(({it})=>it.buyPlan)?.it||null,false);d.close();render();
   };
   f.onsubmit=e=>{e.preventDefault();doc=assetStore.doc;
     if(editing&&!resolveOpenedPurchase(editingOpened)){if(typeof alert==="function")alert("동기화에서 분할매수 계획이 바뀌었거나 삭제되어 저장하지 않았습니다. 창을 닫고 다시 열어 주세요.");return;}
