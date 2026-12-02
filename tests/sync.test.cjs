@@ -1849,6 +1849,66 @@ test('읽지 않고 삭제한 도달 내역은 숨겨 두고 같은 카드 재�
   }
 });
 
+test('느린 기기의 카드 방문은 방문 전에 받은 삭제만 확인하고 records에 즉시 읽음을 보낸다',async()=>{
+  const id='e'.repeat(64),local={...empty(),tab:'plans'},day=new Date();
+  const deleted=day.setUTCHours(5,10,0,0);
+  const event={eventId:id,ruleId:'trade:plan:sample:1',ticker:'TEST',line:'분할매도 2회',
+    condition:'up',trigger:'reach',occurredAt:new Date(deleted-2*60e3).toISOString(),
+    body:'TEST 분할매도 2회 기준가 이상 도달 · 2개 회차 · 현재 120 · 기준 110'};
+  let time=deleted;
+  class DeviceDate extends Date {
+    constructor(...args){super(...(args.length?args:[time]));}
+    static now(){return time;}
+  }
+  const sender=harness({local,remote:empty(),includeHistory:true,historyEvents:[event]});
+  sender.context.Date=DeviceDate;await sender.restored();
+  sender.context.removeAlertHistory(id);await sender.run();
+  const removed=sender.remoteData();
+  assert.equal(removed.alertHistory.deletedAt[id],new Date(deleted).toISOString());
+  assert.equal(removed.alertHistory.items.find(item=>item.id===id)?.readAt,undefined);
+
+  for(const arrival of ['both','deletion only','neither']){
+    time=deleted-60e3;
+    const historyEvents=arrival==='deletion only'?[]:[event];
+    const remote=arrival==='deletion only'?{...removed,alertHistory:{...removed.alertHistory,items:[]}}
+      :arrival==='both'?removed:empty();
+    const h=harness({local,remote,includeHistory:true,historyEvents});
+    const c=h.context;c.Date=DeviceDate;await h.restored();c.state.tab='plans';
+    const readAt=()=>h.remoteData().alertHistory.items.find(item=>item.id===id)?.readAt;
+    const visit=()=>c.visitAlertCard('plan','TEST');
+    assert.equal(c.state.alertHistory.deletedIds.includes(id),arrival!=='neither');
+    let immediate=0;
+    const schedule=c.scheduleSync;
+    c.scheduleSync=delay=>{if(delay===0)immediate++;return schedule(delay);};
+    visit();
+    await h.run();
+    assert.equal(readAt(),arrival==='both'?new Date(time).toISOString():undefined);
+    assert.equal(immediate,arrival==='both'?1:0);
+
+    if(arrival==='deletion only'){
+      historyEvents.push(event);
+      await h.run();
+      assert.equal(readAt(),new Date(time).toISOString());
+      assert.equal(immediate,1);
+    }else if(arrival==='neither'){
+      h.server.file={sha:'late-deletion',text:JSON.stringify(removed)};
+      await h.run();
+      assert.ok(c.state.alertHistory.deletedIds.includes(id));
+      time=deleted+60e3;
+      visit(); // Same card rendered with fresh prices.
+      await h.run();
+      assert.equal(readAt(),undefined);
+      assert.equal(immediate,0);
+      c.visitAlertCard('plan','OTHER');
+      visit();
+      await h.run();
+      assert.equal(readAt(),new Date(time).toISOString());
+      assert.equal(immediate,1);
+    }
+    assert.equal(vm.runInContext('alertHistoryItems().length',c),0);
+  }
+});
+
 test('푸시 탭으로 남긴 읽음이 늦은 알림내역과 합쳐져 records에 올라간다',async()=>{
   const id='d'.repeat(64),historyEvents=[],h=harness({remote:empty(),includeHistory:true,historyEvents});
   await h.restored();

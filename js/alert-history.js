@@ -4,6 +4,7 @@ let alertHistoryFilter="all",alertHistoryBusy=false,alertHistoryAgain=false,aler
 let deferAlertHistoryRender;
 const alertHistoryReadIds=new Map(); // 푸시를 눌러 연 항목 ID → 누른 시각(ms). 이 페이지가 열려 있는 동안만 둔다.
 const alertHistoryCards=new Map(),alertHistoryVisits=new Map();
+let alertHistoryVisit=0,alertHistoryDeletions=new Map();
 let alertHistoryCheckpoint=null;
 const alertHistoryItems=()=>{
   const history=alertHistoryStore.merge(state.alertHistory),deleted=new Set(history.deletedIds);
@@ -27,8 +28,16 @@ function visitAlertCard(kind,ticker){
   if(state.tab!==({plan:"plans",buy:"buys",future:"futures","future-rebuy":"futures",rebuy:"rebuy"})[kind])return;
   const key=`${kind}:${ticker}`;
   if(alertHistoryCards.get(kind)===key)return; // 같은 카드의 시세·화면 갱신
-  alertHistoryCards.set(kind,key);alertHistoryVisits.set(key,Date.now());
-  if(state.alertHistory)acceptAlertHistory([]);
+  const visit=++alertHistoryVisit;
+  alertHistoryCards.set(kind,key);alertHistoryVisits.set(key,visit);
+  const history=state.alertHistory,deletions=new Map();
+  // 실제 방문 시점에 이 기기가 이미 알고 있던 삭제를 방문 순서에 연결한다.
+  for(const id of Array.isArray(history?.deletedIds)?history.deletedIds:[]){
+    const at=Date.parse(history.deletedAt?.[id]),observed=alertHistoryDeletions.get(id);
+    if(Number.isFinite(at))deletions.set(id,observed?.at===at?observed:{at,visit});
+  }
+  alertHistoryDeletions=deletions;
+  if(history)acceptAlertHistory([]);
 }
 function alertHistoryApplyVisits(history){
   let changed=false;
@@ -36,8 +45,10 @@ function alertHistoryApplyVisits(history){
   for(const item of history.items){
     if(item.readAt||!deleted.has(item.id)||!alertHistoryStore.reachCount(item))continue;
     const visit=alertHistoryVisits.get(alertHistoryStore.reachGroup(item));
-    const removed=Date.parse(history.deletedAt?.[item.id]);
-    if(visit>removed){item.readAt=alertHistoryReadStamp(item);changed=true;}
+    const removed=alertHistoryDeletions.get(item.id);
+    if(removed&&removed.at===Date.parse(history.deletedAt?.[item.id])&&visit>=removed.visit){
+      item.readAt=alertHistoryReadStamp(item);changed=true;
+    }
   }
   return changed;
 }
