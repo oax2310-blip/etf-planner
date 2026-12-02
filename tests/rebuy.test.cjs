@@ -410,7 +410,7 @@ test('종목 목록: 옛 기록(rebuy에 종목 하나)은 한 종목으로 보�
   assert.equal(ctx.state.rebuy.items.length, 1);
   assert.deepEqual(Object.keys(ctx.state.rebuy), ['items'], '옛 칸은 종목 안으로 옮긴다');
   const {id, stages, ...moved} = plain(ctx.state.rebuy.items[0]);
-  assert.deepEqual([id, ctx.state.selectedRebuy, stages.length], ['id-1', 'id-1', 28]);
+  assert.deepEqual([id, ctx.state.selectedRebuy, stages.length], ['legacy-0', 'legacy-0', 28]);
   assert.deepEqual(moved, {...legacy, lowPrice: 9000});
 });
 

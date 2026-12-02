@@ -698,12 +698,13 @@ function rebuyFoldState(r,s){
 // rebuy={items:[{id,…}]}(객체를 유지해 옛 화면/수집과 호환). 옛 단일 종목은 목록처럼 읽기만 한다.
 const rebuyItems = d => { const r=d?.rebuy; return !r||typeof r!=="object"?[]:Array.isArray(r.items)?r.items.filter(x=>x&&typeof x==="object"):[r]; };
 const rebuyPick = () => { const list=rebuyItems(state); return list.find(x=>x.id&&x.id===state.selectedRebuy)||list[0]||null; }; // 화면에 보이는 종목
-// 입력 때만 생성·단일 기록→목록 이전(id 부여). 불러올 때 바꾸면 기기마다 id가 달라 충돌 창이 뜬다.
+// 입력 때만 생성·단일 기록→목록 이전. 옛 단일 기록은 기존 알림의 legacy-0 ID를 이어 쓴다.
+// 익명 목록 항목의 순번 ID는 항목 추가·삭제로 달라질 수 있다.
 // 전부 삭제해도 {items:[]} 유지(필드 삭제는 applyRemote 병합 때문에 다른 기기에 반영되지 않음).
 function editRebuyList(){
   const rb=state.rebuy;
   if(!rb||typeof rb!=="object")state.rebuy={items:[]};
-  else if(!Array.isArray(rb.items))state.rebuy={items:[{id:id(),...rb}]};
+  else if(!Array.isArray(rb.items))state.rebuy={items:[{...rb,id:rb.id||"legacy-0"}]};
   return state.rebuy.items;
 }
 // 고칠 종목(화면에 보이는 종목)을 돌려준다. 종목이 없으면 기본값으로 하나 만든다.

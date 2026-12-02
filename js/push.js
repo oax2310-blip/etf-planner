@@ -27,7 +27,10 @@ function pushAlertDestination(target){
   const forTab=kind=>{
     if(kind==="plans"){const p=pick(plans,"trade:plan:");if(p)return {tab:kind,planId:p.value.id};}
     if(kind==="buys"){const it=pick(buys,"trade:buy:");if(it)return {tab:kind,itemId:it.value.id};}
-    if(kind==="rebuy"){const r=pick(rebuys,"trade:rebuy:");if(r)return {tab:kind,rebuyId:r.value.id||null};}
+    if(kind==="rebuy"){
+      const matches=target.ruleId?rebuys.filter(r=>target.ruleId.startsWith(`trade:rebuy:${r.key}:`)):rebuys;
+      if(matches.length===1)return {tab:kind,rebuyId:matches[0].value.id||null};
+    }
     if(kind==="futures"){
       const futureRebuy=target.ruleId?target.ruleId.startsWith("trade:future-rebuy:"):/손절|재매수/.test(target.line),f=state.futures;
       if(futureRebuy?f?.rebuy:(f?.positions||[]).some(p=>Number(p.contracts)>0)||(f?.levels||[]).some(l=>Number(l.price)>0||Number(l.contracts)>0))return {tab:kind,futureRebuy};

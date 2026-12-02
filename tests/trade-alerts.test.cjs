@@ -444,3 +444,38 @@ test('선물과 두 재매수 스위치는 기존 예외를 걷고 ON 시각을 
   assert.equal(f.levels[0].tranches[0].notify,undefined);
   assert.equal(r.stages[0].notify,undefined);
 });
+
+test('옛 단일 재매수 카드의 스위치는 목록으로 이전해도 기존 규칙과 알림 이동을 유지한다',()=>{
+  const ctx=load(),ticker='069500',stamp='2026-10-05T01:03:00.000Z';
+  const legacy={ticker,lowPrice:11000,steps:1,cuts:[{shares:108,price:10000}],notify:{buys:true},
+    stages:[{name:'25일선',done:true,price:8000,execPrice:8000,shares:10},{name:'60일선',done:false,price:0}]};
+  const state={rebuy:legacy},prices={updatedAt:stamp,stocks:{[ticker]:{kind:'국내',asOf:'2026-10-05',
+    close:9500,ma:{'25일선':8000,'60일선':9000}}}};
+  const saved=[],switchHtml=()=>ctx.tradeCardSwitch('rebuy',ticker,'재매수');
+  const button={getAttribute:()=>String(switchHtml().includes('aria-checked="true"'))};
+  Object.assign(ctx,{state,priceData:prices,esc:String,$$:()=>[button],id:()=>'new-id',
+    Date:class extends Date{constructor(){super(stamp);}},assetStore:{doc:{}},save:()=>saved.push(plain(state))});
+  for(const name of ['assets-calc.js','push.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../js',name),'utf8'),ctx);
+
+  const [rule]=plain(ctx.buildTradeAlertRules(state,prices));
+  assert.match(rule.id,/^trade:rebuy:legacy-0:buy:/);
+  assert.equal(button.getAttribute(),'true');
+  assert.equal(Object.hasOwn(legacy,'id'),false);
+  ctx.bindTradeCardSwitch('rebuy',ticker,()=>{});
+  button.onclick();
+  assert.equal(button.getAttribute(),'false');
+  button.onclick();
+  assert.equal(button.getAttribute(),'true');
+
+  assert.equal(saved[0].rebuy.items[0].id,'legacy-0');
+  assert.equal(saved[0].rebuy.items[0].notify.buys,false);
+  const stored=saved[1].rebuy.items[0];
+  assert.deepEqual(stored.cuts,legacy.cuts);
+  assert.deepEqual(stored.stages,legacy.stages);
+  assert.equal(stored.notify.onAt,stamp);
+  assert.deepEqual(plain(ctx.buildTradeAlertRules(saved[1],prices)),[{...rule,onAt:stamp}]);
+  assert.deepEqual(plain(ctx.pushAlertDestination({ticker,ruleId:rule.id})),{tab:'rebuy',rebuyId:'legacy-0'});
+
+  state.rebuy.items.unshift(legacy);
+  assert.equal(ctx.pushAlertDestination({ticker,ruleId:rule.id}),null);
+});

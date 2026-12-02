@@ -22,7 +22,7 @@ const hadStoredState = localStorage.getItem(STORAGE_KEY) !== null;
 let state;
 try { state = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null") || seeded; } catch { state = seeded; }
 // 새 입력 필드(rebuy·alerts·futures.rebuy·rollSpread·lossPrice 등)를 여기서 채우지 않는다.
-// 옛 재매수를 목록으로 바꾸면 기기별 id로 스냅샷이 달라진다(생성·이전은 각 모듈의 edit 함수).
+// 옛 재매수 기록의 목록 이전은 입력 때 editRebuyList에서만 한다.
 function normalize(target=state){
   target.plans = Array.isArray(target.plans) ? target.plans : [];
   target.plans.forEach(p=>{const n=Number(p.stages),count=Number.isInteger(n)&&n>=1&&n<=250?n:2;if(p.stages!==undefined)p.stages=count;p.checked=Array.from({length:count},(_,i)=>p.checked?.[i]===true);p.holdings=Array.isArray(p.holdings)?p.holdings:[];p.note=p.note||"";});
