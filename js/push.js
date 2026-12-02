@@ -22,7 +22,8 @@ function pushAlertDestination(target){
   const same=ticker=>linkTicker(ticker)===linkTicker(target.ticker), tab=pushAlertTab(target);
   const pick=(items,prefix)=>target.ruleId?items.find(x=>target.ruleId.startsWith(`${prefix}${x.key}:`)):items.length===1?items[0]:null;
   const plans=(state.plans||[]).filter(p=>same(p.ticker)).map(p=>({key:p.id,value:p}));
-  const rebuys=rebuyItems(state).map((r,i)=>({key:r.id||`legacy-${i}`,value:r})).filter(x=>same(x.value.ticker));
+  const rebuyRecords=rebuyItems(state);
+  const rebuys=rebuyRecords.map((r,i)=>({key:r.id||`legacy-${i}`,value:r})).filter(x=>same(x.value.ticker));
   const buys=(assetStore.doc.allocation?.groups||[]).flatMap(g=>g.items||[]).filter(it=>it.buyPlan&&same(it.ticker)).map(it=>({key:it.id,value:it}));
   const forTab=kind=>{
     if(kind==="plans"){const p=pick(plans,"trade:plan:");if(p)return {tab:kind,planId:p.value.id};}
@@ -33,6 +34,7 @@ function pushAlertDestination(target){
       const record=matches[0].value;
       // 목록의 legacy-N은 발송 당시 순번이다. 유일한 옛 단일 기록만 순번에 의존하지 않는다.
       if(target.ruleId&&!record.id&&Array.isArray(state.rebuy?.items))return null;
+      if(target.ruleId&&record.id&&rebuyById(rebuyRecords,record.id)!==record)return null;
       return {tab:kind,rebuyRecord:record};
     }
     if(kind==="futures"){
