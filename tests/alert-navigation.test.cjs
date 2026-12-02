@@ -267,6 +267,98 @@ test('ruleId의 메뉴와 legacy 재매수 ID를 라벨보다 우선한다',()=>
   r.open({ticker:'TEST',line:'60일선',ruleId:'rule'});assert.equal(r.nodes.alertsDialog.open,true);assert.deepEqual(r.calls.focused,['rule']);
 });
 
+const rebuyAccount=(name,next,extra={})=>({ticker:'069500',name,lowPrice:11000,steps:1,
+  cuts:[{shares:108,price:10000}],notify:{buys:true},stages:[
+    {name:'25일선',done:true,price:8000,execPrice:8000,shares:10},{name:next,done:false,price:0}],...extra});
+
+function rebuyAlertPage(rebuy,initial={}){
+  const p=page({rebuy,...initial});
+  for(const file of ['js/prices.js','js/trade-alerts.js'])vm.runInContext(source(file),p.ctx);
+  p.ctx.priceData={updatedAt:'2026-10-05T01:00:00Z',stocks:{'069500':{kind:'국내',asOf:'2026-10-05',
+    close:9500,ma:{'25일선':8000,'60일선':9000,'90일선':9200}}}};
+  p.rule=owner=>vm.runInContext('buildTradeAlertRules(state,priceData)',p.ctx).find(r=>r.id.startsWith(`trade:rebuy:${owner}:`));
+  p.picked=()=>vm.runInContext('rebuyPick().name',p.ctx);
+  return p;
+}
+
+test('익명 재매수 목록의 규칙 순번은 재정렬·삭제 뒤에도 다른 계좌를 열지 않는다',()=>{
+  const first=rebuyAccount('첫 계좌','60일선'),second=rebuyAccount('둘째 계좌','90일선'),
+    kept=rebuyAccount('열려 있던 계좌','60일선',{ticker:'111111',id:'kept'});
+  const p=rebuyAlertPage({items:[first,second,kept]},{tab:'rebuy',selectedRebuy:'kept'});
+  const rule=p.rule('legacy-1');
+  assert.equal(rule.id,'trade:rebuy:legacy-1:buy:90%EC%9D%BC%EC%84%A0:1');
+  const target={ticker:rule.ticker,line:rule.label,ruleId:rule.id};
+  const reorder='[state.rebuy.items[1],state.rebuy.items[0],state.rebuy.items[2]]';
+  vm.runInContext(`state.rebuy.items=${reorder}`,p.ctx);
+  p.open(target);
+  assert.equal(p.picked(),'열려 있던 계좌','옛 두 번째 순번에 들어온 첫 계좌로 바꾸면 안 된다');
+  assert.equal(p.ctx.applyPendingPushAlert(),false);
+
+  vm.runInContext(`state.rebuy.items=${reorder}`,p.ctx);
+  p.ctx.render();p.flush();
+  assert.equal(p.picked(),'열려 있던 계좌','목록 순서가 돌아와도 확인되지 않은 이동은 보류한다');
+  vm.runInContext('state.rebuy.items.splice(1,1)',p.ctx);
+  p.ctx.render();p.flush();
+  assert.equal(p.picked(),'열려 있던 계좌','삭제 뒤 옛 순번의 다른 종목으로 바꾸면 안 된다');
+  assert.equal(p.state().selectedRebuy,'kept');
+  assert.deepEqual(p.calls.focused,[]);
+  assert.match(p.ctx.location.hash,/^#alert\?/);
+});
+
+test('재매수 알림은 옛 단일·이전 ID·실제 ID·규칙 ID 없는 유일 종목을 고른다',()=>{
+  const first=rebuyAccount('첫 계좌','60일선'),second=rebuyAccount('둘째 계좌','90일선');
+  const singleton=rebuyAlertPage(second),old=singleton.rule('legacy-0');
+  const identified=rebuyAlertPage({items:[{...first,id:'first'},{...second,id:'second'}]});
+  for(const [p,ruleId,selectedId] of [
+    [singleton,old.id,null],
+    [rebuyAlertPage({items:[{...second,id:'legacy-0'}]}),old.id,'legacy-0'],
+    [identified,identified.rule('second').id,'second'],
+    [rebuyAlertPage({items:[{...first,ticker:'111111'},second]}),'',null],
+  ]){
+    const records=p.records();
+    p.open({ticker:second.ticker,line:old.label,ruleId});
+    assert.equal(p.picked(),'둘째 계좌');
+    assert.equal(p.state().selectedRebuy,selectedId);
+    assert.deepEqual(p.calls.focused,['rebuyMain']);
+    assert.equal(p.ctx.location.hash,'#rebuy');
+    assert.equal(p.records(),records);
+  }
+
+  const delayed=rebuyAlertPage({items:[{...first,id:'first'}]});
+  delayed.open({ticker:second.ticker,line:old.label,ruleId:identified.rule('second').id});
+  assert.equal(delayed.state().tab,'plans');
+  assert.deepEqual(delayed.calls.focused,[]);
+  delayed.ctx.restoredRebuy={...second,id:'second'};
+  vm.runInContext('state.rebuy.items.push(restoredRebuy)',delayed.ctx);
+  delayed.ctx.render();delayed.flush();
+  assert.equal(delayed.picked(),'둘째 계좌');
+  assert.deepEqual(delayed.calls.focused,['rebuyMain']);
+});
+
+test('재매수 이동 보류는 탭이나 삭제 알림의 카드 방문을 바꾸지 않는다',()=>{
+  const first=rebuyAccount('첫 계좌','60일선'),second=rebuyAccount('둘째 계좌','90일선'),
+    explicit=rebuyAccount('이전한 계좌','90일선',{id:'legacy-0'});
+  const id='a'.repeat(64),occurredAt=new Date().toISOString(),alertHistory={items:[{id,ticker:'069500',
+    line:'재매수 60일선',ruleId:'trade:rebuy:legacy-0:buy:60%EC%9D%BC%EC%84%A0:1',
+    occurredAt,trigger:'reach',body:'재매수 · 1개 회차 · 현재 9500'}],deletedIds:[id],deletedAt:{[id]:occurredAt}};
+  for(const [items,owner] of [[[first,second],'legacy-1'],[[first,explicit],'legacy-0'],[[first],'legacy-0'],[[first,second],null]]){
+    const p=rebuyAlertPage({items},{alertHistory});
+    for(const file of ['js/alert-history-store.js','js/alert-history.js'])vm.runInContext(source(file),p.ctx);
+    p.ctx.renderRebuy=()=>vm.runInContext('visitAlertCard("rebuy",rebuyPick().ticker)',p.ctx);
+    const rule=owner?p.rule(owner):{ticker:'069500',label:'재매수 90일선',id:''};
+    p.open({ticker:rule.ticker,line:rule.label,ruleId:rule.id});
+    assert.equal(p.state().tab,'plans');
+    vm.runInContext('state.tab="rebuy"',p.ctx); // 같은 탭으로 시작·복원하는 경우도 확인한다.
+    p.ctx.render();p.flush();
+    assert.equal(p.picked(),'첫 계좌');
+    assert.equal(p.state().alertHistory.items[0].readAt,undefined);
+    assert.equal(vm.runInContext('alertHistoryVisits.size',p.ctx),0);
+    assert.deepEqual(p.calls.focused,[]);
+    p.tabs.find(x=>x.dataset.tab==='rebuy').onclick();p.flush();
+    assert.ok(p.state().alertHistory.items[0].readAt,'직접 탭을 열면 기존 방문 확인을 수행한다');
+  }
+});
+
 test('포커스 실패로 닫힌 클라이언트는 새 플래너로 연다',async()=>{
   const {push,click,calls}=worker([{url:scope,async navigate(){return this;},async focus(){throw Error('closed');}}]);
   const notice=await push({ticker:'TEST',line:'분할매도 첫 매도'});await click(notice.data);

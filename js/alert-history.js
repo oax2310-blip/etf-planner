@@ -26,6 +26,7 @@ function visitAlertCard(kind,ticker){
   ticker=String(ticker||"").trim().toUpperCase();
   if(!/^[A-Z0-9][A-Z0-9.\/-]{0,11}$/.test(ticker)||document.hidden)return;
   if(state.tab!==({plan:"plans",buy:"buys",future:"futures","future-rebuy":"futures",rebuy:"rebuy"})[kind])return;
+  if(typeof pushAllowsAlertCardVisit==="function"&&!pushAllowsAlertCardVisit(kind))return;
   const key=`${kind}:${ticker}`;
   if(alertHistoryCards.get(kind)===key)return; // 같은 카드의 시세·화면 갱신
   const visit=++alertHistoryVisit;

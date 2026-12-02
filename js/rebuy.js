@@ -697,7 +697,17 @@ function rebuyFoldState(r,s){
 }
 // rebuy={items:[{id,…}]}(객체를 유지해 옛 화면/수집과 호환). 옛 단일 종목은 목록처럼 읽기만 한다.
 const rebuyItems = d => { const r=d?.rebuy; return !r||typeof r!=="object"?[]:Array.isArray(r.items)?r.items.filter(x=>x&&typeof x==="object"):[r]; };
-const rebuyPick = () => { const list=rebuyItems(state); return list.find(x=>x.id&&x.id===state.selectedRebuy)||list[0]||null; }; // 화면에 보이는 종목
+let anonymousRebuySelection=null; // 현재 페이지에서 직접 식별한 객체만 기억하고 기록에 쓰지 않는다.
+function selectRebuyCard(record){
+  state.selectedRebuy=record?.id||null;
+  anonymousRebuySelection=state.selectedRebuy?null:record;
+}
+function rebuyPick(){
+  const list=rebuyItems(state);
+  const selected=state.selectedRebuy?list.find(x=>x.id===state.selectedRebuy):
+    list.includes(anonymousRebuySelection)?anonymousRebuySelection:null;
+  return selected||list[0]||null;
+}
 // 입력 때만 생성·단일 기록→목록 이전. 옛 단일 기록은 기존 알림의 legacy-0 ID를 이어 쓴다.
 // 익명 목록 항목의 순번 ID는 항목 추가·삭제로 달라질 수 있다.
 // 전부 삭제해도 {items:[]} 유지(필드 삭제는 applyRemote 병합 때문에 다른 기기에 반영되지 않음).
@@ -713,7 +723,7 @@ function editRebuy(){
   let r=rebuyPick();
   if(!r){r={id:id(),...defaultRebuy()};items.push(r);}
   if(!r.id)r.id=id();
-  state.selectedRebuy=r.id;
+  selectRebuyCard(r);
   if(!Array.isArray(r.cuts))r.cuts=[];if(!Array.isArray(r.stages)||untouchedOldStages(r.stages))r.stages=defaultRebuy().stages;
   r.stages.forEach(x=>{if(stageName(x?.name)!==x?.name)x.name=stageName(x.name);}); // 옛 이름 'N분봉' → 'N선'
   syncRebuyHold(r);
@@ -814,13 +824,13 @@ function openRebuyDialog(edit){
   const linked=same.length>1?`같은 종목 코드의 자산 배분 계좌 ${same.length}개(${same.map(c=>c.it.name).join(", ")})의 보유를 함께 봅니다. 손절·재매수할 계좌는 화면의 1·2 표 위 줄에서 확인합니다.`:"";
   f.holding.value=initial;f.ticker.readOnly=!!initial;$("rebuyHoldingHint").textContent=linked;$("rebuyHoldingHint").hidden=!linked;picker.clear();picker.render();
   form.onsubmit=e=>{e.preventDefault();const name=f.name.value.trim().slice(0,40), ticker=f.ticker.value.trim().toUpperCase().slice(0,80);if(!name)return;
-    let r;if(edit)r=editRebuy();else{r={id:id(),...defaultRebuy()};editRebuyList().push(r);state.selectedRebuy=r.id;}
+    let r;if(edit)r=editRebuy();else{r={id:id(),...defaultRebuy()};editRebuyList().push(r);selectRebuyCard(r);}
     const old=r.ticker||"";r.name=name;
     if(ticker!==old){if(ticker)r.ticker=ticker;else delete r.ticker;delete r.auto;if(old&&!rebuyRecorded(r)){delete r.amount;delete r.shares;}}
     syncRebuyHold(r);
     save();dialog.close();renderRebuy();};
   $("deleteRebuyBtn").onclick=()=>{const r=rebuyPick();if(!r||!confirm(`${String(r.name||"").trim()||"이 종목"} 재매수 기록을 삭제할까요?\n손절·재매수 체크와 메모도 함께 지워집니다.`))return;
-    const gone=editRebuy();state.rebuy.items=state.rebuy.items.filter(x=>x!==gone);state.selectedRebuy=state.rebuy.items[0]?.id||null;save();dialog.close();renderRebuy();};
+    const gone=editRebuy();state.rebuy.items=state.rebuy.items.filter(x=>x!==gone);selectRebuyCard(state.rebuy.items[0]||null);save();dialog.close();renderRebuy();};
   dialog.querySelectorAll("[data-close-rebuy]").forEach(b=>b.onclick=()=>dialog.close());
   dialog.showModal();
   if(edit)f.name.focus();else if(typeof matchMedia==="function"&&matchMedia("(hover:hover) and (pointer:fine)").matches)picker.focus(); // 새 종목은 분할매수 창처럼 PC에서만 검색 칸에
@@ -1025,7 +1035,7 @@ function renderRebuy(){
   const items=rebuyItems(state), r=rebuyPick();
   $("rebuyList").innerHTML=items.length?items.map((x,i)=>{const s=rebuySummary(x), [,short]=rebuyStatus(x,s), name=String(x.name||"").trim()||"이름 없음", code=String(x.ticker||"").trim(), done=s.sellValue?Math.min(100,Math.round(s.buyValue/s.sellValue*100)):0;
     return `<button class="plan-item ${x===r?"active":""}" type="button" data-rebuy="${i}" title="${esc(name)}${code?` (${esc(code)})`:""} · ${esc(short)}"><span class="plan-row"><strong>${esc(name)}</strong><span class="plan-count">${esc(short)}</span></span><span class="plan-title">${esc(code)}</span><span class="plan-bar"><i style="width:${done}%"></i></span></button>`;}).join(""):"<div class='empty'>종목 없음</div>";
-  $$("#rebuyList [data-rebuy]").forEach(b=>b.onclick=()=>{const x=rebuyItems(state)[Number(b.dataset.rebuy)];if(!x)return;if(typeof leaveAlertCard==="function")leaveAlertCard("rebuy");state.selectedRebuy=x.id||null;save();renderRebuy();});
+  $$("#rebuyList [data-rebuy]").forEach(b=>b.onclick=()=>{const x=items[Number(b.dataset.rebuy)];if(!rebuyItems(state).includes(x))return;if(typeof leaveAlertCard==="function")leaveAlertCard("rebuy");selectRebuyCard(x);save();renderRebuy();});
   if(typeof keepPlanListView==="function")keepPlanListView($("rebuyList"),r?.id||null); // PC 목록 스크롤 위치 유지(core.js)
   $("addRebuyBtn").onclick=()=>openRebuyDialog();
   if(!r){$("rebuyMain").innerHTML="<div class='card empty'><h2>재매수 종목을 추가하세요</h2></div>";return;}

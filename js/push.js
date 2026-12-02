@@ -29,7 +29,11 @@ function pushAlertDestination(target){
     if(kind==="buys"){const it=pick(buys,"trade:buy:");if(it)return {tab:kind,itemId:it.value.id};}
     if(kind==="rebuy"){
       const matches=target.ruleId?rebuys.filter(r=>target.ruleId.startsWith(`trade:rebuy:${r.key}:`)):rebuys;
-      if(matches.length===1)return {tab:kind,rebuyId:matches[0].value.id||null};
+      if(matches.length!==1)return null;
+      const record=matches[0].value;
+      // 목록의 legacy-N은 발송 당시 순번이다. 유일한 옛 단일 기록만 순번에 의존하지 않는다.
+      if(target.ruleId&&!record.id&&Array.isArray(state.rebuy?.items))return null;
+      return {tab:kind,rebuyRecord:record};
     }
     if(kind==="futures"){
       const futureRebuy=target.ruleId?target.ruleId.startsWith("trade:future-rebuy:"):/손절|재매수/.test(target.line),f=state.futures;
@@ -52,7 +56,9 @@ function openPushAlertFromHash(){
   const target=pushAlertTargetFromHash(location.hash);if(!target)return false;
   if(typeof noteAlertHistoryRead==="function")noteAlertHistoryRead(target.eventId);
   clearPushAlertTarget();pendingPushTarget=target;
-  openTab(pushAlertTab(target)||state.tab);return true;
+  const tab=pushAlertTab(target);
+  // 재매수는 계좌를 골랐을 때만 탭을 연다. 선택은 applyPendingPushAlert가 맡는다.
+  openTab(tab==="rebuy"?state.tab:tab||state.tab);return true;
 }
 // render 전에는 대상 선택만 준비한다. 재귀 render나 DOM 유무만으로 이동을 완료하지 않는다.
 // 알림은 미완료 회차에만 오므로 완료 회차 접기는 사용자가 둔 상태 그대로 둔다. 달러선물 손절만 접힌 한 줄에 회차가 없어 펼친다.
@@ -61,14 +67,19 @@ function applyPendingPushAlert(){
   const found=pushAlertDestination(pendingPushTarget);if(!found)return false;
   if(found.planId)state.selectedPlan=found.planId;
   if(found.itemId)purchasePlanner.select(found.itemId);
-  if("rebuyId" in found)state.selectedRebuy=found.rebuyId;
+  if(found.rebuyRecord)selectRebuyCard(found.rebuyRecord);
   if(found.futureRebuy)futureRebuyExpanded=true;
   openTab(found.tab,false);
   return true;
 }
+function pushAllowsAlertCardVisit(kind){
+  if(!pendingPushTarget||pushAlertTab(pendingPushTarget)!=="rebuy")return true;
+  return kind==="rebuy"&&pushAlertDestination(pendingPushTarget)?.rebuyRecord===rebuyPick();
+}
 function pushAlertNode(found){
   if(found.ruleId)return [...$$("[data-alert-rule]")].find(x=>x.dataset.alertRule===found.ruleId);
   if(found.itemId)return [...$$("[data-purchase-item]")].find(x=>x.dataset.purchaseItem===found.itemId);
+  if(found.rebuyRecord&&found.rebuyRecord!==rebuyPick())return null;
   return $(found.tab==="plans"?"planMain":found.tab==="rebuy"?"rebuyMain":found.futureRebuy?"futureRebuyPanel":"futureBuyCard");
 }
 // 렌더링·페이지 로딩·폰트·화면 복귀를 기다리고 실제 표시되는 요소에서만 완료한다. 시간 기반 재시도는 없다.

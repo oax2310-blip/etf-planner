@@ -474,7 +474,7 @@ test('옛 단일 재매수 카드의 스위치는 목록으로 이전해도 기�
   assert.deepEqual(stored.stages,legacy.stages);
   assert.equal(stored.notify.onAt,stamp);
   assert.deepEqual(plain(ctx.buildTradeAlertRules(saved[1],prices)),[{...rule,onAt:stamp}]);
-  assert.deepEqual(plain(ctx.pushAlertDestination({ticker,ruleId:rule.id})),{tab:'rebuy',rebuyId:'legacy-0'});
+  assert.equal(ctx.pushAlertDestination({ticker,ruleId:rule.id}).rebuyRecord,state.rebuy.items[0]);
 
   state.rebuy.items.unshift(legacy);
   assert.equal(ctx.pushAlertDestination({ticker,ruleId:rule.id}),null);
