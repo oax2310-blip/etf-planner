@@ -56,8 +56,9 @@ function lists(state){
   const rebuy=cardTargets(state,"rebuy").map(({record:r,id})=>({kind:"rebuy",id,code:text(r.ticker),names:[text(r.name),text(r.cardName)].filter(Boolean),label:text(r.name)||text(r.ticker)||"이름 없음"}));
   return {plans,rebuy};
 }
+const plannerRaw=()=>{try{return (typeof tradeStorage==="object"?tradeStorage.read(PLANNER_KEY):localStorage.getItem(PLANNER_KEY))||"";}catch{return "";}};
 function read(){
-  let raw="";try{raw=localStorage.getItem(PLANNER_KEY)||"";}catch{}
+  const raw=plannerRaw();
   if(raw===lastRaw)return lastLists;
   let state=null;try{state=raw?JSON.parse(raw):null;}catch{}
   lastRaw=raw;lastLists=lists(state);return lastLists;
@@ -139,5 +140,5 @@ function parse(hash){
   const p=new URLSearchParams(hash.slice(4)), tab=p.get("tab"), id=p.get("id");
   return TABS.some(t=>t.key===tab)&&id&&id.length<=200 ? {tab,id} : null;
 }
-return {TABS,HOW_TEXT,PLANNER_KEY,PRICE_KEY,read,lists,collect,trading,match,href,parse,norm,cardTarget,buyTarget};
+return {TABS,HOW_TEXT,PLANNER_KEY,PRICE_KEY,plannerRaw,read,lists,collect,trading,match,href,parse,norm,cardTarget,buyTarget};
 })();

@@ -86,11 +86,11 @@ let allocQuery = "";
 // 플래너 편입 점검 패널의 펼침(현재 화면 메모리에만 둠). 편입 계산은 실패해도 자산 배분 화면을 막지 않는다.
 let memberPanelOpen = false;
 let memberRaw = null;
-const plannerRaw = () => { try{ return localStorage.getItem(memberLink.PLANNER_KEY)||""; }catch{ return ""; } };
+const plannerRaw = () => memberLink.plannerRaw();
 function memberInfo(a){ memberRaw=plannerRaw(); try{ return memberLink.collect(a,prices); }catch{ return null; } }
 // 플래너에서 분할매도·재매수를 추가·삭제하면(다른 탭의 저장·동기화, 뒤로 가기·화면 복귀 포함) 마지막으로 그린 뒤 바뀐 경우에만 편입 표시를 다시 그린다.
 function memberRefresh(){ if(ui.tab==="alloc"&&memberRaw!==null&&plannerRaw()!==memberRaw)redrawIdle(); }
-addEventListener("storage",e=>{ if(e.key===memberLink.PLANNER_KEY||e.key===null)memberRefresh(); });
+addEventListener("storage",e=>{ if(e.key===memberLink.PLANNER_KEY||e.key===null||typeof tradeStorage==="object"&&e.key===tradeStorage.key)memberRefresh(); });
 addEventListener("pageshow",memberRefresh);
 document.addEventListener("visibilitychange",()=>{ if(!document.hidden)memberRefresh(); });
 // 그룹·현금·메모는 기본 접기. 펼침은 현재 화면 메모리에만 두며 다시 그려도 유지하고, 새로 열면 접는다.

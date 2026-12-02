@@ -3,7 +3,7 @@ const splitNotices = (()=>{
   const plannerKey="etf-exit-planner-standalone-v1"; // core.js STORAGE_KEY. 자산 화면에서는 같은 기기의 플래너 이력만 읽는다.
   const byId=id=>document.getElementById(id),assetsPage=()=>document.body.classList.contains("assets-page");
   let ready=false,locationReady=false,opening=false,queued=null;
-  function planner(){if(!assetsPage())return state;try{return JSON.parse(localStorage.getItem(plannerKey)||"null")||{};}catch{return {};}}
+  function planner(){if(!assetsPage())return state;try{return JSON.parse((typeof tradeStorage==="object"?tradeStorage.read(plannerKey):localStorage.getItem(plannerKey))||"null")||{};}catch{return {};}}
   function waiting(){return splitAuto.pending(assetsPage()?assetStore.corporateActions:plannerCorporateActions(),planner().splitLog);}
   function busy(){return !assetsPage()&&(sync.busy||sync.blocked||priceRefreshBusy||assetStore.status.busy||assetStore.status.choice||assetStore.priceRefreshing);}
   const name=a=>stockNames.lookup(a.ticker)||a.ticker;
@@ -68,7 +68,7 @@ const splitNotices = (()=>{
       byId("splitDismissDialog").addEventListener("close",()=>{queued=null;});
     }
     assetStore.subscribe(render);
-    addEventListener("storage",event=>{if(event.key===plannerKey||event.key===null)render();});
+    addEventListener("storage",event=>{if(event.key===plannerKey||event.key===null||typeof tradeStorage==="object"&&event.key===tradeStorage.key)render();});
     addEventListener("pageshow",render);setInterval(()=>{if(!document.hidden)render();},60000);render();
   }
   function openLocation(){locationReady=true;render();}

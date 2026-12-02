@@ -5,15 +5,19 @@ const A_PRICE_KEY="etf-planner-assets-prices", A_FILE="etf-planner-assets.json",
 const A_NOTICE_KEY="etf-planner-assets-merge-notice"; // 겹친 칸을 나중 값으로 정리한 칸 수 {count, at}. 이 기기에만 두고 안내에서 '확인'하면 지운다
 const A_PRICE_FORMAT=2; // 125개월 평균선을 버리던 옛 시세 캐시는 ETag 없이 한 번 다시 받는다.
 const A_REPO_KEY="etf-planner-data-repo", A_TOKEN_KEY="etf-planner-github-token";
-const readJson=(k,d)=>{try{return JSON.parse(localStorage.getItem(k)||"null")??d;}catch{return d;}};
+const linkedStorage=typeof tradeStorage==="object"?tradeStorage:null;
+const assetRaw=()=>{try{return linkedStorage?linkedStorage.read(A_KEY):localStorage.getItem(A_KEY);}catch{return null;}};
+const parseJson=(raw,d)=>{try{return JSON.parse(raw||"null")??d;}catch{return d;}};
+const readJson=(k,d)=>{try{return parseJson(k===A_KEY?assetRaw():localStorage.getItem(k),d);}catch{return d;}};
+let lastRaw=assetRaw();
 const writeJson=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));return true;}catch{return false;}};
-let doc=cleanAssets(readJson(A_KEY,null))||{version:1}, prices=readJson(A_PRICE_KEY,null), priceMessage="", priceRefreshBusy=false, started=false;
+let doc=cleanAssets(parseJson(lastRaw,null))||{version:1}, prices=readJson(A_PRICE_KEY,null), priceMessage="", priceRefreshBusy=false, started=false;
 if(prices&&typeof goldEstimate==="object")prices=goldEstimate.attachStatus(prices,prices);
 let actionsCache=typeof splitAuto==="object"?splitAuto.load(localStorage):null;
 const corporateActions=()=>typeof splitAuto==="object"?splitAuto.cached(actionsCache,assetConfig()?.repo||localStorage.getItem(A_REPO_KEY),prices?.etag)||[]:[];
 let lastLocal=JSON.parse(JSON.stringify(doc)); // 같은 브라우저의 다른 페이지가 바꾼 기록도 공통 기준으로 병합
 const listeners=new Set(), emit=type=>listeners.forEach(fn=>fn(type));
-let localSaveFailed=false;
+let localSaveFailed=false, tradeDraft=null;
 // 기기 기록을 쓰지 못한 동안에는 저장소별 마지막 동기화 기준도 메모리에만 둔다. 옛 기록과 새 기준이 저장소에 짝지어 남지 않게 한다.
 const memoryBases=new Map();
 function setLocalSaveFailed(failed){if(localSaveFailed!==failed){localSaveFailed=failed;emit("local-save");}}
@@ -22,12 +26,30 @@ function writeBase(repo,value){
   if(localSaveFailed||!writeJson(A_BASE_KEY+repo,copy)){memoryBases.set(repo,copy);setLocalSaveFailed(true);}
   else memoryBases.delete(repo);
 }
-function writeLocal(next=doc){
-  if(!writeJson(A_KEY,next)){setLocalSaveFailed(true);return false;}
-  doc=next;
+function acceptLocal(next,raw){
+  doc=next;lastRaw=raw;
   lastLocal=JSON.parse(JSON.stringify(doc));
   for(const [repo,base] of memoryBases)if(writeJson(A_BASE_KEY+repo,base))memoryBases.delete(repo);
-  setLocalSaveFailed(memoryBases.size>0);return true;
+  setLocalSaveFailed(memoryBases.size>0);
+}
+function writeLocal(next=doc){
+  const raw=JSON.stringify(next);
+  try{
+    if(linkedStorage?.pending())throw Error(linkedStorage.message);
+    localStorage.setItem(A_KEY,raw);
+  }catch{setLocalSaveFailed(true);return false;}
+  acceptLocal(next,raw);return true;
+}
+function stageTrade(change){
+  const previous=doc, draft={name:A_KEY,before:lastRaw};
+  doc=JSON.parse(JSON.stringify(doc));tradeDraft=draft;
+  try{draft.result=change();}
+  finally{doc=previous;tradeDraft=null;}
+  return draft;
+}
+function acceptTrade(draft){
+  acceptLocal(draft.candidate,draft.after);
+  keepMerged(draft.merged);scheduleAssetSync(1500);emit("change");
 }
 function saveSection(section,replacement){
   // 기록 보정의 구역 교체는 저장 성공 전까지 doc을 바꾸지 않는다. 일반 입력·저장 실패 시 메모리 유지 동작은 보존한다.
@@ -41,6 +63,10 @@ function saveSection(section,replacement){
   if(!replacing&&section==="allocation"&&next.allocation)syncPurchaseTargets(lastLocal.allocation,next.allocation,visiblePrices());
   if(next[section])next[section].savedAt=new Date().toISOString();
   const merged=mergeAssets(next,latest,lastLocal),candidate=JSON.parse(JSON.stringify(merged.doc));
+  if(tradeDraft){
+    Object.assign(tradeDraft,{merged,candidate,after:JSON.stringify(candidate)});return true;
+  }
+  if(linkedStorage?.pending()){setLocalSaveFailed(true);return false;}
   if(replacing){if(!writeLocal(candidate))return false;}else{doc=candidate;writeLocal();}
   keepMerged(merged);scheduleAssetSync(1500);emit("change");return replacing||!localSaveFailed;
 }
@@ -50,8 +76,8 @@ function saveSavingsMilestone(record){
   if(n===null||(best&&n>=ymNum(best.ym)))return false;
   const result=mergeAssets(doc,latest,lastLocal),merged=result.doc;if(!merged.savings)return false;
   const age=finite(record.age), next={...merged,savings:{...merged.savings,milestoneRecord:{ym:record.ym,...(age!==null?{age}:{})},savedAt:new Date().toISOString()}};
-  if(!writeJson(A_KEY,next)){setAssetSync("error","최단 기록을 이 기기에 저장하지 못했습니다. 브라우저 저장 공간을 확인해 주세요.");return false;}
-  doc=next;lastLocal=JSON.parse(JSON.stringify(doc));keepMerged(result);scheduleAssetSync(1500);emit("change");return true;
+  if(linkedStorage?.pending()||!writeJson(A_KEY,next)){setAssetSync("error","최단 기록을 이 기기에 저장하지 못했습니다. 브라우저 저장 공간을 확인해 주세요.");return false;}
+  doc=next;lastRaw=JSON.stringify(next);lastLocal=JSON.parse(JSON.stringify(doc));keepMerged(result);scheduleAssetSync(1500);emit("change");return true;
 }
 const aSync = {busy:false, again:false, timer:null, checked:"", state:"off", message:"", at:"", remote:null, choice:false};
 let assetSyncRunning=null; // 진행 중인 syncAssets의 완료를 페이지 이동에서 기다린다(기기에 저장하지 않음).
@@ -82,6 +108,7 @@ async function readAssetRemote(cfg){
   return (aSync.remote={repo:cfg.repo,sha:meta.sha,doc:data,etag:r.headers.get("ETag")||""});
 }
 async function writeAssetRemote(cfg, data, sha){
+  if(linkedStorage?.pending())throw Error(linkedStorage.message);
   const body={message:`자산 현황 동기화 ${new Date().toISOString()}`,content:toB64A(JSON.stringify(data,null,2)+"\n"),...(sha?{sha}:{})};
   const r=await aGh(cfg,`/repos/${cfg.repo}/contents/${A_FILE}`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
   if(r.status===409||r.status===422){ const e=Error("다른 기기가 먼저 저장했습니다."); e.stale=true; throw e; }
@@ -191,6 +218,7 @@ function renderNotice(box,download){
   else show(`다른 기기와 같은 칸을 함께 고친 ${n.count}곳은 나중에 저장한 값을 썼습니다. 이전 값은 이 기기에 보관했습니다.`,btn("보관 기록 내려받기",download),btn("확인",()=>{localStorage.removeItem(A_NOTICE_KEY);emit("recovery");}));
 }
 async function syncAssets(beforePriceCollection=false,{skipPrices=false}={}){
+  if(linkedStorage&&!linkedStorage.recover()){setAssetSync("error",linkedStorage.message);return;}
   const cfg=assetConfig();
   if(!cfg){ clearTimeout(aSync.timer); aSync.timer=null; aSync.choice=false; setAssetSync("off"); return; }
   if(aSync.busy||(priceRefreshBusy&&beforePriceCollection!==true)){ aSync.again=true; return; }
@@ -211,6 +239,7 @@ async function syncAssets(beforePriceCollection=false,{skipPrices=false}={}){
     for(let attempt=1;;attempt++){
       const remote=await readAssetRemote(cfg);
       if(!sameConfig(cfg))return;
+      if(linkedStorage?.pending())throw Error(linkedStorage.message);
       absorbLocal(); // storage 알림을 놓친 페이지(백그라운드에서 멈췄다 돌아온 탭 등)도 다른 페이지 체결을 합친 뒤 비교한다
       const base=cleanAssets(memoryBases.get(cfg.repo)||readJson(A_BASE_KEY+cfg.repo,null));
       if(!base&&remote.doc&&differing(doc,remote.doc).length){ aSync.choice=true; if(redraw) emit("change"); setAssetSync("choose"); return; }
@@ -237,7 +266,7 @@ async function syncAssets(beforePriceCollection=false,{skipPrices=false}={}){
   }catch(error){ setAssetSync("error",error?.name==="TypeError"&&/fetch|network|load/i.test(error.message)?"네트워크 연결을 확인해 주세요.":error?.message||String(error)); }
   finally{ assetSyncRunning=null;finish();aSync.busy=false; emit("status"); if(aSync.again) scheduleAssetSync(300); }
 }
-const assetLeavePending=()=>!aSync.choice&&aSync.state!=="error"&&!!(aSync.busy||aSync.timer||aSync.state==="pending");
+const assetLeavePending=()=>!linkedStorage?.pending()&&!aSync.choice&&aSync.state!=="error"&&!!(aSync.busy||aSync.timer||aSync.state==="pending");
 async function flushAssets(){
   while(assetSyncRunning)await assetSyncRunning;
   if(assetLeavePending())await syncAssets(false,{skipPrices:true});
@@ -258,9 +287,11 @@ function refreshConfig(){aSync.checked="";aSync.remote=null;return syncAssets();
 // 같은 브라우저의 다른 페이지가 저장한 기록을 합친다(storage 알림·뒤로 가기 복원·동기화 직전). 마지막으로 읽은 기록과 같으면 아무것도 하지 않는다.
 // 합치지 않은 옛 기록으로 동기화하면 지난 동기화 기준(기기에 하나라 다른 페이지가 갱신)과 비교해 다른 페이지의 체결·보유량 변경을 지운 수정으로 보고 저장소까지 되돌린다.
 function absorbLocal(){
-  const incoming=cleanAssets(readJson(A_KEY,null));if(!incoming||JSON.stringify(incoming)===JSON.stringify(lastLocal))return false;
+  if(tradeDraft||linkedStorage&&!linkedStorage.recover())return false;
+  const raw=assetRaw(),incoming=cleanAssets(parseJson(raw,null));
+  if(!incoming||JSON.stringify(incoming)===JSON.stringify(lastLocal)){lastRaw=raw;return false;}
   const merged=mergeAssets(doc,incoming,lastLocal);keepMerged(merged);doc=JSON.parse(JSON.stringify(merged.doc));
-  if(JSON.stringify(doc)!==JSON.stringify(incoming))writeLocal();else lastLocal=JSON.parse(JSON.stringify(doc));
+  if(JSON.stringify(doc)!==JSON.stringify(incoming))writeLocal();else{lastRaw=raw;lastLocal=JSON.parse(JSON.stringify(doc));}
   emit("change");return true;
 }
 // UI와 독립적이며 start()를 부를 때만 주기적 동기화를 시작한다.
@@ -272,7 +303,7 @@ function start(readPlannerPrices=null){
   addEventListener("storage",e=>{
     if(e.storageArea&&e.storageArea!==localStorage)return;
     if(typeof splitAuto==="object"&&(e.key===splitAuto.key||e.key===null)){actionsCache=splitAuto.load(localStorage);emit("prices");}
-    if(e.key===A_KEY)absorbLocal();
+    if(e.key===A_KEY||e.key===linkedStorage?.key)absorbLocal();
     if(e.key===null||e.key===A_REPO_KEY||e.key===A_TOKEN_KEY){
       assetPriceConnectionRevision++;
       refreshConfig();
@@ -285,5 +316,6 @@ function start(readPlannerPrices=null){
 }
 return {get doc(){return doc;},get localSaveFailed(){return localSaveFailed;},get prices(){return visiblePrices();},get corporateActions(){return corporateActions();},get priceMessage(){return priceMessage;},get missingPriceMessage(){return missingPriceMessage();},get priceRefreshing(){return priceRefreshBusy;},get status(){return {...aSync};},
   get notice(){return notice();},config:assetConfig,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,acceptPrices,choose,renderNotice,absorbLocal,
+  stageTrade,acceptTrade,tradeSaveFailed:()=>setLocalSaveFailed(true),
   recovery:()=>readJson(A_RECOVERY_KEY,[]),subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);}};
 })();

@@ -18,9 +18,10 @@ const onEdit = (sel, set, redraw) => $$(sel).forEach(el => el.onchange = () => {
 const id = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
 const defaultFutures = () => ({targetPrice:1480,baselinePnl:0,positions:[],levels:MA_LINES.map(name=>({days:parseInt(name),unit:movingLineUnit(name),price:0,confirmed:false,contracts:0,tranches:[]})),note:""});
 const seeded = {plans:[],futures:defaultFutures(),actions:{},selectedPlan:null,tab:"plans"}; // actions는 옛 기록 호환용이며 새 기기는 {}만 둔다.
-const hadStoredState = localStorage.getItem(STORAGE_KEY) !== null;
+const readPlannerLocal = () => typeof tradeStorage==="object"?tradeStorage.read(STORAGE_KEY):localStorage.getItem(STORAGE_KEY);
+const hadStoredState = readPlannerLocal() !== null;
 let state;
-try { state = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null") || seeded; } catch { state = seeded; }
+try { state = JSON.parse(readPlannerLocal() || "null") || seeded; } catch { state = seeded; }
 // 새 입력 필드(rebuy·alerts·futures.rebuy·rollSpread·lossPrice 등)를 여기서 채우지 않는다.
 // 옛 재매수 기록의 목록 이전은 입력 때 editRebuyList에서만 한다.
 function normalize(target=state){

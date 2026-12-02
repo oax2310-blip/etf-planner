@@ -65,8 +65,7 @@ function parseAttr(tag, name) {
   return m ? m[1] : undefined;
 }
 
-function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null} = {}) {
-  const storage = makeStorage();
+function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null, realStorage = false, storage = makeStorage()} = {}) {
   const alerts = [], confirms = [], toasts = [];
   let confirmAnswer = true;
   const nodes = {};
@@ -124,7 +123,7 @@ function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null}
   nodes.linkDialog.querySelectorAll = () => [];
 
   // Parse planList buttons and rebuyList / card switch buttons dynamically
-  let planButtons = [], planRenameButtons = [], tradeSwitchButtons = [], linkPickInputs = [];
+  let planButtons = [], planRenameButtons = [], tradeSwitchButtons = [], linkPickInputs = [], rebuyPrices = [];
   Object.defineProperty(nodes.planList, 'innerHTML', {
     get() { return this._html || ''; },
     set(v) {
@@ -170,7 +169,10 @@ function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null}
   for (const id of ['planMain', 'rebuyMain']) {
     Object.defineProperty(nodes[id], 'innerHTML', {
       get() { return this._html || ''; },
-      set(v) { this._html = String(v); updateTradeSwitches(this._html); },
+      set(v) { this._html = String(v); updateTradeSwitches(this._html);
+        if(id==='rebuyMain')rebuyPrices=[...this._html.matchAll(/<input[^>]*data-tranche-exec="([^"]+)"[^>]*>/g)].map(m=>{
+          const input=makeEl('rebuy-price','input');input.dataset.trancheExec=m[1];return input;
+        }); },
     });
   }
 
@@ -206,7 +208,7 @@ function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null}
   };
   const assetSubscribers = [];
   const assetSaves = [];
-  const assetStore = {
+  let assetStore = {
     doc: {allocation: allocDoc},
     prices: priceDoc,
     subscribe(fn) { assetSubscribers.push(fn); },
@@ -253,6 +255,7 @@ function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null}
           return tradeSwitchButtons.filter(b => b.dataset.tradeCardAlert === kind);
         }
         if (sel === '[data-link-n]') return linkPickInputs;
+        if (sel === '[data-tranche-exec]') return rebuyPrices;
         return [];
       },
       addEventListener() {},
@@ -275,11 +278,16 @@ function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null}
     setConfirmAnswer(v) { confirmAnswer = v; },
   });
   ctx.window = ctx;
+  if (realStorage) {
+    delete ctx.assetStore;
+    if (storage.getItem('etf-planner-assets-v1') === null) storage.setItem('etf-planner-assets-v1', JSON.stringify({version: 1, allocation: allocDoc}));
+    storage.setItem('etf-planner-assets-prices', JSON.stringify(priceDoc));
+  }
 
   for (const file of [
     'repo-security.js', 'money-input.js', 'ma-ladder.js', 'split-auto.js', 'data-validation.js',
-    'core.js', 'prices.js', 'price-chart.js', 'assets-calc.js', 'sync.js', 'alloc-link.js',
-    'rebuy.js', 'trade-alerts.js', 'plans.js',
+    ...(realStorage ? ['trade-storage.js'] : []), 'core.js', 'prices.js', 'price-chart.js', 'assets-calc.js', 'sync.js', 'alloc-link.js',
+    'rebuy.js', 'trade-alerts.js', 'plans.js', ...(realStorage ? ['assets-store.js','futures.js','futures-rebuy.js'] : []),
   ]) {
     vm.runInContext(loadFile(file), ctx, {filename: file});
   }
@@ -290,8 +298,9 @@ function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null}
   // Validate seed through real externalData.planner & externalData.assets
   const seedPlanner = {plans, futures: vm.runInContext('defaultFutures()', ctx), tab: 'plans', selectedPlan: null, ...(rebuy ? {rebuy} : {})};
   ctx._seedPlanner = externalData.planner(plain(seedPlanner));
-  assetStore.doc = externalData.assets(plain({allocation: allocDoc}));
-  vm.runInContext('state=_seedPlanner;delete globalThis._seedPlanner;normalize(state);sync.stored=JSON.stringify(state);localStorage.setItem(STORAGE_KEY,sync.stored);', ctx);
+  if (realStorage) assetStore = vm.runInContext('assetStore', ctx);
+  else assetStore.doc = externalData.assets(plain({allocation: allocDoc}));
+  if (storage.getItem('etf-exit-planner-standalone-v1') === null) vm.runInContext('state=_seedPlanner;delete globalThis._seedPlanner;normalize(state);sync.stored=JSON.stringify(state);localStorage.setItem(STORAGE_KEY,sync.stored);', ctx);
   Object.defineProperty(ctx, 'state', {
     get: () => vm.runInContext('state', ctx),
     set: v => { ctx._nextState = v; vm.runInContext('state=_nextState;delete globalThis._nextState;', ctx); },
@@ -303,6 +312,8 @@ function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null}
 
   return {
     ctx, nodes, storage, alerts, confirms, assetStore, assetSaves,
+    fire: (type, event) => (windowListeners.get(type) || []).forEach(fn=>fn(event)),
+    rebuyPrice: () => rebuyPrices[0],
     applyRemote: obj => ctx.applyRemote(JSON.stringify({plans: [], futures: vm.runInContext('defaultFutures()', ctx), ...obj})),
     planButtons: () => planButtons,
     planRenameButtons: () => planRenameButtons,
@@ -313,7 +324,7 @@ function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null}
   };
 }
 
-function makePurchaseHarness({items, trades = null, prices = null} = {}) {
+function makePurchaseHarness({items, trades = null, prices = null, realStorage = false, storage = makeStorage()} = {}) {
   const alerts = [], confirms = [], renameDialogs = [], saves = [];
   let confirmAnswer = true;
   const nodes = {};
@@ -430,7 +441,7 @@ function makePurchaseHarness({items, trades = null, prices = null} = {}) {
     },
   };
   const subscribers = [];
-  const assetStore = {
+  let assetStore = {
     doc: rawAssets,
     prices: priceDoc,
     status: {state: 'off'},
@@ -439,7 +450,6 @@ function makePurchaseHarness({items, trades = null, prices = null} = {}) {
     subscribe(fn) { subscribers.push(fn); },
     saveSection(section) { saves.push(section); },
   };
-  const storage = makeStorage();
   const ctx = vm.createContext({
     console, Math, Date, JSON, Number, String, Boolean, Array, Object, Map, Set, RegExp, Error, Promise,
     Intl, setTimeout: fn => 1, clearTimeout() {},
@@ -477,20 +487,26 @@ function makePurchaseHarness({items, trades = null, prices = null} = {}) {
     $$: sel => parsed[sel] || [],
   });
   ctx.window = ctx;
+  if (realStorage) {
+    delete ctx.assetStore;
+    if (storage.getItem('etf-planner-assets-v1') === null) storage.setItem('etf-planner-assets-v1', JSON.stringify({version: 1, ...rawAssets}));
+    storage.setItem('etf-planner-assets-prices', JSON.stringify(priceDoc));
+  }
 
   for (const file of [
     'money-input.js', 'ma-ladder.js', 'split-auto.js', 'data-validation.js',
-    'prices.js', 'assets-calc.js', 'alloc-link.js', 'price-chart.js', 'price-chart-view.js', 'purchases.js',
+    'prices.js', 'assets-calc.js', ...(realStorage ? ['trade-storage.js','assets-store.js'] : []), 'alloc-link.js', 'price-chart.js', 'price-chart-view.js', 'purchases.js',
   ]) {
     vm.runInContext(loadFile(file), ctx, {filename: file});
   }
   const externalData = vm.runInContext('externalData', ctx);
   ctx.purchasePlanner = vm.runInContext('purchasePlanner', ctx);
-  assetStore.doc = externalData.assets(plain(rawAssets));
+  if (realStorage) assetStore = vm.runInContext('assetStore', ctx);
+  else assetStore.doc = externalData.assets(plain(rawAssets));
   vm.runInContext('allocLink.initialize()', ctx);
 
   return {
-    ctx, nodes, alerts, confirms, renameDialogs, saves, assetStore,
+    ctx, nodes, alerts, confirms, renameDialogs, saves, assetStore, storage,
     controls: sel => parsed[sel] || [],
     setConfirmAnswer: v => { confirmAnswer = v; },
     items: () => assetStore.doc.allocation.groups[0].items,
@@ -1055,4 +1071,258 @@ test('10차 매수 계획 이동은 일부만 가능한 경우에도 계획과 �
   h.ctx.fixtureAllocation=a;
   assert.equal(vm.runInContext('allocLink.keepBuyPlans(fixtureAllocation,new Set([fixtureAllocation.groups[0].items[0],fixtureAllocation.groups[0].items[2]])).blocked',h.ctx),true);
   assert.deepEqual(plain(a),before);
+});
+
+const plannerTradeKey = 'etf-exit-planner-standalone-v1';
+const assetTradeKey = 'etf-planner-assets-v1';
+const saleKey = 'sell:stable:0';
+const makeStorageSale = (recorded = true, storage) => makePlanHarness({
+  realStorage: true, storage,
+  plans: [makeSellPlan('stable','111111',recorded ? {checked:[true,false],fills:{0:{plannedQty:10,qty:10,price:10000}}} : {})],
+  alloc: testAllocation([testAsset('a','111111',recorded ? 10 : 20)],recorded ? {[saleKey]:tradeRecord('a')} : {}),
+});
+function failTradeWrite(h, shouldFail) {
+  const write = h.storage.setItem, originalConsole = h.ctx.console;
+  h.ctx.console = {...console, error() {}};
+  h.storage.setItem = (key, value) => {
+    if (shouldFail(key, value)) throw new DOMException('가짜 저장 실패', 'QuotaExceededError');
+    return write(key, value);
+  };
+  return () => {h.storage.setItem = write; h.ctx.console = originalConsole;};
+}
+function saleStorageOutcome(h) {
+  const stored = JSON.parse(h.storage.getItem(plannerTradeKey));
+  const assets = JSON.parse(h.storage.getItem(assetTradeKey));
+  return [stored.plans[0]?.fills?.[0]?.qty || 0, assets.allocation.groups[0].items[0].shares, !!assets.allocation.trades?.[saleKey]];
+}
+for (const keys of [[plannerTradeKey], [assetTradeKey], [plannerTradeKey, assetTradeKey], []]) {
+  test('11차 실제 매도 취소 저장 ' + (keys.join(', ') || '정상'), () => {
+    const h = makeStorageSale(), restore = failTradeWrite(h, key => keys.includes(key));
+    h.ctx.recordPlanFill(h.ctx.state.plans[0], 0, 0);
+    const first = saleStorageOutcome(h);
+    restore();
+    assert.deepEqual(first, keys.length ? [10, 10, true] : [0, 20, false]);
+    if (keys.length) {
+      assert.equal(h.ctx.state.plans[0].fills[0].qty, 10);
+      assert.equal(h.assetStore.doc.allocation.groups[0].items[0].shares, 10);
+      h.ctx.recordPlanFill(h.ctx.state.plans[0], 0, 0);
+      assert.deepEqual(saleStorageOutcome(h), [0,20,false]);
+    }
+  });
+}
+
+const runTrade = (h, code) => vm.runInContext(code, h.ctx);
+const diskPair = h => [h.storage.getItem(plannerTradeKey),h.storage.getItem(assetTradeKey)];
+const readPair = h => diskPair(h).map(JSON.parse);
+
+test('11차 매도 신규·수량 정정은 선택적 저장 실패 뒤 각 차이를 한 번만 반영한다',()=>{
+  for(const [recorded,qty,target] of [[false,10,10],[true,5,15]]){
+    for(const failKey of [plannerTradeKey,assetTradeKey]){
+      const h=makeStorageSale(recorded),before=diskPair(h);
+      const change=()=>h.ctx.recordPlanFill(h.ctx.state.plans[0],0,qty),recover=failTradeWrite(h,key=>key===failKey);
+      change();assert.deepEqual(diskPair(h),before);
+      recover();change();assert.deepEqual(saleStorageOutcome(h),[qty,target,true]);
+      change();assert.deepEqual(saleStorageOutcome(h),[qty,target,true]);
+    }
+  }
+});
+
+test('11차 통합·추종 매도는 실제 대상 수량과 반영 키를 원본 회차와 함께 저장한다',()=>{
+  for(const group of [true,false]){
+    for(const failKey of [plannerTradeKey,assetTradeKey]){
+      const items=group?
+        [{...testAsset('a','111111'),tradeTicker:'069500'},testAsset('b','111111')]:
+        [testAsset('a','069500')];
+      const h=makePlanHarness({realStorage:true,alloc:testAllocation(items),
+        plans:[makeSellPlan('stable','111111',group?{}:{sellTargetId:'a'})]});
+      const change=()=>group?h.ctx.recordPlanGroupFill(h.ctx.state.plans[0],0,new Map([['a',4]]),false):
+        h.ctx.recordPlanQuantity(h.ctx.state.plans[0],0,4);
+      const before=diskPair(h),restore=failTradeWrite(h,key=>key===failKey);
+      change();assert.deepEqual(diskPair(h),before);
+      restore();change();
+      const [planner,assets]=readPair(h),rec=assets.allocation.trades[saleKey];
+      assert.equal(planner.plans[0].fills[0].execution.qty,4);
+      assert.equal(rec.items[0].shares,-4);
+      assert.equal(assets.allocation.groups[0].items[0].shares,16);
+    }
+  }
+});
+
+function makeStorageRebuy(recorded=true,storage){
+  const r=rebuyForTrade('a','111111',recorded);
+  r.notify={buys:true,cuts:true,breakdown:true};
+  const key='rebuy:a:25일선:0';
+  const trades=recorded?{'cut:a:0':tradeRecord('target'),[key]:tradeRecord('target',5,1)}:{};
+  return makePlanHarness({realStorage:true,rebuy:{items:[r]},storage,
+    alloc:testAllocation([testAsset('target','111111',recorded?15:20)],trades)});
+}
+
+test('11차 재매수 손절·매수·체결가 정정·초기화는 짝 저장 실패에서 원복된다',()=>{
+  const cases=[
+    ['손절',()=>makeStorageRebuy(false),h=>h.ctx.applyRebuyCut(0,{shares:10,price:9900}),
+      (r,a)=>assert.deepEqual([r.cuts[0].shares,a.trades['cut:a:0'].items[0].shares],[10,-10])],
+    ['매수',()=>{
+      const h=makeStorageRebuy(false);h.ctx.applyRebuyCut(0,{shares:10,price:9900});return h;
+    },h=>h.ctx.applyRebuyBuy(0,0,{shares:5,price:9000,partial:true}),
+      (r,a)=>assert.deepEqual([r.stages[0].buys[0].shares,a.trades['rebuy:a:25일선:0'].items[0].shares],[5,5])],
+    ['체결가',()=>makeStorageRebuy(),h=>{
+      h.ctx.renderRebuy();const input=h.rebuyPrice();assert.ok(input);
+      input.value='9100';input.dispatch('change');
+    },(r,a)=>assert.deepEqual([r.stages[0].buys[0].price,a.trades['rebuy:a:25일선:0'].price],[9100,9100])],
+    ...[true,false].map(revert=>[revert?'초기화 복구':'초기화 보유량 유지',()=>makeStorageRebuy(),h=>{
+      let count=0;h.ctx.confirm=()=>++count===1||revert;
+      h.ctx.renderRebuy();h.nodes.rReset.dispatch('click');
+    },(r,a)=>assert.deepEqual([r.cuts.length,r.stages[0].buys,!!a.trades?.['cut:a:0'],a.groups[0].items[0].shares],
+      [0,undefined,false,revert?20:15])]),
+  ];
+  for(const [label,make,change,check] of cases){
+    for(const failKey of [plannerTradeKey,assetTradeKey]){
+      const h=make(),before=diskPair(h),restore=failTradeWrite(h,key=>key===failKey);
+      change(h);assert.deepEqual(diskPair(h),before,label);
+      restore();change(h);
+      const [planner,assets]=readPair(h);
+      check(planner.rebuy.items[0],assets.allocation);
+    }
+  }
+});
+
+test('11차 명시적인 반영 안 함은 플래너만 저장한다',()=>{
+  const h=makePlanHarness({realStorage:true,plans:[makeSellPlan('stable','111111')],alloc:testAllocation([
+    testAsset('a','111111'),testAsset('b','111111'),
+  ])});
+  const before=h.storage.getItem(assetTradeKey),restore=failTradeWrite(h,key=>key===assetTradeKey);
+  h.ctx.recordPlanFill(h.ctx.state.plans[0],0,10);
+  assert.equal(h.nodes.linkDialog.open,true);
+  h.nodes.linkSkip.dispatch('click');
+  restore();assert.equal(h.storage.getItem(assetTradeKey),before);
+  assert.equal(readPair(h)[0].plans[0].fills[0].qty,10);
+});
+
+test('11차 분할매수 저장 실패와 새로고침·재저장에서도 원본과 반영은 같은 문서에 남는다',()=>{
+  const items=[makeBuyItem('stable','111111',{buyPlan:{stages:[{id:'s1',price:10000,shares:10}]}})];
+  const h=makePurchaseHarness({realStorage:true,items}),recover=failTradeWrite(h,key=>key===assetTradeKey);
+  function buy(page){
+    page.ctx.purchasePlanner.render();
+    const input=page.controls('[data-purchase-shares], [data-purchase-buy-shares]')[0];assert.ok(input);
+    input.value='5';input.dispatch('change');
+  }
+  const summary=doc=>[doc.allocation.groups[0].items[0].buyPlan.stages[0].partial,doc.allocation.trades?.['buy:stable:s1']?.items[0].shares];
+  buy(h);assert.deepEqual(summary(h.assetStore.doc),[true,5]);
+  assert.deepEqual(summary(JSON.parse(h.storage.getItem(assetTradeKey))),[undefined,undefined]);
+  const reopened=makePurchaseHarness({realStorage:true,items,storage:h.storage});
+  assert.deepEqual(summary(reopened.assetStore.doc),[undefined,undefined]);
+  recover();assert.equal(h.assetStore.saveSection('allocation'),true);
+  assert.deepEqual(summary(JSON.parse(h.storage.getItem(assetTradeKey))),[true,5]);
+  reopened.assetStore.absorbLocal();assert.deepEqual(summary(reopened.assetStore.doc),[true,5]);
+});
+
+const journalTradeKey = 'etf-planner-linked-trade';
+test('11차 원복 쓰기까지 실패하면 다른 탭과 재시작은 이전 쌍을 읽고 동기화·이탈을 보류한다',async()=>{
+  const h=makeStorageSale(),other=makeStorageSale(true,h.storage),before=diskPair(h);
+  let plannerWrites=0;
+  const recover=failTradeWrite(h,key=>key===assetTradeKey||key===plannerTradeKey&&++plannerWrites>1);
+  h.ctx.recordPlanFill(h.ctx.state.plans[0],0,0);
+  assert.deepEqual(saleStorageOutcome(h),[0,10,true],'첫 쓰기만 디스크에 남긴 중단 지점');
+  assert.ok(h.storage.getItem(journalTradeKey));
+  const reopened=makeStorageSale(true,h.storage);
+  for(const page of [other,reopened]){
+    page.fire('storage',{key:plannerTradeKey});
+    page.fire('storage',{key:assetTradeKey});
+    assert.equal(page.ctx.absorbPlanner(),false);
+    assert.equal(page.assetStore.absorbLocal(),false);
+    assert.equal(page.ctx.state.plans[0].fills[0].qty,10);
+    assert.equal(page.assetStore.doc.allocation.groups[0].items[0].shares,10);
+  }
+  let requests=0;
+  h.ctx.fetch=()=>{requests++;throw Error('실패 상태에서 네트워크 접근');};
+  h.storage.setItem('etf-planner-data-repo','owner/fixture');
+  h.storage.setItem('etf-planner-github-token','가짜');
+  runTrade(h,'Object.assign(sync,{repo:"owner/fixture",token:"가짜",checked:true,baseSha:"가짜"})');
+  await h.ctx.syncNow();
+  await h.assetStore.sync();
+  assert.equal(await h.ctx.flushPlanner(),false);
+  assert.equal(runTrade(h,'plannerLeavePending()'),false);
+  h.fire('pagehide',{});
+  assert.equal(requests,0);
+  recover();
+  h.ctx.absorbPlanner();
+  assert.equal(h.storage.getItem(journalTradeKey),null);
+  assert.deepEqual(diskPair(h),before);
+  h.ctx.recordPlanFill(h.ctx.state.plans[0],0,0);
+  reopened.fire('storage',{key:journalTradeKey});
+  reopened.assetStore.absorbLocal();
+  assert.equal(reopened.ctx.state.plans[0].fills,undefined);
+  assert.equal(reopened.assetStore.doc.allocation.groups[0].items[0].shares,20);
+});
+
+test('11차 복구 기록 저장 자체의 실패는 두 문서 모두 쓰지 않는다',()=>{
+  const h=makeStorageSale(),before=diskPair(h),attempted=[];
+  const recover=failTradeWrite(h,key=>{attempted.push(key);return key===journalTradeKey;});
+  h.ctx.recordPlanFill(h.ctx.state.plans[0],0,0);
+  recover();
+  assert.deepEqual(attempted,[journalTradeKey]);
+  assert.deepEqual(diskPair(h),before);
+});
+
+test('11차 다른 탭이 방금 저장한 자산과 원본을 병합하고 기록 준비 뒤 바뀌면 보류한다',()=>{
+  const h=makeStorageSale(),other=makeStorageSale(true,h.storage);
+  other.assetStore.doc.allocation.groups[0].items[0].name='다른 탭 보유 종목';
+  other.assetStore.saveSection('allocation');
+  other.ctx.state.plans[0].note='다른 탭 메모';other.ctx.save();
+  h.ctx.recordPlanFill(h.ctx.state.plans[0],0,0);
+  assert.deepEqual(saleStorageOutcome(h),[10,10,true],'바뀐 원본 카드로 입력을 다시 확인한다');
+  h.ctx.recordPlanFill(h.ctx.state.plans[0],0,0);
+  const [planner,assets]=readPair(h);
+  assert.equal(planner.plans[0].note,'다른 탭 메모');
+  assert.equal(assets.allocation.groups[0].items[0].name,'다른 탭 보유 종목');
+  assert.deepEqual(saleStorageOutcome(h),[0,20,false]);
+
+  const late=makeStorageSale(),write=late.storage.setItem;
+  late.storage.setItem=(key,value)=>{
+    write(key,value);
+    if(key!==journalTradeKey)return;
+    const changed=JSON.parse(late.storage.getItem(assetTradeKey));
+    changed.allocation.groups[0].items[0].name='저장 직전 다른 탭';
+    write(assetTradeKey,JSON.stringify(changed));
+  };
+  late.ctx.recordPlanFill(late.ctx.state.plans[0],0,0);
+  assert.deepEqual(saleStorageOutcome(late),[10,10,true]);
+  assert.equal(readPair(late)[1].allocation.groups[0].items[0].name,'저장 직전 다른 탭');
+  late.storage.setItem=write;
+  late.ctx.recordPlanFill(late.ctx.state.plans[0],0,0);
+  assert.deepEqual(saleStorageOutcome(late),[0,20,false]);
+});
+
+test('11차 달러선물 체결·근월 보유·정산손익은 저장 실패·복원에서 같이 움직인다',()=>{
+  const h=makeStorageSale();
+  runTrade(h,`state.futures={...defaultFutures(),baselinePnl:50000,positions:[{month:"202612",contracts:4,settlementPrice:1450}],
+    rebuy:{contracts:4,lowPrice:1400,floorPrice:1300,steps:2,stages:[{name:"25일선",price:1350}]}};
+    save();`);
+  const check=()=>runTrade(h,'setFutureCutChecked(state.futures,0,true)');
+  const read=d=>[d.rebuy.cuts?.[0]?.contracts,d.positions[0].contracts,d.baselinePnl];
+  const before=readPair(h)[0].futures,restore=failTradeWrite(h,key=>key===plannerTradeKey);
+  assert.equal(check(),true);assert.equal(h.ctx.save(),false);
+  assert.deepEqual(read(h.ctx.state.futures),[1,3,-450000]);
+  assert.deepEqual(read(readPair(h)[0].futures),read(before));
+  assert.deepEqual(read(makeStorageSale(true,h.storage).ctx.state.futures),read(before));
+  restore();assert.equal(h.ctx.save(),true);
+  assert.deepEqual(read(readPair(h)[0].futures),[1,3,-450000]);
+  assert.deepEqual(read(makeStorageSale(true,h.storage).ctx.state.futures),[1,3,-450000]);
+});
+
+test('11차 원복하던 탭을 닫아도 다른 페이지가 이전 쌍을 복구한다',()=>{
+  const h=makeStorageSale(),before=diskPair(h);
+  let plannerWrites=0;
+  const restore=failTradeWrite(h,key=>key===assetTradeKey||key===plannerTradeKey&&++plannerWrites>1);
+  h.ctx.recordPlanFill(h.ctx.state.plans[0],0,0);
+  assert.ok(h.storage.getItem(journalTradeKey));
+  restore();
+  const fresh=makeStorageSale(true,h.storage);
+  const at=JSON.parse(h.storage.getItem(journalTradeKey)).at;
+  fresh.ctx.Date=class extends Date {static now(){return at+10001;}};
+  fresh.assetStore.absorbLocal();
+  assert.equal(h.storage.getItem(journalTradeKey),null);
+  assert.deepEqual(diskPair(fresh),before);
+  fresh.ctx.recordPlanFill(fresh.ctx.state.plans[0],0,0);
+  assert.deepEqual(saleStorageOutcome(fresh),[0,20,false]);
 });
