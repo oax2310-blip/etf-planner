@@ -404,9 +404,8 @@ function openFutureRebuyDialog(startNew=false){
   syncSteps();updateGoal();
   inputs.forEach(el=>el.oninput=()=>{error.textContent="";if(el===holdInput)holdTouched=true;if(el===lowInput||el===holdInput)syncRestart();syncSteps();updateGoal();});
   period.oninput=unit.onchange=()=>{error.textContent="";syncFloor();syncSteps();};
-  $("futureRebuyForm").onsubmit=e=>{
-    e.preventDefault();
-    if(hasUnlinked)return;
+  const submitRebuy=()=>{
+    if(hasUnlinked||!dialog.open&&typeof withPlannerStorage==="function")return;
     const open=inputs.filter(el=>!el.disabled&&!el.hidden),invalid=[...open,period].find(el=>!el.disabled&&!el.hidden&&((el.hasAttribute("data-money")&&!moneyInputValidate(el))||!el.checkValidity()));if(invalid){invalid.reportValidity();return;}
     const edits=dialogEdits(),line=chosenLine();
     if(!startNew&&!Object.keys(edits).length){dialog.close();return;}
@@ -438,6 +437,11 @@ function openFutureRebuyDialog(startNew=false){
     }
     latest.rebuy=g.rebuy;if(priced)fillPrices({futures:latest},priceData);
     save();dialog.close();renderFutures();
+  };
+  $("futureRebuyForm").onsubmit=e=>{
+    e.preventDefault();
+    if(typeof withPlannerStorage==="function")return withPlannerStorage(submitRebuy);
+    return submitRebuy();
   };
   dialog.showModal();
 }

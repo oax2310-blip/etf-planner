@@ -51,6 +51,10 @@ const splitNotices = (()=>{
     byId("splitDismissDialog").showModal();updateDismiss();return true;
   }
   function confirmDismiss(){
+    if(typeof withPlannerStorage!=="function")return confirmDismissNow();
+    return withPlannerStorage(confirmDismissNow);
+  }
+  function confirmDismissNow(){
     if(!queued||busy())return;
     try{
       absorbPlanner();assetStore.absorbLocal?.();

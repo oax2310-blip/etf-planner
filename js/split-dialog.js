@@ -105,6 +105,10 @@ const splitDialog = (()=>{
   // 자산 저장 실패는 플래너만 선택해 다시 계산한다. 플래너 저장 실패는 먼저 저장한 자산 구역을 되돌린다.
   // 두 저장은 동기적으로 끝나므로 기존 1.5초 동기화 예약은 최종 기록만 읽는다. 실패하거나 0건이면 이력을 만들지 않는다.
   function apply(){
+    if(typeof withPlannerStorage!=="function")return applyNow();
+    return withPlannerStorage(applyNow);
+  }
+  function applyNow(){
     if(!shown||applying||blocked()||shown.duplicate&&!byId("splitDuplicateConfirm").checked)return;
     applying=true;let assetsSaved=false,committed=false,oldAllocation,oldAssets,before,notice="";
     try{

@@ -39,7 +39,7 @@ function setup(page,{fetcher=()=>reply(),abortSignal}={}){
   const config={repo:REPO,token:TOKEN};
   const context=vm.createContext({
     TextEncoder,TextDecoder,Uint8Array,atob,btoa,
-    sync:{...config,checked:false},
+    sync:{...config,checked:false},plannerTradeStorage:null,
     localStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,String(value)),removeItem:key=>storage.delete(key)},
     setTimeout:()=>1,clearTimeout(){},setInterval(){},addEventListener(){},document:{hidden:false,addEventListener(){}},
     async fetch(url,options){requests.push({url,options});return fetcher(url,options);}

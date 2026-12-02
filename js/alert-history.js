@@ -112,10 +112,10 @@ async function collectAlertInbox(){
   finally{alertHistoryBusy=false;}
 }
 // 기존 평가·발송 대기를 과거 내역으로 변환하지 않는다. 적용 후 발송 쪽에서 기록한 history만 가져온다.
-async function readAlertHistory(){
+async function readAlertHistory(expected){
   const repo=sync.repo,token=sync.token;
   try{
-    const response=await gh(`/repos/${repo}/contents/etf-planner-alert-state.json`,{headers:{Accept:"application/vnd.github.raw+json"}});
+    const response=await gh(`/repos/${repo}/contents/etf-planner-alert-state.json`,{headers:{Accept:"application/vnd.github.raw+json"}},expected);
     if(sync.repo!==repo||sync.token!==token)return false;
     if(response.status===404)return false;
     if(!response.ok)throw Error("알림내역 읽기 실패");

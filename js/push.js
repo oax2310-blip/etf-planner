@@ -363,10 +363,10 @@ function writePushFeedbackChildren(box,label,main,detail,extra){
   if(detail){const d=document.createElement("small");d.textContent=detail;box.appendChild(d);}
   if(extra){const x=document.createElement("small");x.textContent=extra;box.appendChild(x);}
 }
-async function readPushConfig(){
+async function readPushConfig(expected){
   const repo=sync.repo;
   try{
-    const response=await gh(`/repos/${repo}/contents/${PUSH_CONFIG_FILE}`,{headers:{Accept:"application/vnd.github.raw+json"}});
+    const response=await gh(`/repos/${repo}/contents/${PUSH_CONFIG_FILE}`,{headers:{Accept:"application/vnd.github.raw+json"}},expected);
     if(sync.repo!==repo)return;
     if(response.status===404){pushConfig=null;localStorage.removeItem(PUSH_CONFIG_KEY);pushConfigError="";renderPushSetup();return;}
     if(!response.ok)throw Error("알림 발송 상태를 확인하지 못했습니다.");
