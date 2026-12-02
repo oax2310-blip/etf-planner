@@ -1039,6 +1039,34 @@ test('분할매수 대기 중 같은 종목의 미완료 계좌를 하나만 세
   assert.equal(second.buyPlan.stages[0].notify,undefined);
 });
 
+test('마지막 이평선 시세가 빠져도 미체결 목표가가 있으면 분할매수 알림을 표시한다',()=>{
+  const r=setup({names:['25일선','60일선'],ma:{'25일선':9000},budget:50,end:15000});
+  const plan=r.item.buyPlan,quote=r.prices.stocks[r.item.ticker];
+  plan.lines.startLine='25일선';
+  plan.buys=Object.fromEntries([['25일선:0',9000],['25일선:1',10000],['25일선:2',11000],['60일선:0',12000]]
+    .map(([key,price])=>[key,{shares:1,price,actual:price/10000}]));
+  plan.notify={stages:false,keys:{end:true}};
+  const switch_=()=>r.input('[data-purchase-alert-all]').getAttribute('aria-checked');
+  const count=()=>vm.runInContext('purchasePlanner.alertCount()',r.ctx);
+  const openRows=()=>vm.runInContext(`purchaseLineRows(assetStore.doc.allocation.groups[0].items[0].buyPlan,
+    priceData.stocks['${r.item.ticker}']).filter(row=>!row.done).map(row=>row.key).join(',')`,r.ctx);
+
+  for(const ma of [{'25일선':9000},{'25일선':9000,'60일선':12000}]){
+    quote.ma=ma;r.render();
+    assert.equal(openRows(),'end');
+    assert.deepEqual(Array.from(r.rules(),rule=>rule.id),['trade:buy:a:end']);
+    assert.equal(switch_(),'true');
+    assert.equal(count(),1);
+  }
+
+  delete quote.ma['60일선'];
+  plan.buys.end={shares:1,price:15000,actual:1.5};r.render();
+  assert.equal(openRows(),'');
+  assert.equal(r.rules().length,0);
+  assert.equal(switch_(),'false');
+  assert.equal(count(),0);
+});
+
 test('비트코인(BTC-USD) 이동평균선 돌파: 시선 없이 일선·주선·월선으로 나누고 0.00000001 BTC 단위·달러 알림을 만들며 매수대기는 막는다',()=>{
   const ma={'25일선':70000,'32일선':72000,'25주선':80000,'25개월선':90000};
   const r=setup({bitcoin:true,currency:'USD',price:60000,ma,budget:1000,end:null,names:['25일선']}),other={id:'k',name:'국내 종목',ticker:'111111',shares:1};
