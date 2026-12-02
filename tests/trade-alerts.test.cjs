@@ -362,6 +362,56 @@ test('카드 스위치는 유효 미완료 규칙 중 하나만 ON이어도 켜�
   assert.equal(saves,3);
 });
 
+test('네 매매 카드에서 기준가 대기 중에도 저장된 ON을 한 번 눌러 OFF로 바꾼다',()=>{
+  const stamp='2026-10-05T01:01:00Z';
+  const salePlan=sale({startAuto:true,startLabel:'60일선',startPrice:null,endPrice:null,
+    notify:{start:true,sales:true,onAt:stamp}});
+  const future={positions:[{month:'202612',contracts:8}],buyPlan:{startLine:'25일선',endLine:'32일선',contracts:3,units:['일선']},
+    levels:[{days:25,contracts:3,notify:false,tranches:[{slot:0,notify:true},{slot:1},{slot:2}]},{days:32,contracts:0}],
+    notify:{levels:false,onAt:stamp},
+    rebuy:{lowPrice:1400,floorLine:'25일선',contracts:8,steps:2,cuts:[],stages:[],
+      notify:{cuts:false,cutsOverrides:{1:true},onAt:stamp}}};
+  const etf=rebuy({lowPrice:120,shares:400,sellPct:5,stages:[{name:'25선',notify:true}],
+    cuts:[{shares:100,price:120}],notify:{breakdown:false,cuts:false,buys:false,onAt:stamp}});
+  const state={plans:[salePlan],futures:future,rebuy:{items:[etf]}};
+  const missing={updatedAt:stamp,stocks:{},futures:{}};
+  const recovered={updatedAt:'2026-10-05T01:03:00Z',stocks:{
+    AAA:{kind:'해외',asOf:'2026-10-05',close:115,ma:{'60일선':100,'25개월선':120}},
+    TEST:{kind:'해외',asOf:'2026-10-05',close:105,ma:{'25선':110}}},
+    futures:{202612:{kind:'달러선물',asOf:'2026-10-05',close:1420,ma:{'25일선':1400,'32일선':1430}}}};
+  for(const [kind,ticker,plan] of [['plan','AAA',salePlan],['future','202612',future],
+    ['future-rebuy','202612',future.rebuy],['rebuy','TEST',etf]]){
+    const ctx=load(),current=()=>ctx.tradeCardSwitch(kind,ticker,kind),selector=r=>r.id.startsWith(`trade:${kind}:`);
+    const button={getAttribute:()=>String(current().includes('aria-checked="true"'))};
+    Object.assign(ctx,{state,priceData:missing,esc:String,$$:()=>[button],save(){}});
+    const before=JSON.stringify(state);
+    assert.equal(ctx.buildTradeAlertRules(state,missing).filter(selector).length,0,kind);
+    assert.match(current(),/aria-checked="true"/,kind);
+    assert.equal(JSON.stringify(state),before,kind);
+    ctx.bindTradeCardSwitch(kind,ticker,()=>{});
+    button.onclick();
+    assert.match(current(),/aria-checked="false"/,kind);
+    assert.equal(plan.notify.onAt,stamp,kind);
+    assert.ok(!Object.keys(plan.notify).some(key=>key.endsWith('Overrides')),kind);
+    assert.equal(ctx.buildTradeAlertRules(state,recovered).filter(selector).length,0,kind);
+  }
+});
+
+test('시세 대기 중 종료한 계좌와 계약은 묶음 스위치와 요약 개수에서 빠진다',()=>{
+  const ctx=load(),target={innerHTML:''},first=sale({id:'a',checked:[true,true,true],notify:{start:true,sales:true}}),
+    second=sale({id:'b',startPrice:null,endPrice:null,notify:{sales:false,saleOverrides:{2:true}}});
+  const future=futurePlan({levels:[{days:25,contracts:1,tranches:[{completed:true,notify:true}]}],notify:{levels:true}});
+  Object.assign(ctx,{state:{plans:[first,second],futures:future},priceData:{stocks:{}},esc:String,$:()=>target});
+  assert.match(ctx.tradeCardSwitch('plan','AAA','분할매도'),/aria-checked="true"/);
+  assert.match(ctx.tradeCardSwitch('future','202612','달러선물'),/aria-checked="false"/);
+  ctx.renderTradeAlertSummary();
+  assert.match(target.innerHTML,/분할매도 <b>1<\/b>/);
+  second.checked=[false,false,true];
+  assert.match(ctx.tradeCardSwitch('plan','AAA','분할매도'),/aria-checked="false"/);
+  ctx.renderTradeAlertSummary();
+  assert.match(target.innerHTML,/분할매도 <b>0<\/b>/);
+});
+
 test('선택적 onAt은 켜진 분할매도·선물·선물 재매수·재매수 규칙의 다른 출력을 바꾸지 않는다',()=>{
   const ctx=load(),f=futurePlan();
   ctx.setTradeLevelAll(f,true);

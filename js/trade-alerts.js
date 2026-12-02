@@ -30,11 +30,58 @@ function setTradeRebuyAll(r,kind,on){
 }
 // 카드 UI는 아래 규칙 산출기의 종목·매매 종류와 같은 키를 쓴다.
 const tradeCardKey=(kind,ticker)=>`${kind}:${String(ticker||"").trim().toUpperCase()}`;
-const tradeRuleKey=rule=>tradeCardKey(rule.id.split(":")[1],rule.ticker);
-const tradeRuleGroups=rules=>new Set(rules.filter(rule=>rule.notify!==false).map(tradeRuleKey));
+const tradeCardTicker=ticker=>/^[A-Z0-9][A-Z0-9.\/-]{0,11}$/.test(String(ticker||"").trim().toUpperCase());
+
+function futureBuyConfigured(f){
+  const levels=f.levels||[];
+  const assigned=levels.reduce((n,l)=>n+Math.max(0,Number(l.contracts)||0),0);
+  if(Number(f.buyPlan?.contracts)>assigned&&tradeNotify(f).levels===true)return true;
+  return levels.some(l=>{
+    const count=Number(l.contracts),tranches=l.tranches||[];
+    if(!(count>0))return !f.buyPlan&&(futureLineName(l)||Number(l.price)>0)&&tradeLevelEnabled(f,l);
+    return tranches.some(t=>!t.completed&&tradeFutureTrancheEnabled(f,l,t))||
+      tranches.length<count&&tradeLevelEnabled(f,l);
+  });
+}
+function futureRebuyConfigured(f){
+  const r=futureRebuyOf(f),s=futureRebuySummary(f),on=(kind,key)=>futureRebuyAlertEnabled(f,kind,key);
+  const waitingFloor=!s.ready&&Number(r.lowPrice)>0&&maKey(r.floorLine)&&s.goal>s.cutSold;
+  if(!s.started&&(s.ready||waitingFloor)&&on("breakdown"))return true;
+  if(s.cuts.some(c=>futureCutRest(c)>0&&on("cuts",c.k-1)))return true;
+  if(waitingFloor){
+    const at=futureCutRestart(r)?.at||0, count=Math.min(60,futureRebuyQty(r.steps)||10,s.goal);
+    const slots=Math.max(count,s.cuts.length+Number(s.cuts.every(c=>c.recorded)));
+    if(Array.from({length:slots},(_,i)=>!s.cuts[i]?.done&&on("cuts",at+i)).some(Boolean))return true;
+  }
+  if(s.tranches.some(x=>!x.done&&x.amount>0&&on("buys",`stage:${x.i}`)))return true;
+  return !s.direct&&s.rest>0&&(s.waitingStart||s.waitingEnd)&&s.active.some(i=>!s.stages[i].done&&on("buys",`stage:${i}`));
+}
+function rebuyConfigured(r){
+  const s=rebuySummary(r),on=(kind,i)=>tradeRebuyEnabled(r,kind,i);
+  if(Number(r.lowPrice)>0&&holdShares(r)>0&&(!s.started&&on("breakdown")||s.cuts.some(c=>!c.done&&c.qty>0&&on("cuts",c.k-1))))return true;
+  return s.tranches.some(x=>!x.done&&x.amount>0&&on("buys",x.i))||
+    s.rest>0&&s.stages.some((stage,i)=>!stage.done&&!(Number(stage.price)>0)&&on("buys",i));
+}
+// 알림을 켜 둔 미완료 회차는 시세를 기다리는 중에도 OFF로 바꿀 수 있다.
+// 시세 채우기와 회차 배분은 사본으로 읽고, 발송 규칙의 가격 검증은 그대로 사용한다.
+function tradeSettingGroups(data,priceDoc){
+  const groups=new Set(),add=(kind,ticker)=>{if(tradeCardTicker(ticker))groups.add(tradeCardKey(kind,ticker));};
+  for(const p of data.plans||[]){
+    const count=Number(p.stages);
+    if(!p.id||!Number.isInteger(count)||count<2||count>250)continue;
+    for(let i=0;i<count;i++)if(p.checked?.[i]!==true&&tradePlanEnabled(p,i)){add("plan",planTicker(p.ticker));break;}
+  }
+  const copy=JSON.parse(JSON.stringify(data)),prices=priceDoc?(priceDoc.format===PRICE_FORMAT?priceDoc:slimPrices(priceDoc)):null;
+  if(prices)fillPrices(copy,prices);
+  const f=copy.futures,month=priceMonth(f,prices);
+  if(month&&futureBuyConfigured(f))add("future",month);
+  if(month&&f.rebuy&&futureRebuyConfigured(f))add("future-rebuy",month);
+  for(const r of rebuyItems(copy))if(rebuyConfigured(r))add("rebuy",r.ticker);
+  return groups;
+}
 function tradeCardSwitch(kind,ticker,label){
-  const valid=/^[A-Z0-9][A-Z0-9.\/-]{0,11}$/.test(String(ticker||"").trim().toUpperCase());
-  const groups=tradeRuleGroups(buildTradeAlertRules(state,typeof priceData==="undefined"||!priceData?.stocks?null:priceData,true));
+  const valid=tradeCardTicker(ticker);
+  const groups=tradeSettingGroups(state,typeof priceData==="undefined"||!priceData?.stocks?null:priceData);
   return `<button class="purchase-alert-switch" type="button" role="switch" aria-label="${esc(label)} 알림" aria-checked="${groups.has(tradeCardKey(kind,ticker))}" data-trade-card-alert="${kind}"${valid?"":" disabled"}>알림</button>`;
 }
 function bindTradeCardSwitch(kind,ticker,redraw){
@@ -83,7 +130,7 @@ const tradeTranchesToSend = s => s.tranches.filter(x=>!x.done&&x.amount>0&&x.pri
 // 비공개 수집 작업도 이 함수와 prices.js·rebuy.js를 실행해 화면과 같은 기준가·배분을 사용한다. 원본 기록은 바꾸지 않는다.
 // 완료 회차·단계와 배분 없는 회차는 제외한다. 시세·기준가가 있어야 발송되며 표시용 추정가는 쓰지 않는다.
 // quiet=true(수집 작업만)면 알림을 끈 미완료 매매 회차도 notify:false 규칙으로 더한다. 수집 작업은 그 회차에 도달 알림 없이 미체결 재알림만 보낸다.
-// 신저점 이탈·계약 수 없는 옛 기준선처럼 체결로 끝나지 않는 알림은 켤 때만 넣는다. 화면의 알림 개수는 quiet 없이 센다.
+// 신저점 이탈·계약 수 없는 옛 기준선처럼 체결로 끝나지 않는 알림은 켤 때만 넣는다.
 // 수집 작업 ma_alerts.py _rule은 quoteGroup·quoteKind·label을 재검증하고 하나라도 거부하면 연결 알림 전체를 보내지 않는다.
 // 새 시세 kind·알림 라벨을 만들면 데이터 저장소의 검증과 TRADE_LABEL_RE도 함께 고친다.
 function buildTradeAlertRules(data,priceDoc,quiet=false){
@@ -172,7 +219,7 @@ function buildTradeAlertRules(data,priceDoc,quiet=false){
 }
 function renderTradeAlertSummary(){
   const target=$("tradeAlertsSummary");if(!target)return;
-  const groups=tradeRuleGroups(buildTradeAlertRules(state,priceData?.stocks?priceData:null));
+  const groups=tradeSettingGroups(state,priceData?.stocks?priceData:null);
   const count=kind=>[...groups].filter(key=>key.startsWith(kind+":")).length;
   const buyCount=typeof purchasePlanner==="object"?purchasePlanner.alertCount():0;
   target.innerHTML=`<div class="trade-alert-summary"><span>분할매도 <b>${count("plan")}</b></span><span>분할매수 <b>${buyCount}</b></span><span>달러선물 <b>${count("future")+count("future-rebuy")}</b></span><span>재매수 <b>${count("rebuy")}</b></span></div><p class="hint">각 종목 카드에서 알림을 켜세요. 종목 코드와 시세·기준가가 있어야 발송됩니다.</p>`;

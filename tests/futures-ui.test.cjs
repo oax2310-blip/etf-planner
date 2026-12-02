@@ -289,6 +289,29 @@ test('종료 이동평균 계획이 오류·추가 배분 대기이면 보존한
   assert.equal(JSON.stringify(f),before,'대기 중 보존한 회차도 표시만 하고 기록을 바꾸지 않는다');
 });
 
+test('아직 배열이 없는 옛 선물 기준선도 시세 대기 카드에서 알림을 끌 수 있다',()=>{
+  const ctx=buyTableContext(),f=buyTableFutures([{days:25,price:0,contracts:3},{days:32,price:0,contracts:0,tranches:null}]);
+  f.buyPlan={startLine:'25일선',endLine:'32일선',contracts:3,units:['일선']};
+  f.notify={levels:true,onAt:'2026-10-05T01:00:00Z'};
+  for(const name of ['rebuy.js','trade-alerts.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../js',name),'utf8'),ctx);
+  const sw={getAttribute:()=>String(ctx.futureBuyTable(f).includes('aria-checked="true"'))};
+  Object.assign(ctx,{state:{futures:f},priceData:{stocks:{},futures:{}},$$:()=>[sw],save(){}});
+  const before=JSON.stringify(f);
+  assert.equal(ctx.futuresSummary(f).total,0);
+  assert.doesNotThrow(()=>ctx.futureAutoBreakdown(f));
+  assert.match(ctx.futureBuyTable(f),/aria-checked="true" data-trade-card-alert="future"/);
+  assert.equal(JSON.stringify(f),before);
+  ctx.bindTradeCardSwitch('future','202612',()=>{});
+  sw.onclick();
+  assert.match(ctx.futureBuyTable(f),/aria-checked="false" data-trade-card-alert="future"/);
+  assert.deepEqual(f.notify,{levels:false,onAt:'2026-10-05T01:00:00Z'});
+  assert.equal(Object.hasOwn(f.levels[0],'tranches'),false);
+  const base=clone(f.levels),edited=clone(base);
+  edited[1].contracts=1;
+  assert.equal(ctx.applyFuturePlanEdits(f,base,edited),true);
+  assert.equal(f.levels[1].tranches.length,1);
+});
+
 test('산 분할매수 회차의 체결가를 고치면 편입 월물 단순평균가를 맞추고 체크를 풀면 새 체결가로 되돌린다',()=>{
   const ctx=buyTableContext(),f=buyTableFutures([level(25,1400,2)]),t=f.levels[0].tranches[0],near=(a,b)=>assert.ok(Math.abs(a-b)<1e-9,`${a} ≈ ${b}`);
   ctx.addToPosition(f,'202612',1,1400);Object.assign(t,{completed:true,executionPrice:1400,mergedMonth:'202612',month:'202612'});

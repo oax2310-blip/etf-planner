@@ -178,7 +178,7 @@ function setFutureTrancheExec(f, li, ti, text, recordOnly=false){
 // 현재 기대손익 = (price−단순평균가)×계약×1만 + baselinePnl(누적 정산손익: 직접 입력 + 손절 체크 실현손익, futures-rebuy.js) + 월물 밖 옛 매수.
 // 편입 매수는 월물에 이미 포함; 미매수 유효 가격만 projected에 추가. price 기본은 목표 환율, invested는 보유 매수금액.
 function futuresSummary(f, price=futureTargetOf(f)){
-  const tr=f.levels.flatMap((l,li)=>l.tranches.map((t,ti)=>({...t,price:f.buyPlan?.endLine?Number(t.price)||0:futureTranchePrice(f.levels,li,t,ti)}))), gainAt=p=>(price-Number(p))*contractSize;
+  const tr=f.levels.flatMap((l,li)=>(l.tranches||[]).map((t,ti)=>({...t,price:f.buyPlan?.endLine?Number(t.price)||0:futureTranchePrice(f.levels,li,t,ti)}))), gainAt=p=>(price-Number(p))*contractSize;
   const posContracts=f.positions.reduce((s,p)=>s+(Number(p.contracts)||0),0);
   const existing=(Number(f.baselinePnl)||0)+f.positions.reduce((s,p)=>s+gainAt(p.settlementPrice)*(Number(p.contracts)||0),0);
   const legacy=tr.filter(t=>t.completed&&!t.mergedMonth); // 이 기능 이전에 체크된 계약: 보유 월물 밖에서 따로 계산
@@ -191,6 +191,7 @@ function futuresSummary(f, price=futureTargetOf(f)){
 }
 // 계획 계약 수를 바꿔도 체크한 계약은 남긴다. 줄일 땐 뒤쪽 미매수 계약부터 뺀다.
 function resizeTranches(l, qty){
+  l.tranches??=[];
   l.tranches.forEach((t,i)=>{if(t.completed)t.slot=futureTrancheSlot(l,t,i);});
   for(let i=l.tranches.length-1;i>=0&&l.tranches.length>qty;i--) if(!l.tranches[i].completed) l.tranches.splice(i,1);
   while(l.tranches.length<qty) l.tranches.push({price:l.price,completed:false,executionPrice:null});
@@ -318,7 +319,7 @@ function futureQuote(f,fe){
 function futureBuyTable(f){
   // 도달 표시는 환율 사다리·알림과 같은 월물 시세와 futureLadderBuys의 방향을 쓴다. 완료·시세 없음·추가 매수 중지 상태는 제외하며 기록·알림 설정을 바꾸지 않는다.
   const prices=typeof priceData==="object"?priceData:null,current=Number(futuresEntry(prices,f)?.close);
-  const near=priceMonth(f,typeof priceData==="object"?priceData:null),targetPrice=futureTargetOf(f),target=decimal.format(targetPrice),rows=f.levels.flatMap((l,li)=>l.tranches.map((t,ti)=>({l,li,t,ti}))),completed=rows.filter(x=>x.t.completed).length,auto=f.buyPlan?futureAutoBuyPlan(f):null;
+  const near=priceMonth(f,typeof priceData==="object"?priceData:null),targetPrice=futureTargetOf(f),target=decimal.format(targetPrice),rows=f.levels.flatMap((l,li)=>(l.tranches||[]).map((t,ti)=>({l,li,t,ti}))),completed=rows.filter(x=>x.t.completed).length,auto=f.buyPlan?futureAutoBuyPlan(f):null;
   const allAlerts=typeof tradeCardSwitch==="function"?tradeCardSwitch("future",near,"달러선물 분할매수"):"";
   if(auto)rows.sort((a,b)=>Number(a.t.completed?(a.t.executionPrice??a.t.price):a.t.price)-Number(b.t.completed?(b.t.executionPrice??b.t.price):b.t.price)||a.li-b.li||a.ti-b.ti);
   const lastDone=rows.filter(x=>x.t.completed).at(-1);

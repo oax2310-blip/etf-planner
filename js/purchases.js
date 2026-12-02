@@ -126,7 +126,7 @@ function purchaseNotes(plan,it){
   const notes=[],add=(kind,condition,text)=>notes.push({kind,sig:JSON.stringify(condition??null),text});
   const cur=planCurrency(plan,it);
   if(plan.wait){
-    const info=purchaseWaitInfo(plan,waitEntry(it)),alertable=waitMarket(it)&&(purchaseQuoteKind(it.ticker)==="국내"?"KRW":"USD")===cur;
+    const info=purchaseWaitInfo(plan,waitEntry(it)),alertable=purchaseAlertable(it);
     if(!info.price)add("waitLine",info.line,"선택한 이동평균선의 시세를 기다리는 중입니다. 다음 수집 후 표시하며, 봉이 부족하면 계산될 때까지 기다립니다.");
     if(!alertable)add("waitTicker",it.ticker||"","자산 배분에서 국내·미국 시세 종목 코드를 확인하세요.");
     return notes;
@@ -354,7 +354,7 @@ function waitCard({g,it},s,notes){
   const plan=it.buyPlan, entry=waitEntry(it), info=purchaseWaitInfo(plan,entry), cur=planCurrency(plan,it), pt=v=>v?priceText(v,cur):"—", id=escA(it.id);
   const line=escA(movingLineText(info.line)||"기준선 미입력"), ready=info.gapPct!==null, gap=!ready?null:info.reached?info.gapPct:(info.price/info.current-1)*100;
   const status=!ready?"시세 대기":info.reached?"기준선 도달":"매수대기", tone=!ready?"wait":info.reached?"due":"next";
-  const alertable=waitMarket(it)&&(purchaseQuoteKind(it.ticker)==="국내"?"KRW":"USD")===cur;
+  const alertable=purchaseAlertable(it);
   const gapText=ready?`${gap>0?"+":""}${pc(gap)}`:"", caption=info.reached?`${line} ${info.gapPct<0?"아래":"도달"}`:`${line}까지 하락`;
   const end=(price,name,cls="")=>`<div class="buy-track-end${cls}"><b>${price}</b><small>${name}</small></div>`, low=info.reached?end(pt(info.current),"현재가"):end(pt(info.price),line), high=info.reached?end(pt(info.price),line," r"):end(pt(info.current),"현재가"," r");
   const card=`<section class="card buy-track buy-wait" aria-label="매수대기 진행"><div class="buy-wait-track ${tone}${info.reached?" crossed":""}" role="img" aria-label="${line} ${pt(info.price)} · 현재 ${pt(info.current)}${ready?` · ${caption} ${gapText}`:""}"><i></i></div><div class="buy-track-row">${low}<div class="buy-track-main"><div class="buy-track-chips"><span class="buy-track-chip${{due:" warn",wait:" muted"}[tone]||""}">${status}</span></div>${ready?`<div class="buy-track-count ${tone}"><b>${gapText}</b></div><small>${caption}</small>`:""}</div>${high}</div>${purchaseNoteButtons(it,notes)}${alertable?`<div class="buy-wait-alert">${purchaseCardSwitch(it,true)}</div>`:""}</section>`;
@@ -574,7 +574,7 @@ function renderPurchases(){
     if(it.buyPlan.wait)return waitCard({g,it},s,currentNotes.get(it.id));
     const plan=it.buyPlan, lines=plan.lines, entry=lines?lineEntry(it):null, trade=lineOptions(it),target=targetsOf(it,plan,s)[0],p=purchaseSummary(plan,entry,trade), id=escA(it.id);
     const cur=planCurrency(plan,it), q=currentQuote(it), now=q&&q.currency===cur?q.close:null, up=purchaseDirection(plan)==="up";
-    const pt=v=>priceText(v,cur), kind=purchaseQuoteKind(it.ticker), rowPt=v=>kind==="코인"&&cur==="USD"?`$${nf1.format(Math.round(v))}`:pt(v), alertable=!!kind&&(kind==="국내"?"KRW":"USD")===cur;
+    const pt=v=>priceText(v,cur), kind=purchaseQuoteKind(it.ticker), rowPt=v=>kind==="코인"&&cur==="USD"?`$${nf1.format(Math.round(v))}`:pt(v), alertable=purchaseAlertable(it);
     // 회차 줄(두 방식 공통 모양): 이동평균선 돌파는 키(data-key), 직접 입력은 순번(data-stage)으로 체크·체결을 저장한다.
     const selection=lines?purchaseLineSelection(plan,entry,trade):{rows:[],skipped:[]},skippedKeys=new Set(selection.skipped.map(r=>r.key));
     const availableLevels=lines?purchaseLineLevels(lines,entry).filter(r=>!skippedKeys.has(r.key)):[];
@@ -1206,7 +1206,48 @@ function initialize(){
   updateStatus();if(typeof renderLocalSaveWarning==="function")renderLocalSaveWarning();assetStore.start(readPlannerAssetPrices);
 }
 const purchaseAlertTicker=it=>String(it?.ticker||"").trim().toUpperCase();
-const purchaseOnTickers=()=>new Set(purchaseAlertRules(assetStore.doc,priceDoc()||assetStore.prices).map(rule=>rule.ticker));
+function purchaseAlertable(it){
+  const kind=purchaseQuoteKind(it.ticker),plan=it.buyPlan;
+  const currency=plan?.currency;
+  return !!kind&&(!plan?.wait||waitMarket(it))&&(!currency||currency===(kind==="국내"?"KRW":"USD"));
+}
+function purchaseLinesConfigured(it,allocation,prices){
+  const plan=it.buyPlan,lines=plan.lines,ticker=purchaseAlertTicker(it),entry=prices?.stocks?.[ticker];
+  const kind=purchaseQuoteKind(ticker),quote=entry?.kind===kind?entry:null,currency=kind==="국내"?"KRW":"USD";
+  const target=purchaseTargets(allocation,prices,it,plan)[0]?.it||it;
+  const trade={item:it,allocation,prices,currency,target,fx:assetFx(prices,allocation)};
+  // 순서 밖 도달로 잠시 숨긴 회차도 설정은 유지한다.
+  const rows=purchaseLineRows(plan,quote,trade);
+  if(rows.some(r=>!r.done&&purchaseAlertOn(plan,r)&&
+      (r.remainingShares>0||purchaseTrackingFill(r,it,prices,trade.fx,currency,target)?.shares!==0)))return true;
+  const spent=rows.reduce((sum,r)=>sum+(r.actual||0)+(r.remainingShares>0?r.amount||0:0),0);
+  if(purchaseBudget(plan,trade)<=spent)return false;
+  const names=purchaseLineNames(lines),ma=name=>plus(quote?.ma?.[name]),end=plus(lines.end);
+  const waiting=!!(lines.startLine&&!ma(purchaseLineName(lines.startLine))||!end&&!ma(names.at(-1)));
+  const buys=purchaseBuys(plan),pending=key=>!buys[key]&&purchaseAlertOn(plan,{key});
+  if(waiting&&end&&pending("end"))return true;
+  const lastBought=rows.reduce((last,r)=>buys[r.key]?Math.max(last,names.indexOf(r.line)):last,-1);
+  return names.some((name,i)=>{
+    const price=ma(name),next=ma(names[i+1]);
+    if(!waiting&&price&&next)return false;
+    if((waiting||!price)&&pending(`${name}:0`))return true;
+    return i<names.length-1&&(!buys[`${name}:0`]||i>=lastBought)&&
+      (!price||!next||next>price)&&(pending(`${name}:1`)||pending(`${name}:2`));
+  });
+}
+function purchaseOnTickers(){
+  const prices=priceDoc()||assetStore.prices,allocation=assetStore.doc.allocation,tickers=new Set();
+  for(const group of allocation?.groups||[])for(const it of group.items||[]){
+    const plan=it.buyPlan;
+    if(!plan||!it.id||!purchaseAlertable(it))continue;
+    let on;
+    if(plan.wait)on=!!purchaseWaitLine(plan)&&purchaseAlertOn(plan,{key:"wait"});
+    else if(plan.lines)on=purchaseLinesConfigured(it,allocation,prices);
+    else on=(plan.stages||[]).some(s=>s.id&&!s.done&&purchaseAlertOn(plan,s));
+    if(on)tickers.add(purchaseAlertTicker(it));
+  }
+  return tickers;
+}
 function purchaseCardSwitch(it,alertable){
   const on=purchaseOnTickers().has(purchaseAlertTicker(it));
   return `<button class="purchase-alert-switch" type="button" role="switch" aria-label="분할매수 알림" aria-checked="${on}" ${alertable?`data-purchase-alert-all="${escA(it.id)}" data-on="${on?"off":"on"}"`:`disabled title="휴대폰 알림은 자산 배분에서 시세 종목 코드를 넣으면 켤 수 있습니다"`}>알림</button>`;

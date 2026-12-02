@@ -993,6 +993,52 @@ for(const manual of [false,true])test(`분할매수 ${manual?'직접 입력':'�
   assert.equal(plan.notify.onAt,stamp);
 });
 
+for(const mode of ['wait','lines','manual'])test(`분할매수 ${mode}는 기준가가 비어도 켜 둔 설정을 OFF로 저장한다`,()=>{
+  const r=setup({currency:'USD',wait:mode==='wait'?'60일선':null,manual:mode==='manual',
+    names:['25일선','60일선'],end:null,budget:100}),plan=r.item.buyPlan,ticker=r.item.ticker;
+  const stamp='2026-10-05T01:01:00Z';
+  delete plan.currency; // 시세에서 통화를 읽던 옛 계획도 대기 중 바꿀 수 있다.
+  delete r.prices.stocks[ticker];
+  plan.notify={stages:false,onAt:stamp};
+  if(mode==='manual'){
+    plan.stages[0].price=null;
+    plan.stages[0].notify=true;
+    plan.stages.push({id:'complete',price:100,done:true,notify:true});
+  }else plan.notify.keys={[mode==='wait'?'wait':'60일선:0']:true};
+  const snapshot=JSON.stringify(r.doc),switch_=()=>r.input('[data-purchase-alert-all]');
+  const count=()=>vm.runInContext('purchasePlanner.alertCount()',r.ctx);
+  r.render();
+  assert.equal(JSON.stringify(r.doc),snapshot);
+  assert.equal(r.rules().length,0);
+  assert.equal(switch_().getAttribute('aria-checked'),'true');
+  assert.equal(count(),1);
+  switch_().onclick();
+  assert.equal(switch_().getAttribute('aria-checked'),'false');
+  assert.equal(count(),0);
+  assert.deepEqual(JSON.parse(JSON.stringify(plan.notify)),{stages:false,onAt:stamp});
+  assert.ok(plan.stages?.every(stage=>stage.notify===undefined)??true);
+  r.prices.stocks[ticker]={kind:'해외',asOf:'2026-10-05',close:125,ma:{'25일선':100,'60일선':120}};
+  if(mode==='manual')plan.stages[0].price=110;
+  r.render();
+  assert.equal(r.rules().length,0);
+});
+
+test('분할매수 대기 중 같은 종목의 미완료 계좌를 하나만 세고 함께 끈다',()=>{
+  const r=setup({manual:true});
+  const first=r.item.buyPlan,second={id:'second',ticker:r.item.ticker,name:'테스트 계좌',buyPlan:{stages:[
+    {id:'open',price:null,amount:10,notify:true}],notify:{stages:false}}};
+  first.stages[0].done=true;first.stages[0].notify=true;
+  r.doc.allocation.groups.push({id:'other',name:'다른 계좌',items:[second]});
+  r.render();
+  const switch_=()=>r.input('[data-purchase-alert-all]');
+  assert.equal(switch_().getAttribute('aria-checked'),'true');
+  assert.equal(vm.runInContext('purchasePlanner.alertCount()',r.ctx),1);
+  switch_().onclick();
+  assert.equal(switch_().getAttribute('aria-checked'),'false');
+  assert.equal(first.stages[0].notify,undefined);
+  assert.equal(second.buyPlan.stages[0].notify,undefined);
+});
+
 test('비트코인(BTC-USD) 이동평균선 돌파: 시선 없이 일선·주선·월선으로 나누고 0.00000001 BTC 단위·달러 알림을 만들며 매수대기는 막는다',()=>{
   const ma={'25일선':70000,'32일선':72000,'25주선':80000,'25개월선':90000};
   const r=setup({bitcoin:true,currency:'USD',price:60000,ma,budget:1000,end:null,names:['25일선']}),other={id:'k',name:'국내 종목',ticker:'111111',shares:1};
