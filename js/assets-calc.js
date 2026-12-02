@@ -949,23 +949,97 @@ function mergeThreeWay(local, remote, base, preferLocal=true){
   };
   return {value:merge(local,remote,base,[]),conflicts};
 }
-// 자산 배분 보유량(shares·amount)을 두 기기가 함께 바꾼 종목: 양쪽 변화가 각자 반영 기록(allocation.trades)의 증감과 같으면(플래너 체크로만 바뀜)
-// 한쪽 값을 고르지 않고 지난 동기화 보유량 + 병합한 반영 기록의 증감으로 맞춘다. 예: 900주에서 휴대폰이 18주, PC가 다른 회차 18주를 체크하면 둘 다 918주여도 936주.
-// 같은 회차를 두 기기에서 체크했으면 병합한 기록 하나만 센다. 보유량을 직접 고친 쪽이 있으면 기존 규칙(늦게 저장한 쪽)이다. 맞춘 칸은 겹친 칸에서 빼고, 원본은 바꾸지 않는다.
-function mergeHoldings(m, section, local, remote, base, linkedChoices){
+// 보유량은 지난 동기화 값 + 직접 수정분 + 병합한 반영 기록의 증감이다. 같은 회차는 한 번만 센다.
+// 플래너와 함께 고른 반영 기록은 직접 수정분을 따로 3방향 병합한다. 다른 수동 수정이 양쪽에 있으면 구역 저장 시각이 늦은 쪽을 쓰고 겹친 값은 보관한다.
+// 종목·보유 단위·금액 기준이 달라 귀속을 알 수 없으면 기록 쌍의 동기화를 보류한다.
+const plannerTradeKey=key=>/^(?:sell|cut|rebuy):/.test(key);
+function oneSidedPlannerTrades(local,remote,base,merged){
+  const records=[local,remote,base,merged].map(a=>a.trades||{});
+  const same=(a,b)=>JSON.stringify(a??null)===JSON.stringify(b??null), choices=new Map();
+  for(const key of new Set(records.slice(0,3).flatMap(Object.keys))){
+    if(!plannerTradeKey(key))continue;
+    const [l,r,b,m]=records.map(trades=>trades[key]);
+    if(same(l,b)!==same(r,b)&&same(m,same(l,b)?r:l))choices.set(key,m);
+  }
+  return choices;
+}
+function mergeHoldings(m, section, local, remote, base, linkedChoices, newer){
   if(section!=="allocation"||!base)return m;
-  const items=a=>new Map((Array.isArray(a?.groups)?a.groups:[]).flatMap(g=>Array.isArray(g?.items)?g.items:[]).filter(it=>typeof it?.id==="string").map(it=>[it.id,it]));
-  const moved=(a,id,field)=>Object.values(a?.trades&&typeof a.trades==="object"?a.trades:{}).reduce((n,t)=>n+(Array.isArray(t?.items)?t.items:[]).reduce((s,e)=>s+(e?.id===id?finite(e[field])||0:0),0),0);
-  const [L,R,B]=[local,remote,base].map(items), fixes=[];
-  for(const [id,it] of items(m.value))for(const field of ["shares","amount"]){
-    const [l,r,b]=[L,R,B].map(x=>finite(x.get(id)?.[field])), step=field==="shares"?linkStep(it):0.01, near=(x,y)=>Math.abs(x-y)<step/2, was=moved(base,id,field);
-    if(l===null||r===null||b===null||(!linkedChoices&&(l===b||r===b))||!near(l-b,moved(local,id,field)-was)||!near(r-b,moved(remote,id,field)-was))continue;
-    fixes.push({id,field,value:Math.max(0,linkRound(b+moved(m.value,id,field)-was,step))});
+  const fields=["shares","amount"];
+  const rows=a=>(Array.isArray(a?.groups)?a.groups:[]).flatMap(g=>Array.isArray(g?.items)?g.items:[]).filter(it=>typeof it?.id==="string");
+  const entries=trade=>Array.isArray(trade?.items)?trade.items:[];
+  const linked=new Map(), fresh=new Set();
+  for(const [key,picked] of linkedChoices||oneSidedPlannerTrades(local,remote,base,m.value)){
+    for(const record of [local.trades?.[key],remote.trades?.[key],base.trades?.[key],picked]){
+      for(const entry of entries(record)){
+        if(typeof entry?.id!=="string")continue;
+        for(const field of fields)if(finite(entry[field])!==null){
+          if(!linked.has(entry.id))linked.set(entry.id,new Set());
+          linked.get(entry.id).add(field);
+        }
+        if(entry.fresh&&finite(entry.shares)!==null)fresh.add(entry.id);
+      }
+    }
+  }
+  const ambiguous=()=>Error("체결 반영과 직접 수정한 보유량을 함께 맞출 수 없어 동기화를 보류했습니다.");
+  const items=a=>{
+    const byId=new Map();
+    for(const it of rows(a)){
+      if(linked.has(it.id)&&byId.has(it.id))throw ambiguous();
+      byId.set(it.id,it);
+    }
+    return byId;
+  };
+  const allocations=[local,remote,base,m.value], [L,R,B,M]=allocations.map(items), fixes=[];
+  const deltas=allocations.map(a=>{
+    const byId=new Map();
+    for(const trade of Object.values(a.trades||{}))for(const entry of entries(trade)){
+      if(typeof entry?.id!=="string")continue;
+      const amount=byId.get(entry.id)||{shares:0,amount:0};
+      for(const field of fields)amount[field]+=finite(entry[field])??0;
+      byId.set(entry.id,amount);
+    }
+    return byId;
+  });
+  const moved=(map,id,field)=>map.get(id)?.[field]??0;
+  const overlaps=m.conflicts.slice();
+  const holdingConflict=(p,id,field)=>p.length===5&&p[0]==="groups"&&p[2]==="items"&&p[3]===id&&p[4]===field;
+  for(const [id,affected] of linked)if(!M.has(id)&&[...affected].some(field=>moved(deltas[3],id,field)))throw ambiguous();
+  for(const [id,it] of M)for(const field of fields){
+    const peers=[L.get(id),R.get(id),B.get(id)];
+    const [l,r,b]=peers.map(item=>finite(item?.[field]));
+    const step=field==="shares"?linkStep(it):0.01, near=(x,y)=>Math.abs(x-y)<step/2;
+    const [dl,dr,was,merged]=deltas.map(changes=>moved(changes,id,field));
+    if(linked.get(id)?.has(field)&&(!near(dl,dr)||!near(dl,merged))){
+      const identity=item=>[linkTicker(item.ticker),linkTicker(assetTradeTicker(item))].join("/");
+      const basis=item=>field==="amount"?[finite(item.base),finite(item.shares)!==null]:[finite(item.shares)===null&&finite(item.amount)>0];
+      const shape=item=>item&&JSON.stringify([identity(item),basis(item)]);
+      const sameHolding=(a,b)=>shape(a)===shape(b)&&finite(a?.[field])===finite(b?.[field]);
+      // 보유 구조까지 그대로 물려받는 한쪽 변경은 새 계좌나 처음 생긴 수량 칸도 보존한다.
+      if((near(dr,was)&&sameHolding(peers[1],peers[2])&&near(merged,dl)&&sameHolding(it,peers[0]))||
+        (near(dl,was)&&sameHolding(peers[0],peers[2])&&near(merged,dr)&&sameHolding(it,peers[1])))continue;
+      const newQuantity=field==="shares"&&fresh.has(id);
+      if(peers.some(item=>!item||shape(item)!==shape(it))||([l,r,b].includes(null)&&!newQuantity))throw ambiguous();
+      const left=linkRound((l??0)-(b??0)-(dl-was),step), right=linkRound((r??0)-(b??0)-(dr-was),step);
+      const manual=mergeThreeWay(left,right,0,newer), conflict=manual.conflicts.length>0;
+      const value=linkRound((b??0)+manual.value+merged-was,step);
+      if(!Number.isFinite(value)||value<0)throw ambiguous();
+      const absent=newQuantity&&value===0&&[l,r,b].includes(null)&&![l,r,b].includes(0);
+      fixes.push({id,field,value:absent?undefined:value,conflict});
+      if(conflict&&!overlaps.some(p=>holdingConflict(p,id,field))){
+        const group=m.value.groups.find(g=>g.items?.includes(it));
+        overlaps.push(["groups",group?.id,"items",id,field]);
+      }
+    }else if(l!==null&&r!==null&&b!==null&&(linkedChoices?.size||l!==b&&r!==b)&&near(l-b,dl-was)&&near(r-b,dr-was)){
+      fixes.push({id,field,value:Math.max(0,linkRound(b+merged-was,step))});
+    }
   }
   if(!fixes.length)return m;
   const value=JSON.parse(JSON.stringify(m.value)), out=items(value);
-  fixes.forEach(f=>{out.get(f.id)[f.field]=f.value;});
-  return {value,conflicts:m.conflicts.filter(p=>!(p.length===5&&p[0]==="groups"&&p[2]==="items"&&fixes.some(f=>p[3]===f.id&&p[4]===f.field)))};
+  for(const {id,field,value} of fixes){
+    if(value===undefined)delete out.get(id)[field];else out.get(id)[field]=value;
+  }
+  return {value,conflicts:overlaps.filter(p=>!fixes.some(f=>!f.conflict&&holdingConflict(p,f.id,f.field)))};
 }
 // 자산 기록 구역마다: 한쪽에만 있는 구역은 그쪽, 그 밖에는 mergeThreeWay(겹친 칸은 구역 savedAt이 늦은 쪽, 같으면 이 기기 — 보유량은 mergeHoldings).
 // 칸이 겹친 구역은 다른 쪽 기록 전체를 lost로 돌려줘 이 기기에 보관하고, conflicts는 겹친 칸 수다.
@@ -981,7 +1055,7 @@ function mergeAssets(local, remote, base, linkedChoices){
       for(const [key,value] of linkedChoices){if(value)m.value.trades[key]=value;else delete m.value.trades[key];}
       if(!Object.keys(m.value.trades).length)delete m.value.trades;
     }
-    const merged=m?mergeHoldings(m,s,L,R,B,linkedChoices?.size):null, pick=merged?merged.value:L||R;
+    const merged=m?mergeHoldings(m,s,L,R,B,linkedChoices,newer):null, pick=merged?merged.value:L||R;
     if(merged?.conflicts.length){conflicts+=merged.conflicts.length;lost.push({section:s,data:newer?R:L});}
     if(pick){const record=s==="savings"?earlierSavingsRecord(L?.milestoneRecord,R?.milestoneRecord,B?.milestoneRecord):null;doc[s]=record?{...pick,milestoneRecord:record}:pick;}
   }

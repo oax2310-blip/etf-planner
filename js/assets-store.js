@@ -60,6 +60,10 @@ function acceptTrade(draft){
   acceptLocal(draft.candidate,draft.after);
   keepMerged(draft.merged);scheduleAssetSync(1500);emit("change");
 }
+function mergeLocalAssets(mine,other){
+  try{return mergeAssets(mine,other,lastLocal);}
+  catch(error){setLocalSaveFailed(true);setAssetSync("error",error.message);return null;}
+}
 function saveSection(...args){
   if(tradeDraft)return saveSectionNow(...args);
   return withAssetStorage(()=>{
@@ -78,7 +82,9 @@ function saveSectionNow(section,replacement){
   // 자산 배분 목표가 바뀐 분할매수 계획은 같은 저장에서 옛 계획 목표·총 매수 금액을 맞춘다(assets-calc.js syncPurchaseTargets). 동기화·복원으로 받은 기록은 다시 계산하지 않는다.
   if(!replacing&&section==="allocation"&&next.allocation)syncPurchaseTargets(lastLocal.allocation,next.allocation,visiblePrices());
   if(next[section])next[section].savedAt=new Date().toISOString();
-  const merged=mergeAssets(next,latest,lastLocal),candidate=JSON.parse(JSON.stringify(merged.doc));
+  const merged=mergeLocalAssets(next,latest);
+  if(!merged)return false;
+  const candidate=JSON.parse(JSON.stringify(merged.doc));
   if(tradeDraft){
     Object.assign(tradeDraft,{merged,candidate,after:JSON.stringify(candidate)});return true;
   }
@@ -266,6 +272,7 @@ async function syncAssetRecords(cfg,skipPrices){
     if(!skipPrices&&result.doc.allocation&&fillBases(result.doc.allocation,visiblePrices())){
       result.doc.allocation.savedAt=new Date().toISOString();
     }
+    linkedRecords.assertPaired({planner:remote.planner,assets:result.doc});
     return {assets:A||!assetsBlank(result.doc)?result.doc:undefined};
   },(next,stamp)=>withAssetStorage(()=>{
     recordsSync.verify(stamp);
@@ -368,7 +375,9 @@ function absorbLocal(){
   }
   const raw=assetRaw(),incoming=cleanAssets(parseJson(raw,null));
   if(!incoming||JSON.stringify(incoming)===JSON.stringify(lastLocal)){lastRaw=raw;return false;}
-  const merged=mergeAssets(doc,incoming,lastLocal);keepMerged(merged);doc=JSON.parse(JSON.stringify(merged.doc));
+  const merged=mergeLocalAssets(doc,incoming);
+  if(!merged)return false;
+  keepMerged(merged);doc=JSON.parse(JSON.stringify(merged.doc));
   if(JSON.stringify(doc)!==JSON.stringify(incoming)){
     if(!linkedStorage)writeLocal();
     else{

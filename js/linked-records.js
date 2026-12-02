@@ -1,29 +1,32 @@
 // 저장소에서 체결 원본과 계좌 반영 키를 같은 선택으로 처리한다.
 const linkedRecords=(()=>{
   const trades=pair=>pair?.assets?.allocation?.trades||{};
-  const keys=(...pairs)=>[...new Set(pairs.flatMap(pair=>Object.keys(trades(pair))))].filter(key=>/^(?:sell|cut|rebuy):/.test(key));
+  const keys=(...pairs)=>[...new Set(pairs.flatMap(pair=>Object.keys(trades(pair))))].filter(plannerTradeKey);
   function sale(plan,index){return [!!plan.checked?.[index],plan.fills?.[index]??null];}
   function cut(item,index){return item.cuts?.[index]??null;}
   function buy(stage,index){
     return stage.done&&index===0?[stage.shares,stage.execPrice,stage.partial,stage.plannedShares]:stage.buys?.[index]??null;
   }
-  function owners(planner,kind,id){
-    if(kind==="sell")return (planner?.plans||[]).filter(plan=>plan.id===id);
+  function owners(planner,kind){
+    if(kind==="sell")return planner?.plans||[];
     const rebuy=planner?.rebuy;
-    return (Array.isArray(rebuy?.items)?rebuy.items:rebuy?[rebuy]:[]).filter(item=>item.id===id);
+    return Array.isArray(rebuy?.items)?rebuy.items:rebuy?[rebuy]:[];
   }
   function target(planner,key){
-    const [kind,id,...tail]=key.split(":"),index=Number(tail.at(-1)), name=tail.slice(0,-1).join(":");
-    if(!Number.isSafeInteger(index)||index<0)return null;
-    const found=owners(planner,kind,id);
-    if(found.length>1)throw Error("같은 ID의 체결 기록이 있어 계좌 반영을 동기화하지 않았습니다.");
-    if(!found.length)return null;
-    const item=found[0];
-    if(kind!=="rebuy")return {item,index,kind,ticker:item.ticker,value:kind==="sell"?sale(item,index):cut(item,index)};
-    const stages=(item.stages||[]).filter(stage=>stage.name===name);
-    if(stages.length>1)throw Error("같은 이름의 재매수 단계가 있어 계좌 반영을 동기화하지 않았습니다.");
-    const stage=stages[0];
-    return stage?{item:stage,index,kind,ticker:item.ticker,value:buy(stage,index)}:null;
+    const [kind,...parts]=key.split(":"),slot=parts.pop(),index=Number(slot),ref=parts.join(":");
+    if(!ref||!/^\d+$/.test(slot)||!Number.isSafeInteger(index))return null;
+    const found=owners(planner,kind).filter(item=>typeof item.id==="string"&&item.id&&
+      (kind==="rebuy"?ref.startsWith(item.id+":"):ref===item.id));
+    // 끝의 회차 앞에는 가져온 ID나 단계 이름에 있는 콜론도 들어갈 수 있다.
+    if(new Set(found.map(item=>item.id)).size!==found.length)throw Error("같은 ID의 체결 기록이 있어 계좌 반영을 동기화하지 않았습니다.");
+    if(kind!=="rebuy"){
+      const item=found[0];
+      return item?{item,index,kind,ticker:item.ticker,value:kind==="sell"?sale(item,index):cut(item,index)}:null;
+    }
+    const matches=found.flatMap(item=>(item.stages||[]).filter(stage=>item.id+":"+stage.name===ref)
+      .map(stage=>({item:stage,index,kind,ticker:item.ticker,value:buy(stage,index)})));
+    if(matches.length>1)throw Error("재매수 체결 단계를 하나로 확인할 수 없어 계좌 반영을 동기화하지 않았습니다.");
+    return matches[0]??null;
   }
   function slot(array,index,value){
     const next=[...(array||[])];next[index]=value;
@@ -49,6 +52,16 @@ const linkedRecords=(()=>{
       if(buys.length)item.buys=buys;else delete item.buys;
     }
   }
+  // 잠금을 모르는 이전 화면이 한 원본만 덮어쓴 경우, 취소된 회차에 남은 반영을 게시하지 않는다.
+  function assertPaired(pair){
+    for(const key of keys(pair)){
+      if(!trades(pair)[key])continue;
+      const original=target(pair.planner,key);
+      if(original&&(original.kind==="sell"?!original.value.some(Boolean):original.value===null)){
+        throw Error("취소된 체결의 계좌 반영이 남아 동기화를 보류했습니다. 이전 화면을 닫고 체결과 자산 기록을 확인해 주세요.");
+      }
+    }
+  }
   function overlap(local,remote,base){
     const units=keys(local,remote,base).map(key=>{
       const [l,r,b]=[local,remote,base].map(pair=>{
@@ -72,5 +85,5 @@ const linkedRecords=(()=>{
         return choices;
       }};
   }
-  return {overlap};
+  return {overlap,assertPaired};
 })();

@@ -1437,6 +1437,176 @@ test('12차 두 기기에서 고른 매도 체결과 계좌 반영은 저장 순
   }
 });
 
+test('13차 매도 선택은 수동 증감을 체결과 분리하고 다른 수동 값은 늦은 쪽으로 보관한다',async()=>{
+  for(const [leftEdit,rightEdit,keep,want] of [[0,10,'local',30],[-4,10,'local',30],[-4,10,'remote',25],[-4,0,'local',16]]){
+    const left=makeStorageSale(),right=makeStorageSale(),base=readPair(left),server=gitRecords(base);
+    connectRecords(left,server,base);connectRecords(right,server,base);
+    cancelSale(left);right.ctx.recordPlanFill(right.ctx.state.plans[0],0,5);
+    for(const [index,[h,delta]] of [[left,leftEdit],[right,rightEdit]].entries()){
+      if(!delta)continue;
+      const at=Date.parse('2026-12-05T10:00:00Z')+index;
+      h.ctx.Date=class extends Date{constructor(...args){super(...(args.length?args:[at]));}};
+      h.assetStore.doc.allocation.groups[0].items[0].shares+=delta;
+      assert.equal(h.assetStore.saveSection('allocation'),true);
+    }
+    await right.ctx.syncNow();
+    const wait=left.assetStore.sync();await eventually(()=>left.nodes.conflictDialog?.open);
+    left.nodes[keep==='local'?'keepLocal':'keepRemote'].dispatch('click');await wait;
+    const cancelled=keep==='local';
+    assert.deepEqual(recordsOutcome(server),cancelled?[0,want,null]:[5,want,5]);
+    assert.deepEqual(saleStorageOutcome(left),cancelled?[0,want,false]:[5,want,true]);
+    if(leftEdit&&rightEdit)assert.equal(left.assetStore.recovery()[0].data.groups[0].items[0].shares,16);
+  }
+});
+
+test('13차 여러 매도 회차와 다른 계좌의 수량·금액은 각각 선택한 반영량으로 재구성한다',async()=>{
+  const base=readPair(makeStorageSale());
+  const [planner,assets]=base, allocation=assets.allocation, items=allocation.groups[0].items;
+  items.push({id:'b',ticker:'111111',name:'가짜 금액 계좌',amount:10});
+  const second='sell:stable:1';
+  const side=(qty,shares,amount,key,savedAt)=>{
+    const [p,a]=plain(base),plan=p.plans[0],alloc=a.allocation;
+    plan.checked=[false,key===second];
+    plan.fills={[key===second?1:0]:{plannedQty:10,qty,price:10000}};
+    alloc.groups[0].items[0].shares=shares;alloc.groups[0].items[1].amount=amount;alloc.savedAt=savedAt;
+    alloc.trades={[key]:{qty,price:10000,items:[{id:'b',amount:-qty}]}};
+    return [p,a];
+  };
+  // L은 첫 회차를 취소하고 금액 계좌로 둘째를 반영. R은 첫 회차를 다른 계좌로 정정하고 두 계좌를 직접 수정.
+  const l=side(10,20,0,second,'2026-12-05T10:00:00.000Z');
+  const r=side(5,24,11,saleKey,'2026-12-05T10:01:00.000Z');
+  const open=([p,a])=>makeStorageSale(true,makeStorage({[plannerTradeKey]:JSON.stringify(p),[assetTradeKey]:JSON.stringify(a)}));
+  const h=open(l),server=gitRecords(r);
+  connectRecords(h,server,base);
+  const wait=h.ctx.syncNow();await eventually(()=>h.nodes.conflictDialog?.open);
+  h.nodes.keepLocal.dispatch('click');await wait;
+  const [postedPlan,postedAssets]=recordsFiles.map(server.record);
+  assert.deepEqual(postedPlan.plans[0].checked,[false,true]);
+  assert.equal(postedPlan.plans[0].fills[0],undefined);
+  assert.equal(postedPlan.plans[0].fills[1].qty,10);
+  assert.deepEqual(postedAssets.allocation.groups[0].items.map(it=>it.shares??it.amount),[24,6]);
+  assert.deepEqual(Object.keys(postedAssets.allocation.trades),[second]);
+  assert.equal(postedAssets.allocation.trades[second].items[0].amount,-10);
+});
+
+test('13차 손절·재매수 선택은 각 체결을 취소하고 수동 보유량은 남긴다',async()=>{
+  for(const kind of ['cut','rebuy']){
+    const left=makeStorageRebuy(),right=makeStorageRebuy(),base=readPair(left),server=gitRecords(base);
+    connectRecords(left,server,base);connectRecords(right,server,base);
+    if(kind==='cut'){
+      left.ctx.applyRebuyCut(0,null);
+      right.ctx.applyRebuyCut(0,{shares:5,price:9900});
+    }else{
+      left.ctx.applyRebuyBuy(0,0,null);
+      right.ctx.applyRebuyBuy(0,0,{shares:3,price:9000,partial:true});
+    }
+    right.assetStore.doc.allocation.groups[0].items[0].shares+=10;
+    assert.equal(right.assetStore.saveSection('allocation'),true);
+    await right.ctx.syncNow();
+    const wait=left.ctx.syncNow();await eventually(()=>left.nodes.conflictDialog?.open);
+    left.nodes.keepLocal.dispatch('click');await wait;
+    const [p,a]=recordsFiles.map(server.record),rebuy=p.rebuy.items[0];
+    const key=kind==='cut'?'cut:a:0':'rebuy:a:25일선:0';
+    assert.equal(a.allocation.trades[key],undefined);
+    assert.equal(a.allocation.groups[0].items[0].shares,kind==='cut'?35:20);
+    assert.equal(kind==='cut'?rebuy.cuts[0]:rebuy.stages[0].buys,undefined);
+  }
+});
+
+test('13차 가져온 ID의 콜론은 매도·손절·재매수 반영 키에서 보존한다',async()=>{
+  for(const kind of ['sell','cut','rebuy']){
+    const [p,a]=readPair(kind==='sell'?makeStorageSale():makeStorageRebuy());
+    const original=kind==='sell'?p.plans[0]:p.rebuy.items[0];
+    const previous=original.id;
+    original.id+=':imported';
+    if(kind==='sell')p.selectedPlan=original.id;else p.selectedRebuy=original.id;
+    a.allocation.trades=Object.fromEntries(Object.entries(a.allocation.trades).map(([key,value])=>
+      [key.replace(`:${previous}:`,`:${original.id}:`),value]));
+    const keys={sell:`sell:${original.id}:0`,cut:`cut:${original.id}:0`,rebuy:`rebuy:${original.id}:25일선:0`};
+    const h=makeStorageSale(true,makeStorage({[plannerTradeKey]:JSON.stringify(p),[assetTradeKey]:JSON.stringify(a)}));
+    const server=gitRecords([p,a]);connectRecords(h,server,[p,a]);
+    if(kind==='sell')h.ctx.recordPlanFill(h.ctx.state.plans[0],0,5);
+    if(kind==='cut')h.ctx.applyRebuyCut(0,{shares:5,price:9900});
+    if(kind==='rebuy')h.ctx.applyRebuyBuy(0,0,{shares:3,price:9000,partial:true});
+    await h.ctx.syncNow();
+    assert.equal(server.published.length,1,kind);
+    const posted=recordsFiles.map(server.record);
+    assert.equal(posted[1].allocation.trades[keys[kind]].qty,kind==='rebuy'?3:5,kind);
+    assert.equal(posted[1].allocation.groups[0].items[0].shares,{sell:15,cut:20,rebuy:13}[kind],kind);
+  }
+});
+
+test('13차 체결 귀속이 바뀐 계좌는 선택 후에도 두 원본과 원격 게시를 보류한다',async()=>{
+  const left=makeStorageSale(),right=makeStorageSale(),base=readPair(left),server=gitRecords(base);
+  connectRecords(left,server,base);connectRecords(right,server,base);
+  cancelSale(left);right.ctx.recordPlanFill(right.ctx.state.plans[0],0,5);
+  const item=right.assetStore.doc.allocation.groups[0].items[0];
+  item.ticker='222222';item.shares+=10;
+  assert.equal(right.assetStore.saveSection('allocation'),true);
+  await right.ctx.syncNow();
+  const posted=recordsFiles.map(server.record), disk=diskPair(left);
+  const wait=left.ctx.syncNow();await eventually(()=>left.nodes.conflictDialog?.open);
+  const count=server.published.length;
+  left.nodes.keepLocal.dispatch('click');await wait;
+  assert.deepEqual(diskPair(left),disk);
+  assert.deepEqual(recordsFiles.map(server.record),posted);
+  assert.equal(server.published.length,count);
+  assert.match(left.nodes.syncStatus.textContent,/보유량.*보류/);
+});
+
+test('13차 같은 브라우저의 자산 저장 대기는 다른 탭의 체결 증감까지 한 번 반영한다',async()=>{
+  for(const boundary of [plannerTradeKey,assetTradeKey]){
+    const a=makeStorageSale(),b=makeStorageSale(true,a.storage),write=a.storage.setItem;
+    let saving;
+    a.storage.setItem=(key,value)=>{
+      if(key===boundary&&!saving){
+        b.assetStore.doc.allocation.groups[0].items[0].shares+=10;
+        saving=b.assetStore.saveSection('allocation');
+      }
+      return write(key,value);
+    };
+    cancelSale(a);await lockIdle(a);
+    assert.equal(await saving,true);
+    assert.deepEqual(saleStorageOutcome(a),[0,30,false]);
+    b.assetStore.absorbLocal();
+    assert.deepEqual(saleStorageOutcome(b),[0,30,false]);
+  }
+});
+
+test('13차 자산 배분 기준 없이 고르면 반영 기록과 전체 보유량을 같은 기기에서 가져온다',async()=>{
+  const left=makeStorageSale(),right=makeStorageSale(),base=readPair(left);
+  cancelSale(left);right.ctx.recordPlanFill(right.ctx.state.plans[0],0,5);
+  const l=readPair(left)[0],r=readPair(right),server=gitRecords(r);
+  const h=makeStorageSale(true,makeStorage({
+    [plannerTradeKey]:JSON.stringify(l),[assetTradeKey]:JSON.stringify({version:1,savings:{actual:[],scenarios:[]}})
+  }));
+  connectRecords(h,server,[base[0],null]);
+  const wait=h.ctx.syncNow();await eventually(()=>h.nodes.conflictDialog?.open);
+  h.nodes.keepLocal.dispatch('click');await wait;
+  const [p,a]=recordsFiles.map(server.record);
+  assert.equal(p.plans[0].fills,undefined);
+  assert.equal(a.allocation,undefined);
+  assert.deepEqual(a.savings,{actual:[],scenarios:[]});
+});
+
+test('13차 이전 화면이 취소 원본 한 키만 덮어쓰면 반영 기록이 남은 쌍은 게시하지 않는다',async()=>{
+  const h=makeStorageSale(),base=readPair(h),right=makeStorageSale();
+  right.ctx.recordPlanFill(right.ctx.state.plans[0],0,5);
+  const [legacyPlanner,rightAssets]=readPair(right);
+  delete legacyPlanner.plans[0].fills;
+  const reopened=makeStorageSale(true,makeStorage({
+    [plannerTradeKey]:JSON.stringify(legacyPlanner),[assetTradeKey]:JSON.stringify(rightAssets)
+  }));
+  const server=gitRecords(base);
+  connectRecords(reopened,server,base);
+  const before=diskPair(reopened);
+  await reopened.ctx.syncNow();
+  assert.deepEqual(diskPair(reopened),before);
+  assert.equal(server.published.length,0);
+  assert.deepEqual(recordsOutcome(server),[10,10,10]);
+  assert.match(reopened.nodes.syncStatus.textContent,/취소된 체결의 계좌 반영.*보류/);
+});
+
 test('12차 수집기 HEAD만 바뀌면 같은 쌍을 재게시하고, 상한에 닿으면 ref를 변경하지 않는다',async()=>{
   for(const exhaustion of [false,true]){
     const h=makeStorageSale(),base=readPair(h),server=gitRecords(base);
@@ -1568,10 +1738,13 @@ test('12차 AbortSignal.timeout 없이 게시가 멈추면 30초 뒤 잠금을 �
   h.ctx.AbortSignal={};
   const timers=new Map();let seq=0;
   h.ctx.setTimeout=(fn,delay)=>{const id=++seq;timers.set(id,{fn,delay});return id;};h.ctx.clearTimeout=id=>timers.delete(id);
-  let signal;
-  server.beforeRef=s=>{signal=s;return new Promise(()=>{});};
+  let signal, timeout;
+  server.beforeRef=s=>{
+    signal=s;timeout=[...timers.values()].filter(t=>t.delay===30000).at(-1);
+    return new Promise(()=>{});
+  };
   const sync=h.ctx.syncNow();await eventually(()=>signal);
-  const timeout=[...timers.values()].find(t=>t.delay===30000);assert.ok(timeout);
+  assert.ok(timeout);
   const before=diskPair(h);cancelSale(h);
   await eventually(()=>/체결 저장 대기/.test(h.nodes.syncStatus?.textContent));
   timeout.fn();
@@ -1579,6 +1752,42 @@ test('12차 AbortSignal.timeout 없이 게시가 멈추면 30초 뒤 잠금을 �
   assert.equal(signal.aborted,true);assert.equal(server.published.length,0);assert.deepEqual(diskPair(h),before);
   assert.match(h.alerts.at(-1),/체결 저장을 보류/);
   cancelSale(h);assert.deepEqual(saleStorageOutcome(h),[0,20,false]);
+});
+
+test('13차 Git 객체 조회·생성 무응답이 동기화를 끝내고 늦은 응답은 게시하지 않는다',async()=>{
+  const points=[['GET',''],...['ref','commits','trees','blobs'].map(path=>['GET','/git/'+path+'/']),
+    ...['blobs','trees','commits'].map(path=>['POST','/git/'+path])];
+  for(const [method,path] of points){
+    const h=makeStorageSale(),base=readPair(h),server=gitRecords(base);
+    connectRecords(h,server,base);cancelSale(h);
+    h.ctx.AbortSignal={};
+    const timers=new Map();let sequence=0;
+    h.ctx.setTimeout=(fn,ms)=>{timers.set(++sequence,{fn,ms});return sequence;};
+    h.ctx.clearTimeout=id=>timers.delete(id);
+    let resume, signal;
+    h.ctx.fetch=(url,options)=>{
+      const suffix=new URL(url).pathname.slice(`/repos/${recordsRepo}`.length);
+      if(!resume&&options.method===method&&(path.endsWith('/')?suffix.startsWith(path):path===suffix)){
+        signal=options.signal;
+        return new Promise(resolve=>{resume=()=>resolve(server.fetch(url,options));});
+      }
+      return server.fetch(url,options);
+    };
+    const pending=h.ctx.syncNow();await eventually(()=>resume);
+    assert.equal(runTrade(h,'sync.busy'),true,path);
+    assert.equal(signal.aborted,false,path);
+    for(const timer of [...timers.values()])if(timer.ms===30000)timer.fn();
+    await pending;
+    assert.equal(runTrade(h,'sync.busy'),false,path);
+    assert.equal(h.assetStore.status.state,'error',path);
+    assert.match(h.nodes.syncStatus.textContent,/다시 시도/,path);
+    assert.equal(signal.aborted,true,path);
+    resume();await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(server.published.length,0,path);
+    await h.ctx.syncNow();
+    assert.equal(server.published.length,1,path);
+    assert.deepEqual(recordsOutcome(server),[0,20,null],path);
+  }
 });
 
 test('12차 복구 기록을 쓰기 직전 두 탭이 같은 취소를 제출해도 성공한 취소가 한 번만 남는다',async()=>{
@@ -1673,7 +1882,7 @@ test('12차 소유권이 사라졌거나 원복 전 다른 값이 있으면 복�
     let changed=null;
     a.storage.setItem=(key,value)=>{
       if(key!==assetTradeKey)return write(key,value);
-      const [planner,asset]=JSON.parse(a.storage.getItem(journalTradeKey)).entries;
+      const [planner,asset]=JSON.parse(a.storage.getItem(journalTradeKey)).entries.filter(entry=>entry.name!==journalTradeKey);
       if(mode==='소유권'){
         changed=JSON.stringify({version:2,id:'다른 작성자',entries:[planner,asset]});
         write(journalTradeKey,changed);
@@ -1802,15 +2011,64 @@ test('12차 발송한 PUT의 응답이 오기 전에는 같은 출처의 체결�
   }
 });
 
-test('12차 Web Lock 부재·요청 거부 뒤 단일 탭은 실패한 체결을 한 번만 복구한다',async()=>{
+test('13차 Web Lock 부재·요청 거부는 두 탭의 저장과 게시를 보류하고 잠금이 돌아오면 다시 저장한다',async()=>{
   for(const locks of [undefined,{request:()=>Promise.reject(Error('가짜 잠금 거부'))}]){
-    const h=makeStorageSale(),before=diskPair(h);
-    h.ctx.navigator.locks=locks;
-    const restore=failTradeWrite(h,key=>key===assetTradeKey);
-    cancelSale(h);await new Promise(resolve=>setImmediate(resolve));
+    const a=makeStorageSale(),b=makeStorageSale(true,a.storage),before=diskPair(a),server=gitRecords(readPair(a));
+    for(const h of [a,b]){
+      h.ctx.navigator.locks=locks;
+      connectRecords(h,server,readPair(a));
+    }
+    cancelSale(a);b.ctx.recordPlanFill(b.ctx.state.plans[0],0,5);
+    await eventually(()=>a.alerts.length&&b.alerts.length);
+    for(const h of [a,b]){
+      assert.match(h.alerts.at(-1),/탭 간 저장 잠금/);
+      await h.ctx.syncNow();
+      assert.match(h.nodes.syncStatus.textContent,/탭 간 저장 잠금/);
+      await assert.rejects(runTrade(h,'tradeStorage.request(()=>{throw Error("sent");},{write:true})'),/탭 간 저장 잠금/);
+    }
+    assert.equal(server.requests.length,0);
+    assert.equal(a.storage.getItem(journalTradeKey),null);
+    assert.deepEqual(diskPair(a),before);
+
+    a.ctx.navigator.locks=a.storage.locks;
+    cancelSale(a);await lockIdle(a);
+    assert.deepEqual(saleStorageOutcome(a),[0,20,false]);
+  }
+});
+
+test('13차 무잠금 탭은 두 원본의 쓰기 직전 진행 중인 표식이나 원본을 건드리지 않는다',async()=>{
+  for(const boundary of [plannerTradeKey,assetTradeKey]){
+    const a=makeStorageSale(),b=makeStorageSale(true,a.storage);
+    b.ctx.navigator.locks=undefined;
+    const write=a.storage.setItem;
+    let result;
+    a.storage.setItem=(key,value)=>{
+      if(key===boundary&&result===undefined){
+        const journal=a.storage.getItem(journalTradeKey),disk=diskPair(a);
+        b.ctx.entries=JSON.parse(journal).entries.filter(entry=>entry.name!==journalTradeKey);
+        result=plain(runTrade(b,'tradeStorage.run(()=>[tradeStorage.recover(),tradeStorage.commit(entries)])'));
+        b.ctx.recordPlanFill(b.ctx.state.plans[0],0,5);
+        assert.equal(a.storage.getItem(journalTradeKey),journal);
+        assert.deepEqual(diskPair(a),disk);
+      }
+      return write(key,value);
+    };
+    cancelSale(a);await lockIdle(a);
+    assert.deepEqual(result,[false,false]);
+    assert.deepEqual(saleStorageOutcome(a),[0,20,false]);
+    assert.equal(a.storage.getItem(journalTradeKey),null);
+  }
+});
+
+test('13차 버전 1·2 복구 표식은 이전 탭의 종료가 확인되지 않으면 그대로 둔다',()=>{
+  for(const version of [1,2]){
+    const h=makeStorageSale(), before=diskPair(h);
+    const entries=[plannerTradeKey,assetTradeKey].map((name,index)=>({name,before:before[index],after:before[index]+'\n'}));
+    const journal=JSON.stringify({version,entries,at:Date.now()-60000});
+    h.storage.setItem(journalTradeKey,journal);
+    assert.equal(runTrade(h,'tradeStorage.run(tradeStorage.recover)'),false);
+    assert.equal(h.storage.getItem(journalTradeKey),journal);
     assert.deepEqual(diskPair(h),before);
-    restore();cancelSale(h);cancelSale(h);
-    assert.deepEqual(saleStorageOutcome(h),[0,20,false]);
   }
 });
 

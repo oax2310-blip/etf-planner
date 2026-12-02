@@ -34,14 +34,15 @@ function decodeSource(source,name){
 // 실제 페이지 래퍼를 불러온다. 자산 IIFE의 내부 함수만 테스트 반환값에 노출하며,
 // 비공개 저장소 확인은 공개 진입점 assetStore.sync()를 그대로 실행한다.
 function setup(page,{fetcher=()=>reply(),abortSignal}={}){
-  const requests=[],deadlines=[],signal={fakeDeadline:true};
+  const requests=[],deadlines=[],signal={fakeDeadline:true},timers=new Map();
+  let timerId=0;
   const storage=new Map([['etf-planner-data-repo',REPO],['etf-planner-github-token',TOKEN]]);
   const config={repo:REPO,token:TOKEN};
   const context=vm.createContext({
-    TextEncoder,TextDecoder,Uint8Array,atob,btoa,
+    TextEncoder,TextDecoder,Uint8Array,atob,btoa,AbortController,
     sync:{...config,checked:false},plannerTradeStorage:null,
     localStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,String(value)),removeItem:key=>storage.delete(key)},
-    setTimeout:()=>1,clearTimeout(){},setInterval(){},addEventListener(){},document:{hidden:false,addEventListener(){}},
+    setTimeout(fn,ms){timers.set(++timerId,{fn,ms});return timerId;},clearTimeout(id){timers.delete(id);},setInterval(){},addEventListener(){},document:{hidden:false,addEventListener(){}},
     async fetch(url,options){requests.push({url,options});return fetcher(url,options);}
   });
   if(abortSignal!==missing)context.AbortSignal=abortSignal===undefined?{timeout(ms){deadlines.push(ms);return signal;}}:abortSignal;
@@ -64,7 +65,7 @@ function setup(page,{fetcher=()=>reply(),abortSignal}={}){
     check=page==='planner'?()=>api.check():()=>api.check(config);
     decode=api.decode;
   }
-  return {request,check,decode,requests,deadlines,signal,security,context,config,storage,setRepo(repo){config.repo=repo;context.sync.repo=repo;storage.set('etf-planner-data-repo',repo);}};
+  return {request,check,decode,requests,deadlines,signal,security,context,config,storage,timers,setRepo(repo){config.repo=repo;context.sync.repo=repo;storage.set('etf-planner-data-repo',repo);}};
 }
 
 test('세 페이지 요청 래퍼는 URL·기본 헤더·cache·30초 signal이 같고 호출자 옵션을 유지한다',async()=>{
@@ -145,14 +146,36 @@ test('수집 저장소와 형식이 틀린 데이터 저장소는 fetch 전에 �
   assert.equal(h.requests.length,0,'즉시수집 설정을 공통 데이터 요청에 넘겨도 요청하지 않는다');
 });
 
-test('AbortSignal.timeout 미지원 환경은 signal 없이 요청하고 호출자 signal은 항상 우선한다',async()=>{
+test('AbortSignal.timeout 미지원 환경에도 본문까지 30초 제한을 두고 호출자 signal은 항상 우선한다',async()=>{
   for(const page of pages)for(const abortSignal of [missing,{}, {timeout:undefined},{timeout:17}]){
-    const h=setup(page,{abortSignal});
-    await assert.doesNotReject(h.request(),page);
-    assert.equal(Object.hasOwn(h.requests[0].options,'signal'),false,page);
+    const h=setup(page,{abortSignal}),response=await h.request();
+    assert.ok(h.requests[0].options.signal instanceof AbortSignal,page);
+    assert.deepEqual([...h.timers.values()].map(timer=>timer.ms),[30000],page);
+    await response.json();
+    assert.equal(h.timers.size,0,page);
     assert.deepEqual(h.deadlines,[],page);
     const signal={fakeCallerSignal:true};
     await h.request(PATH,{signal});assert.equal(h.requests[1].options.signal,signal,page);
+    assert.equal(h.timers.size,0,page);
+  }
+});
+
+test('호환 시간 제한은 뒤늦게 응답한 fetch와 json·text 결과를 다시 반영하지 않는다',async()=>{
+  for(const phase of ['fetch','json','text']){
+    let complete;
+    const delayed=new Promise(resolve=>{complete=resolve;});
+    const response=reply();
+    const h=setup('planner',{abortSignal:{},fetcher:()=>phase==='fetch'?delayed:response});
+    if(phase!=='fetch')response[phase]=()=>delayed;
+    const request=h.request();
+    const result=phase==='fetch'?request:(await request)[phase]();
+    const expiry=[...h.timers.values()].find(timer=>timer.ms===30000);
+    expiry.fn();
+    assert.equal(h.requests[0].options.signal.aborted,true);
+    await assert.rejects(result,{message:timeoutMessage});
+    complete(phase==='fetch'?reply():'늦은 본문');
+    await assert.rejects(result,{message:timeoutMessage});
+    assert.equal(h.timers.size,0);
   }
 });
 

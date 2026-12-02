@@ -3,9 +3,9 @@
 const tradeStorage = (()=>{
   const key="etf-planner-linked-trade",revisionKey=key+":revision";
   const message="체결과 자산 배분을 함께 저장하지 못했습니다. 기록과 저장 공간을 확인한 뒤 다시 시도해 주세요.";
+  const unavailable="이 화면에서 탭 간 저장 잠금을 얻을 수 없어 저장을 보류했습니다. 페이지를 새로고침하거나 다른 브라우저에서 다시 시도해 주세요.";
   const timeout=30000, deferred="동기화 응답이 늦어 체결 저장을 보류했습니다. 기록을 확인한 뒤 다시 입력해 주세요.";
-  let held=false, useDocumentQueue=false, documentBusy=false, publishFailures=0;
-  const waiting=[];
+  let held=false, publishFailures=0;
   const raw=()=>localStorage.getItem(key);
   const revision=()=>localStorage.getItem(revisionKey);
   const id=()=>crypto.randomUUID?.()??Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,"0")).join("");
@@ -14,43 +14,34 @@ const tradeStorage = (()=>{
     held=true;
     try{return change();}finally{held=false;}
   }
-  function runInDocument(change,ifAvailable){
-    const release=()=>{documentBusy=false;waiting.shift()?.();};
-    const start=()=>{
-      documentBusy=true;
-      try{
-        const result=execute(change);
-        if(result?.then)return Promise.resolve(result).finally(release);
-        release();return result;
-      }catch(error){release();throw error;}
-    };
-    if(!documentBusy)return start();
-    if(ifAvailable)return false;
-    return new Promise((resolve,reject)=>waiting.push(()=>{
-      try{resolve(start());}catch(error){reject(error);}
-    }));
-  }
   function run(change,ifAvailable=false,signal){
     if(held)return change();
-    if(useDocumentQueue||typeof navigator.locks?.request!=="function")return runInDocument(change,ifAvailable);
     let entered=false;
     const rejected=error=>{
       if(entered||signal?.aborted)throw error;
-      useDocumentQueue=true;
-      return runInDocument(change,ifAvailable);
+      // 읽기는 이어 가되, 복구·저장 함수가 요구하는 출처 전체의 배타 잠금은 부여하지 않는다.
+      return change();
     };
     let result;
     try{
-      result=navigator.locks.request(key,{mode:"exclusive",...(ifAvailable?{ifAvailable:true}:signal?{signal}:{})},lock=>{
+      const locks=navigator.locks;
+      if(typeof locks?.request!=="function"){
+        entered=true;
+        return change();
+      }
+      result=locks.request(key,{mode:"exclusive",...(ifAvailable?{ifAvailable:true}:signal?{signal}:{})},lock=>{
         entered=true;
         return lock?execute(change):false;
       });
     }catch(error){return rejected(error);}
     return result?.then?result.catch(rejected):result;
   }
+  function requireExclusive(){if(!held)throw Error(unavailable);}
   function saveWhenReady(change,onWait){
     if(held)return change();
-    const attempt=run(()=>({value:change()}),true);
+    const save=()=>{requireExclusive();return change();};
+    let attempt;
+    try{attempt=run(()=>({value:save()}),true);}catch(error){return Promise.reject(error);}
     const wait=result=>{
       if(result!==false)return result.value;
       const failures=publishFailures, expected=revision(), controller=new AbortController();
@@ -62,7 +53,7 @@ const tradeStorage = (()=>{
         const current=revision();
         if(controller.signal.aborted||Date.now()>=deadline||failures!==publishFailures||
           (current!==expected&&current?.startsWith("publish-timeout:")))throw error;
-        return change();
+        return save();
       },false,controller.signal));
       return Promise.race([queued,expire]).finally(()=>{clearTimeout(timer);onWait(false);});
     };
@@ -92,8 +83,10 @@ const tradeStorage = (()=>{
   }
   function rollback(journal){
     if(!held||raw()!==journal)return false;
-    const {version,entries}=JSON.parse(journal);
-    const owned=(entry,current)=>version===2&&current===entry.after;
+    const {version,entries:[guard,...entries]}=JSON.parse(journal);
+    // 앞선 버전은 배타 잠금 없이도 표식을 쓸 수 있어, 현재 잠금을 얻어도 이전 탭의 종료를 증명할 수 없다.
+    if(version!==3||guard?.name!==key)return false;
+    const owned=(entry,current)=>current===entry.after;
     const known=(entry,current)=>current===entry.before||owned(entry,current);
     // 옛 복구 기록에는 소유 표식이 없고, 외부에서 바뀐 값도 원복 근거가 없다.
     if(entries.some(entry=>!known(entry,localStorage.getItem(entry.name))))return false;
@@ -118,8 +111,8 @@ const tradeStorage = (()=>{
     if(!held||pending()||entries.some(({name,before})=>localStorage.getItem(name)!==before))return false;
     const owner=id(),tag="\n"+[...owner].map(c=>c.charCodeAt(0).toString(2).padStart(8,"0")).join("").replaceAll("0"," ").replaceAll("1","\t");
     const staged=entries.map(entry=>({...entry,after:entry.after+tag}));
-    // 시각을 두지 않는다. 11차 탭은 이 표식을 읽지만 시각 만료로 원복하지 않는다.
-    const journal=JSON.stringify({version:2,id:owner,entries:staged});
+    // 11차는 시각이 없는 표식을 원복하지 않는다. 12차는 표식 자체가 남아 있는 동안 이 항목에서 멈춘다.
+    const journal=JSON.stringify({version:3,id:owner,entries:[{name:key,before:null},...staged]});
     let wrote=false;
     try{
       localStorage.setItem(key,journal);
@@ -143,19 +136,20 @@ const tradeStorage = (()=>{
     }
   }
   function requireReady(){
-    if(!held||!recover())throw Error(message);
+    requireExclusive();
+    if(!recover())throw Error(message);
     return revision();
   }
   // 같은 기록을 읽어 판단한 요청만 잠금 안에서 발송한다. PUT은 응답까지 잠금을 유지한다.
-  function request(send,{expected=revision(),write=false}={}){
-    return Promise.resolve(run(()=>{
+  async function request(send,{expected=revision(),write=false}={}){
+    const result=await run(()=>{
+      if(write)requireExclusive();
       if(pending())throw Error(message);
       if(revision()!==expected)throw Object.assign(Error("다른 탭의 체결 기록이 바뀌었습니다."),{stale:true});
       return write?publish(send):{response:send()};
-    })).then(result=>{
-      if(result===false)throw Error(message);
-      return write?result:result.response;
     });
+    if(result===false)throw Error(message);
+    return write?result:result.response;
   }
-  return {key,message,deferred,pending,revision,read,run,recover,commit,request,requireReady,saveWhenReady};
+  return {key,message,unavailable,deferred,pending,revision,read,run,recover,commit,request,requireReady,saveWhenReady};
 })();

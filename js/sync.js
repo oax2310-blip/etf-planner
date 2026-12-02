@@ -201,8 +201,12 @@ function saveLinkedTrade(change){
   },waiting=>{tradeWaiting+=waiting?1:-1;renderSyncStatus();});
   const finish=saved=>{if(warning)alert(warning);return saved;};
   return result?.then?result.then(saved=>{sync.redraw=true;redrawIdle();return finish(saved);},error=>{
-    if(error.message!==plannerTradeStorage.deferred)console.error(error);
-    warning=plannerTradeStorage.deferred;return finish(false);
+    if(error.message===plannerTradeStorage.unavailable)warning=error.message;
+    else{
+      if(error.message!==plannerTradeStorage.deferred)console.error(error);
+      warning=plannerTradeStorage.deferred;
+    }
+    return finish(false);
   }):finish(result);
 }
 function saveLinkedTradeNow(change,raw,warn){
@@ -520,15 +524,21 @@ function syncPlannerRecords(beforePriceCollection=false,skipPrices=false){
         merged?(side==="remote"?mergeThreeWay(L.planner,R.planner,B.planner,false).value:merged.value):R.planner;
       const planner=JSON.parse(JSON.stringify(source)), choices=units.select(planner,side);
       const assetBasis=initialAssets?(side==="local"?R.assets:L.assets):B.assets;
-      assetMerge=mergeAssets(assetContent(L.assets),assetContent(R.assets),assetContent(assetBasis),B.assets?choices:undefined);
-      // 기준이 없는 최초 선택은 연동 반영과 그 보유량을 같은 쪽에서 가져온다.
-      if(initialAssets&&choices.size){
-        const allocation=(side==="local"?L:R).assets?.allocation;
+      const linkedBasis=[L.assets,R.assets,B.assets].every(assets=>assets?.allocation);
+      assetMerge=mergeAssets(assetContent(L.assets),assetContent(R.assets),assetContent(assetBasis),linkedBasis?choices:undefined);
+      // 보유량을 대조할 기준이 없으면 선택한 반영 기록 전부가 들어 있는 한쪽 자산 배분만 쓴다.
+      if(!linkedBasis&&choices.size){
+        const sources=side?[side==="local"?L:R]:L.assets?.allocation?[L,R]:[R,L];
+        const chosen=sources.find(({assets})=>[...choices].every(([key,value])=>recordsSync.same(assets?.allocation?.trades?.[key],value)));
+        if(!chosen)throw Error("체결 기록과 같은 쪽에서 보유량을 확인할 수 없어 동기화를 보류했습니다.");
+        const allocation=chosen.assets?.allocation;
         if(allocation)assetMerge.doc.allocation=assetContent({allocation}).allocation;else delete assetMerge.doc.allocation;
       }
       if(!skipPrices&&assetMerge.doc.allocation&&fillBases(assetMerge.doc.allocation,assetStore.prices))assetMerge.doc.allocation.savedAt=new Date().toISOString();
       if((!recordsSync.same(L.planner,planner)||!recordsSync.same(L.assets,assetMerge.doc))&&holdForTyping())return null;
-      return {planner,assets:assetMerge.doc};
+      const next={planner,assets:assetMerge.doc};
+      linkedRecords.assertPaired(next);
+      return next;
     },(next,stamp)=>same()?installRecords(cfg,next,stamp,assetMerge):false);
   })().catch(error=>{
     if(!same())return;

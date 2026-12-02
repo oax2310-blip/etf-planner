@@ -19,19 +19,32 @@ const repoSecurity=(()=>{
       if(error?.name==="TypeError")return Error("네트워크 연결을 확인해 주세요.");
       return error;
     };
-    let response;
+    let response, signal=options.signal, timer, limit;
+    const stop=()=>{if(timer!==undefined)clearTimeout(timer);};
+    const limited=work=>limit?Promise.race([work,limit]):work;
     try{
-      const signal=options.signal??(typeof AbortSignal!=="undefined"&&typeof AbortSignal.timeout==="function"?AbortSignal.timeout(30000):undefined);
+      if(signal==null){
+        if(typeof AbortSignal!=="undefined"&&typeof AbortSignal.timeout==="function")signal=AbortSignal.timeout(30000);
+        else{
+          const controller=typeof AbortController==="function"?new AbortController():null;
+          signal=controller?.signal;
+          limit=new Promise((_,reject)=>{timer=setTimeout(()=>{
+            reject(Object.assign(Error(),{name:"TimeoutError"}));
+            controller?.abort();
+          },30000);});
+        }
+      }
       const request={cache:"no-store",...options,headers:{Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28",Authorization:`Bearer ${cfg.token}`,...options.headers}};
       if(signal===undefined)delete request.signal;else request.signal=signal;
-      response=await fetch(`https://api.github.com${path}`,request);
-    }catch(error){throw networkError(error);}
+      response=await limited(fetch(`https://api.github.com${path}`,request));
+    }catch(error){stop();throw networkError(error);}
+    if(response.body===null||response.status===401||response.status===403)stop();
     if(response.status===401)throw Error(messages.unauthorized??"GitHub 토큰이 맞지 않거나 만료됐습니다. 동기화 설정에서 새 토큰을 넣어 주세요.");
     if(response.status===403)throw Error("토큰 권한이 부족하거나 요청이 너무 많습니다. 토큰의 Contents 읽기·쓰기 권한을 확인해 주세요.");
     // 제한 신호는 본문을 읽을 때도 유지된다. 본문 전송 중 끊긴 오류도 같은 안내로 바꾼다.
     for(const method of ["json","text"]){
       const read=response[method].bind(response);
-      response[method]=async(...args)=>{try{return await read(...args);}catch(error){throw networkError(error);}};
+      response[method]=async(...args)=>{try{return await limited(read(...args));}catch(error){throw networkError(error);}finally{stop();}};
     }
     return response;
   }
