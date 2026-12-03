@@ -79,53 +79,87 @@ const linkedRecords=(()=>{
     }
     return [lo,hi];
   }
-  function forwardValue(start,steps,digits){
+  function splitPaths(){
+    const empty={next:null,previous:new Map()};
+    function prepend(next,{from,to},optional=false){
+      const key=(optional?"?":"")+from+":"+to;
+      if(!next.previous.has(key))next.previous.set(key,{from,to,next,optional,previous:new Map()});
+      return next.previous.get(key);
+    }
+    return {empty,prepend,quantity:new Map(),price:new Map()};
+  }
+  const splitRatio=({from,to},digits)=>digits===6?to/from:from/to;
+  function forwardValue(start,path,digits){
     let v=start;
-    for(const {from,to} of steps)v=round(v*(to/from),digits);
+    for(let step=path;step.next;step=step.next){
+      v=round(v*splitRatio(step,digits),digits);
+    }
     return v;
   }
-  // 단조 판정 test가 0에서 거짓일 때 [마지막 거짓, 첫 참]을 double 이분 탐색으로 찾는다. a·b는 경계 근사값이다.
-  // 중간값이 양끝과 같아지면 멈추므로 값의 크기(안전한 정수 범위 밖, 무한대)와 관계없이 끝난다.
-  function crossing(test,a,b){
-    if(test(0))return [-Infinity,0];
-    let l=test(a/2)?0:a/2,r=Math.min(b*2+1,Number.MAX_VALUE);
-    if(!test(r))r=Number.MAX_VALUE;
-    if(!test(r))return [r,Infinity];
+  // 근사점 양옆에서 실제 단조 판정을 확인하고, 경계가 밖이면 탐색 구간을 넓힌다.
+  // 중간값이 양끝과 같아지면 멈추므로 안전한 정수 범위 밖에서도 끝난다.
+  function crossing(test,near){
+    const pad=near*Number.EPSILON*4+Number.MIN_VALUE;
+    let l=Math.max(0,near-pad),r=Math.min(Number.MAX_VALUE,near+pad);
+    if(!(l<r)){l=0;r=Number.MAX_VALUE;}
+    if(test(l)){
+      l/=2;
+      if(test(l)){
+        if(l===0||test(0))return [-Infinity,0];
+        l=0;
+      }
+    }
+    if(!test(r)){
+      r=Math.min(Number.MAX_VALUE,r*2+1);
+      if(!test(r)){
+        if(r===Number.MAX_VALUE||!test(Number.MAX_VALUE))return [Number.MAX_VALUE,Infinity];
+        r=Number.MAX_VALUE;
+      }
+    }
     for(;;){
       const m=l+(r-l)/2;
       if(!(m>l&&m<r))return [l,r];
       if(test(m))r=m;else l=m;
     }
   }
-  // forwardValue(x,steps,digits)===value인 원본 x의 구간. 단계 f(x)=round(x·to/from,digits).
-  // 뒤에서부터 각 단계의 입력 구간을 forwardValue와 같은 round로 판정해 정확히 구한다(…5 동점, 큰 값의 곱셈 오차 포함).
-  // 근사 [(L−h)/r,(U+h)/r](h=0.5·10^-digits)는 탐색 시작점으로만 쓴다. 중간 단계 입력은 앞 단계 반올림 결과라
-  // digits자리 격자로 좁히고, 첫 단계 입력(원본)은 가져온 기록 호환을 위해 자릿수를 가정하지 않는 실수(double) 구간으로 둔다.
-  // 격자 번호를 정수로 세지 않아 안전한 정수 범위를 넘는 값에서도 멈추지 않는다. 결과가 없으면 null.
-  function preimage(value,steps,digits){
-    const h=0.5*10**-digits;
-    let lo=value,hi=value;
-    for(let i=steps.length-1;i>=0;i--){
-      const r=steps[i].to/steps[i].from,a=Math.max(0,(lo-h)/r),b=(hi+h)/r;
-      const input=i===0?x=>x:x=>round(x,digits),f=x=>round(input(x)*r,digits);
-      const first=crossing(x=>f(x)>=lo,a,b)[1],last=crossing(x=>f(x)>hi,a,b)[0];
-      if(!(first<=last))return null;
-      lo=input(first);hi=input(last);
-      if(!(lo<=hi))return null;
-    }
-    return [lo,hi];
+  // 같은 끝부분의 역상을 재사용한다. 중간 구간에는 double을 모두 두어도,
+  // 바로 앞 단계의 실제 반올림 결과만 이 구간에 들어갈 수 있다.
+  function preimage(value,path,digits,cache){
+    if(!path.next)return [value,value];
+    if(cache.has(path))return cache.get(path);
+    const bounds=preimage(value,path.next,digits,cache);
+    const applied=bounds&&invertStep(bounds,path,digits);
+    // 선택 이력은 적용·제외 역상의 합집합을 감싼다.
+    const result=path.optional?(applied?[Math.min(bounds[0],applied[0]),Math.max(bounds[1],applied[1])]:bounds):applied;
+    cache.set(path,result);
+    return result;
   }
-  // 공통·역순 분할의 단계별 반올림 오차를 보존하되, 실제 동일 원본값에서 양쪽 결과로 도달하는지 정확히 검증한다.
-  function witnessMatch(pVal,aVal,pSteps,aSteps,digits){
-    if(!aSteps.length)return forwardValue(aVal,pSteps,digits)===pVal;
-    if(!pSteps.length)return forwardValue(pVal,aSteps,digits)===aVal;
-    const p=preimage(pVal,pSteps,digits),a=preimage(aVal,aSteps,digits);
-    if(!p||!a)return false;
+  function invertStep([lo,hi],step,digits){
+    const r=splitRatio(step,digits),h=0.5*10**-digits;
+    const f=x=>round(x*r,digits);
+    const low=round(lo,digits);
+    const first=crossing(x=>f(x)>=lo,Math.max(0,(low+(low<lo?h:-h))/r))[1];
+    if(first>Number.MAX_VALUE||f(first)>hi)return null;
+    const high=round(hi,digits);
+    const last=crossing(x=>f(x)>hi,Math.max(0,(high+(high<=hi?h:-h))/r))[0];
+    return [first,last];
+  }
+  function pathBounds(value,path,digits,cache){
+    if(!cache.has(value))cache.set(value,new Map());
+    return preimage(value,path,digits,cache.get(value));
+  }
+  function witnessMatch(pVal,aVal,pPath,aPath,digits,cache){
+    if(!aPath.next)return forwardValue(aVal,pPath,digits)===pVal;
+    if(!pPath.next)return forwardValue(pVal,aPath,digits)===aVal;
+    const p=pathBounds(pVal,pPath,digits,cache);
+    if(!p)return false;
+    const a=pathBounds(aVal,aPath,digits,cache);
+    if(!a)return false;
     const lo=Math.max(p[0],a[0]),hi=Math.min(p[1],a[1]);
-    if(lo>hi+Number.EPSILON*8*Math.max(1,hi))return false;
-    const mid=(lo+hi)/2;
-    // 구간 계산은 후보를 좁히는 데만 쓰고, 허용은 후보가 양쪽 결과에 정확히 도달할 때만 한다.
-    return [mid,lo,hi,round(mid,digits)].some(c=>c>=0&&forwardValue(c,pSteps,digits)===pVal&&forwardValue(c,aSteps,digits)===aVal);
+    if(lo>hi)return false;
+    const mid=lo+(hi-lo)/2;
+    // 허용은 후보가 양쪽 결과에 정확히 도달할 때만 한다.
+    return [mid,lo,hi,round(mid,digits)].some(c=>c>=0&&forwardValue(c,pPath,digits)===pVal&&forwardValue(c,aPath,digits)===aVal);
   }
   function tradePrices(original,record){
     const execution=original.kind==="sell"?original.value[1]?.execution:null;
@@ -136,19 +170,19 @@ const linkedRecords=(()=>{
   }
   function buildSplitChoices(splits,key,locks){
     const fixed=new Map(),vars=[],unpaired=[];
-    const entries=splits.map((split,index)=>{
+    splits.forEach((split,index)=>{
       const pScoped=Array.isArray(split.plannerTrades),aScoped=Array.isArray(split.assetsTrades);
       if(pScoped&&aScoped){
         fixed.set(index,[!!split.planner&&split.plannerTrades.includes(key),!!split.assets&&split.assetsTrades.includes(key)]);
-        return {split,index,kind:"fixed"};
+        return;
       }
       if(locks?.has(split.id)){
         fixed.set(index,locks.get(split.id));
-        return {split,index,kind:"fixed"};
+        return;
       }
       if(!pScoped&&!aScoped&&split.planner&&split.assets){
         vars.push({members:[[index,true,true]]});
-        return {split,index,kind:"both"};
+        return;
       }
       if(!pScoped&&!aScoped&&!!split.planner!==!!split.assets){
         const code=linkTicker(split.ticker),opp=unpaired.findIndex(u=>u.code===code&&u.from===split.from&&u.to===split.to&&u.planner!==!!split.planner);
@@ -156,70 +190,124 @@ const linkedRecords=(()=>{
           const other=unpaired.splice(opp,1)[0];
           vars.push({members:[[other.index,other.planner,!other.planner],[index,!!split.planner,!split.planner]]});
         }else unpaired.push({index,code,from:split.from,to:split.to,planner:!!split.planner});
-        return {split,index,kind:"one"};
+        return;
       }
       const pOpts=pScoped?[!!split.planner&&split.plannerTrades.includes(key)]:split.planner?[true,false]:[false];
       const aOpts=aScoped?[!!split.assets&&split.assetsTrades.includes(key)]:split.assets?[true,false]:[false];
       if(pOpts.length===1&&aOpts.length===1)fixed.set(index,[pOpts[0],aOpts[0]]);
       else vars.push({mixed:true,index,opts:pOpts.flatMap(p=>aOpts.map(a=>[p,a]))});
-      return {split,index,kind:"mixed"};
     });
     for(const u of unpaired)vars.push({members:[[u.index,u.planner,!u.planner]]});
-    return {entries,fixed,vars};
+    return {fixed,vars};
   }
-  function enumerateAssignments(splits,key,locks,check){
-    const {fixed,vars}=buildSplitChoices(splits,key,locks);
-    const buildState=chosen=>{
-      const state=splits.map((_,i)=>fixed.get(i)||[false,false]);
-      for(let i=0;i<vars.length;i++){
-        const v=vars[i],pick=chosen[i];
-        if(v.mixed)state[v.index]=pick;
-        else if(pick)for(const [idx,pOn,aOn] of v.members)state[idx]=[pOn,aOn];
-      }
-      return state;
+  // 고정 이력 구간은 붙일 끝부분이 같으면 한 번만 계산한다.
+  function buildSplitPath(splits,fixed,side,{empty,prepend}){
+    const parts=[];
+    let run=[];
+    const flush=()=>{
+      if(!run.length)return;
+      const steps=run,cache=new Map();
+      parts.push(path=>{
+        if(!cache.has(path))cache.set(path,steps.reduce((next,step)=>prepend(next,step),path));
+        return cache.get(path);
+      });
+      run=[];
     };
-    const matches=[];
-    const test=chosen=>{
-      const state=buildState(chosen),pSeq=[],aSeq=[];
-      for(let i=0;i<splits.length;i++){
-        if(state[i][0])pSeq.push(splits[i]);
-        if(state[i][1])aSeq.push(splits[i]);
+    for(let i=splits.length-1;i>=0;i--){
+      if(fixed.has(i)){
+        if(fixed.get(i)[side])run.push(splits[i]);
+      }else{
+        flush();
+        const split=splits[i];
+        parts.push((path,state)=>state[i][side]?prepend(path,split):path);
       }
-      if(check(pSeq,aSeq))matches.push(state);
+    }
+    flush();
+    return state=>parts.reduce((path,part)=>part(path,state),empty);
+  }
+  function enumerateAssignments(splits,{fixed,vars},paths,check,accept){
+    const state=splits.map((_,i)=>fixed.get(i)||[false,false]);
+    const sequence=side=>paths?buildSplitPath(splits,fixed,side,paths):state=>splits.filter((_,i)=>state[i][side]);
+    const plannerPath=sequence(0),assetsPath=sequence(1);
+    const setChoice=(v,pick)=>{
+      if(v.mixed)state[v.index]=pick;
+      else{
+        for(const [i,pOn,aOn] of v.members)state[i]=[pick&&pOn,pick&&aOn];
+      }
     };
-    if(!vars.length){test([]);return matches;}
+    const test=()=>check(plannerPath(state),assetsPath(state))&&accept(state);
     if(vars.length<=12){
-      const cur=new Array(vars.length);
       const walk=i=>{
-        if(i===vars.length){test(cur);return;}
-        const opts=vars[i].mixed?vars[i].opts:[true,false];
-        for(const o of opts){cur[i]=o;walk(i+1);}
+        if(i===vars.length)return test();
+        const v=vars[i];
+        for(const pick of v.mixed?v.opts:[true,false]){
+          setChoice(v,pick);
+          if(walk(i+1))return true;
+        }
+        return false;
       };
-      walk(0);
-      return matches;
+      return walk(0);
     }
-    const allOn=vars.map(v=>v.mixed?v.opts[0]:true);
-    test(allOn);
-    for(let i=0;i<vars.length;i++){
-      const alt=allOn.slice();
-      alt[i]=vars[i].mixed?vars[i].opts.at(-1):false;
-      test(alt);
+    for(const v of vars)setChoice(v,v.mixed?v.opts[0]:true);
+    if(test())return true;
+    for(const v of vars){
+      setChoice(v,v.mixed?v.opts.at(-1):false);
+      if(test())return true;
+      setChoice(v,v.mixed?v.opts[0]:true);
     }
-    return matches;
+    return false;
   }
-  function evaluateSplitPair(pair,original,record,qty,applied,pSeq,aSeq,allowEqual=false){
-    const execution=original.kind==="sell"?original.value[1]?.execution:null;
-    const tickerOf=row=>linkTicker(row.ticker||assetTradeTicker(allocItemById(pair.assets?.allocation,row.targetId)));
-    if(!execution?.group){
-      const [sourcePrice,appliedPrice]=tradePrices(original,record);
-      if(sameSequence(pSeq,aSeq)){
-        return allowEqual&&qty===applied&&(sourcePrice===null||appliedPrice===null||sourcePrice===appliedPrice);
+  // 서로 묶인 선택도 상한·하한을 구할 때는 각각 허용한다.
+  function possiblePath(splits,{fixed,vars},side,{empty,prepend}){
+    const required=splits.map((_,i)=>!!fixed.get(i)?.[side]);
+    const optional=new Set();
+    for(const v of vars){
+      if(v.mixed){
+        if(v.opts.every(pick=>pick[side]))required[v.index]=true;
+        else if(v.opts.some(pick=>pick[side]))optional.add(v.index);
+      }else{
+        for(const member of v.members)if(member[side+1])optional.add(member[0]);
       }
-      if(!witnessMatch(qty,applied,pSeq,aSeq,6))return false;
-      if(sourcePrice===null||appliedPrice===null)return true;
-      const inv=s=>({from:s.to,to:s.from});
-      return witnessMatch(sourcePrice,appliedPrice,pSeq.map(inv),aSeq.map(inv),4);
     }
+    let path=empty;
+    for(let i=splits.length-1;i>=0;i--){
+      if(required[i]||optional.has(i))path=prepend(path,splits[i],optional.has(i));
+    }
+    return path;
+  }
+  // 가능한 모든 원본을 포함하는 양쪽 구간이 겹치지 않을 때만 조합 탐색을 생략한다.
+  function possibleMatch(pVal,aVal,pPath,aPath,digits,cache){
+    const p=pathBounds(pVal,pPath,digits,cache),a=pathBounds(aVal,aPath,digits,cache);
+    return p&&a&&p[0]<=a[1]&&a[0]<=p[1];
+  }
+  function searchSplitPair(pair,original,record,qty,applied,splits,key,locks,paths,allowEqual,accept){
+    const execution=original.kind==="sell"?original.value[1]?.execution:null;
+    const choices=buildSplitChoices(splits,key,locks);
+    if(execution?.group){
+      return enumerateAssignments(splits,choices,null,
+        (pSeq,aSeq)=>evaluateSplitGroup(pair,execution,qty,applied,pSeq,aSeq,allowEqual),accept);
+    }
+    const [sourcePrice,appliedPrice]=tradePrices(original,record);
+    if(choices.vars.length&&qty!==applied){
+      const pPath=possiblePath(splits,choices,0,paths),aPath=possiblePath(splits,choices,1,paths);
+      if(!possibleMatch(qty,applied,pPath,aPath,6,paths.quantity)||
+        (sourcePrice!==null&&appliedPrice!==null&&!possibleMatch(sourcePrice,appliedPrice,pPath,aPath,4,paths.price)))return false;
+    }
+    const matches=new Map();
+    const check=(pPath,aPath)=>{
+      if(pPath===aPath)return allowEqual&&qty===applied&&(sourcePrice===null||appliedPrice===null||sourcePrice===appliedPrice);
+      if(!matches.has(pPath))matches.set(pPath,new Map());
+      const byAssets=matches.get(pPath);
+      if(!byAssets.has(aPath)){
+        byAssets.set(aPath,witnessMatch(qty,applied,pPath,aPath,6,paths.quantity)&&
+          (sourcePrice===null||appliedPrice===null||witnessMatch(sourcePrice,appliedPrice,pPath,aPath,4,paths.price)));
+      }
+      return byAssets.get(aPath);
+    };
+    return enumerateAssignments(splits,choices,paths,check,accept);
+  }
+  function evaluateSplitGroup(pair,execution,qty,applied,pSeq,aSeq,allowEqual){
+    const tickerOf=row=>linkTicker(row.ticker||assetTradeTicker(allocItemById(pair.assets?.allocation,row.targetId)));
     const rows=(execution.rows||[]).map(row=>({code:tickerOf(row),qty:plus(row.qty)})).filter(row=>row.qty!==null);
     if(!rows.length)return false;
     const diff=rows.some(({code})=>!sameSequence(pSeq.filter(s=>linkTicker(s.ticker)===code),aSeq.filter(s=>linkTicker(s.ticker)===code)));
@@ -244,7 +332,8 @@ const linkedRecords=(()=>{
   }
   // 옛 splitLog(plannerTrades·assetsTrades 없음)는 동기화 기준(base)·원격(remote)의 실제 체결 상태와 대조해
   // 이미 적용·제외가 확정된 이력을 고정하고, 같은 이력에서 더 적은 분할로 되돌아가는 구형 탭 혼입을 막는다.
-  function inferLegacyEvidence(context,key,recordAt,targetSplits){
+  const assignmentKey=state=>state.map(([p,a])=>Number(p)+2*Number(a)).join("");
+  function inferLegacyEvidence(context,key,recordAt,targetSplits,paths){
     const locks=new Map();
     let remoteSameSplits=null;
     const hasLegacy=targetSplits.some(s=>!Array.isArray(s.plannerTrades)||!Array.isArray(s.assetsTrades));
@@ -258,14 +347,21 @@ const linkedRecords=(()=>{
       if(sQty===null||sApplied===null)continue;
       const sSplits=relevantSplits(snap,sOrig,sRec);
       if(!sSplits.length)continue;
-      const matches=enumerateAssignments(sSplits,key,locks,(pSeq,aSeq)=>evaluateSplitPair(snap,sOrig,sRec,sQty,sApplied,pSeq,aSeq,true));
-      if(!matches.length)continue;
-      for(let i=0;i<sSplits.length;i++){
-        const first=matches[0][i];
-        if(matches.every(m=>m[i][0]===first[0]&&m[i][1]===first[1]))locks.set(sSplits[i].id,first);
-      }
-      if(name==="remote"&&sSplits.length===targetIds.length&&sSplits.every((s,i)=>s.id===targetIds[i])){
-        remoteSameSplits=matches;
+      const sameIds=name==="remote"&&sSplits.length===targetIds.length&&sSplits.every((s,i)=>s.id===targetIds[i]);
+      const remoteMatches=sameIds?new Set():null;
+      let common=null;
+      searchSplitPair(snap,sOrig,sRec,sQty,sApplied,sSplits,key,locks,paths,true,state=>{
+        if(remoteMatches)remoteMatches.add(assignmentKey(state));
+        if(!common)common=state.slice();
+        else for(let i=0;i<state.length;i++){
+          const first=common[i];
+          if(first&&(state[i][0]!==first[0]||state[i][1]!==first[1]))common[i]=null;
+        }
+        return false;
+      });
+      if(common){
+        common.forEach((choice,i)=>{if(choice)locks.set(sSplits[i].id,choice);});
+        if(remoteMatches)remoteSameSplits=remoteMatches;
       }
     }
     return {locks,remoteSameSplits};
@@ -273,14 +369,10 @@ const linkedRecords=(()=>{
   function splitExplainsQuantity(pair,key,original,record,qty,applied,context){
     const splits=relevantSplits(pair,original,record);
     if(!splits.length)return false;
-    const {locks,remoteSameSplits}=inferLegacyEvidence(context,key,record.at,splits);
-    const matches=enumerateAssignments(splits,key,locks,(pSeq,aSeq)=>evaluateSplitPair(pair,original,record,qty,applied,pSeq,aSeq,false));
-    if(!matches.length)return false;
-    if(remoteSameSplits){
-      const same=m=>remoteSameSplits.some(r=>r.length===m.length&&r.every((x,i)=>x[0]===m[i][0]&&x[1]===m[i][1]));
-      return matches.some(same);
-    }
-    return true;
+    const paths=splitPaths();
+    const {locks,remoteSameSplits}=inferLegacyEvidence(context,key,record.at,splits,paths);
+    return searchSplitPair(pair,original,record,qty,applied,splits,key,locks,paths,false,
+      state=>!remoteSameSplits||remoteSameSplits.has(assignmentKey(state)));
   }
   // 취소 후 잔존 반영과 구형 탭 경쟁의 서로 다른 체결을 게시 전에 감지한다.
   function assertPaired(pair,context){
