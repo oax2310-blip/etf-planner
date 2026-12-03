@@ -217,7 +217,11 @@ function redrawTrade(result,draw){
 }
 function apply(key, o, picks){
   const a=allocOf();if(!a||!tradeAccountsSafe(a,[key],picks.map(p=>p.id)))return false;
-  const before=buyAverageBefore(a,key),had=!!a.trades?.[key], rec=applyTrade(a,assetStore.prices,key,{...o.trade,ticker:o.ticker},o.label,picks),average=matchBuyAverage(a,key,before,o.trade);
+  const before=buyAverageBefore(a,key),previous=a.trades?.[key];
+  const rec=applyTrade(a,assetStore.prices,key,{...o.trade,ticker:o.ticker},o.label,picks);
+  if(o.group&&rec&&previous)rec.at=previous.at; // 정정도 원래 체결의 분할 이력을 이어서 읽는다.
+  const average=matchBuyAverage(a,key,before,o.trade);
+  const had=!!previous;
   if(!rec&&!had&&!o.saveSource)return true;
   return savedAllocation(rec?()=>tradeToast(`자산 배분 반영 · ${describe(rec)}${average?" · 평균매수가 맞춤":""}`):null);
 }
@@ -362,12 +366,15 @@ function forget(keys,label,commit=()=>true){
 function rescale(key,trade,saveSource=false,commit,previousQty){
   if(!tradeAccountsSafe(allocOf(),[key]))return false;
   return saveTrade(!!commit,()=>{
-    if(commit&&!commit())return false;
     const a=allocOf(),existing=a?.trades?.[key];
+    const adjusted=existing&&commit&&typeof linkedRecords==="object"
+      ?linkedRecords.tradeEditInAssets({planner:state,assets:{allocation:a}},key,trade):trade;
+    if(!adjusted){toast("기존 체결의 분할 단위를 확인할 수 없습니다.");return false;}
+    if(commit&&!commit())return false;
     if(!existing)return !saveSource||savedAllocation();
     const snapshot=buyAverageBefore(a,key),before=JSON.stringify(existing);
     if(existing.qty==null&&previousQty>0)existing.qty=previousQty;
-    const rec=rescaleTrade(a,key,trade),average=matchBuyAverage(a,key,snapshot,trade);
+    const rec=rescaleTrade(a,key,adjusted),average=matchBuyAverage(a,key,snapshot,adjusted);
     if(!saveSource&&!average&&JSON.stringify(a.trades[key])===before)return true;
     return savedAllocation(rec||average?()=>tradeToast(`자산 배분도 맞춤 · ${describe(rec||a.trades[key])}${average?" · 평균매수가 맞춤":""}`):null);
   });

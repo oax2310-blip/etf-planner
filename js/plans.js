@@ -241,18 +241,25 @@ function recordPlanGroupFill(p,i,changes,complete=false,redraw=renderPlans){
   if(rows.some(r=>!Number.isSafeInteger(r.qty)||r.qty<0||r.plannedQty===null||r.qty>r.plannedQty))return redraw();
   const qty=rows.reduce((n,r)=>n+r.qty,0);
   if(!qty&&!complete)return cancelPlanFill(p,i,key,redraw);
-  const picks=[];let value=0;
-  for(const row of rows){
+  const allocation=planSaleAssets(),reflection=allocation?.trades?.[key];
+  const assetRows=reflection&&typeof linkedRecords==="object"
+    ?linkedRecords.groupEditInAssets({planner:state,assets:{allocation}},key,rows):rows;
+  if(!assetRows){toast("기존 체결의 분할 단위를 확인할 수 없습니다.");return redraw();}
+  const picks=[];let value=0,assetQty=0;
+  for(const [j,row] of rows.entries()){
     if(!row.qty)continue;
-    const found=uniquePlanSaleItem(row.targetId),old=e.rows.find(r=>r.targetId===row.targetId)?.qty||0,held=found?planSaleHolding(found,p).held:null,rate=row.currency==="USD"?row.fx:1;
-    if(!found||linkTicker(assetTradeTicker(found.it))!==linkTicker(row.ticker)||!(row.price>0)||!(rate>0)||held===null||row.qty-old>held)return redraw();
-    const amount=row.qty*row.price*rate/1e4;value+=amount;picks.push({id:row.targetId,unit:row.unit,n:row.unit==="shares"?row.qty:amount,...(row.unit==="shares"?{}:{qty:row.qty})});
+    const n=assetRows[j].qty,found=uniquePlanSaleItem(row.targetId),held=found?planSaleHolding(found,p).held:null,rate=row.currency==="USD"?row.fx:1;
+    const entry=reflection?.items?.find(r=>r.id===row.targetId);
+    const old=Math.abs(entry?.shares??entry?.qty??(e.rows[j].qty||0));
+    if(n===null||!found||linkTicker(assetTradeTicker(found.it))!==linkTicker(row.ticker)||!(row.price>0)||!(rate>0)||held===null||n-old>held)return redraw();
+    const amount=row.qty*row.price*rate/1e4;value+=amount;assetQty+=n;
+    picks.push({id:row.targetId,unit:row.unit,n:row.unit==="shares"?n:amount,...(row.unit==="shares"?{}:{qty:n})});
   }
   const source=planStageProgress(p,i),ratio=e.plannedQty>0?qty/e.plannedQty:1;
   const fill={price:e.sourcePrice,...(source.byValue?{plannedValue:source.target,value:source.target*ratio}:{plannedQty:source.target,qty:(source.target||0)*ratio}),execution:{group:true,sourcePrice:e.sourcePrice,plannedQty:e.plannedQty,qty,rows:rows.map(({held,...row})=>row)}};
   const snapshot=JSON.stringify(p);
   const commit=()=>{if(!livePlanTrade(p,snapshot))return false;p.fills={...(p.fills||{}),[i]:fill};p.checked[i]=rows.every(r=>r.qty>=r.plannedQty);save();return key;};
-  planLink("check",{key,trade:{sign:-1,qty:qty||null,value:value||null,currency:"KRW"},picks,label:`${p.title} ${i+1}회 통합 매도`,redraw,commit});
+  planLink("check",{key,group:true,trade:{sign:-1,qty:assetQty||null,value:value||null,currency:"KRW"},picks,label:`${p.title} ${i+1}회 통합 매도`,redraw,commit});
 }
 // 기존 자산 id에서 실제 ETF 코드·현재가를 읽고 기준 ETF 현재가×주수×환율을 실제 ETF 정수 주로 내림(보유량 한도).
 // 기준 시세가 없으면 회차 기준가. 첫 체결 execution={targetId,ticker,account,name,price,currency,fx,sourceQty,sourcePrice,referencePrice,plannedQty,qty,…} 고정.
