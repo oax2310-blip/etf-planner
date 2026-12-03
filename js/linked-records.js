@@ -61,6 +61,10 @@ const linkedRecords=(()=>{
     }
     return {qty:Array.isArray(value)?value[0]:value?.shares};
   }
+  function hasTradeQuantity(original,record,qty,applied){
+    return qty!==null&&applied!==null||original.kind==="sell"&&original.value[1]?.execution?.group&&
+      (record.items||[]).some(row=>row.qty!=null);
+  }
   const round=(n,digits)=>Number(n.toFixed(digits));
   // 두 비트 마스크로 중간 구간 결과를 재사용할 수 있는 범위에서 전수 확인한다.
   const splitSearchLimit=65536;
@@ -541,22 +545,25 @@ const linkedRecords=(()=>{
       .filter(row=>row.qty!==null&&(row.qty>0||row.qty===0&&row.applied!==undefined));
     const statedCount=rows.filter(row=>row.applied!==undefined).length;
     if(stated.length!==reflected.size||statedCount!==reflected.size)return ()=>false;
-    const remainder=qty-rows.reduce((sum,row)=>sum+row.qty,0);
+    // 총계가 비어 있어도 명시한 행은 현재 분할 경로에서 각각 성립해야 한다.
+    const checkTotal=qty!==null&&applied!==null;
+    const targetQty=checkTotal?applied-(qty-rows.reduce((sum,row)=>sum+row.qty,0)):0;
     let remaining=splitSearchLimit;
     return (pSeq,aSeq)=>{
       if(!rows.length)return false;
       if(remaining--<=0)return undefined;
       const pPath=groupPaths(pSeq,paths),aPath=groupPaths(aSeq,paths);
-      if(rows.every(({code})=>pPath(code)===aPath(code)))return allowEqual&&
+      if(rows.every(({code})=>pPath(code)===aPath(code)))return (!checkTotal||allowEqual)&&
         rows.every(row=>row.applied===undefined||row.applied===row.qty);
       const ranges=[];
-      let target=applied-remainder;
+      let target=targetQty;
       for(const {code,qty,applied:logical} of rows){
         const p=pPath(code),a=aPath(code);
         if(logical!==undefined){
           if(logical===null||logical<0||!(sameUnit(p,a)&&logical===qty||witnessMatch(qty,logical,p,a,6,paths.quantity)))return false;
           target-=logical;continue;
         }
+        if(!checkTotal)continue;
         if(p===a){target-=qty;continue;}
         const source=pathBounds(qty,p,6,paths.quantity);
         if(!source){
@@ -577,6 +584,7 @@ const linkedRecords=(()=>{
           a,source,direct,
         });
       }
+      if(!checkTotal)return true;
       const matched=groupSumMatches(ranges,target,()=>remaining-->0);
       return remaining<0?undefined:matched;
     };
@@ -620,8 +628,10 @@ const linkedRecords=(()=>{
   function relevantSplits(pair,original,record,extraRows){
     const execution=original.kind==="sell"?original.value[1]?.execution:null;
     const at=Date.parse(record.at);
+    const stated=execution?.group?new Set((record.items||[]).filter(row=>row.qty!=null).map(row=>row.id)):null;
     const tickers=execution?.group
-      ?new Set([...(execution.rows||[]),...(extraRows||[])].filter(r=>plus(r.qty)!==null).map(row=>groupTicker(pair,row)).filter(Boolean))
+      ?new Set([...(execution.rows||[]),...(extraRows||[])].filter(r=>plus(r.qty)!==null||finite(r.qty)===0&&stated.has(r.targetId))
+        .map(row=>groupTicker(pair,row)).filter(Boolean))
       :new Set([execution?groupTicker(pair,execution):linkTicker(original.ticker)].filter(Boolean));
     return (pair.planner?.splitLog||[]).filter(split=>split&&!split.dismissed&&!(Date.parse(split.appliedAt)<at)&&tickers.has(linkTicker(split.ticker)));
   }
@@ -639,7 +649,7 @@ const linkedRecords=(()=>{
       const sRec=trades(snap)[key],sOrig=sRec&&target(snap.planner,key);
       if(!sOrig||sRec.at!==recordAt)continue;
       const sAmt=executionAmounts(sOrig),sQty=plus(sAmt?.qty),sApplied=plus(sRec.qty);
-      if(sQty===null||sApplied===null)continue;
+      if(!hasTradeQuantity(sOrig,sRec,sQty,sApplied))continue;
       const sSplits=relevantSplits(snap,sOrig,sRec);
       if(!sSplits.length)continue;
       const sameIds=name==="remote"&&sSplits.length===targetIds.length&&sSplits.every((s,i)=>s.id===targetIds[i]);
@@ -708,7 +718,7 @@ const linkedRecords=(()=>{
     const qty=plus(executionAmounts(original)?.qty),applied=plus(record.qty);
     const splits=relevantSplits(pair,original,record,extraRows);
     const group=original.kind==="sell"&&original.value[1]?.execution?.group;
-    if((!splits.length&&!(project&&group)&&!record.splitBasis)||qty===null||applied===null)return undefined;
+    if((!splits.length&&!(project&&group)&&!record.splitBasis)||!hasTradeQuantity(original,record,qty,applied))return undefined;
     const paths=splitPaths();
     const unscoped=splits.filter(s=>!Array.isArray(s.plannerTrades)||!Array.isArray(s.assetsTrades));
     const ambiguous=unscoped.length>0;
@@ -818,7 +828,7 @@ const linkedRecords=(()=>{
     const priceOnly=qty===applied;
     // 같은 수량·같은 가격이어도 누적 분할 단위가 다르면 단위가 맞는 수량·가격이어야 한다. 같은 최종 단위의 가격 정정은 허용한다.
     const valueMismatch=value!==null&&appliedValue!==null&&value!==appliedValue;
-    if(valueMismatch||qty!==null&&applied!==null&&
+    if(valueMismatch||hasTradeQuantity(original,record,qty,applied)&&
       !splitExplainsTrade(pair,key,original,record,qty,applied,context,priceOnly)){
       const field=priceOnly&&!valueMismatch&&price!==null&&appliedPrice!==null&&price!==appliedPrice?"가격의 분할 단위가":"수량 또는 금액이";
       throw Error(`체결과 계좌 반영에 기록한 ${field} 달라 동기화를 보류했습니다. 이전 화면을 닫고 체결과 자산 기록을 확인해 주세요.`);

@@ -199,7 +199,7 @@ const {splitPreview, applySplit, appendSplitLog} = (()=>{
           for(const {before,after} of pending.values()){
             knownSum+=before;delta+=(after??round(before*opt.to/opt.from,6))-before;
           }
-          if(n!==null&&unknownRows.length){
+          if(n>0&&unknownRows.length){
             const tickers=new Set(unknownRows.map(u=>u.ticker).filter(Boolean));
             if(unknownRows.every(u=>u.ticker)&&tickers.size===1){
               if(match(unknownRows[0].ticker)){
@@ -230,7 +230,8 @@ const {splitPreview, applySplit, appendSplitLog} = (()=>{
             }
           }
           if(skipQty){skip(item,[...path,"qty"],skipQty);return;}
-          else if(n!==null&&delta)change(item,target,rec,path,"qty","qty",opt.ticker,{after:n+delta});
+          // 양수 총계가 없는 옛 기록에서는 행별 수량을 적용하되 보조 총계를 새로 계산하지 않는다.
+          else if(n>0&&delta)change(item,target,rec,path,"qty","qty",opt.ticker,{after:n+delta});
         }else{
           change(item,target,rec,path,"qty","qty",s.ticker,{after:adjusted?.qty??undefined});
           change(item,target,rec,path,"price","price",s.ticker,{after:adjusted?.price??undefined});
