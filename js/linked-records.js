@@ -66,15 +66,72 @@ const linkedRecords=(()=>{
   const splitSearchLimit=65536;
   const splitOptions=v=>v.mixed?v.opts:[true,false];
   const exhaustiveSplitChoices=vars=>vars.length<=16&&vars.reduce((n,v)=>n*splitOptions(v).length,1)<=splitSearchLimit;
-  const stepHash=({from,to})=>Math.imul(from*1009+to,2654435761)|0;
+  function gcd(a,b){while(b){const t=a%b;a=b;b=t;}return a;}
+  function reduceRatio(num,den){const d=gcd(num,den);return [num/d,den/d];}
+  function pathUnit(path){
+    if(path.unit)return path.unit;
+    const stack=[];
+    let cur=path;
+    while(!cur.unit){stack.push(cur);cur=cur.next;}
+    let [num,den]=cur.unit;
+    for(let i=stack.length-1;i>=0;i--){
+      const node=stack[i];
+      [num,den]=reduceRatio(num*BigInt(node.to),den*BigInt(node.from));
+      node.unit=[num,den];
+    }
+    return path.unit;
+  }
+  function sameUnit(p,a){
+    if(p===a)return true;
+    const pu=pathUnit(p),au=pathUnit(a);
+    return pu[0]===au[0]&&pu[1]===au[1];
+  }
   function splitPaths(){
-    const empty={next:null,len:0,hash:0,previous:new Map()};
+    const empty={next:null,factor:1,unit:[1n,1n],qtyLossy:false,priceLossy:false,previous:new Map()};
     function prepend(next,{from,to},optional=false){
       const key=(optional?"?":"")+from+":"+to;
-      if(!next.previous.has(key))next.previous.set(key,{from,to,next,optional,len:next.len+1,hash:(next.hash+stepHash({from,to}))|0,previous:new Map()});
+      if(!next.previous.has(key)){
+        next.previous.set(key,{
+          from,to,next,optional,
+          factor:next.factor*(to/from),
+          unit:null,
+          qtyLossy:next.qtyLossy||to%from!==0,
+          priceLossy:next.priceLossy||from%to!==0,
+          previous:new Map(),
+        });
+      }
       return next.previous.get(key);
     }
     return {empty,prepend,quantity:new Map(),price:new Map()};
+  }
+  function decimalFraction(value){
+    if(!Number.isFinite(value)||value<=0)return null;
+    const [mantissa,expText]=String(value).split(/[eE]/);
+    const exp=expText?Number(expText):0;
+    const [whole,frac=""]=mantissa.split(".");
+    if(!/^\d+$/.test(whole)||frac&&!/^\d+$/.test(frac))return null;
+    const digits=BigInt(whole+frac),shift=exp-frac.length;
+    return shift>=0?[digits*10n**BigInt(shift),1n]:[digits,10n**BigInt(-shift)];
+  }
+  // 현재 단위의 새 정정 입력을 자산 단위로 직접 환산한다.
+  // 플래너 경로에 나누어떨어지지 않는 반올림 단계가 있고 환산 결과가 나누어떨어지면
+  // 과거 분할 반올림 오차 변조와 구분할 수 없으므로 직접 환산을 허용하지 않는다.
+  function directUnitValue(value,p,a,digits){
+    if(plus(value)===null||sameUnit(p,a))return null;
+    const frac=decimalFraction(value);
+    if(!frac)return null;
+    const pu=pathUnit(p),au=pathUnit(a);
+    const [pNum,pDen]=digits===6?pu:[pu[1],pu[0]];
+    const [aNum,aDen]=digits===6?au:[au[1],au[0]];
+    const num=frac[0]*aNum*pDen,den=frac[1]*aDen*pNum;
+    const scaled=num*10n**BigInt(digits);
+    const q=scaled/den,r=scaled%den;
+    const lossy=digits===6?p.qtyLossy:p.priceLossy;
+    if(lossy&&r===0n)return null;
+    const rounded=r*2n>=den?q+1n:q;
+    if(rounded<=0n)return null;
+    const text=rounded.toString().padStart(digits+1,"0");
+    return plus(Number(`${text.slice(0,-digits)}.${text.slice(-digits)}`));
   }
   const splitRatio=({from,to},digits)=>digits===6?to/from:from/to;
   function forwardValue(start,path,digits){
@@ -137,10 +194,13 @@ const linkedRecords=(()=>{
     return preimage(value,path,digits,cache.get(value));
   }
   function witnessMatch(pVal,aVal,pPath,aPath,digits,cache){
-    if(!aPath.next)return forwardValue(aVal,pPath,digits)===pVal;
     if(!pPath.next)return forwardValue(pVal,aPath,digits)===aVal;
+    if(!aPath.next){
+      if(forwardValue(aVal,pPath,digits)===pVal)return true;
+      return !pathBounds(pVal,pPath,digits,cache)&&directUnitValue(pVal,pPath,aPath,digits)===aVal;
+    }
     const p=pathBounds(pVal,pPath,digits,cache);
-    if(!p)return false;
+    if(!p)return directUnitValue(pVal,pPath,aPath,digits)===aVal;
     const a=pathBounds(aVal,aPath,digits,cache);
     if(!a)return false;
     const lo=Math.max(p[0],a[0]),hi=Math.min(p[1],a[1]);
@@ -351,18 +411,37 @@ const linkedRecords=(()=>{
       return intersects(pStart,pEnd)&&intersects(aStart,aEnd);
     };
   }
-  function samePathCheck({before,after,start,end}){
-    const headDiff=new Map(),tailDiff=new Map();
-    const diff=(paths,state)=>{
+  function sameUnitCheck({before,after,start,end}){
+    const headRatio=new Map(),tailRatio=new Map();
+    const ratio=(paths,state,invert)=>{
       const [p,a]=paths.map(path=>path(state));
-      return [p.len-a.len,(p.hash-a.hash)|0];
+      if(p===a)return "1/1";
+      const [pNum,pDen]=pathUnit(p),[aNum,aDen]=pathUnit(a);
+      const [num,den]=invert?reduceRatio(aNum*pDen,aDen*pNum):reduceRatio(pNum*aDen,pDen*aNum);
+      return `${num}/${den}`;
     };
     return (state,selection)=>{
       const head=selection&before,tail=selection&after;
-      if(!headDiff.has(head))headDiff.set(head,diff(start,state));
-      if(!tailDiff.has(tail))tailDiff.set(tail,diff(end,state));
-      const [hl,hh]=headDiff.get(head),[tl,th]=tailDiff.get(tail);
-      return hl+tl===0&&((hh+th)|0)===0;
+      if(!headRatio.has(head))headRatio.set(head,ratio(start,state,false));
+      if(!tailRatio.has(tail))tailRatio.set(tail,ratio(end,state,true));
+      return headRatio.get(head)===tailRatio.get(tail);
+    };
+  }
+  function directRatioCheck({before,after,start,end},pVal,aVal,digits){
+    const h=0.5*10**-digits;
+    const min=Math.max(0,(aVal-h)/pVal)*(1-1e-9),max=(aVal+h)/pVal*(1+1e-9);
+    const headRatio=new Map(),tailRatio=new Map();
+    const factor=(paths,state)=>{
+      const [p,a]=paths.map(path=>path(state));
+      const r=digits===6?a.factor/p.factor:p.factor/a.factor;
+      return Number.isFinite(r)&&r>0?r:NaN;
+    };
+    return (state,selection)=>{
+      const head=selection&before,tail=selection&after;
+      if(!headRatio.has(head))headRatio.set(head,factor(start,state));
+      if(!tailRatio.has(tail))tailRatio.set(tail,factor(end,state));
+      const r=headRatio.get(head)*tailRatio.get(tail);
+      return !(Number.isFinite(r)&&r>0)||r>=min&&r<=max;
     };
   }
   function searchSplitPair(pair,original,record,qty,applied,splits,key,locks,paths,allowEqual,accept,{priceCorrection=false,required}={}){
@@ -385,20 +464,27 @@ const linkedRecords=(()=>{
         start:[0,1].map(side=>buildSplitPath(splits,choices.fixed,side,paths,0,checkpoint.index)),
         end:[0,1].map(side=>buildSplitPath(splits,choices.fixed,side,paths,checkpoint.index)),
       };
-      const quantity=splitRangeCheck(splits,choices,paths,segments,qty,applied,6,paths.quantity);
-      const price=quantity&&sourcePrice!==null&&appliedPrice!==null
-        ?splitRangeCheck(splits,choices,paths,segments,sourcePrice,appliedPrice,4,paths.price):quantity;
-      if(!sameAllowed&&(!quantity||!price))return false;
-      const pairCheck=quantity&&price?(quantity===price?quantity:(state,selection)=>quantity(state,selection)&&price(state,selection)):null;
-      if(sameAllowed&&segments){
-        const samePath=samePathCheck(segments);
-        possible=pairCheck?(state,selection)=>samePath(state,selection)||pairCheck(state,selection):samePath;
-      }else if(!sameAllowed)possible=pairCheck;
+      if(segments){
+        const quantity=splitRangeCheck(splits,choices,paths,segments,qty,applied,6,paths.quantity);
+        const directQty=directRatioCheck(segments,qty,applied,6);
+        const qtyCheck=quantity?(state,selection)=>quantity(state,selection)||directQty(state,selection):directQty;
+        const hasPrice=sourcePrice!==null&&appliedPrice!==null;
+        const price=hasPrice?splitRangeCheck(splits,choices,paths,segments,sourcePrice,appliedPrice,4,paths.price):null;
+        const directPrice=hasPrice?directRatioCheck(segments,sourcePrice,appliedPrice,4):null;
+        const priceCheck=!hasPrice?null:price?(state,selection)=>price(state,selection)||directPrice(state,selection):directPrice;
+        const pairCheck=priceCheck?(state,selection)=>qtyCheck(state,selection)&&priceCheck(state,selection):qtyCheck;
+        if(sameAllowed){
+          const samePath=sameUnitCheck(segments);
+          possible=(state,selection)=>samePath(state,selection)||pairCheck(state,selection);
+        }else possible=pairCheck;
+      }
     }
     const matches=new Map();
     const check=(pPath,aPath)=>{
       if(pPath===aPath)return allowEqual&&qty===applied&&
         (priceCorrection||sourcePrice===null||appliedPrice===null||sourcePrice===appliedPrice);
+      if(sameUnit(pPath,aPath)&&allowEqual&&qty===applied&&
+        (priceCorrection||sourcePrice===null||appliedPrice===null||sourcePrice===appliedPrice))return true;
       if(!matches.has(pPath))matches.set(pPath,new Map());
       const byAssets=matches.get(pPath);
       if(!byAssets.has(aPath)){
@@ -433,10 +519,23 @@ const linkedRecords=(()=>{
         const p=pPath(code),a=aPath(code);
         if(p===a){target-=qty;continue;}
         const source=pathBounds(qty,p,6,paths.quantity);
-        if(!source)return false;
+        if(!source){
+          const direct=sameUnit(p,a)?qty:directUnitValue(qty,p,a,6);
+          if(direct===null)return false;
+          target-=direct;continue;
+        }
+        const direct=sameUnit(p,a)?qty:null;
         const [lo,hi]=source.map(value=>forwardValue(value,a,6));
-        if(lo===hi){target-=lo;continue;}
-        ranges.push({lo,hi,a,source});
+        if(lo===hi){
+          if(direct===null||direct===lo){target-=lo;continue;}
+          ranges.push({lo:Math.min(lo,direct),hi:Math.max(hi,direct),a,source,direct,fixed:lo});
+          continue;
+        }
+        ranges.push({
+          lo:direct===null?lo:Math.min(lo,direct),
+          hi:direct===null?hi:Math.max(hi,direct),
+          a,source,direct,
+        });
       }
       const matched=groupSumMatches(ranges,target,()=>remaining-->0);
       return remaining<0?undefined:matched;
@@ -445,7 +544,7 @@ const linkedRecords=(()=>{
   // 양끝은 가지치기에만 쓴다. 남은 합계에 들어오는 실제 자산 수량을 차례로 찾아 마지막 행까지 확인한다.
   function groupSumMatches(rows,target,spend){
     const tolerance=1e-8;
-    rows.sort((a,b)=>Number(!a.a.next)-Number(!b.a.next)||(a.hi-a.lo)-(b.hi-b.lo));
+    rows.sort((a,b)=>Number(a.fixed===undefined)-Number(b.fixed===undefined)||Number(!a.a.next)-Number(!b.a.next)||(a.hi-a.lo)-(b.hi-b.lo));
     const low=Array(rows.length+1).fill(0),high=low.slice();
     for(let i=rows.length-1;i>=0;i--){
       low[i]=rows[i].lo+low[i+1];
@@ -453,10 +552,12 @@ const linkedRecords=(()=>{
     }
     function search(i,wanted){
       if(i===rows.length)return Math.abs(wanted)<=tolerance;
-      const {lo,hi,a,source}=rows[i];
+      const {lo,hi,a,source,direct,fixed}=rows[i];
       const floor=Math.max(lo,wanted-high[i+1]-tolerance);
       const ceil=Math.min(hi,wanted-low[i+1]+tolerance);
       if(!(floor<=ceil))return false;
+      if(direct!==null&&direct>=floor&&direct<=ceil&&spend()&&search(i+1,wanted-direct))return true;
+      if(fixed!==undefined)return fixed>=floor&&fixed<=ceil&&spend()&&search(i+1,wanted-fixed);
       const steps=[];
       for(let s=a;s.next;s=s.next)steps.push(s);
       let next=floor;
@@ -476,11 +577,11 @@ const linkedRecords=(()=>{
     }
     return search(0,target);
   }
-  function relevantSplits(pair,original,record){
+  function relevantSplits(pair,original,record,extraRows){
     const execution=original.kind==="sell"?original.value[1]?.execution:null;
     const at=Date.parse(record.at);
     const tickers=execution?.group
-      ?new Set((execution.rows||[]).filter(r=>plus(r.qty)!==null).map(row=>groupTicker(pair,row)).filter(Boolean))
+      ?new Set([...(execution.rows||[]),...(extraRows||[])].filter(r=>plus(r.qty)!==null).map(row=>groupTicker(pair,row)).filter(Boolean))
       :new Set([execution?groupTicker(pair,execution):linkTicker(original.ticker)].filter(Boolean));
     return (pair.planner?.splitLog||[]).filter(split=>split&&!split.dismissed&&!(Date.parse(split.appliedAt)<at)&&tickers.has(linkTicker(split.ticker)));
   }
@@ -545,13 +646,13 @@ const linkedRecords=(()=>{
       return constraints.every(matches=>matches(required));
     },{priceCorrection:priceOnly});
   }
-  // 기존 체결의 양쪽 경로로 새 입력을 자산 단위에 옮긴다. 원래 단위의 근사점은
-  // 플래너 반올림의 실제 역상 안으로 제한하고 자산 쪽은 실제 반올림을 다시 적용한다.
+  // 기존 체결의 양쪽 경로로 새 입력을 자산 단위에 옮긴다. 누적 분할 단위가 같으면 그대로 쓰고,
+  // 플래너 반올림의 실제 역상이 없으면 현재 단위 비율의 직접 환산을 시도한다.
   function convertEdit(value,p,a,digits,paths){
-    if(plus(value)===null||p===a)return value;
+    if(plus(value)===null||sameUnit(p,a))return value;
     const cache=digits===6?paths.quantity:paths.price;
     const bounds=pathBounds(value,p,digits,cache);
-    if(!bounds)return null;
+    if(!bounds)return directUnitValue(value,p,a,digits);
     let near=value;
     for(let step=p;step.next;step=step.next)near/=splitRatio(step,digits);
     near=Math.min(bounds[1],Math.max(bounds[0],near));
@@ -560,11 +661,11 @@ const linkedRecords=(()=>{
     const converted=forwardValue(near,a,digits);
     return plus(converted);
   }
-  function editPaths(pair,key,convert){
+  function editPaths(pair,key,convert,extraRows){
     const record=trades(pair)[key],original=record&&target(pair.planner,key);
     if(!original)return undefined;
     const qty=plus(executionAmounts(original)?.qty),applied=plus(record.qty);
-    const splits=relevantSplits(pair,original,record);
+    const splits=relevantSplits(pair,original,record,extraRows);
     if(!splits.length||qty===null||applied===null)return undefined;
     const paths=splitPaths();
     let result=null;
@@ -576,7 +677,7 @@ const linkedRecords=(()=>{
   }
   function tradeEditInAssets(pair,key,trade){
     const converted=editPaths(pair,key,(p,a,paths,original,record)=>{
-      if(p===a)return trade;
+      if(sameUnit(p,a))return trade;
       const previousQty=plus(executionAmounts(original)?.qty),[previousPrice,appliedPrice]=tradePrices(original,record);
       const qty=trade.qty===previousQty?plus(record.qty):convertEdit(trade.qty,p,a,6,paths);
       const price=trade.price===previousPrice&&appliedPrice!==null?appliedPrice:convertEdit(trade.price,p,a,4,paths);
@@ -590,13 +691,16 @@ const linkedRecords=(()=>{
       const pPath=groupPaths(pSeq,paths),aPath=groupPaths(aSeq,paths);
       const previous=new Map(original.value[1].execution.rows.map(row=>[row.targetId,row.qty]));
       const reflected=new Map((record.items||[]).map(row=>[row.id,Math.abs(row.shares??row.qty)]));
-      return rows.map(row=>{
+      const out=[];
+      for(const row of rows){
         const code=groupTicker(pair,row),p=pPath(code),a=aPath(code),old=plus(reflected.get(row.targetId));
-        const qty=p!==a&&row.qty===previous.get(row.targetId)&&old!==null&&witnessMatch(row.qty,old,p,a,6,paths.quantity)
+        const qty=!sameUnit(p,a)&&row.qty===previous.get(row.targetId)&&old!==null&&witnessMatch(row.qty,old,p,a,6,paths.quantity)
           ?old:convertEdit(row.qty,p,a,6,paths);
-        return {...row,qty};
-      });
-    });
+        if(plus(row.qty)!==null&&qty===null)return null;
+        out.push({...row,qty});
+      }
+      return out;
+    },rows);
     return converted===undefined?rows:converted;
   }
   // 취소 후 잔존 반영과 구형 탭 경쟁의 서로 다른 체결을 게시 전에 감지한다.
@@ -611,7 +715,7 @@ const linkedRecords=(()=>{
     const value=plus(amounts?.value), appliedValue=plus(record.value);
     const [price,appliedPrice]=tradePrices(original,record);
     const priceOnly=qty===applied;
-    // 같은 수량·같은 가격이어도 엇갈린 분할 경로에서는 단위가 맞는 수량·가격이어야 한다. 동일 경로의 가격 정정은 허용한다.
+    // 같은 수량·같은 가격이어도 누적 분할 단위가 다르면 단위가 맞는 수량·가격이어야 한다. 같은 최종 단위의 가격 정정은 허용한다.
     const valueMismatch=value!==null&&appliedValue!==null&&value!==appliedValue;
     if(valueMismatch||qty!==null&&applied!==null&&
       !splitExplainsTrade(pair,key,original,record,qty,applied,context,priceOnly)){

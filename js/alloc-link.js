@@ -218,8 +218,14 @@ function redrawTrade(result,draw){
 function apply(key, o, picks){
   const a=allocOf();if(!a||!tradeAccountsSafe(a,[key],picks.map(p=>p.id)))return false;
   const before=buyAverageBefore(a,key),previous=a.trades?.[key];
-  const rec=applyTrade(a,assetStore.prices,key,{...o.trade,ticker:o.ticker},o.label,picks);
-  if(o.group&&rec&&previous)rec.at=previous.at; // 정정도 원래 체결의 분할 이력을 이어서 읽는다.
+  let rec=applyTrade(a,assetStore.prices,key,{...o.trade,ticker:o.ticker},o.label,picks);
+  if(o.group&&previous){
+    if(!rec&&plus(o.trade?.qty)){
+      const items=picks.filter(p=>p?.unit==="shares"&&plus(p.n)!==null&&allocItemById(a,p.id)).map(p=>({id:p.id,shares:0}));
+      rec={label:String(o.label||""),at:previous.at,qty:plus(o.trade.qty),price:plus(o.trade.price),value:plus(o.trade.value),items};
+      a.trades={...(a.trades&&typeof a.trades==="object"?a.trades:{}),[key]:rec};
+    }else if(rec)rec.at=previous.at; // 정정도 원래 체결의 분할 이력을 이어서 읽는다.
+  }
   const average=matchBuyAverage(a,key,before,o.trade);
   const had=!!previous;
   if(!rec&&!had&&!o.saveSource)return true;
