@@ -1067,3 +1067,89 @@ test('소분류별 투자구성 분류 지정: 한 그룹 안의 지정 소분�
   assert.equal(Object.hasOwn(merged.allocation.groups[0].sections[0], 'classId'), false);
   assert.equal(merged.allocation.groups[0].sections[1].classId, 'c-raw');
 });
+
+test('역분할 후 소수점 체결 취소·정정·보유량 0 경계·동기화는 소수점 수량을 유지하고 일반 ETF 신규 주문 정수 단위는 보존한다', () => {
+  const splitCtx = vm.createContext({console, Math, Number, String, Array, Object, Set, Map, JSON, Date, Error, BigInt, Intl});
+  for (const f of ['js/prices.js', 'js/ma-ladder.js', 'js/assets-calc.js', 'js/split-adjust.js', 'js/linked-records.js']) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', f), 'utf8'), splitCtx, {filename: f});
+  }
+  const splitApi = vm.runInContext('({splitPreview, applySplit, appendSplitLog})', splitCtx);
+  const lp = {fx: 1000, stocks: {'111111': {kind: '국내', close: 10000, currency: 'KRW'}}};
+
+  // 1) 재현 사례: 10주 보유 → 1주 매도(9주) → 3:1 역분할(보유 3주, shares:-0.333333) → revertTrade → 3.333333주 복원·기록 삭제
+  const planner = {plans: [{id: 'p1', title: '테스트', ticker: '111111', currency: 'KRW', stages: 1, checked: [true], holdings: [{name: '계좌', shares: 10}], fills: {0: {plannedQty: 1, qty: 1, price: 10000}}}], futures: {}};
+  const assetsDoc = {version: 1, allocation: {groups: [{id: 'g1', name: '계좌', items: [{id: 'a', name: 'ETF', ticker: '111111', shares: 10}]}], cash: [], classes: []}};
+  c.applyTrade(assetsDoc.allocation, lp, 'sell:p1:0', {sign: -1, qty: 1, price: 10000, currency: 'KRW'}, '1회 매도', [{id: 'a', unit: 'shares', n: 1}]);
+  assert.equal(assetsDoc.allocation.groups[0].items[0].shares, 9);
+  const pv = splitApi.splitPreview(planner, assetsDoc, {ticker: '111111', from: 3, to: 1, exDate: '2026-06-01'});
+  const ap = splitApi.applySplit(planner, assetsDoc, pv);
+  splitApi.appendSplitLog(ap.plannerData, {id: 's1', ticker: '111111', from: 3, to: 1, exDate: '2026-06-01', appliedAt: '2026-06-01T00:00:00Z', planner: ap.plannerChanged, assets: ap.assetsChanged, plannerTrades: ap.plannerTrades, assetsTrades: ap.assetsTrades});
+  const afterSplit = ap.assetsDoc.allocation, cont = structuredClone(afterSplit);
+  assert.equal(afterSplit.groups[0].items[0].shares, 3);
+  assert.equal(afterSplit.trades['sell:p1:0'].items[0].shares, -0.333333);
+  assert.ok(c.revertTrade(afterSplit, 'sell:p1:0'));
+  assert.equal(afterSplit.groups[0].items[0].shares, 3.333333, '역분할 소수점 체결 취소 시 보유량 3.333333주 복원');
+  assert.equal(afterSplit.trades, undefined, '체결 기록 삭제');
+  assert.equal(c.linkSummary(afterSplit, lp, '111111').shares, 3.333333, 'linkSummary도 소수점 보유량을 유지');
+
+  // 2) 일반 ETF 신규 주문은 정수 주 단위를 유지하되 기존 소수점 보유량은 유실하지 않는다
+  const newOrderAlloc = {groups: [{id: 'g1', items: [{id: 'a', ticker: '111111', shares: 10}, {id: 'f', ticker: '111111', shares: 3.333333}]}], cash: [], classes: []};
+  assert.equal(c.tradeRows(newOrderAlloc, lp, '111111', {sign: -1, qty: 1.4, price: 10000, currency: 'KRW'})[0].n, 1, 'tradeRows 신규 일반 ETF는 정수');
+  c.applyTrade(newOrderAlloc, lp, 'sell:new:0', {sign: -1, qty: 1.4, price: 10000, currency: 'KRW'}, '신규 정수', [{id: 'a', unit: 'shares', n: 1.4}]);
+  assert.equal(newOrderAlloc.groups[0].items[0].shares, 9);
+  assert.equal(newOrderAlloc.trades['sell:new:0'].items[0].shares, -1, '신규 일반 ETF 주문은 정수 1주만 반영');
+  assert.equal(c.applyTrade(newOrderAlloc, lp, 'sell:tiny:0', {sign: -1, qty: 0.4, price: 10000, currency: 'KRW'}, '신규 소수', [{id: 'a', unit: 'shares', n: 0.4}]), null, '신규 0.4주는 0주로 반올림되어 미반영');
+  c.applyTrade(newOrderAlloc, lp, 'sell:frac:0', {sign: -1, qty: 1, price: 10000, currency: 'KRW'}, '소수 보유에서 1주 매도', [{id: 'f', unit: 'shares', n: 1}]);
+  assert.equal(newOrderAlloc.groups[0].items[1].shares, 2.333333, '기존 소수점 보유량에서 정수 1주 매도 시 소수부 보존');
+  c.revertTrade(newOrderAlloc, 'sell:frac:0');
+  assert.equal(newOrderAlloc.groups[0].items[1].shares, 3.333333, '취소 시 소수부 그대로 복원');
+
+  // 3) 역분할 후 연속 정정(0.333333 → 0.666667 → 1 → 1.333333 → 0.333333 → 취소)
+  c.rescaleTrade(cont, 'sell:p1:0', {qty: 0.666667, price: 30000});
+  assert.deepEqual([cont.groups[0].items[0].shares, cont.trades['sell:p1:0'].items[0].shares], [2.666666, -0.666667]);
+  c.rescaleTrade(cont, 'sell:p1:0', {qty: 1, price: 30000});
+  assert.deepEqual([cont.groups[0].items[0].shares, cont.trades['sell:p1:0'].items[0].shares], [2.333333, -1]);
+  c.rescaleTrade(cont, 'sell:p1:0', {qty: 1.333333, price: 30000});
+  assert.deepEqual([cont.groups[0].items[0].shares, cont.trades['sell:p1:0'].items[0].shares], [2, -1.333333]);
+  c.rescaleTrade(cont, 'sell:p1:0', {qty: 0.333333, price: 30000});
+  assert.deepEqual([cont.groups[0].items[0].shares, cont.trades['sell:p1:0'].items[0].shares], [3, -0.333333]);
+  c.revertTrade(cont, 'sell:p1:0');
+  assert.equal(cont.groups[0].items[0].shares, 3.333333);
+
+  // 4) 보유량 0 경계: 전량 매도 역분할 복원, fresh 매수 역분할 취소(칸 삭제·0 하한), 정정 0 절사 후 복원
+  const zeroAlloc = {groups: [{id: 'g1', items: [
+    {id: 'sold0', ticker: '111111', shares: 0},
+    {id: 'freshBuy', ticker: '111111', shares: 0.333333},
+    {id: 'lowBuy', ticker: '111111', shares: 0.1},
+    {id: 'capSell', ticker: '111111', shares: 0.333333},
+  ]}], trades: {
+    'sell:z:0': {label: '전량 매도', at: '2026-01-01T00:00:00Z', qty: 0.333333, price: 30000, value: null, items: [{id: 'sold0', shares: -0.333333}]},
+    'buy:z:0': {label: '새 칸 매수', at: '2026-01-01T00:00:00Z', qty: 0.333333, price: 30000, value: null, items: [{id: 'freshBuy', shares: 0.333333, fresh: true}]},
+    'buy:z:1': {label: '부족 매수', at: '2026-01-01T00:00:00Z', qty: 0.333333, price: 30000, value: null, items: [{id: 'lowBuy', shares: 0.333333}]},
+    'sell:z:1': {label: '절사 매도', at: '2026-01-01T00:00:00Z', qty: 0.333333, price: 30000, value: null, items: [{id: 'capSell', shares: -0.333333}]},
+  }, cash: [], classes: []};
+  c.revertTrade(zeroAlloc, 'sell:z:0');
+  assert.equal(zeroAlloc.groups[0].items[0].shares, 0.333333, '보유 0에서 역분할 매도 취소 시 0.333333 복원');
+  c.revertTrade(zeroAlloc, 'buy:z:0');
+  assert.equal(Object.hasOwn(zeroAlloc.groups[0].items[1], 'shares'), false, 'fresh 역분할 매수 취소 시 0이면 shares 칸 삭제');
+  c.revertTrade(zeroAlloc, 'buy:z:1');
+  assert.equal(zeroAlloc.groups[0].items[2].shares, 0, '보유량보다 큰 역분할 매수 취소도 0 아래로 내려가지 않음');
+  c.rescaleTrade(zeroAlloc, 'sell:z:1', {qty: 1, price: 30000});
+  assert.deepEqual([zeroAlloc.groups[0].items[3].shares, zeroAlloc.trades['sell:z:1'].items[0].shares], [0, -0.666666], '정정 시 0 하한 절사 및 실제 증감만 누적');
+  c.revertTrade(zeroAlloc, 'sell:z:1');
+  assert.equal(zeroAlloc.groups[0].items[3].shares, 0.666666, '0 절사 정정 후 취소 시 원래 합 0.666666 복원');
+
+  // 5) 양쪽 동기화(mergeAssets/mergeHoldings): 한쪽 역분할 체결 취소 + 다른쪽 수동 보유 수정 병합 시 소수점 보존·충돌 없음
+  const baseDoc = {version: 1, allocation: {savedAt: '2026-06-01T00:00:00Z', groups: [{id: 'g1', name: '계좌', items: [{id: 'a', name: 'ETF', ticker: '111111', shares: 3}]}], trades: {'sell:p1:0': {label: '1회 매도', at: '2026-01-01T00:00:00Z', qty: 0.333333, price: 30000, value: null, items: [{id: 'a', shares: -0.333333}]}}, cash: [], classes: []}};
+  const localDoc = structuredClone(baseDoc);
+  localDoc.allocation.savedAt = '2026-06-02T00:00:00Z';
+  c.revertTrade(localDoc.allocation, 'sell:p1:0');
+  const remoteDoc = structuredClone(baseDoc);
+  remoteDoc.allocation.savedAt = '2026-06-03T00:00:00Z';
+  remoteDoc.allocation.groups[0].items[0].shares = 5; // 원격에서 +2주 직접 수정
+  const merged = c.mergeAssets(localDoc, remoteDoc, baseDoc, new Map([['sell:p1:0', undefined]]));
+  assert.equal(merged.conflicts, 0, '소수점 취소와 수동 수정 병합 시 거짓 충돌 없음');
+  assert.equal(merged.doc.allocation.groups[0].items[0].shares, 5.333333, '양쪽 동기화 병합 후 5.333333주 보존');
+  assert.equal(merged.doc.allocation.trades, undefined);
+});
+

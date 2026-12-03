@@ -415,12 +415,16 @@ function shift(o){
   const it=uniqueAllocItem(a,o.targetId), row=it&&(plus(o.trade?.qty)||plus(o.trade?.value))?tradeRows(a,assetStore.prices,o.ticker,o.trade,o.targetId).find(r=>r.it.id===it.id):null;
   if(!it)return;
   const dir=o.trade?.sign<0?-1:1, items=Array.isArray(rec.items)?rec.items:[];let done=0,short=false,field="shares";
-  if(row?.n){
-    field=row.unit==="shares"?"shares":"amount";const step=field==="shares"?row.step:0.01, s=field==="amount"?allocationSummary(a,assetStore.prices):null;
-    const was=finite(it.amount)||0, v=s?.items.get(it.id)?.value||0, want=field==="shares"?row.n:row.n*(was>0&&v>0?was/v:1);
+  const shareQty=row?.unit==="shares"&&!row.converted?plus(o.trade?.qty):null;
+  const rawN=shareQty!==null?linkRound(shareQty,shareAdjustStep(it,shareQty)):row?.n;
+  if(rawN){
+    field=row.unit==="shares"?"shares":"amount";
+    const existing=items.find(x=>x?.id===it.id&&finite(x[field])!==null&&!x.converted);
+    const step=field==="shares"?shareHoldStep(it,it.shares,rawN,existing?.shares):0.01, s=field==="amount"?allocationSummary(a,assetStore.prices):null;
+    const was=finite(it.amount)||0, v=s?.items.get(it.id)?.value||0, want=field==="shares"?rawN:rawN*(was>0&&v>0?was/v:1);
     const fresh=finite(it[field])===null;done=bumpField(it,field,dir*want,step);short=Math.abs(done)+step/2<want;
     if(done&&field==="amount"&&!(was>0)&&finite(it.shares)===null)resetBase(it,assetStore.prices,a);
-    const e=done&&items.find(x=>x?.id===it.id&&finite(x[field])!==null&&!x.converted);
+    const e=done&&existing;
     if(e){e[field]=linkRound(e[field]+done,step);delete e.exact;if(e.fresh&&field==="shares"&&!(finite(it.shares)>0))delete it.shares;}else if(done)items.push({id:it.id,[field]:done,...(fresh&&field==="shares"?{fresh:true}:{})});
     rec.items=items.filter(x=>finite(x?.shares)||finite(x?.amount)||finite(x?.exact)); // 0이 됐어도 반올림 전 양(exact, rescaleTrade)이 남은 계좌는 둔다
   }

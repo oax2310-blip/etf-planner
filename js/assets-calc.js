@@ -550,12 +550,15 @@ function syncPurchaseTargets(before, after, prices){
 //   qty(주)·price(체결 통화)·value(만원)는 반영할 때의 체결 크기 — 체크 뒤 체결 수량·가격·금액을 고치면 같은 비율로 items를 다시 맞춘다(rescaleTrade).
 //   기준 티커와 실제 ETF 단위가 다르면 투자 금액을 실제 ETF 가격으로 나눈 주수를 내림하고 items[].converted로 표시해 금액 비율로 정정한다.
 // 출처 키(기존 반영을 되돌리는 데 쓰는 형식): 'sell:계획 id:회차', 'cut:재매수 종목 id:회차', 'rebuy:재매수 종목 id:단계 이름:회차', 'buy:자산 종목 id:회차 키(이동평균선 돌파) 또는 회차 id(직접 입력)'.
-// 종목마다 단위: 보유 수량 칸(shares, 0 포함)이 있으면 수량(비트코인 0.00000001, 나머지 1주), 없으면 금액(amount, 만원). 빈 종목(수량 없고 금액 0)은 체결 수량을 알면 수량.
+// 종목마다 단위: 보유 수량 칸(shares, 0 포함)이 있으면 수량(비트코인 0.00000001, 나머지 신규 주문은 1주; 역분할 등으로 이미 소수점이 생긴 보유·반영의 취소·정정은 소수점 유지), 없으면 금액(amount, 만원). 빈 종목(수량 없고 금액 0)은 체결 수량을 알면 수량.
 //   금액 종목이 시세를 따라가면(base) 금액 칸은 '넣을 때 가격' 기준이라, 지금 평가액 V만원을 사고팔면 amount를 V × (amount ÷ 지금 평가액)만큼 바꾼다(기준 가격 base는 그대로 — 입력 대비 수익률 유지).
 //   금액 0에서 사면 기준 가격을 지금 시세로 다시 잡는다(resetBase).
 const linkTicker = t => { const s=String(t||"").trim().toUpperCase(); return s==="비트코인"?"BTC-USD":s.replace(/^A(\d[0-9A-Z]{5})$/,"$1"); };
 const linkStep = it => linkTicker(assetTradeTicker(it))==="BTC-USD" ? 1e-8 : 1;
-const linkRound = (v, step) => step<1 ? Number((Math.round(v/step)*step).toFixed(8)) : Math.round(v/step)*step;
+const linkRound = (v, step) => (step<1 ? Number((Math.round(v/step)*step).toFixed(8)) : Math.round(v/step)*step) || 0;
+const hasShareFraction = v => { const n=finite(v); return n!==null&&Math.abs(n-Math.round(n))>1e-12; };
+const shareAdjustStep = (it, ...values) => { const step=linkStep(it); return step<1?step:values.some(hasShareFraction)?1e-6:step; };
+const shareHoldStep = (it, ...values) => { const step=linkStep(it); return step<1?step:values.some(hasShareFraction)?1e-8:step; };
 function allocItemById(alloc, id){ for(const g of alloc?.groups||[])for(const it of g.items||[])if(it.id===id)return it; return null; }
 // 연결 종목 [{g, it}]: 종목 코드가 같은 종목 + ownId 종목(분할매수 계획이 붙은 종목). 종목 코드가 비었으면 ownId만.
 function linkedItems(alloc, ticker, ownId=null){
@@ -569,7 +572,7 @@ function linkSummary(alloc, prices, ticker, ownId=null){
   const list=linkedItems(alloc,ticker,ownId);if(!list.length)return null;
   const s=allocationSummary(alloc,prices), rows=list.map(x=>({...x,value:s.items.get(x.it.id)?.value||0})), value=rows.reduce((n,r)=>n+r.value,0);
   const {target,scope}=linkedAllocationTarget(list,s);
-  const allShares=list.every(x=>finite(x.it.shares)!==null&&linkTicker(assetTradeTicker(x.it))===linkTicker(ticker)), step=linkStep(list[0].it);
+  const allShares=list.every(x=>finite(x.it.shares)!==null&&linkTicker(assetTradeTicker(x.it))===linkTicker(ticker)), step=allShares?shareHoldStep(list[0].it,...list.map(x=>x.it.shares)):linkStep(list[0].it);
   return {rows, value, pct:s.pct(value), target, scope, gap:target!==null?target/100*s.base-value:null, shares:allShares?linkRound(list.reduce((n,x)=>n+finite(x.it.shares),0),step):null, base:s.base, fx:s.fx};
 }
 // 체결 = {sign: -1 매도·손절, 1 매수, qty?: 수량, price?: 가격(계획 통화), currency: "KRW"|"USD", value?: 금액(만원)}. 모르는 값은 null.
@@ -592,12 +595,14 @@ function bumpField(it, field, d, step){
 }
 // 반영: picks = [{id, unit, n}](n은 tradeRows와 같은 단위·양수). 같은 키가 남아 있으면(다른 기기 기록을 고른 경우 등) 먼저 되돌린다. 반영한 기록(없으면 null).
 function applyTrade(alloc, prices, key, trade, label, picks){
-  revertTrade(alloc,key);
+  const previous=revertTrade(alloc,key);
   const s=allocationSummary(alloc,prices), sign=trade?.sign<0?-1:1, items=[];
   for(const p of picks||[]){
     const it=allocItemById(alloc,p?.id), n=plus(p?.n);if(!it||!n)continue;
     if(p.unit==="shares"){
-      const fresh=finite(it.shares)===null, add=bumpField(it,"shares",sign*n,linkStep(it));
+      const fresh=finite(it.shares)===null, prevRow=previous?.items?.find(e=>e?.id===it.id);
+      const orderStep=previous&&(hasShareFraction(prevRow?.shares)||hasShareFraction(it.shares))?shareAdjustStep(it,n):linkStep(it), delta=linkRound(sign*n,orderStep);
+      const add=delta?bumpField(it,"shares",delta,shareHoldStep(it,it.shares,delta)):0;
       if(add)items.push({id:it.id,shares:add,...(fresh?{fresh:true}:{}),...(trade?.ticker&&linkTicker(trade.ticker)!==linkTicker(assetTradeTicker(it))?{converted:true}:{})});
     }else{
       const was=finite(it.amount)||0, v=s.items.get(it.id)?.value||0, add=bumpField(it,"amount",sign*n*(was>0&&v>0?was/v:1),0.01);
@@ -617,7 +622,7 @@ function revertTrade(alloc, key){
   const rec=alloc?.trades?.[key];if(!rec)return null;
   for(const e of Array.isArray(rec.items)?rec.items:[]){
     const it=allocItemById(alloc,e?.id);if(!it)continue;
-    if(finite(e.shares)!==null){if(e.shares)bumpField(it,"shares",-e.shares,linkStep(it));if(e.fresh&&!(finite(it.shares)>0))delete it.shares;}
+    if(finite(e.shares)!==null){if(e.shares)bumpField(it,"shares",-e.shares,shareHoldStep(it,it.shares,e.shares));if(e.fresh&&!(finite(it.shares)>0))delete it.shares;}
     if(finite(e.amount))bumpField(it,"amount",-e.amount,0.01);
   }
   delete alloc.trades[key];if(!Object.keys(alloc.trades).length)delete alloc.trades;
@@ -636,23 +641,24 @@ function rescaleTrade(alloc, key, trade){
   const fShares=rq??rv??rpq, fAmount=rv??rpq??rq;
   const start=(e,field,step)=>{const n=finite(e[field]), x=finite(e.exact);return x&&(!n||Math.sign(x)===Math.sign(n))&&Math.abs(x-(n||0))<2*step?x:n;};
   const keep=(e,exact,n,step)=>{if(exact&&Math.abs(exact-n)>step*1e-6)e.exact=Number(exact.toPrecision(12));else delete e.exact;};
+  const rescaleStep=(it,e)=>hasShareFraction(e.shares)||!e.converted&&hasShareFraction(it.shares)&&hasShareFraction(q)?shareAdjustStep(it,e.shares,q):linkStep(it);
   const targets=new Map(), groups=new Map();
   for(const e of Array.isArray(rec.items)?rec.items:[]){
     const it=allocItemById(alloc,e?.id);if(!it||finite(e.shares)===null)continue;
     const factor=e.converted?fAmount:fShares;if(!factor||factor===1)continue;
-    const step=linkStep(it), from=start(e,"shares",step);if(!from)continue;
+    const step=rescaleStep(it,e), from=start(e,"shares",step);if(!from)continue;
     const sign=from<0?-1:1, key=`${step}:${sign}:${!!e.converted}`, rows=groups.get(key)||[], scaled=Math.abs(from)/step*factor;
     rows.push({e,step,sign,scaled,base:Math.floor(scaled),fraction:scaled-Math.floor(scaled)});groups.set(key,rows);
   }
   for(const rows of groups.values()){
     const total=rows.reduce((n,r)=>n+r.scaled,0),extra=Math.max(0,(rows[0].e.converted?Math.floor(total+1e-9):Math.round(total))-rows.reduce((n,r)=>n+r.base,0));
     [...rows].sort((a,b)=>b.fraction-a.fraction).slice(0,extra).forEach(r=>r.base++);
-    rows.forEach(r=>targets.set(r.e,{n:linkRound(r.sign*r.base*r.step,r.step),exact:r.sign*r.scaled*r.step}));
+    rows.forEach(r=>targets.set(r.e,{n:linkRound(r.sign*r.base*r.step,r.step),exact:r.sign*r.scaled*r.step,step:r.step}));
   }
   let changed=false;
   for(const e of Array.isArray(rec.items)?rec.items:[]){
     const it=allocItemById(alloc,e?.id), t=targets.get(e);if(!it)continue;
-    if(t){const step=linkStep(it), add=bumpField(it,"shares",t.n-e.shares,step);if(add){e.shares=linkRound(e.shares+add,step);changed=true;}keep(e,t.exact,t.n,step);}
+    if(t){const bumpStep=shareHoldStep(it,it.shares,e.shares,t.n), add=bumpField(it,"shares",t.n-e.shares,bumpStep);if(add){e.shares=linkRound(e.shares+add,bumpStep);changed=true;}keep(e,t.exact,t.n,t.step);}
     else if(finite(e.shares)===null&&finite(e.amount)!==null){
       if(fAmount&&fAmount!==1){
         const from=start(e,"amount",0.01);
@@ -1014,8 +1020,8 @@ function mergeHoldings(m, section, local, remote, base, linkedChoices, newer){
   for(const [id,it] of M)for(const field of fields){
     const peers=[L.get(id),R.get(id),B.get(id)];
     const [l,r,b]=peers.map(item=>finite(item?.[field]));
-    const step=field==="shares"?linkStep(it):0.01, near=(x,y)=>Math.abs(x-y)<step/2;
     const [dl,dr,was,merged]=deltas.map(changes=>moved(changes,id,field));
+    const step=field==="shares"?shareHoldStep(it,l,r,b,dl,dr,was,merged):0.01, near=(x,y)=>Math.abs(x-y)<step/2;
     if(linked.get(id)?.has(field)&&(!near(dl,dr)||!near(dl,merged))){
       const identity=item=>[linkTicker(item.ticker),linkTicker(assetTradeTicker(item))].join("/");
       const basis=item=>field==="amount"?[finite(item.base),finite(item.shares)!==null]:[finite(item.shares)===null&&finite(item.amount)>0];

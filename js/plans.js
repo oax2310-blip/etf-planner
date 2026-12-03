@@ -252,7 +252,8 @@ function recordPlanGroupFill(p,i,changes,complete=false,redraw=renderPlans){
     const old=Math.abs(entry?.shares??entry?.qty??(e.rows[j].qty||0)),preserve=!!entry&&row.qty===e.rows[j].qty;
     if(!row.qty&&!(preserve&&n>0))continue;
     const found=uniquePlanSaleItem(row.targetId),held=found?planSaleHolding(found,p).held:null,rate=row.currency==="USD"?row.fx:1;
-    if(n===null||!found||linkTicker(assetTradeTicker(found.it))!==linkTicker(row.ticker)||!(row.price>0)||!(rate>0)||!preserve&&(held===null||n-old>held))return redraw();
+    const available=row.unit==="shares"&&reflection&&found&&finite(found.it.shares)!==null&&(hasShareFraction(n)||hasShareFraction(old))?Math.max(0,finite(found.it.shares)):held;
+    if(n===null||!found||linkTicker(assetTradeTicker(found.it))!==linkTicker(row.ticker)||!(row.price>0)||!(rate>0)||!preserve&&(available===null||n-old>available+1e-9))return redraw();
     const amount=row.qty*row.price*rate/1e4;value+=amount;assetQty+=n;
     picks.push({id:row.targetId,unit:row.unit,n:row.unit==="shares"?n:amount,qty:n,preserve});
   }
