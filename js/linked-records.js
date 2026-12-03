@@ -84,22 +84,34 @@ const linkedRecords=(()=>{
     for(const {from,to} of steps)v=round(v*(to/from),digits);
     return v;
   }
-  // forwardValue(x,steps,digits)===value인 원본 x의 구간. 단계 f(x)=round(x·to/from,digits), h=0.5·10^-digits.
-  // 뒤에서부터 [L,U]의 역상 [(L−h)/r,(U+h)/r]을 구한다. 중간 단계 입력은 앞 단계 반올림 결과라 digits자리 격자로
-  // 좁히고, 경계는 한 격자 넓힌 뒤 같은 round로 f(g)∈[L,U]를 확인해 다듬는다(…5 동점 처리). 첫 단계 입력(원본)은
-  // 가져온 기록 호환을 위해 자릿수를 가정하지 않는 실수 구간으로 둔다. 결과가 없으면 null.
+  // 단조 판정 test가 0에서 거짓일 때 [마지막 거짓, 첫 참]을 double 이분 탐색으로 찾는다. a·b는 경계 근사값이다.
+  // 중간값이 양끝과 같아지면 멈추므로 값의 크기(안전한 정수 범위 밖, 무한대)와 관계없이 끝난다.
+  function crossing(test,a,b){
+    if(test(0))return [-Infinity,0];
+    let l=test(a/2)?0:a/2,r=Math.min(b*2+1,Number.MAX_VALUE);
+    if(!test(r))r=Number.MAX_VALUE;
+    if(!test(r))return [r,Infinity];
+    for(;;){
+      const m=l+(r-l)/2;
+      if(!(m>l&&m<r))return [l,r];
+      if(test(m))r=m;else l=m;
+    }
+  }
+  // forwardValue(x,steps,digits)===value인 원본 x의 구간. 단계 f(x)=round(x·to/from,digits).
+  // 뒤에서부터 각 단계의 입력 구간을 forwardValue와 같은 round로 판정해 정확히 구한다(…5 동점, 큰 값의 곱셈 오차 포함).
+  // 근사 [(L−h)/r,(U+h)/r](h=0.5·10^-digits)는 탐색 시작점으로만 쓴다. 중간 단계 입력은 앞 단계 반올림 결과라
+  // digits자리 격자로 좁히고, 첫 단계 입력(원본)은 가져온 기록 호환을 위해 자릿수를 가정하지 않는 실수(double) 구간으로 둔다.
+  // 격자 번호를 정수로 세지 않아 안전한 정수 범위를 넘는 값에서도 멈추지 않는다. 결과가 없으면 null.
   function preimage(value,steps,digits){
-    const scale=10**digits,h=0.5/scale;
+    const h=0.5*10**-digits;
     let lo=value,hi=value;
     for(let i=steps.length-1;i>=0;i--){
       const r=steps[i].to/steps[i].from,a=Math.max(0,(lo-h)/r),b=(hi+h)/r;
-      if(i===0)return [a,b];
-      const f=k=>round(k/scale*r,digits),limit=Math.ceil(b*scale)+1;
-      let kLo=Math.max(0,Math.floor(a*scale)-1),kHi=limit;
-      while(kLo<=limit&&f(kLo)<lo)kLo++;
-      while(kHi>=kLo&&f(kHi)>hi)kHi--;
-      if(kLo>kHi||f(kLo)>hi)return null;
-      lo=kLo/scale;hi=kHi/scale;
+      const input=i===0?x=>x:x=>round(x,digits),f=x=>round(input(x)*r,digits);
+      const first=crossing(x=>f(x)>=lo,a,b)[1],last=crossing(x=>f(x)>hi,a,b)[0];
+      if(!(first<=last))return null;
+      lo=input(first);hi=input(last);
+      if(!(lo<=hi))return null;
     }
     return [lo,hi];
   }

@@ -2224,7 +2224,7 @@ function splitFixtures(q,price){
 }
 function splitRunner(){
   const runner=makeStorageSale();
-  vm.runInContext(loadFile('split-adjust.js'),runner.ctx,{filename:'split-adjust.js'});
+  for(const file of ['split-adjust.js','records-sync.js','linked-records.js'])vm.runInContext(loadFile(file),runner.ctx,{filename:file});
   return runner;
 }
 // 실제 splitPreview·applySplit·appendSplitLog로 분할을 차례로 적용한다(scoped=false면 옛 이력).
@@ -2322,6 +2322,110 @@ test('18차 시드 고정 무작위 분할 조합의 정상 반올림 결과는 
       `무작위 ${n}: 원본 ${q}@${price} ${JSON.stringify(steps.map(([f,t,g])=>[f,t,g===splitPOnly?'P':g===splitAOnly?'A':'공통']))} → ${JSON.stringify(v)}`);
   }
   assert.ok(differ>200,`수량이 달라진 사례가 충분해야 한다(${differ})`);
+});
+
+// 19차: 역상 격자 탐색은 안전한 정수 범위 밖·극단 누적 분할에서도 멈추지 않는다.
+// 실제 외부 JSON 검증(externalData)과 linkedRecords.assertPaired를 vm 실행 제한 안에서 먼저 돌려, 멈추면 시간 초과로 실패시킨다.
+function pairedWithin(runner,pair,base,ms=5000){
+  runner.ctx.fx={pair,base};
+  return vm.runInContext(`(()=>{
+    const read=([p,a])=>({planner:externalData.planner(JSON.parse(JSON.stringify(p))),assets:externalData.assets(JSON.parse(JSON.stringify(a)))});
+    const base=read(fx.base);
+    try{linkedRecords.assertPaired(read(fx.pair),{base,remote:base});return 'ok';}catch(e){return e.message;}
+  })()`,runner.ctx,{timeout:ms});
+}
+const pairedBlocked=/수량 또는 금액이 달라 동기화를 보류/;
+async function expectPublish(runner,pair,base,count,tag){
+  const t=Date.now(),verdict=pairedWithin(runner,pair,base);
+  assert.ok(Date.now()-t<5000,`${tag} 판정 시간`);
+  if(count)assert.equal(verdict,'ok',`${tag} 판정`);else assert.match(verdict,pairedBlocked,`${tag} 판정`);
+  assert.equal((await syncTradePair(pair,base)).server.published.length,count,tag);
+}
+const rawSplit=(id,from,to,day,planner,key)=>({id,ticker:'111111',from,to,exDate:'2026-11-'+day,appliedAt:'2026-11-'+day+'T00:00:00Z',
+  planner,assets:!planner,plannerTrades:planner?[key]:[],assetsTrades:planner?[]:[key]});
+
+test('19차 외부 분할 이력이 안전한 정수 범위를 넘는 중간 격자를 만들어도 판정이 끝나고 불일치는 게시하지 않는다',async()=>{
+  const runner=splitRunner();
+  const [,key,planner]=splitFixtures(1,10000)[0];
+  const alloc=q=>testAllocation([testAsset('t1','111111',50)],{[key]:{label:'매도 1회',at:splitAt,qty:q,price:10000,value:null,items:[{id:'t1',shares:-q}]}});
+  const base=[planner,{version:1,allocation:alloc(2)}];
+  const withLog=log=>[{...plain(planner),splitLog:log},{version:1,allocation:alloc(2)}];
+  const days=n=>String(10+n).padStart(2,'0');
+  // 지적 재현: P 1주@10000에 P 단독 100:1 6건, A 2주@10000에 A 단독 2:1 1건(수량 방향 역상이 1e12까지 커짐)
+  const repro=[...Array(6)].map((_,i)=>rawSplit('x'+i,100,1,days(i),true,key)).concat(rawSplit('y',2,1,days(6),false,key));
+  await expectPublish(runner,withLog(repro),base,0,'지적 재현(수량 방향)');
+  // 가격 방향: P 단독 1:100 6건이면 가격 역상이 1e16까지 커진다.
+  const priceDir=[...Array(6)].map((_,i)=>rawSplit('u'+i,1,100,days(i),true,key)).concat(rawSplit('v',2,1,days(6),false,key));
+  await expectPublish(runner,withLog(priceDir),base,0,'가격 방향');
+  // 검증이 허용하는 극단: 1000:1·1:1000 이력 200건(무한대·0으로 넘침)
+  for(const [from,to] of [[1000,1],[1,1000]]){
+    const log=[...Array(199)].map((_,i)=>({...rawSplit('e'+i,from,to,'10',true,key),appliedAt:new Date(Date.parse('2026-11-10T00:00:00Z')+i*60e3).toISOString()}));
+    log.push(rawSplit('f',2,1,'28',false,key));
+    await expectPublish(runner,withLog(log),base,0,`극단 ${from}:${to} 199건`);
+  }
+});
+
+test('19차 안전한 정수 경계 전후의 중간 격자를 지나는 정상 분할은 수량·가격 양방향 모두 게시하고 변조는 차단한다',async()=>{
+  const runner=splitRunner();
+  const scales={qty:1e6,price:1e4};
+  let below=0,above=0;
+  // 수량: P 1:10→10:1(중간 수량 ×10), 가격: P 10:1→1:10(중간 가격 ×10). A는 2:1 한 건.
+  const cases=[
+    ['수량',[[1,10,splitPOnly],[10,1,splitPOnly],[2,1,splitAOnly]],q=>[q,10000],'qty'],
+    ['가격',[[10,1,splitPOnly],[1,10,splitPOnly],[2,1,splitAOnly]],p=>[1,p],'price'],
+  ];
+  for(const [what,steps,make,field] of cases){
+    const unit=1/scales[field],center=Number.MAX_SAFE_INTEGER/scales[field]/10;
+    for(const offset of [-3e6,-50,-2,0,2,50,3e6]){
+      const v=Number((center+offset*unit).toFixed(field==='qty'?6:4));
+      (v*10*scales[field]<=Number.MAX_SAFE_INTEGER?below++:above++);
+      const [q,price]=make(v);
+      const [,key,planner,alloc,pick,fields]=splitFixtures(q,price)[0];
+      const base=[planner,{version:1,allocation:alloc}];
+      for(const scoped of [true,false]){
+        const tag=`${what} ${v} ${scoped?'새이력':'옛이력'}`;
+        const pair=applySplitSeq(runner,base,steps,scoped,'b');
+        const got=splitValues(pair,key,pick,fields);
+        assert.equal(field==='qty'?got.pQty:got.pPrice,v,`${tag} 플래너 값은 원본으로 돌아온다`);
+        await expectPublish(runner,pair,base,1,`${tag} 정상`);
+        const bad=plain(pair);bad[1].allocation.trades[key][field]=field==='qty'?got.aQty+1:got.aPrice+1;
+        await expectPublish(runner,bad,base,0,`${tag} 자산 ${field} +1 변조`);
+      }
+    }
+  }
+  assert.ok(below>=4&&above>=4,`경계 아래(${below})·위(${above}) 모두 확인`);
+  // 원본 단계의 곱셈 오차가 반올림 폭보다 큰 정상값: 근사 구간 [(L−h)/r,(U+h)/r]은 실제 원본을 놓친다.
+  const exact=[
+    ['수량 7444439847.022295주',7444439847.022295,10000,[[3,7,splitPOnly],[3,2,splitAOnly],[1,2,splitAOnly]]],
+    ['가격 372050810605.2875원',1,372050810605.2875,[[3,2,splitPOnly],[999,1000,splitAOnly]]],
+  ];
+  for(const [what,q,price,steps] of exact){
+    const [,key,planner,alloc]=splitFixtures(q,price)[0];
+    const base=[planner,{version:1,allocation:alloc}];
+    for(const scoped of [true,false])await expectPublish(runner,applySplitSeq(runner,base,steps,scoped,'m'),base,1,`${what} ${scoped?'새이력':'옛이력'} 원본 단계 정확 탐색`);
+  }
+});
+
+test('19차 큰 원본·큰 중간값의 누적 분할(1:10 연속)도 정상값은 게시한다',async()=>{
+  const runner=splitRunner();
+  let seed=0x19a5afe;
+  const rand=()=>((seed=(Math.imul(seed,1103515245)+12345)>>>0)/2**32);
+  let unsafe=0,bigQty=0,bigPrice=0;
+  for(let n=0;n<90;n++){
+    // 셋 중 하나는 원본 수량 자체가 1e9~9e9주, 하나는 원본 가격이 1e11~9e11원(곱셈 오차가 반올림 폭보다 큼)
+    const q=Math.floor(n%3===0?1e15+rand()*8e15:1e11+rand()*9e13)/1e6,price=Math.floor(n%3===1?1e15+rand()*8e15:1e7+rand()*1e9)/1e4;
+    (n%3===0?bigQty++:n%3===1?bigPrice++:0);
+    const pCount=1+Math.floor(rand()*4),steps=[];
+    for(let i=0;i<pCount;i++)steps.push([1,10,splitPOnly]);
+    steps.push([10,1,splitPOnly],[rand()<0.5?2:3,1,splitAOnly]);
+    if(rand()<0.5)steps.push([1,10,{}]);
+    const [,key,planner,alloc,pick,fields]=splitFixtures(q,price)[0];
+    const base=[planner,{version:1,allocation:alloc}];
+    const pair=applySplitSeq(runner,base,steps,n%2===0,'w');
+    if(q*10**pCount*1e6>Number.MAX_SAFE_INTEGER||price*10*1e4>Number.MAX_SAFE_INTEGER)unsafe++;
+    await expectPublish(runner,pair,base,1,`큰 원본 ${n}: ${q}@${price} ${JSON.stringify(steps.map(s=>s.slice(0,2)))} → ${JSON.stringify(splitValues(pair,key,pick,fields))}`);
+  }
+  assert.ok(unsafe>=40&&bigQty>=30&&bigPrice>=30,`안전한 정수 범위를 넘는 중간 격자(${unsafe})·큰 원본 수량(${bigQty})·가격(${bigPrice}) 사례`);
 });
 
 test('12차 수집기 HEAD만 바뀌면 같은 쌍을 재게시하고, 상한에 닿으면 ref를 변경하지 않는다',async()=>{
