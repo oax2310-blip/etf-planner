@@ -181,6 +181,16 @@ const {splitPreview, applySplit, appendSplitLog} = (()=>{
           ?linkedRecords.splitEditedAmounts({planner:plannerData,assets:assetsDoc},key,opt):null;
         if(s.execution){
           if(typeof linkedRecords==="object"&&adjusted===null){skip(item,[...path,"qty"],"체결 행 수량 확인 불가");return;}
+          if(typeof linkedRecords==="object"&&adjusted?.ambiguous){
+            skip(item,[...path,"qty"],"체결 행 수량 확인 불가");
+            // 논리 체결량은 추정하지 않고 취소용 실제 계좌 증감만 보유량과 같은 단위로 맞춘다.
+            for(const [i,row] of list(rec.items).entries()){
+              const rp=[...path,"items",i],ticker=itemTicker(row);
+              fields(item,item.changes,row,rp,[],["shares"],ticker);
+              if(number(row?.shares)!==null)fields(item,item.changes,row,rp,[],["exact"],ticker);
+            }
+            return;
+          }
           const n=number(rec.qty),unknownRows=[];
           let knownSum=0,delta=0,skipQty="";
           // 체결 환산량(qty)은 실제 반영량(shares·amount)과 별개다. 옛 행의 qty 누락은 기존 역산 규칙을 이용한다.

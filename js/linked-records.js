@@ -463,7 +463,7 @@ const linkedRecords=(()=>{
       return !(Number.isFinite(r)&&r>0)||r>=min&&r<=max;
     };
   }
-  function searchSplitPair(pair,original,record,qty,applied,splits,key,locks,paths,allowEqual,accept,{priceCorrection=false,required,project=false}={}){
+  function searchSplitPair(pair,original,record,qty,applied,splits,key,locks,paths,allowEqual,accept,{priceCorrection=false,required,project=false,collapseCommon=false}={}){
     const execution=original.kind==="sell"?original.value[1]?.execution:null;
     let choices=buildSplitChoices(splits,key,locks);
     if(required)choices=constrainChoices(splits,choices,required);
@@ -478,16 +478,31 @@ const linkedRecords=(()=>{
     }
     // 후보마다 긴 기준 이력을 다시 전수 탐색하지 않는다. 공통 ID로 좁혀지지 않으면 보류한다.
     if(!choices||required&&choices.vars.length>4)return false;
+    const equalSides=([p,a])=>p===a;
     if(execution?.group){
       const evaluate=groupSplitCheck(pair,execution,record,qty,applied,paths,allowEqual&&qty===applied);
-      // 양쪽에 같은 단계만 선택할 수 있으면 모든 후보의 행별 수량과 다음 환산이 같다.
-      // 미리보기에만 적용한다. 기준·원격의 이력 ID 추론에는 선택을 그대로 남긴다.
-      const equalSides=([p,a])=>p===a;
-      if(project&&[...choices.fixed.values()].every(equalSides)&&choices.vars.every(v=>
-        v.mixed?v.opts.every(equalSides):v.members.every(([,p,a])=>p===a))){
-        choices.vars=[];
+      // 종목별로 고정·선택 이력이 모두 양쪽에 같은 단계로만 적용되면 그 종목의 공통 후보는
+      // 행별 수량과 다음 환산에 영향을 주지 않는다. 미리보기·정정 경로에만 적용하고
+      // 기준·원격의 이력 ID 추론에는 선택을 그대로 남긴다.
+      if(collapseCommon){
+        const unbalanced=new Set();
+        for(const [i,choice] of choices.fixed)if(!equalSides(choice))unbalanced.add(linkTicker(splits[i].ticker));
+        for(const v of choices.vars){
+          if(v.mixed){
+            if(!v.opts.every(equalSides))unbalanced.add(linkTicker(splits[v.index].ticker));
+          }else{
+            for(const [i,p,a] of v.members)if(p!==a)unbalanced.add(linkTicker(splits[i].ticker));
+          }
+        }
+        choices={fixed:choices.fixed,vars:choices.vars.filter(v=>
+          v.mixed?unbalanced.has(linkTicker(splits[v.index].ticker))
+            :v.members.some(([i])=>unbalanced.has(linkTicker(splits[i].ticker))))};
       }
       return enumerateAssignments(splits,choices,null,evaluate,accept);
+    }
+    if(collapseCommon&&!basis&&[...choices.fixed.values()].every(equalSides)&&choices.vars.every(v=>
+      v.mixed?v.opts.every(equalSides):v.members.every(([,p,a])=>p===a))){
+      choices={fixed:choices.fixed,vars:[]};
     }
     const [sourcePrice,appliedPrice]=tradePrices(original,record);
     let possible;
@@ -770,22 +785,28 @@ const linkedRecords=(()=>{
         (price===null||appliedPrice===null||pathBounds(price,p,4,paths.price)))return undefined;
     }
     let result,conflict=false;
-    const serialized=value=>JSON.stringify(value?.rows?[...value.rows]:value);
+    const serialized=value=>{
+      if(!project&&!group&&value&&typeof value==="object")return JSON.stringify([value.qty,value.price]);
+      return JSON.stringify(value?.rows?[...value.rows]:value);
+    };
     const found=searchSplitPair(pair,original,record,qty,applied,splits,key,null,paths,qty===applied,(state,p,a)=>{
       const candidate=convert(p,a,paths,original,record,appliedSplits(splits,state,0));
-      if(!project||!ambiguous){result=candidate;return true;}
-      if(!candidate||(!candidate.rows&&candidate.qty==null&&candidate.price==null)){
+      if(!ambiguous){result=candidate;return true;}
+      if(project&&(!candidate||(!candidate.rows&&candidate.qty==null&&candidate.price==null))){
         // 단계별 반올림으로 설명되는 후보가 하나라도 있으면 그 경우와 다른 환산을 쓰지 않는다.
         result=candidate;
         return true;
       }
       if(result!==undefined&&serialized(result)!==serialized(candidate)){conflict=true;return true;}
-      result=candidate;
+      if(!project&&!group&&result&&candidate&&JSON.stringify(result.splitBasis)!==JSON.stringify(candidate.splitBasis)){
+        result={...result,splitBasis:record.splitBasis};
+      }
+      if(result===undefined)result=candidate;
       return false;
-    },{priceCorrection:true,project});
-    if(!project)return result??null;
+    },{priceCorrection:true,project,collapseCommon:true});
+    if(!project)return conflict||found===undefined?null:result??null;
     // 범위 배열이 없어도 모든 증거가 같은 결과를 내면 후속 분할에 쓸 수 있다.
-    if(conflict&&group)return null;
+    if(group&&(conflict||found===undefined))return result!==undefined?{ambiguous:true}:null;
     if(conflict||found===undefined)return undefined;
     return result??null;
   }
