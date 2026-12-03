@@ -265,6 +265,58 @@ test('이력은 명시적 적용 저장 단계에서만 추가하며 같은 종�
   const empty=planner();api.externalData.planner(empty);assert.equal(Object.hasOwn(empty,'splitLog'),false);
 });
 
+test('통합 매도 자산 반영 rec.qty는 플래너 현재값이 아니라 자산 행 기준으로 누적·순차 분할을 계산한다',()=>{
+  const makeBase=()=>({
+    p:{...planner(),plans:[{id:'group-plan',ticker:'TESTALT',fills:{'0':{price:10000,qty:7,plannedQty:10,execution:{group:true,sourcePrice:10000,qty:7,plannedQty:10,
+      rows:[{targetId:'one',ticker:'TEST',price:10000,qty:4,plannedQty:5},{targetId:'two',ticker:'TESTALT',price:10000,qty:3,plannedQty:5}]}}}}]},
+    a:{...assets([{id:'one',ticker:'TESTALT',tradeTicker:'TEST',shares:16},{id:'two',ticker:'TESTALT',shares:17}]),
+      allocation:{groups:[{id:'group',items:[{id:'one',ticker:'TESTALT',tradeTicker:'TEST',shares:16},{id:'two',ticker:'TESTALT',shares:17}]}],
+        trades:{'sell:group-plan:0':{price:null,qty:7,value:7,items:[{id:'one',shares:-4},{id:'two',shares:-3}]}}}},
+  });
+  const pOnly={groups:{allocation:false,trades:false}},aOnly={groups:{plans:false,rebuy:false}};
+  const step=(p,a,entry,sel)=>{const r=api.applySplit(p,a,api.splitPreview(p,a,entry),sel);return [r.plannerData,r.assetsDoc];};
+
+  // 자산 단독 같은 종목 1:2 두 번 → items 합계 19주와 rec.qty 19주 일치
+  {
+    let {p,a}=makeBase();
+    [p,a]=step(p,a,{ticker:'TEST',from:1,to:2,exDate:'2026-02-03'},aOnly);
+    [p,a]=step(p,a,{ticker:'TEST',from:1,to:2,exDate:'2026-02-04'},aOnly);
+    const rec=a.allocation.trades['sell:group-plan:0'];
+    assert.equal(p.plans[0].fills['0'].execution.qty,7);
+    assert.equal(rec.qty,19);
+    assert.deepEqual(plain(rec.items),[{id:'one',shares:-16},{id:'two',shares:-3}]);
+    assert.equal(a.allocation.groups[0].items[0].shares,64);
+  }
+  // 자산 단독 같은 종목 3:1 역분할 두 번 → items 합계 3.444444주와 rec.qty 일치
+  {
+    let {p,a}=makeBase();
+    [p,a]=step(p,a,{ticker:'TEST',from:3,to:1,exDate:'2026-02-03'},aOnly);
+    [p,a]=step(p,a,{ticker:'TEST',from:3,to:1,exDate:'2026-02-04'},aOnly);
+    const rec=a.allocation.trades['sell:group-plan:0'];
+    assert.equal(rec.qty,3.444444);
+    assert.deepEqual(plain(rec.items),[{id:'one',shares:-0.444444},{id:'two',shares:-3}]);
+  }
+  // 플래너 먼저 1:2 → 자산 나중 1:2 순차 적용해도 양쪽 모두 11주 일치
+  {
+    let {p,a}=makeBase();
+    [p,a]=step(p,a,{ticker:'TEST',from:1,to:2,exDate:'2026-02-03'},pOnly);
+    [p,a]=step(p,a,{ticker:'TEST',from:1,to:2,exDate:'2026-02-04'},aOnly);
+    const rec=a.allocation.trades['sell:group-plan:0'];
+    assert.equal(p.plans[0].fills['0'].execution.qty,11);
+    assert.equal(rec.qty,11);
+    assert.deepEqual(plain(rec.items),[{id:'one',shares:-8},{id:'two',shares:-3}]);
+  }
+  // 금액 행(shares 없음)이 섞인 통합 매도에서도 금액 행은 execution.rows fallback으로 보정한다
+  {
+    const {p,a}=makeBase();
+    a.allocation.trades['sell:group-plan:0'].items=[{id:'one',shares:-4},{id:'two',amount:-3}];
+    const [p2,a2]=step(p,a,{ticker:'TESTALT',from:1,to:2,exDate:'2026-02-03'},{});
+    assert.equal(p2.plans[0].fills['0'].execution.qty,10);
+    assert.equal(a2.allocation.trades['sell:group-plan:0'].qty,10);
+  }
+});
+
+
 test('splitLog의 정상 경계·최대 200개를 보존하고 같은 id·201개 추가를 거부한다',()=>{
   const records=Array.from({length:199},(_,i)=>log({id:`example-${i}`})),data={...planner(),splitLog:records},before=JSON.stringify(data);
   const result=api.appendSplitLog(data,log({id:'final',from:1000,to:1,planner:false,assets:true}));

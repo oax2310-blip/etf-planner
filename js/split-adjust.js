@@ -159,14 +159,27 @@ const {splitPreview, applySplit, appendSplitLog} = (()=>{
       if(!object(rec))continue;
       const path=["allocation","trades",key],item=bucket("assets","trades",key,rec.label||"자산 반영",path),s=source(key,rec);
       trade(item,key,rec.label||"자산 반영 체결",target=>{
+        const execRows=s.execution?list(s.execution.rows):[],execById=new Map(execRows.filter(r=>r?.targetId).map(r=>[r.targetId,r]));
+        const itemTicker=row=>reference(row?.ticker)||actual(assetById.get(row?.id))||(s.execution?resolvedExecution(execById.get(row?.id)):"");
         if(s.execution){
-          const n=number(rec.qty),delta=list(s.execution.rows).reduce((sum,row)=>{
-            const v=number(row?.qty);return sum+(match(resolvedExecution(row))&&v!==null?round(v*opt.to/opt.from,6)-v:0);
-          },0);
+          const n=number(rec.qty),usedIds=new Set();
+          let delta=0;
+          // 수량 행은 플래너 현재값이 아니라 자산 반영 행 자체를 기준으로 증감을 계산해 누적·순차 분할에서도 합계가 어긋나지 않게 한다.
+          for(const row of list(rec.items)){
+            const shares=number(row?.shares);if(shares===null)continue;
+            if(row?.id)usedIds.add(row.id);
+            const v=Math.abs(shares);
+            if(match(itemTicker(row)))delta+=round(v*opt.to/opt.from,6)-v;
+          }
+          for(const row of execRows){
+            if(row?.targetId&&usedIds.has(row.targetId))continue;
+            const v=number(row?.qty);
+            if(match(resolvedExecution(row))&&v!==null)delta+=round(v*opt.to/opt.from,6)-v;
+          }
           if(n!==null&&delta)change(item,target,rec,path,"qty","qty",opt.ticker,{after:n+delta});
         }else fields(item,target,rec,path,["price","execPrice"],["qty","plannedQty","shares","plannedShares"],s.ticker);
         for(const [i,row] of list(rec.items).entries()){
-          const rp=[...path,"items",i],ticker=reference(row?.ticker)||actual(assetById.get(row?.id));
+          const rp=[...path,"items",i],ticker=itemTicker(row);
           fields(item,target,row,rp,["price","execPrice"],["qty","plannedQty","shares","plannedShares"],ticker);
           if(number(row?.shares)!==null)fields(item,target,row,rp,[],["exact"],ticker);
         }

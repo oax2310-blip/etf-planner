@@ -61,45 +61,85 @@ const linkedRecords=(()=>{
     }
     return {qty:Array.isArray(value)?value[0]:value?.shares};
   }
+  function netSplits(splits){
+    const planner=[], assets=[];
+    for(const split of splits){
+      const list=split.planner?planner:assets, opposite=split.planner?assets:planner;
+      const code=linkTicker(split.ticker);
+      const match=opposite.findIndex(other=>linkTicker(other.ticker)===code&&other.from===split.from&&other.to===split.to);
+      if(match>=0)opposite.splice(match,1);
+      else list.push(split);
+    }
+    return {planner,assets};
+  }
   function splitExplainsQuantity(pair,original,record,qty,applied){
     const execution=original.kind==="sell"?original.value[1]?.execution:null;
     const at=Date.parse(record.at);
     const tickerOf=row=>linkTicker(row.ticker||assetTradeTicker(allocItemById(pair.assets?.allocation,row.targetId)));
-    const splits=(pair.planner.splitLog||[]).filter(split=>!split.dismissed&&!(Date.parse(split.appliedAt)<at));
+    // 양쪽 문서가 함께 바뀐 분할 이력은 단측 불일치의 근거로 쓰지 않는다.
+    const splits=(pair.planner.splitLog||[]).filter(split=>!split.dismissed&&!!split.planner!==!!split.assets&&!(Date.parse(split.appliedAt)<at));
+    if(!splits.length)return false;
+    const net=netSplits(splits);
     const round=(n,digits)=>Number(n.toFixed(digits));
-    // 플래너·자산에서 일부만 환산한 이력은 해당 종목과 환산값이 맞을 때 인정한다.
+    const scaleInterval=(value,backSteps,forwardSteps,eps)=>{
+      let lo=value,hi=value;
+      for(const {from,to} of [...backSteps].reverse()){
+        lo=Math.max(0,(lo-eps)*from/to);
+        hi=(hi+eps)*from/to;
+      }
+      for(const {from,to} of forwardSteps){
+        lo=Math.max(0,lo*to/from-eps);
+        hi=hi*to/from+eps;
+      }
+      return [lo,hi];
+    };
+    // 플래너·자산에서 일부만 환산한 이력은 해당 종목과 환산값(체결가 포함)이 맞을 때만 인정한다.
     if(!execution?.group){
       const ticker=execution?tickerOf(execution):linkTicker(original.ticker);
-      const matches=splits.filter(split=>linkTicker(split.ticker)===ticker);
-      // 일반 매도는 출처와 반영의 체결가도 같은 단위다. 수량 비율만 우연히 같은 정정은 제외한다.
-      const sourcePrice=original.kind==="sell"&&!execution?plus(original.value[1]?.price):null;
+      const pSteps=net.planner.filter(split=>linkTicker(split.ticker)===ticker);
+      const aSteps=net.assets.filter(split=>linkTicker(split.ticker)===ticker);
+      if(!pSteps.length&&!aSteps.length)return false;
+      // 매도(단일 추종 ETF 포함)·손절·재매수(옛 stage.done 포함) 모두 출처와 반영의 체결가가 같은 단위다.
+      const sourcePrice=original.kind==="sell"
+        ?plus(execution?execution.price:original.value[1]?.price)
+        :plus(Array.isArray(original.value)?original.value[1]:original.value?.price);
       const appliedPrice=plus(record.price);
-      function explains(side,other,before,after,price,afterPrice){
-        const fits=steps=>{
-          let q=before,p=price;
-          for(const {from,to} of steps){
-            q=round(q*(to/from),6);
-            if(p!==null)p=round(p*(from/to),4);
-          }
-          return q===after&&(p===null||afterPrice===null||p===afterPrice);
-        };
-        if(matches.some(split=>split[side]&&fits([split])))return true;
-        const oneSided=matches.filter(split=>split[side]&&!split[other]);
-        return oneSided.length>1&&fits(oneSided);
-      }
-      return explains("planner","assets",applied,qty,appliedPrice,sourcePrice)||
-        explains("assets","planner",qty,applied,sourcePrice,appliedPrice);
+      const fitsExact=(before,after,price,afterPrice,steps)=>{
+        let q=before,p=price;
+        for(const {from,to} of steps){
+          q=round(q*(to/from),6);
+          if(p!==null)p=round(p*(from/to),4);
+        }
+        return q===after&&(p===null||afterPrice===null||p===afterPrice);
+      };
+      if(!aSteps.length)return pSteps.some(s=>fitsExact(applied,qty,appliedPrice,sourcePrice,[s]))||pSteps.length>1&&fitsExact(applied,qty,appliedPrice,sourcePrice,pSteps);
+      if(!pSteps.length)return aSteps.some(s=>fitsExact(qty,applied,sourcePrice,appliedPrice,[s]))||aSteps.length>1&&fitsExact(qty,applied,sourcePrice,appliedPrice,aSteps);
+      const [qLo,qHi]=scaleInterval(qty,pSteps,aSteps,0.0000005);
+      if(applied<qLo-1e-8||applied>qHi+1e-8)return false;
+      if(sourcePrice===null||appliedPrice===null)return true;
+      const [pLo,pHi]=scaleInterval(sourcePrice,pSteps.map(s=>({from:s.to,to:s.from})),aSteps.map(s=>({from:s.to,to:s.from})),0.00005);
+      return appliedPrice>=pLo-1e-6&&appliedPrice<=pHi+1e-6;
     }
-    return splits.some(({ticker,from,to,planner,assets})=>{
-      const code=linkTicker(ticker);
-      const changed=(execution.rows||[]).filter(row=>tickerOf(row)===code).map(row=>plus(row.qty)).filter(Boolean);
-      if(!changed.length)return false;
-      const affected=changed.reduce((sum,n)=>sum+n,0), rest=qty-affected;
-      const scaled=changed.reduce((sum,n)=>sum+round(n*to/from,6),0);
-      // 플래너 쪽이 환산됐다면 이미 반올림한 행을 역산하지 않는다. 6자리 반올림 오차는 행당 최대 0.0000005주다.
-      return planner&&Math.abs(affected-(applied-rest)*to/from)<=changed.length*0.0000005+1e-8||
-        assets&&Math.abs(rest+scaled-applied)<1e-8;
-    });
+    const rows=(execution.rows||[]).map(row=>({code:tickerOf(row),qty:plus(row.qty)})).filter(row=>row.qty!==null);
+    if(!rows.length)return false;
+    const fitsGroup=(pList,aList)=>{
+      if(!rows.some(({code})=>pList.some(s=>linkTicker(s.ticker)===code)||aList.some(s=>linkTicker(s.ticker)===code)))return false;
+      let lo=qty-rows.reduce((sum,row)=>sum+row.qty,0),hi=lo;
+      for(const {code,qty:rowQty} of rows){
+        const pSteps=pList.filter(s=>linkTicker(s.ticker)===code);
+        const aSteps=aList.filter(s=>linkTicker(s.ticker)===code);
+        if(!pSteps.length){
+          let v=rowQty;
+          for(const {from,to} of aSteps)v=round(v*to/from,6);
+          lo+=v;hi+=v;
+        }else{
+          const [rLo,rHi]=scaleInterval(rowQty,pSteps,aSteps,0.0000005);
+          lo+=rLo;hi+=rHi;
+        }
+      }
+      return applied>=lo-1e-8&&applied<=hi+1e-8;
+    };
+    return fitsGroup(net.planner,net.assets);
   }
   // 취소 후 잔존 반영과 구형 탭 경쟁의 서로 다른 체결을 게시 전에 감지한다.
   function assertPaired(pair){
