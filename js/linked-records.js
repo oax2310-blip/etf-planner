@@ -201,7 +201,7 @@ const linkedRecords=(()=>{
     return {fixed,vars};
   }
   // 고정 이력 구간은 붙일 끝부분이 같으면 한 번만 계산한다.
-  function buildSplitPath(splits,fixed,side,{empty,prepend}){
+  function buildSplitPath(splits,fixed,side,{empty,prepend},start=0,end=splits.length){
     const parts=[];
     let run=[];
     const flush=()=>{
@@ -213,7 +213,7 @@ const linkedRecords=(()=>{
       });
       run=[];
     };
-    for(let i=splits.length-1;i>=0;i--){
+    for(let i=end-1;i>=start;i--){
       if(fixed.has(i)){
         if(fixed.get(i)[side])run.push(splits[i]);
       }else{
@@ -225,7 +225,7 @@ const linkedRecords=(()=>{
     flush();
     return state=>parts.reduce((path,part)=>part(path,state),empty);
   }
-  function enumerateAssignments(splits,{fixed,vars},paths,check,accept){
+  function enumerateAssignments(splits,{fixed,vars},paths,check,accept,possible){
     const state=splits.map((_,i)=>fixed.get(i)||[false,false]);
     const sequence=side=>paths?buildSplitPath(splits,fixed,side,paths):state=>splits.filter((_,i)=>state[i][side]);
     const plannerPath=sequence(0),assetsPath=sequence(1);
@@ -235,18 +235,18 @@ const linkedRecords=(()=>{
         for(const [i,pOn,aOn] of v.members)state[i]=[pick&&pOn,pick&&aOn];
       }
     };
-    const test=()=>check(plannerPath(state),assetsPath(state))&&accept(state);
+    const test=selection=>(!possible||possible(state,selection))&&check(plannerPath(state),assetsPath(state))&&accept(state);
     if(vars.length<=12){
-      const walk=i=>{
-        if(i===vars.length)return test();
-        const v=vars[i];
-        for(const pick of v.mixed?v.opts:[true,false]){
-          setChoice(v,pick);
-          if(walk(i+1))return true;
+      const walk=(i,selection)=>{
+        if(i===vars.length)return test(selection);
+        const v=vars[i],opts=v.mixed?v.opts:[true,false];
+        for(let j=0;j<opts.length;j++){
+          setChoice(v,opts[j]);
+          if(walk(i+1,selection|(j<<(2*i))))return true;
         }
         return false;
       };
-      return walk(0);
+      return walk(0,0);
     }
     for(const v of vars)setChoice(v,v.mixed?v.opts[0]:true);
     if(test())return true;
@@ -275,10 +275,48 @@ const linkedRecords=(()=>{
     }
     return path;
   }
-  // 가능한 모든 원본을 포함하는 양쪽 구간이 겹치지 않을 때만 조합 탐색을 생략한다.
-  function possibleMatch(pVal,aVal,pPath,aPath,digits,cache){
-    const p=pathBounds(pVal,pPath,digits,cache),a=pathBounds(aVal,aPath,digits,cache);
-    return p&&a&&p[0]<=a[1]&&a[0]<=p[1];
+  const intersects=(a,b)=>a&&b&&a[0]<=b[1]&&b[0]<=a[1];
+  // 각 선택에 두 비트를 쓰며, 양쪽 구간에 걸친 선택은 두 마스크에 모두 포함한다.
+  // 고정 이력 길이와 각 구간의 선택 수를 기준으로 계산량이 가장 작은 분할점을 고른다.
+  function searchCheckpoint(splits,vars){
+    const ranges=vars.map(v=>v.mixed?[v.index,v.index]:[v.members[0][0],v.members.at(-1)[0]]);
+    let best=null,cost=Infinity;
+    for(let i=1;i<splits.length;i++){
+      let before=0,after=0,nBefore=0,nAfter=0;
+      for(const [j,[first,last]] of ranges.entries()){
+        if(first<i){before|=3<<(2*j);nBefore++;}
+        if(last>=i){after|=3<<(2*j);nAfter++;}
+      }
+      if(nBefore===vars.length||nAfter===vars.length)continue;
+      const work=i*2**nBefore+2*(splits.length-i)*2**nAfter;
+      if(work<cost){best={index:i,before,after};cost=work;}
+    }
+    return best;
+  }
+  function splitRangeCheck(splits,choices,paths,checkpoint,pVal,aVal,digits,cache){
+    const p=pathBounds(pVal,possiblePath(splits,choices,0,paths),digits,cache);
+    const a=pathBounds(aVal,possiblePath(splits,choices,1,paths),digits,cache);
+    if(!intersects(p,a))return null;
+    if(!checkpoint)return ()=>true;
+
+    const {fixed}=choices,{index,before,after}=checkpoint;
+    const inputs=[Math.max(p[0],a[0]),Math.min(p[1],a[1])];
+    const start=[0,1].map(side=>buildSplitPath(splits,fixed,side,paths,0,index));
+    const end=[0,1].map(side=>buildSplitPath(splits,fixed,side,paths,index));
+    const outputs=[pVal,aVal],prefixBounds=new Map(),suffixBounds=new Map(),forward=new Map();
+    const forwardBounds=path=>{
+      if(!forward.has(path))forward.set(path,inputs.map(x=>forwardValue(x,path,digits)));
+      return forward.get(path);
+    };
+    // 중간 지점에서 실제 반올림으로 전진한 범위와 뒤쪽의 역상이 겹쳐야 한다.
+    // 겹친 후보만 전체 이력의 정확 도달 검증으로 넘긴다.
+    return (state,selection)=>{
+      const head=selection&before,tail=selection&after;
+      if(!prefixBounds.has(head))prefixBounds.set(head,start.map(path=>forwardBounds(path(state))));
+      if(!suffixBounds.has(tail))suffixBounds.set(tail,end.map((path,i)=>pathBounds(outputs[i],path(state),digits,cache)));
+      const [pStart,aStart]=prefixBounds.get(head),[pEnd,aEnd]=suffixBounds.get(tail);
+      return intersects(pStart,pEnd)&&intersects(aStart,aEnd);
+    };
   }
   function searchSplitPair(pair,original,record,qty,applied,splits,key,locks,paths,allowEqual,accept){
     const execution=original.kind==="sell"?original.value[1]?.execution:null;
@@ -288,10 +326,17 @@ const linkedRecords=(()=>{
         (pSeq,aSeq)=>evaluateSplitGroup(pair,execution,qty,applied,pSeq,aSeq,allowEqual),accept);
     }
     const [sourcePrice,appliedPrice]=tradePrices(original,record);
+    let possible;
     if(choices.vars.length&&qty!==applied){
-      const pPath=possiblePath(splits,choices,0,paths),aPath=possiblePath(splits,choices,1,paths);
-      if(!possibleMatch(qty,applied,pPath,aPath,6,paths.quantity)||
-        (sourcePrice!==null&&appliedPrice!==null&&!possibleMatch(sourcePrice,appliedPrice,pPath,aPath,4,paths.price)))return false;
+      const checkpoint=choices.vars.length<=12?searchCheckpoint(splits,choices.vars):null;
+      const quantity=splitRangeCheck(splits,choices,paths,checkpoint,qty,applied,6,paths.quantity);
+      if(!quantity)return false;
+      possible=quantity;
+      if(sourcePrice!==null&&appliedPrice!==null){
+        const price=splitRangeCheck(splits,choices,paths,checkpoint,sourcePrice,appliedPrice,4,paths.price);
+        if(!price)return false;
+        possible=(state,selection)=>quantity(state,selection)&&price(state,selection);
+      }
     }
     const matches=new Map();
     const check=(pPath,aPath)=>{
@@ -304,7 +349,7 @@ const linkedRecords=(()=>{
       }
       return byAssets.get(aPath);
     };
-    return enumerateAssignments(splits,choices,paths,check,accept);
+    return enumerateAssignments(splits,choices,paths,check,accept,possible);
   }
   function evaluateSplitGroup(pair,execution,qty,applied,pSeq,aSeq,allowEqual){
     const tickerOf=row=>linkTicker(row.ticker||assetTradeTicker(allocItemById(pair.assets?.allocation,row.targetId)));
@@ -375,20 +420,38 @@ const linkedRecords=(()=>{
       state=>!remoteSameSplits||remoteSameSplits.has(assignmentKey(state)));
   }
   // 취소 후 잔존 반영과 구형 탭 경쟁의 서로 다른 체결을 게시 전에 감지한다.
+  function assertTradePaired(pair,key,context){
+    const record=trades(pair)[key], original=record&&target(pair.planner,key);
+    if(!original)return;
+    if(original.kind==="sell"?!original.value.some(Boolean):original.value===null){
+      throw Error("취소된 체결의 계좌 반영이 남아 동기화를 보류했습니다. 이전 화면을 닫고 체결과 자산 기록을 확인해 주세요.");
+    }
+    // 반영의 체결 입력값만 비교한다. 계좌의 items 증감은 환산·반올림·보유량 한도로 달라질 수 있다.
+    const amounts=executionAmounts(original), qty=plus(amounts?.qty), applied=plus(record.qty);
+    const value=plus(amounts?.value), appliedValue=plus(record.value);
+    if(value!==null&&appliedValue!==null&&value!==appliedValue||
+      qty!==null&&applied!==null&&qty!==applied&&!splitExplainsQuantity(pair,key,original,record,qty,applied,context)){
+      throw Error("체결과 계좌 반영에 기록한 수량 또는 금액이 달라 동기화를 보류했습니다. 이전 화면을 닫고 체결과 자산 기록을 확인해 주세요.");
+    }
+  }
   function assertPaired(pair,context){
-    for(const key of keys(pair)){
-      const record=trades(pair)[key], original=record&&target(pair.planner,key);
-      if(!original)continue;
-      if(original.kind==="sell"?!original.value.some(Boolean):original.value===null){
-        throw Error("취소된 체결의 계좌 반영이 남아 동기화를 보류했습니다. 이전 화면을 닫고 체결과 자산 기록을 확인해 주세요.");
-      }
-      // 반영의 체결 입력값만 비교한다. 계좌의 items 증감은 환산·반올림·보유량 한도로 달라질 수 있다.
-      const amounts=executionAmounts(original), qty=plus(amounts?.qty), applied=plus(record.qty);
-      const value=plus(amounts?.value), appliedValue=plus(record.value);
-      if(value!==null&&appliedValue!==null&&value!==appliedValue||
-        qty!==null&&applied!==null&&qty!==applied&&!splitExplainsQuantity(pair,key,original,record,qty,applied,context)){
-        throw Error("체결과 계좌 반영에 기록한 수량 또는 금액이 달라 동기화를 보류했습니다. 이전 화면을 닫고 체결과 자산 기록을 확인해 주세요.");
-      }
+    for(const key of keys(pair))assertTradePaired(pair,key,context);
+  }
+  async function assertPairedForSync(pair,context,verify){
+    if(typeof MessageChannel!=="function")return assertPaired(pair,context);
+    const list=keys(pair);
+    let started=performance.now();
+    for(const [i,key] of list.entries()){
+      assertTradePaired(pair,key,context);
+      if(i+1===list.length||performance.now()-started<16)continue;
+      // 체결 중간에 화면과 입력 처리가 이어지도록 한 작업을 양보한다. 재개 전에 저장 세대를 확인한다.
+      await new Promise(resolve=>{
+        const {port1,port2}=new MessageChannel();
+        port1.onmessage=()=>{port1.close();port2.close();resolve();};
+        port2.postMessage(null);
+      });
+      verify();
+      started=performance.now();
     }
   }
   function overlap(local,remote,base){
@@ -414,5 +477,5 @@ const linkedRecords=(()=>{
         return choices;
       }};
   }
-  return {overlap,assertPaired};
+  return {overlap,assertPaired,assertPairedForSync};
 })();

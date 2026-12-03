@@ -259,7 +259,7 @@ async function syncAssetRecords(cfg,skipPrices){
   if(!skipPrices){await withAssetStorage(withLocal);await readAssetPrices(cfg);}
   const {expected,local,base}=await withAssetStorage(withLocal);
   let result;
-  await recordsSync.run(cfg,expected,remote=>{
+  await recordsSync.run(cfg,expected,async remote=>{
     const A=remote.assets?cleanAssets(externalData.assets(remote.assets)):null;
     const plannerBase=recordsSync.base(cfg,"planner");
     const localPlanner=parseJson(expected[1],null);
@@ -272,7 +272,9 @@ async function syncAssetRecords(cfg,skipPrices){
     if(!skipPrices&&result.doc.allocation&&fillBases(result.doc.allocation,visiblePrices())){
       result.doc.allocation.savedAt=new Date().toISOString();
     }
-    linkedRecords.assertPaired({planner:remote.planner,assets:result.doc},{base:{planner:plannerBase,assets:base},remote:{planner:remote.planner,assets:A}});
+    await linkedRecords.assertPairedForSync({planner:remote.planner,assets:result.doc},
+      {base:{planner:plannerBase,assets:base},remote:{planner:remote.planner,assets:A}},()=>recordsSync.verify(expected));
+    if(!cfg.current())return null;
     return {assets:A||!assetsBlank(result.doc)?result.doc:undefined};
   },(next,stamp)=>withAssetStorage(()=>{
     recordsSync.verify(stamp);

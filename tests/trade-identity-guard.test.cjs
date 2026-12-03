@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const {MessageChannel} = require('node:worker_threads');
 
 const root = path.join(__dirname, '..');
 const loadFile = name => fs.readFileSync(path.join(root, 'js', name), 'utf8');
@@ -1607,12 +1608,13 @@ test('13차 이전 화면이 취소 원본 한 키만 덮어쓰면 반영 기록
   assert.match(reopened.nodes.syncStatus.textContent,/취소된 체결의 계좌 반영.*보류/);
 });
 
-async function syncTradePair(pair,base){
+async function syncTradePair(pair,base,setup){
   const h=makeStorageSale(true,makeStorage({
     [plannerTradeKey]:JSON.stringify(pair[0]),[assetTradeKey]:JSON.stringify(pair[1]),
   }));
   const server=gitRecords(base);
   connectRecords(h,server,base);
+  setup?.(h);
   await h.ctx.syncNow();
   return {h,server};
 }
@@ -1866,31 +1868,35 @@ test('15차 분할 이력(planner:true,assets:true)과 동일가 정정은 매�
   }
 });
 
-test('15차 assets.html(syncAssetRecords) 진입점도 원격 불일치 쌍을 보류하고 정상 누적 분할은 게시한다',async()=>{
-  async function syncAssetOnly(localPair,remotePair,basePair){
-    const storage=makeStorage({
-      [plannerTradeKey]:JSON.stringify(localPair[0]),
-      [assetTradeKey]:JSON.stringify(localPair[1]),
-      'etf-planner-data-repo':recordsRepo,
-      'etf-planner-github-token':dataToken,
-      'etf-planner-collection-request-token':issuesToken,
-      ['etf-planner-sync-base:'+recordsRepo]:JSON.stringify(basePair[0]),
-      ['etf-planner-assets-sync-base:'+recordsRepo]:JSON.stringify(basePair[1]),
-      ['etf-planner-records-sync-base:'+recordsRepo]:JSON.stringify({planner:basePair[0],assets:basePair[1]}),
-    });
-    const server=gitRecords(remotePair);
-    const ctx=vm.createContext({
-      console,Date,Math,Number,String,Array,Object,JSON,Map,Set,RegExp,Error,Promise,URL,URLSearchParams,
-      Response,AbortController,AbortSignal,TextEncoder,TextDecoder,btoa,atob,crypto,setTimeout,clearTimeout,
-      localStorage:storage,navigator:{locks:storage.locks},fetch:server.fetch,
-      addEventListener(){},removeEventListener(){},document:{hidden:false},
-    });
-    for(const file of ['ma-ladder.js','prices.js','assets-calc.js','data-validation.js','repo-security.js','trade-storage.js','records-sync.js','linked-records.js','assets-store.js']){
-      vm.runInContext(loadFile(file),ctx,{filename:file});
-    }
-    await vm.runInContext('assetStore.sync(false,{skipPrices:true})',ctx);
-    return {server,status:plain(vm.runInContext('assetStore.status',ctx))};
+async function syncAssetOnly(localPair,remotePair,basePair,setup){
+  const storage=makeStorage({
+    [plannerTradeKey]:JSON.stringify(localPair[0]),
+    [assetTradeKey]:JSON.stringify(localPair[1]),
+    'etf-planner-data-repo':recordsRepo,
+    'etf-planner-github-token':dataToken,
+    'etf-planner-collection-request-token':issuesToken,
+    ['etf-planner-sync-base:'+recordsRepo]:JSON.stringify(basePair[0]),
+    ['etf-planner-assets-sync-base:'+recordsRepo]:JSON.stringify(basePair[1]),
+    ['etf-planner-records-sync-base:'+recordsRepo]:JSON.stringify({planner:basePair[0],assets:basePair[1]}),
+  });
+  const server=gitRecords(remotePair);
+  const ctx=vm.createContext({
+    console,Date,Math,Number,String,Array,Object,JSON,Map,Set,RegExp,Error,Promise,URL,URLSearchParams,
+    Response,AbortController,AbortSignal,TextEncoder,TextDecoder,btoa,atob,crypto,setTimeout,clearTimeout,
+    localStorage:storage,navigator:{locks:storage.locks},fetch:server.fetch,
+    addEventListener(){},removeEventListener(){},document:{hidden:false},
+  });
+  for(const file of ['ma-ladder.js','prices.js','assets-calc.js','data-validation.js','repo-security.js','trade-storage.js','records-sync.js','linked-records.js','assets-store.js']){
+    vm.runInContext(loadFile(file),ctx,{filename:file});
   }
+  setup?.(ctx,storage);
+  await vm.runInContext('assetStore.sync(false,{skipPrices:true})',ctx);
+  const {state,message,timer}=vm.runInContext('assetStore.status',ctx);
+  clearTimeout(timer);
+  return {server,status:{state,message}};
+}
+
+test('15차 assets.html(syncAssetRecords) 진입점도 원격 불일치 쌍을 보류하고 정상 누적 분할은 게시한다',async()=>{
   const baseH=makeStorageSale(),[bp,ba]=readPair(baseH);
   // 1) 원격에 수량 불일치(10/5)가 이미 있을 때 assets.html에서 무관한 savings만 수정해도 assertPaired로 보류
   const badAssets=plain(ba);badAssets.allocation.trades[saleKey].qty=5;badAssets.allocation.trades[saleKey].items[0].shares=-5;
@@ -2529,6 +2535,121 @@ test('20차 같은 종목의 여러 체결에서 기준·원격·게시 판정�
   assert.ok(badResult.rounds>=goodResult.rounds*0.9&&badResult.rounds<450000,`마지막 체결 가격 변조 누적 반올림 ${badResult.rounds}회`);
   assert.equal((await syncTradePair(pair,base)).server.published.length,1);
   assert.equal((await syncTradePair(bad,base)).server.published.length,0);
+});
+
+// 21차: 서로 다른 옛 비율 사이에 체결별 이력을 두고 실제 적용 함수로 정상 원본을 만든다.
+function interleavedSplitFixture(runner,legacy=12,scoped=200-legacy,count=24,applyAll=false){
+  const {base,keys}=splitSearchFixture(legacy,scoped,{trades:count});
+  keys.forEach((key,i)=>{
+    const q=1+i/10,price=10000+i/4;
+    const fill=base[0].plans[i].fills[0],record=base[1].allocation.trades[key];
+    fill.qty=q;fill.plannedQty=q;fill.price=price;
+    record.qty=q;record.price=price;record.items[0].shares=-q;
+  });
+  runner.ctx.fx={base,keys,legacy,scoped,splitAt,splitPOnly,applyAll};
+  const pair=plain(vm.runInContext(`(()=>{
+    let [p,a]=fx.base;
+    const log=Array.from({length:fx.scoped},(_,i)=>({id:'s'+i,from:i%2?2:1,to:i%2?1:2}));
+    for(let i=fx.legacy-1;i>=0;i--)log.splice(Math.floor(i*fx.scoped/fx.legacy),0,{id:'l'+i,from:900,to:901+i,old:true});
+    const skipped=Object.fromEntries(fx.keys.map(key=>[key,false]));
+    for(const [i,step] of log.entries()){
+      const e={...step,ticker:'111111',exDate:'2026-11-02',appliedAt:new Date(Date.parse(fx.splitAt)+(i+1)*60000).toISOString()};
+      const result=applySplit(p,a,splitPreview(p,a,e),step.old?{groups:fx.splitPOnly,...(!fx.applyAll&&step.to%2?{trades:skipped}:{})}:{});
+      const scope={plannerTrades:result.plannerTrades,assetsTrades:result.assetsTrades};
+      if(!step.old&&fx.keys.some(key=>!scope.plannerTrades.includes(key)||!scope.assetsTrades.includes(key)))throw Error('새 이력 체결 키 누락');
+      p=appendSplitLog(result.plannerData,{...e,planner:step.old||result.plannerChanged,assets:result.assetsChanged,...(step.old?{}:scope)});
+      a=result.assetsDoc;
+    }
+    return [p,a];
+  })()`,runner.ctx));
+  return {pair,base,keys};
+}
+
+test('21차 서로 다른 비율의 혼합 이력 200건과 정상 체결 24건을 부분 구간으로 판정한다',async()=>{
+  const runner=splitRunner();
+  const {pair,base,keys}=interleavedSplitFixture(runner);
+  const {qty,price}=pair[0].plans[0].fills[0];
+  assert.deepEqual([qty,price],[1.047538,9546.1842]);
+  assert.equal(pair[0].splitLog.length,200);
+  for(const [field,offset] of [['',0],['qty',0.000001],['price',0.001]]){
+    const next=plain(pair);
+    if(field)next[1].allocation.trades[keys.at(-1)][field]+=offset;
+    const {verdict,rounds}=measureSplitSearch(runner,next,pair,pair);
+    const tag=field?`마지막 체결 ${field} 변조`:'정상 24건';
+    if(field)assert.match(verdict,pairedBlocked,tag);else assert.equal(verdict,'ok',tag);
+    assert.ok(rounds>0&&rounds<2000000,`${tag} 반올림 ${rounds}회`);
+    assert.equal((await syncTradePair(next,base)).server.published.length,field?0:1,tag);
+  }
+});
+
+test('21차 서로 다른 옛 비율이 섞여도 11·12·13개 선택 경계와 잠금을 지킨다',async()=>{
+  const runner=splitRunner();
+  for(const [legacy,applyAll,accepted] of [[11,false,true],[12,false,true],[13,false,false],[13,true,true]]){
+    const {pair,base}=interleavedSplitFixture(runner,legacy,200-legacy,1,applyAll);
+    const {verdict}=measureSplitSearch(runner,pair,base);
+    const tag=`옛 이력 ${legacy}건, 전체 적용 ${applyAll}`;
+    if(accepted)assert.equal(verdict,'ok',tag);else assert.match(verdict,pairedBlocked,tag);
+  }
+  const {pair,base,keys:[key]}=interleavedSplitFixture(runner,12,188,1);
+  const modified=plain(pair),wanted=modified[0].splitLog.find(s=>s.id==='l1');
+  // 같은 비율을 같은 위치의 새 ID에 적용하면 값은 그대로지만 기존 적용 ID가 바뀐다.
+  Object.assign(wanted,{id:'replacement',plannerTrades:[key],assetsTrades:[]});
+  const unrelated=modified[0].splitLog.find(s=>s.id==='l0');
+  unrelated.id='l1';
+  assert.equal(measureSplitSearch(runner,modified,base).verdict,'ok');
+  assert.match(measureSplitSearch(runner,modified,pair,pair).verdict,pairedBlocked);
+});
+
+function observeSplitYield(ctx,onYield){
+  let clock=0,yielded=0;
+  ctx.performance={now:()=>clock+=20};
+  ctx.MessageChannel=class extends MessageChannel{
+    constructor(){
+      super();
+      const send=this.port2.postMessage.bind(this.port2);
+      this.port2.postMessage=value=>{onYield(++yielded);send(value);};
+    }
+  };
+  return ()=>yielded;
+}
+
+test('21차 플래너 게시 검증은 체결 사이에 양보하며 저장이 바뀌면 재개하지 않는다',async()=>{
+  const {pair,base}=interleavedSplitFixture(splitRunner(),12,188,3);
+  for(const stale of [false,true]){
+    let yielded;
+    const {server}=await syncTradePair(pair,base,h=>{
+      yielded=observeSplitYield(h.ctx,n=>{
+        if(stale&&n===1){
+          const data=JSON.parse(h.storage.getItem(assetTradeKey));
+          data.allocation.savedAt='2026-11-03T00:00:00Z';
+          h.storage.setItem(assetTradeKey,JSON.stringify(data));
+        }
+      });
+    });
+    assert.equal(yielded(),stale?1:2);
+    assert.equal(server.published.length,stale?0:1);
+    if(stale)assert.ok(server.requests.every(({method})=>method==='GET'),'이전 검사 결과의 Git 쓰기 차단');
+  }
+});
+
+test('21차 자산 게시 검증도 양보 뒤 최신 저장 상태를 확인한다',async()=>{
+  const {pair}=interleavedSplitFixture(splitRunner(),12,188,3);
+  for(const stale of [false,true]){
+    const local=plain(pair);
+    local[1].savings={savedAt:'2026-11-03T00:00:00Z',actual:[{ym:'2026-11',amount:100}]};
+    let yielded;
+    const {server}=await syncAssetOnly(local,pair,pair,(ctx,storage)=>{
+      yielded=observeSplitYield(ctx,n=>{
+        if(stale&&n===1){
+          local[1].savings.actual[0].amount=200;
+          storage.setItem(assetTradeKey,JSON.stringify(local[1]));
+        }
+      });
+    });
+    assert.equal(yielded(),stale?1:2);
+    assert.equal(server.published.length,stale?0:1);
+    if(stale)assert.ok(server.requests.every(({method})=>method==='GET'),'이전 검사 결과의 Git 쓰기 차단');
+  }
 });
 
 test('12차 수집기 HEAD만 바뀌면 같은 쌍을 재게시하고, 상한에 닿으면 ref를 변경하지 않는다',async()=>{
