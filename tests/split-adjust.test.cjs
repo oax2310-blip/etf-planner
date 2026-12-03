@@ -306,28 +306,120 @@ test('통합 매도 자산 반영 rec.qty는 플래너 현재값이 아니라 �
     assert.equal(rec.qty,11);
     assert.deepEqual(plain(rec.items),[{id:'one',shares:-8},{id:'two',shares:-3}]);
   }
-  // 금액 행(shares 없음)이 섞인 통합 매도에서도 금액 행은 execution.rows fallback으로 보정한다
+  // 16차 금액 행(shares 없음) 혼합·단독·복수·반복·역분할·양방향 순차·부분 선택(옛 기록 호환 + 새 row.qty 추적, amount 불변)
   {
-    const {p,a}=makeBase();
-    a.allocation.trades['sell:group-plan:0'].items=[{id:'one',shares:-4},{id:'two',amount:-3}];
-    const [p2,a2]=step(p,a,{ticker:'TESTALT',from:1,to:2,exDate:'2026-02-03'},{});
-    assert.equal(p2.plans[0].fills['0'].execution.qty,10);
-    assert.equal(a2.allocation.trades['sell:group-plan:0'].qty,10);
+    const makeMixed=(withRowQty,extra={})=>({
+      p:{...planner(),plans:[{id:'group-plan',ticker:'TESTALT',fills:{'0':{price:10000,qty:7,plannedQty:10,execution:{group:true,sourcePrice:10000,qty:7,plannedQty:10,
+        rows:[{targetId:'one',ticker:'TEST',price:10000,qty:4,plannedQty:5},{targetId:'two',ticker:'TESTALT',price:10000,qty:3,plannedQty:5}]}}}}]},
+      a:{allocation:{groups:[{id:'group',items:[{id:'one',ticker:'TESTALT',tradeTicker:'TEST',shares:16},{id:'two',ticker:'TESTALT',amount:30,base:10000}]}],
+        trades:{'sell:group-plan:0':{at:'2026-02-01T00:00:00Z',price:null,qty:7,value:7,items:[{id:'one',shares:-4},{id:'two',amount:-3,...(withRowQty?{qty:3}:{})}]}}},...extra},
+    });
+    const logStep=(p,a,entry,sel,id,at)=>{
+      const r=api.applySplit(p,a,api.splitPreview(p,a,entry),sel);
+      return [api.appendSplitLog(r.plannerData,{id,...entry,appliedAt:at,planner:r.plannerChanged,assets:r.assetsChanged,plannerTrades:r.plannerTrades,assetsTrades:r.assetsTrades}),r.assetsDoc,r];
+    };
+    for(const withRowQty of [false,true]){
+      // a. 양쪽 동시 1회 → 10/10, amount 불변
+      {
+        let {p,a}=makeMixed(withRowQty);
+        [p,a]=logStep(p,a,{ticker:'TESTALT',from:1,to:2,exDate:'2026-02-03'},{},'s1','2026-02-03T00:00:00Z');
+        assert.equal(p.plans[0].fills['0'].execution.qty,10);
+        assert.equal(a.allocation.trades['sell:group-plan:0'].qty,10);
+        assert.equal(a.allocation.trades['sell:group-plan:0'].items[1].amount,-3);
+        if(withRowQty)assert.equal(a.allocation.trades['sell:group-plan:0'].items[1].qty,6);
+      }
+      // b. 자산 단독 2회 → 16 (옛 13 오류 방지), amount 불변
+      {
+        let {p,a}=makeMixed(withRowQty);
+        [p,a]=logStep(p,a,{ticker:'TESTALT',from:1,to:2,exDate:'2026-02-03'},aOnly,'s1','2026-02-03T00:00:00Z');
+        [p,a]=logStep(p,a,{ticker:'TESTALT',from:1,to:2,exDate:'2026-02-04'},aOnly,'s2','2026-02-04T00:00:00Z');
+        assert.equal(a.allocation.trades['sell:group-plan:0'].qty,16);
+        assert.equal(a.allocation.trades['sell:group-plan:0'].items[1].amount,-3);
+        if(withRowQty)assert.equal(a.allocation.trades['sell:group-plan:0'].items[1].qty,12);
+      }
+      // c. 플래너 먼저 1:2 → 자산 나중 1:2 → 10/10 (옛 10/13 오류 방지), amount 불변
+      {
+        let {p,a}=makeMixed(withRowQty);
+        [p,a]=logStep(p,a,{ticker:'TESTALT',from:1,to:2,exDate:'2026-02-03'},pOnly,'s1','2026-02-03T00:00:00Z');
+        [p,a]=logStep(p,a,{ticker:'TESTALT',from:1,to:2,exDate:'2026-02-04'},aOnly,'s2','2026-02-04T00:00:00Z');
+        assert.equal(p.plans[0].fills['0'].execution.qty,10);
+        assert.equal(a.allocation.trades['sell:group-plan:0'].qty,10);
+        assert.equal(a.allocation.trades['sell:group-plan:0'].items[1].amount,-3);
+      }
+      // d. 자산 먼저 1:2 → 플래너 나중 1:2 → 10/10
+      {
+        let {p,a}=makeMixed(withRowQty);
+        [p,a]=logStep(p,a,{ticker:'TESTALT',from:1,to:2,exDate:'2026-02-03'},aOnly,'s1','2026-02-03T00:00:00Z');
+        [p,a]=logStep(p,a,{ticker:'TESTALT',from:1,to:2,exDate:'2026-02-04'},pOnly,'s2','2026-02-04T00:00:00Z');
+        assert.equal(p.plans[0].fills['0'].execution.qty,10);
+        assert.equal(a.allocation.trades['sell:group-plan:0'].qty,10);
+      }
+      // e. 역분할 3:1 자산 단독 2회 → 4.333333, amount 불변
+      {
+        let {p,a}=makeMixed(withRowQty);
+        [p,a]=logStep(p,a,{ticker:'TESTALT',from:3,to:1,exDate:'2026-02-03'},aOnly,'s1','2026-02-03T00:00:00Z');
+        [p,a]=logStep(p,a,{ticker:'TESTALT',from:3,to:1,exDate:'2026-02-04'},aOnly,'s2','2026-02-04T00:00:00Z');
+        assert.equal(a.allocation.trades['sell:group-plan:0'].qty,4.333333);
+        assert.equal(a.allocation.trades['sell:group-plan:0'].items[1].amount,-3);
+      }
+      // f. 부분 선택(해당 체결 제외) → 7/7 유지, plannerTrades/assetsTrades에 미포함
+      {
+        let {p,a}=makeMixed(withRowQty);
+        let r;
+        [p,a,r]=logStep(p,a,{ticker:'TESTALT',from:1,to:2,exDate:'2026-02-03'},{trades:{'sell:group-plan:0':false}},'s1','2026-02-03T00:00:00Z');
+        assert.equal(p.plans[0].fills['0'].execution.qty,7);
+        assert.equal(a.allocation.trades['sell:group-plan:0'].qty,7);
+        assert.deepEqual(plain(r.plannerTrades),[]);assert.deepEqual(plain(r.assetsTrades),[]);
+      }
+    }
+    // 금액 행 단독(shares 없음) 자산 2회 분할 → 3 → 6 → 12, amount 불변
+    {
+      let p={...planner(),plans:[{id:'group-plan',ticker:'TESTALT',fills:{'0':{price:10000,qty:3,plannedQty:5,execution:{group:true,sourcePrice:10000,qty:3,plannedQty:5,rows:[{targetId:'two',ticker:'TESTALT',price:10000,qty:3,plannedQty:5}]}}}}]};
+      let a={allocation:{groups:[{id:'group',items:[{id:'two',ticker:'TESTALT',amount:30,base:10000}]}],trades:{'sell:group-plan:0':{at:'2026-02-01T00:00:00Z',price:null,qty:3,value:3,items:[{id:'two',amount:-3}]}}}};
+      [p,a]=logStep(p,a,{ticker:'TESTALT',from:1,to:2,exDate:'2026-02-03'},aOnly,'s1','2026-02-03T00:00:00Z');
+      [p,a]=logStep(p,a,{ticker:'TESTALT',from:1,to:2,exDate:'2026-02-04'},aOnly,'s2','2026-02-04T00:00:00Z');
+      assert.equal(a.allocation.trades['sell:group-plan:0'].qty,12);
+      assert.equal(a.allocation.trades['sell:group-plan:0'].items[0].amount,-3);
+    }
+    // 서로 다른 종목의 금액 행 2개(옛 기록 vs 새 row.qty) + 근거 없는 플래너 변경 시 옛 기록 skipped
+    {
+      const makeMulti=withRowQty=>({
+        p:{...planner(),plans:[{id:'group-plan',ticker:'TESTALT',fills:{'0':{price:10000,qty:7,plannedQty:10,execution:{group:true,sourcePrice:10000,qty:7,plannedQty:10,
+          rows:[{targetId:'one',ticker:'TEST',price:10000,qty:4,plannedQty:5},{targetId:'two',ticker:'TESTALT',price:10000,qty:3,plannedQty:5}]}}}}]},
+        a:{allocation:{groups:[{id:'group',items:[{id:'one',ticker:'TESTALT',tradeTicker:'TEST',amount:40,base:10000},{id:'two',ticker:'TESTALT',amount:30,base:10000}]}],
+          trades:{'sell:group-plan:0':{at:'2026-02-01T00:00:00Z',price:null,qty:7,value:7,items:[{id:'one',amount:-4,...(withRowQty?{qty:4}:{})},{id:'two',amount:-3,...(withRowQty?{qty:3}:{})}]}}}},
+      });
+      for(const withRowQty of [false,true]){
+        let {p,a}=makeMulti(withRowQty);
+        [p,a]=logStep(p,a,{ticker:'TESTALT',from:1,to:2,exDate:'2026-02-03'},aOnly,'s1','2026-02-03T00:00:00Z');
+        [p,a]=logStep(p,a,{ticker:'TESTALT',from:1,to:2,exDate:'2026-02-04'},aOnly,'s2','2026-02-04T00:00:00Z');
+        assert.equal(a.allocation.trades['sell:group-plan:0'].qty,16);
+        assert.equal(a.allocation.trades['sell:group-plan:0'].items[0].amount,-4);
+        assert.equal(a.allocation.trades['sell:group-plan:0'].items[1].amount,-3);
+      }
+      const drifted=makeMulti(false);
+      drifted.p.plans[0].fills['0'].execution.rows[1].qty=6;drifted.p.plans[0].fills['0'].execution.qty=10;
+      const pv=api.splitPreview(drifted.p,drifted.a,{ticker:'TESTALT',from:1,to:2,exDate:'2026-02-03'});
+      const tradeBucket=pv.items.find(x=>x.group==='trades');
+      assert.equal(tradeBucket.trades.length,0);
+      assert.ok(tradeBucket.skipped.some(s=>s.reason==='금액 행 수량 확인 불가'));
+    }
   }
 });
 
 
 test('splitLog의 정상 경계·최대 200개를 보존하고 같은 id·201개 추가를 거부한다',()=>{
   const records=Array.from({length:199},(_,i)=>log({id:`example-${i}`})),data={...planner(),splitLog:records},before=JSON.stringify(data);
-  const result=api.appendSplitLog(data,log({id:'final',from:1000,to:1,planner:false,assets:true}));
+  const result=api.appendSplitLog(data,log({id:'final',from:1000,to:1,planner:false,assets:true,plannerTrades:[],assetsTrades:['sell:p:0']}));
   assert.equal(result.splitLog.length,200);assert.equal(JSON.stringify(data),before);assert.equal(api.externalData.planner(result),result);
+  assert.deepEqual(plain(result.splitLog[199].plannerTrades),[]);assert.deepEqual(plain(result.splitLog[199].assetsTrades),['sell:p:0']);
   assert.throws(()=>api.appendSplitLog(result,log({id:'too-many'})),/이력/);assert.throws(()=>api.appendSplitLog(data,log({id:'example-0'})),/이력/);
   const boundaries={...planner(),splitLog:[log({id:'x'.repeat(128),ticker:'T'.repeat(32),exDate:'2024-02-29',appliedAt:'2024-02-29T23:59:59+09:00'})]};assert.doesNotThrow(()=>api.externalData.planner(boundaries));
 });
 
 test('splitLog의 타입·범위·길이·날짜·불리언 오류를 거부하며 원본과 오류 비공개 원칙을 유지한다',()=>{
   const bad=[null,{},'bad',Array.from({length:201},(_,i)=>log({id:`x-${i}`})),[null],[log({id:''})],[log({id:'x'.repeat(129)})],[log({ticker:'test'})],[log({ticker:'T'.repeat(33)})],[log({ticker:'BTC-USD'})],[log({ticker:'KS200'})],
-    [log({from:'1'})],[log({from:0})],[log({to:1001})],[log({from:1.5})],[log({to:1})],[log({exDate:'2026-02-30'})],[log({exDate:'0000-01-01'})],[log({appliedAt:'2026-02-30T01:00:00Z'})],[log({appliedAt:'2026-02-03T24:00:00Z'})],[log({appliedAt:'2026-02-03'})],[log({planner:1})],[log({assets:'false'})],[log({planner:false,assets:false})],[log(),log()]];
+    [log({from:'1'})],[log({from:0})],[log({to:1001})],[log({from:1.5})],[log({to:1})],[log({exDate:'2026-02-30'})],[log({exDate:'0000-01-01'})],[log({appliedAt:'2026-02-30T01:00:00Z'})],[log({appliedAt:'2026-02-03T24:00:00Z'})],[log({appliedAt:'2026-02-03'})],[log({planner:1})],[log({assets:'false'})],[log({planner:false,assets:false})],[log({plannerTrades:'sell:p:0'})],[log({plannerTrades:['']})],[log({plannerTrades:['sell:p:0','sell:p:0']})],[log({planner:false,assets:true,plannerTrades:['sell:p:0']})],[log({planner:true,assets:false,assetsTrades:['sell:p:0']})],[log(),log()]];
   for(const splitLog of bad){const data={...planner(),splitLog},before=JSON.stringify(data);assert.throws(()=>api.externalData.planner(data),/splitLog/);assert.equal(JSON.stringify(data),before);}
   for(const key of ['id','ticker','from','to','exDate','appliedAt','planner','assets']){
     const record=log();delete record[key];assert.throws(()=>api.externalData.planner({...planner(),splitLog:[record]}),/splitLog/);

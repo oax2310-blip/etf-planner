@@ -72,12 +72,18 @@ const linkedRecords=(()=>{
     }
     return {planner,assets};
   }
-  function splitExplainsQuantity(pair,original,record,qty,applied){
+  function splitExplainsQuantity(pair,key,original,record,qty,applied){
     const execution=original.kind==="sell"?original.value[1]?.execution:null;
     const at=Date.parse(record.at);
     const tickerOf=row=>linkTicker(row.ticker||assetTradeTicker(allocItemById(pair.assets?.allocation,row.targetId)));
-    // 양쪽 문서가 함께 바뀐 분할 이력은 단측 불일치의 근거로 쓰지 않는다.
-    const splits=(pair.planner.splitLog||[]).filter(split=>!split.dismissed&&!!split.planner!==!!split.assets&&!(Date.parse(split.appliedAt)<at));
+    // 체결별 적용 목록(plannerTrades·assetsTrades)이 있으면 해당 체결을 실제로 바꾼 단측 분할만 추리고,
+    // 없는 옛 이력은 문서 단위 단측 분할만 사용한다. 양쪽이 함께 바뀐 분할은 단측 불일치 근거로 쓰지 않는다.
+    const splits=(pair.planner.splitLog||[]).flatMap(split=>{
+      if(!split||split.dismissed||Date.parse(split.appliedAt)<at)return [];
+      const pSide=Array.isArray(split.plannerTrades)?!!split.planner&&split.plannerTrades.includes(key):!!split.planner;
+      const aSide=Array.isArray(split.assetsTrades)?!!split.assets&&split.assetsTrades.includes(key):!!split.assets;
+      return pSide!==aSide?[{...split,planner:pSide,assets:aSide}]:[];
+    });
     if(!splits.length)return false;
     const net=netSplits(splits);
     const round=(n,digits)=>Number(n.toFixed(digits));
@@ -93,7 +99,7 @@ const linkedRecords=(()=>{
       }
       return [lo,hi];
     };
-    // 플래너·자산에서 일부만 환산한 이력은 해당 종목과 환산값(체결가 포함)이 맞을 때만 인정한다.
+    // 플래너·자산에서 해당 체결에 적용된 순 단측 분할 전체와 환산값(체결가 포함)이 맞을 때만 인정한다.
     if(!execution?.group){
       const ticker=execution?tickerOf(execution):linkTicker(original.ticker);
       const pSteps=net.planner.filter(split=>linkTicker(split.ticker)===ticker);
@@ -112,8 +118,8 @@ const linkedRecords=(()=>{
         }
         return q===after&&(p===null||afterPrice===null||p===afterPrice);
       };
-      if(!aSteps.length)return pSteps.some(s=>fitsExact(applied,qty,appliedPrice,sourcePrice,[s]))||pSteps.length>1&&fitsExact(applied,qty,appliedPrice,sourcePrice,pSteps);
-      if(!pSteps.length)return aSteps.some(s=>fitsExact(qty,applied,sourcePrice,appliedPrice,[s]))||aSteps.length>1&&fitsExact(qty,applied,sourcePrice,appliedPrice,aSteps);
+      if(!aSteps.length)return fitsExact(applied,qty,appliedPrice,sourcePrice,pSteps);
+      if(!pSteps.length)return fitsExact(qty,applied,sourcePrice,appliedPrice,aSteps);
       const [qLo,qHi]=scaleInterval(qty,pSteps,aSteps,0.0000005);
       if(applied<qLo-1e-8||applied>qHi+1e-8)return false;
       if(sourcePrice===null||appliedPrice===null)return true;
@@ -128,14 +134,8 @@ const linkedRecords=(()=>{
       for(const {code,qty:rowQty} of rows){
         const pSteps=pList.filter(s=>linkTicker(s.ticker)===code);
         const aSteps=aList.filter(s=>linkTicker(s.ticker)===code);
-        if(!pSteps.length){
-          let v=rowQty;
-          for(const {from,to} of aSteps)v=round(v*to/from,6);
-          lo+=v;hi+=v;
-        }else{
-          const [rLo,rHi]=scaleInterval(rowQty,pSteps,aSteps,0.0000005);
-          lo+=rLo;hi+=rHi;
-        }
+        const [rLo,rHi]=scaleInterval(rowQty,pSteps,aSteps,0.0000005);
+        lo+=rLo;hi+=rHi;
       }
       return applied>=lo-1e-8&&applied<=hi+1e-8;
     };
@@ -153,7 +153,7 @@ const linkedRecords=(()=>{
       const amounts=executionAmounts(original), qty=plus(amounts?.qty), applied=plus(record.qty);
       const value=plus(amounts?.value), appliedValue=plus(record.value);
       if(value!==null&&appliedValue!==null&&value!==appliedValue||
-        qty!==null&&applied!==null&&qty!==applied&&!splitExplainsQuantity(pair,original,record,qty,applied)){
+        qty!==null&&applied!==null&&qty!==applied&&!splitExplainsQuantity(pair,key,original,record,qty,applied)){
         throw Error("체결과 계좌 반영에 기록한 수량 또는 금액이 달라 동기화를 보류했습니다. 이전 화면을 닫고 체결과 자산 기록을 확인해 주세요.");
       }
     }

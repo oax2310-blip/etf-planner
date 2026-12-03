@@ -92,6 +92,11 @@ const externalData = (()=>{
       if(v.actionId!==undefined&&v.actionId!==`${v.ticker}:${v.exDate}:${v.from}:${v.to}`)fail(`${p}.actionId`);
       if(v.source!==undefined&&!["auto","manual"].includes(v.source))fail(`${p}.source`);
       if(v.dismissed!==undefined&&typeof v.dismissed!=="boolean")fail(`${p}.dismissed`);
+      for(const [k,side] of [["plannerTrades","planner"],["assetsTrades","assets"]])if(v[k]!==undefined){
+        if(!Array.isArray(v[k])||v[k].length>5000||!v[side]&&v[k].length)fail(`${p}.${k}`);
+        const seen=new Set();
+        v[k].forEach((x,j)=>{if(typeof x!=="string"||!x.trim()||x.length>256||seen.has(x))fail(`${p}.${k}[${j}]`);seen.add(x);});
+      }
       if(!v.planner&&!v.assets&&v.dismissed!==true)fail(p);
     });
   }

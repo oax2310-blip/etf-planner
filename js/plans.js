@@ -246,7 +246,7 @@ function recordPlanGroupFill(p,i,changes,complete=false,redraw=renderPlans){
     if(!row.qty)continue;
     const found=uniquePlanSaleItem(row.targetId),old=e.rows.find(r=>r.targetId===row.targetId)?.qty||0,held=found?planSaleHolding(found,p).held:null,rate=row.currency==="USD"?row.fx:1;
     if(!found||linkTicker(assetTradeTicker(found.it))!==linkTicker(row.ticker)||!(row.price>0)||!(rate>0)||held===null||row.qty-old>held)return redraw();
-    const amount=row.qty*row.price*rate/1e4;value+=amount;picks.push({id:row.targetId,unit:row.unit,n:row.unit==="shares"?row.qty:amount});
+    const amount=row.qty*row.price*rate/1e4;value+=amount;picks.push({id:row.targetId,unit:row.unit,n:row.unit==="shares"?row.qty:amount,...(row.unit==="shares"?{}:{qty:row.qty})});
   }
   const source=planStageProgress(p,i),ratio=e.plannedQty>0?qty/e.plannedQty:1;
   const fill={price:e.sourcePrice,...(source.byValue?{plannedValue:source.target,value:source.target*ratio}:{plannedQty:source.target,qty:(source.target||0)*ratio}),execution:{group:true,sourcePrice:e.sourcePrice,plannedQty:e.plannedQty,qty,rows:rows.map(({held,...row})=>row)}};

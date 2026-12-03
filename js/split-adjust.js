@@ -155,6 +155,21 @@ const {splitPreview, applySplit, appendSplitLog} = (()=>{
       const rows=list(rec?.items),tickers=new Set(rows.map(r=>actual(assetById.get(r?.id))));
       return {ticker:rows.length&&rows.every(r=>!r?.converted)&&tickers.size===1?[...tickers][0]:""};
     }
+    function netSplitsForKey(splitLog,key,at){
+      const planner=[],assets=[];
+      for(const split of list(splitLog)){
+        if(!object(split)||split.dismissed)continue;
+        if(Number.isFinite(at)&&Date.parse(split.appliedAt)<at)continue;
+        const pSide=Array.isArray(split.plannerTrades)?!!split.planner&&split.plannerTrades.includes(key):!!split.planner;
+        const aSide=Array.isArray(split.assetsTrades)?!!split.assets&&split.assetsTrades.includes(key):!!split.assets;
+        if(pSide===aSide)continue;
+        const group=pSide?planner:assets,opposite=pSide?assets:planner,t=reference(split.ticker);
+        const idx=opposite.findIndex(other=>reference(other.ticker)===t&&other.from===split.from&&other.to===split.to);
+        if(idx>=0)opposite.splice(idx,1);
+        else group.push(split);
+      }
+      return {planner,assets};
+    }
     for(const [key,rec] of entries(alloc?.trades)){
       if(!object(rec))continue;
       const path=["allocation","trades",key],item=bucket("assets","trades",key,rec.label||"자산 반영",path),s=source(key,rec);
@@ -162,21 +177,49 @@ const {splitPreview, applySplit, appendSplitLog} = (()=>{
         const execRows=s.execution?list(s.execution.rows):[],execById=new Map(execRows.filter(r=>r?.targetId).map(r=>[r.targetId,r]));
         const itemTicker=row=>reference(row?.ticker)||actual(assetById.get(row?.id))||(s.execution?resolvedExecution(execById.get(row?.id)):"");
         if(s.execution){
-          const n=number(rec.qty),usedIds=new Set();
-          let delta=0;
-          // 수량 행은 플래너 현재값이 아니라 자산 반영 행 자체를 기준으로 증감을 계산해 누적·순차 분할에서도 합계가 어긋나지 않게 한다.
+          const n=number(rec.qty),unknownRows=[];
+          let knownSum=0,delta=0,skipQty="";
+          // 자산 반영 행의 shares·qty를 기준으로 증감을 계산하고, qty 없는 옛 금액 행은 rec.qty 잔여(단일 종목)나 splitLog 검증 합계(복수 종목)만 사용한다.
           for(const row of list(rec.items)){
-            const shares=number(row?.shares);if(shares===null)continue;
-            if(row?.id)usedIds.add(row.id);
-            const v=Math.abs(shares);
-            if(match(itemTicker(row)))delta+=round(v*opt.to/opt.from,6)-v;
+            const shares=number(row?.shares),rowQty=shares===null?number(row?.qty):null;
+            if(shares!==null||rowQty!==null){
+              const v=Math.abs(shares!==null?shares:rowQty);
+              knownSum+=v;
+              if(match(itemTicker(row)))delta+=round(v*opt.to/opt.from,6)-v;
+            }else unknownRows.push({row,ticker:itemTicker(row)});
           }
-          for(const row of execRows){
-            if(row?.targetId&&usedIds.has(row.targetId))continue;
-            const v=number(row?.qty);
-            if(match(resolvedExecution(row))&&v!==null)delta+=round(v*opt.to/opt.from,6)-v;
+          if(n!==null&&unknownRows.length){
+            const tickers=new Set(unknownRows.map(u=>u.ticker).filter(Boolean));
+            if(unknownRows.every(u=>u.ticker)&&tickers.size===1){
+              if(match(unknownRows[0].ticker)){
+                const remaining=round(n-knownSum,6);
+                if(remaining>0)delta+=round(remaining*opt.to/opt.from,6)-remaining;
+                else skipQty="금액 행 수량 확인 불가";
+              }
+            }else if(unknownRows.some(u=>!u.ticker)){
+              skipQty="종목 연결 확인 불가";
+            }else if(unknownRows.some(u=>match(u.ticker))){
+              const at=Date.parse(rec.at),net=Number.isFinite(at)?netSplitsForKey(plannerData.splitLog,key,at):{planner:[],assets:[]};
+              let ok=true,derivedSum=0,derivedDelta=0;
+              for(const u of unknownRows){
+                const raw=number(execById.get(u.row?.id)?.qty);
+                if(raw===null||raw<0){ok=false;break;}
+                let v=raw;
+                if(Number.isFinite(at)){
+                  for(const {from,to} of [...net.planner].filter(x=>reference(x.ticker)===u.ticker).reverse())v=v*from/to;
+                  for(const {from,to} of net.assets.filter(x=>reference(x.ticker)===u.ticker))v=round(v*to/from,6);
+                }else if(list(plannerData.splitLog).some(x=>object(x)&&!x.dismissed&&!!x.planner!==!!x.assets&&reference(x.ticker)===u.ticker)){
+                  ok=false;break;
+                }
+                v=round(v,6);derivedSum+=v;
+                if(match(u.ticker))derivedDelta+=round(v*opt.to/opt.from,6)-v;
+              }
+              if(ok&&Math.abs(knownSum+derivedSum-n)<=unknownRows.length*1e-4)delta+=derivedDelta;
+              else skipQty="금액 행 수량 확인 불가";
+            }
           }
-          if(n!==null&&delta)change(item,target,rec,path,"qty","qty",opt.ticker,{after:n+delta});
+          if(skipQty)skip(item,[...path,"qty"],skipQty);
+          else if(n!==null&&delta)change(item,target,rec,path,"qty","qty",opt.ticker,{after:n+delta});
         }else fields(item,target,rec,path,["price","execPrice"],["qty","plannedQty","shares","plannedShares"],s.ticker);
         for(const [i,row] of list(rec.items).entries()){
           const rp=[...path,"items",i],ticker=itemTicker(row);
@@ -192,37 +235,44 @@ const {splitPreview, applySplit, appendSplitLog} = (()=>{
   // selection={groups:{plans|rebuy|allocation|trades:false},items:{[item.key]:false},trades:{[trade.key]:false}}; 생략은 전체 선택이다.
   // 같은 출처 key의 플래너 체결·자산 반영 기록을 함께 제외할 수 있다. 그룹/항목 제외는 그 안의 체결도 제외한다.
   // 원본에서 다시 만든 미리보기와 일치해야 하며, 변경 경로를 임의로 주입하거나 미리보기 이후 바뀐 칸에 덮어쓸 수 없다.
-  // 두 문서를 깊게 복사해 {plannerData,assetsDoc,changedFields,plannerChanged,assetsChanged}를 반환한다. 0건 적용도 새 사본이며 이력은 만들지 않는다.
+  // 두 문서를 깊게 복사해 {plannerData,assetsDoc,changedFields,plannerChanged,assetsChanged,plannerTrades,assetsTrades}를 반환한다. 0건 적용도 새 사본이며 이력은 만들지 않는다.
   // 시간·id 없는 순수 계산을 유지한다. 실제 저장 호출부는 changedFields>0을 확인하고 appendSplitLog에 시각·id·변경 문서 플래그를 명시해 한 번 기록한다.
   function apply(plannerData,assetsDoc,shown,selection={}){
     const expected=preview(plannerData,assetsDoc,shown);
     if(JSON.stringify(expected)!==JSON.stringify(shown))throw Error("미리보기 이후 기록이 변경되었습니다. 다시 확인하세요.");
     if(!object(selection)||["groups","items","trades"].some(k=>selection[k]!==undefined&&(!object(selection[k])||Object.values(selection[k]).some(v=>typeof v!=="boolean"))))throw Error("분할 적용 선택을 확인하세요.");
-    const result={plannerData:copy(plannerData),assetsDoc:copy(assetsDoc),changedFields:0,plannerChanged:false,assetsChanged:false};
-    const written=new Set();
+    const result={plannerData:copy(plannerData),assetsDoc:copy(assetsDoc),changedFields:0,plannerChanged:false,assetsChanged:false,plannerTrades:[],assetsTrades:[]};
+    const written=new Set(),plannerTrades=new Set(),assetsTrades=new Set();
     for(const item of expected.items){
       if(selection.groups?.[item.group]===false||selection.items?.[item.key]===false)continue;
-      const changes=[...item.changes,...item.trades.filter(t=>selection.trades?.[t.key]!==false).flatMap(t=>t.changes)];
-      for(const c of changes){
-        const id=JSON.stringify([item.document,...c.path]);if(written.has(id))continue;
+      const write=(c,tradeKey)=>{
+        const id=JSON.stringify([item.document,...c.path]);if(written.has(id))return;
         let at=item.document==="planner"?result.plannerData:result.assetsDoc;
         for(const key of c.path.slice(0,-1)){
           if(!at||!Object.hasOwn(at,key))throw Error("분할 적용 경로를 확인하세요.");at=at[key];
         }
         const last=c.path.at(-1);if(!at||!Object.hasOwn(at,last)||at[last]!==c.before)throw Error("분할 적용 칸을 확인하세요.");
         at[last]=c.after;written.add(id);result.changedFields++;result[item.document==="planner"?"plannerChanged":"assetsChanged"]=true;
+        if(tradeKey)(item.document==="planner"?plannerTrades:assetsTrades).add(tradeKey);
+      };
+      for(const c of item.changes)write(c,null);
+      for(const t of item.trades){
+        if(selection.trades?.[t.key]===false)continue;
+        for(const c of t.changes)write(c,t.key);
       }
     }
+    result.plannerTrades=[...plannerTrades];result.assetsTrades=[...assetsTrades];
     return result;
   }
 
-  // 사용자 반영·제외 확인 때만 호출: id·appliedAt·실제 변경 문서와 선택 actionId/source/dismissed를 보존한다. 둘 다 변경 없으면 dismissed:true가 필수다.
+  // 사용자 반영·제외 확인 때만 호출: id·appliedAt·실제 변경 문서와 선택 actionId/source/dismissed/plannerTrades/assetsTrades를 보존한다. 둘 다 변경 없으면 dismissed:true가 필수다.
   // 같은 종목·exDate의 재적용은 미리보기 경고로 판단하고, 같은 id나 200개 초과는 거부한다. 불러오기·normalize에서는 호출하지 않는다.
   function append(plannerData,entry){
     if(!object(plannerData)||!object(entry))throw Error("분할 이력을 확인하세요.");
     const opt=options(entry),old=plannerData.splitLog;
-    if(excluded(opt.ticker)||typeof entry.id!=="string"||!entry.id.trim()||entry.id.length>128||!stamp(entry.appliedAt)||typeof entry.planner!=="boolean"||typeof entry.assets!=="boolean"||!entry.planner&&!entry.assets&&entry.dismissed!==true||old!==undefined&&!Array.isArray(old)||list(old).length>=200||list(old).some(r=>r?.id===entry.id)||entry.actionId!==undefined&&entry.actionId!==`${opt.ticker}:${opt.exDate}:${opt.from}:${opt.to}`||entry.source!==undefined&&!["auto","manual"].includes(entry.source)||entry.dismissed!==undefined&&typeof entry.dismissed!=="boolean")throw Error("분할 이력 형식·개수를 확인하세요.");
-    const optional=Object.fromEntries(["actionId","source","dismissed"].filter(k=>entry[k]!==undefined).map(k=>[k,entry[k]]));
+    const validTradeList=(value,changed)=>value===undefined||Array.isArray(value)&&value.length<=5000&&(!value.length||changed)&&new Set(value).size===value.length&&value.every(x=>typeof x==="string"&&x.trim()&&x.length<=256);
+    if(excluded(opt.ticker)||typeof entry.id!=="string"||!entry.id.trim()||entry.id.length>128||!stamp(entry.appliedAt)||typeof entry.planner!=="boolean"||typeof entry.assets!=="boolean"||!entry.planner&&!entry.assets&&entry.dismissed!==true||old!==undefined&&!Array.isArray(old)||list(old).length>=200||list(old).some(r=>r?.id===entry.id)||entry.actionId!==undefined&&entry.actionId!==`${opt.ticker}:${opt.exDate}:${opt.from}:${opt.to}`||entry.source!==undefined&&!["auto","manual"].includes(entry.source)||entry.dismissed!==undefined&&typeof entry.dismissed!=="boolean"||!validTradeList(entry.plannerTrades,entry.planner)||!validTradeList(entry.assetsTrades,entry.assets))throw Error("분할 이력 형식·개수를 확인하세요.");
+    const optional=Object.fromEntries(["actionId","source","dismissed","plannerTrades","assetsTrades"].filter(k=>entry[k]!==undefined).map(k=>[k,copy(entry[k])]));
     const result=copy(plannerData);result.splitLog=[...copy(old||[]),{id:entry.id,...opt,appliedAt:entry.appliedAt,planner:entry.planner,assets:entry.assets,...optional}];return result;
   }
   return {splitPreview:preview,applySplit:apply,appendSplitLog:append};

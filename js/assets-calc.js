@@ -603,7 +603,8 @@ function applyTrade(alloc, prices, key, trade, label, picks){
       const was=finite(it.amount)||0, v=s.items.get(it.id)?.value||0, add=bumpField(it,"amount",sign*n*(was>0&&v>0?was/v:1),0.01);
       if(!add)continue;
       if(!(was>0)&&finite(it.shares)===null)resetBase(it,prices,alloc);
-      items.push({id:it.id,amount:add});
+      const qty=plus(p?.qty);
+      items.push({id:it.id,amount:add,...(qty?{qty}:{})});
     }
   }
   if(!items.length)return null;
@@ -652,11 +653,16 @@ function rescaleTrade(alloc, key, trade){
   for(const e of Array.isArray(rec.items)?rec.items:[]){
     const it=allocItemById(alloc,e?.id), t=targets.get(e);if(!it)continue;
     if(t){const step=linkStep(it), add=bumpField(it,"shares",t.n-e.shares,step);if(add){e.shares=linkRound(e.shares+add,step);changed=true;}keep(e,t.exact,t.n,step);}
-    else if(finite(e.shares)===null&&finite(e.amount)!==null&&fAmount&&fAmount!==1){
-      const from=start(e,"amount",0.01);if(!from)continue;
-      const exact=from*fAmount, n=Math.round(exact*100)/100, add=bumpField(it,"amount",n-e.amount,0.01);
-      if(add){e.amount=linkRound(e.amount+add,0.01);changed=true;}
-      keep(e,n?0:exact,n,0.01);
+    else if(finite(e.shares)===null&&finite(e.amount)!==null){
+      if(fAmount&&fAmount!==1){
+        const from=start(e,"amount",0.01);
+        if(from){
+          const exact=from*fAmount, n=Math.round(exact*100)/100, add=bumpField(it,"amount",n-e.amount,0.01);
+          if(add){e.amount=linkRound(e.amount+add,0.01);changed=true;}
+          keep(e,n?0:exact,n,0.01);
+        }
+      }
+      if(plus(e.qty)&&fShares&&fShares!==1){e.qty=Number((e.qty*fShares).toFixed(6));changed=true;}
     }
   }
   rec.qty=q??rec.qty;rec.price=p??rec.price;rec.value=v??rec.value;
