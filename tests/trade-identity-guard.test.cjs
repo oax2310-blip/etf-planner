@@ -2683,6 +2683,10 @@ test('시세 응답을 기다리는 중에도 푸시 설정과 알림내역을 �
     await eventually(()=>started.length===3);
     assert.deepEqual(started.sort(),['history','prices','push']);
     assert.equal(server.requests.length,0);
+    finish.get('prices')(new Response(null,{status:404}));
+    finish.get('push')();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(server.requests.length,0,'알림내역을 받기 전에 기록을 비교하지 않는다');
   }finally{
     // 기준 코드에서 실패해도 후속 읽기를 해제해 테스트가 종료되게 한다.
     h.ctx.readPushConfig=()=>false;h.ctx.readAlertHistory=()=>false;
@@ -2690,7 +2694,7 @@ test('시세 응답을 기다리는 중에도 푸시 설정과 알림내역을 �
     await sync;
   }
   assert.ok(server.requests.some(r=>r.path==='/git/ref/heads/main'));
-  assert.equal(server.published.length,0);
+  assert.deepEqual(recordsOutcome(server),[10,10,10]);
 });
 
 test('12차 수집기 HEAD만 바뀌면 같은 쌍을 재게시하고, 상한에 닿으면 ref를 변경하지 않는다',async()=>{
