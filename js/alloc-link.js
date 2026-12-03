@@ -218,13 +218,24 @@ function redrawTrade(result,draw){
 function apply(key, o, picks){
   const a=allocOf();if(!a||!tradeAccountsSafe(a,[key],picks.map(p=>p.id)))return false;
   const before=buyAverageBefore(a,key),previous=a.trades?.[key];
-  let rec=applyTrade(a,assetStore.prices,key,{...o.trade,ticker:o.ticker},o.label,picks);
-  if(o.group&&previous){
-    if(!rec&&plus(o.trade?.qty)){
-      const items=picks.filter(p=>p?.unit==="shares"&&plus(p.n)!==null&&allocItemById(a,p.id)).map(p=>({id:p.id,shares:0}));
-      rec={label:String(o.label||""),at:previous.at,qty:plus(o.trade.qty),price:plus(o.trade.price),value:plus(o.trade.value),items};
-      a.trades={...(a.trades&&typeof a.trades==="object"?a.trades:{}),[key]:rec};
-    }else if(rec)rec.at=previous.at; // 정정도 원래 체결의 분할 이력을 이어서 읽는다.
+  const kept=o.group&&previous?new Set(picks.filter(p=>p.preserve).map(p=>p.id)):new Set();
+  const unchanged=(previous?.items||[]).filter(row=>kept.has(row.id));
+  // 분할 후 같게 남긴 행은 기존 계좌 증감을 되돌렸다가 다시 반올림하지 않는다.
+  if(unchanged.length)a.trades[key]={...previous,items:previous.items.filter(row=>!kept.has(row.id))};
+  let rec=applyTrade(a,assetStore.prices,key,{...o.trade,ticker:o.ticker},o.label,picks.filter(p=>!kept.has(p.id)));
+  if(o.group&&(rec||previous)&&plus(o.trade?.qty)){
+    if(!rec){
+      rec={label:String(o.label||""),at:previous.at,qty:plus(o.trade.qty),price:plus(o.trade.price),value:plus(o.trade.value),items:[]};
+      a.trades={...(a.trades||{}),[key]:rec};
+    }
+    if(previous)rec.at=previous.at;
+    // shares·amount는 취소할 실제 증감이고 qty는 후속 분할에 쓸 계좌별 체결 환산량이다.
+    const reflected=new Map([...rec.items,...unchanged].map(row=>[row.id,row]));
+    rec.items=picks.map(({id,unit,qty})=>{
+      const row=reflected.get(id);
+      if(!row)return {id,[unit]:0,qty};
+      return unit==="amount"||qty!==Math.abs(row.shares)?{...row,qty}:row;
+    });
   }
   const average=matchBuyAverage(a,key,before,o.trade);
   const had=!!previous;

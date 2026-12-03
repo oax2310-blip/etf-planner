@@ -176,17 +176,26 @@ const {splitPreview, applySplit, appendSplitLog} = (()=>{
       trade(item,key,rec.label||"자산 반영 체결",target=>{
         const execRows=s.execution?list(s.execution.rows):[],execById=new Map(execRows.filter(r=>r?.targetId).map(r=>[r.targetId,r]));
         const itemTicker=row=>reference(row?.ticker)||actual(assetById.get(row?.id))||(s.execution?resolvedExecution(execById.get(row?.id)):"");
+        const adjusted=typeof linkedRecords==="object"&&(s.execution||match(s.ticker))
+          ?linkedRecords.splitEditedAmounts({planner:plannerData,assets:assetsDoc},key,opt):null;
         if(s.execution){
           const n=number(rec.qty),unknownRows=[];
           let knownSum=0,delta=0,skipQty="";
-          // 자산 반영 행의 shares·qty를 기준으로 증감을 계산하고, qty 없는 옛 금액 행은 rec.qty 잔여(단일 종목)나 splitLog 검증 합계(복수 종목)만 사용한다.
+          // 체결 환산량(qty)은 실제 반영량(shares·amount)과 별개다. 옛 행의 qty 누락은 기존 역산 규칙을 이용한다.
+          const pending=new Map(adjusted?.rows);
           for(const row of list(rec.items)){
-            const shares=number(row?.shares),rowQty=shares===null?number(row?.qty):null;
-            if(shares!==null||rowQty!==null){
-              const v=Math.abs(shares!==null?shares:rowQty);
+            const converted=pending.get(row?.id);
+            pending.delete(row?.id);
+            const rowQty=converted?.before??number(row?.qty)??number(row?.shares);
+            if(rowQty!==null){
+              const v=Math.abs(rowQty);
               knownSum+=v;
-              if(match(itemTicker(row)))delta+=round(v*opt.to/opt.from,6)-v;
+              if(match(itemTicker(row)))delta+=(converted?.after??round(v*opt.to/opt.from,6))-v;
             }else unknownRows.push({row,ticker:itemTicker(row)});
+          }
+          // 옛 통합 매도는 계좌 반영이 0으로 반올림된 행을 저장하지 않은 경우가 있다.
+          for(const {before,after} of pending.values()){
+            knownSum+=before;delta+=(after??round(before*opt.to/opt.from,6))-before;
           }
           if(n!==null&&unknownRows.length){
             const tickers=new Set(unknownRows.map(u=>u.ticker).filter(Boolean));
@@ -220,10 +229,15 @@ const {splitPreview, applySplit, appendSplitLog} = (()=>{
           }
           if(skipQty){skip(item,[...path,"qty"],skipQty);return;}
           else if(n!==null&&delta)change(item,target,rec,path,"qty","qty",opt.ticker,{after:n+delta});
-        }else fields(item,target,rec,path,["price","execPrice"],["qty","plannedQty","shares","plannedShares"],s.ticker);
+        }else{
+          change(item,target,rec,path,"qty","qty",s.ticker,{after:adjusted?.qty??undefined});
+          change(item,target,rec,path,"price","price",s.ticker,{after:adjusted?.price??undefined});
+          fields(item,target,rec,path,["execPrice"],["plannedQty","shares","plannedShares"],s.ticker);
+        }
         for(const [i,row] of list(rec.items).entries()){
           const rp=[...path,"items",i],ticker=itemTicker(row);
-          fields(item,target,row,rp,["price","execPrice"],["qty","plannedQty","shares","plannedShares"],ticker);
+          change(item,target,row,rp,"qty","qty",ticker,{after:adjusted?.rows?.get(row.id)?.after??undefined});
+          fields(item,target,row,rp,["price","execPrice"],["plannedQty","shares","plannedShares"],ticker);
           if(number(row?.shares)!==null)fields(item,target,row,rp,[],["exact"],ticker);
         }
       });
