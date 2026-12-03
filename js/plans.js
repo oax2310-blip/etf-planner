@@ -247,10 +247,11 @@ function recordPlanGroupFill(p,i,changes,complete=false,redraw=renderPlans){
   if(!assetRows){alert("기존 체결의 분할 단위를 확인할 수 없습니다.");return redraw();}
   const picks=[];let value=0,assetQty=0;
   for(const [j,row] of rows.entries()){
-    if(!row.qty)continue;
-    const n=assetRows[j].qty,found=uniquePlanSaleItem(row.targetId),held=found?planSaleHolding(found,p).held:null,rate=row.currency==="USD"?row.fx:1;
+    const n=assetRows[j].qty;
     const entry=reflection?.items?.find(r=>r.id===row.targetId);
     const old=Math.abs(entry?.shares??entry?.qty??(e.rows[j].qty||0)),preserve=!!entry&&row.qty===e.rows[j].qty;
+    if(!row.qty&&!(preserve&&n>0))continue;
+    const found=uniquePlanSaleItem(row.targetId),held=found?planSaleHolding(found,p).held:null,rate=row.currency==="USD"?row.fx:1;
     if(n===null||!found||linkTicker(assetTradeTicker(found.it))!==linkTicker(row.ticker)||!(row.price>0)||!(rate>0)||!preserve&&(held===null||n-old>held))return redraw();
     const amount=row.qty*row.price*rate/1e4;value+=amount;assetQty+=n;
     picks.push({id:row.targetId,unit:row.unit,n:row.unit==="shares"?n:amount,qty:n,preserve});

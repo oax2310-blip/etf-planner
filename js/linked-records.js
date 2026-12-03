@@ -463,7 +463,7 @@ const linkedRecords=(()=>{
       return !(Number.isFinite(r)&&r>0)||r>=min&&r<=max;
     };
   }
-  function searchSplitPair(pair,original,record,qty,applied,splits,key,locks,paths,allowEqual,accept,{priceCorrection=false,required}={}){
+  function searchSplitPair(pair,original,record,qty,applied,splits,key,locks,paths,allowEqual,accept,{priceCorrection=false,required,project=false}={}){
     const execution=original.kind==="sell"?original.value[1]?.execution:null;
     let choices=buildSplitChoices(splits,key,locks);
     if(required)choices=constrainChoices(splits,choices,required);
@@ -480,6 +480,13 @@ const linkedRecords=(()=>{
     if(!choices||required&&choices.vars.length>4)return false;
     if(execution?.group){
       const evaluate=groupSplitCheck(pair,execution,record,qty,applied,paths,allowEqual&&qty===applied);
+      // 양쪽에 같은 단계만 선택할 수 있으면 모든 후보의 행별 수량과 다음 환산이 같다.
+      // 미리보기에만 적용한다. 기준·원격의 이력 ID 추론에는 선택을 그대로 남긴다.
+      const equalSides=([p,a])=>p===a;
+      if(project&&[...choices.fixed.values()].every(equalSides)&&choices.vars.every(v=>
+        v.mixed?v.opts.every(equalSides):v.members.every(([,p,a])=>p===a))){
+        choices.vars=[];
+      }
       return enumerateAssignments(splits,choices,null,evaluate,accept);
     }
     const [sourcePrice,appliedPrice]=tradePrices(original,record);
@@ -538,13 +545,59 @@ const linkedRecords=(()=>{
     }
     return code=>byCode.get(code)||empty;
   }
+  function groupRowHasQuantity(row,reflected){
+    const qty=finite(row.qty);
+    // 플래너만 0주로 반올림된 옛 행은 실제 감액이 남아 있으면 역상 검증에 포함한다.
+    return qty!==null&&(qty>0||qty===0&&(reflected?.qty!=null||finite(reflected?.shares)<0||finite(reflected?.amount)<0));
+  }
+  function groupTradeRows(pair,execution,record){
+    const reflected=new Map((record.items||[]).map(row=>[row.id,row]));
+    return (execution.rows||[]).filter(row=>groupRowHasQuantity(row,reflected.get(row.targetId)))
+      .map(row=>({id:row.targetId,code:groupTicker(pair,row),qty:finite(row.qty),applied:reflected.get(row.targetId)?.qty}));
+  }
+  function groupQtyRange(qty,p,a,paths){
+    if(p===a)return {lo:qty,hi:qty};
+    const source=pathBounds(qty,p,6,paths.quantity),direct=sameUnit(p,a)?qty:null;
+    if(!source){
+      const value=direct??directUnitValue(qty,p,a,6);
+      return value===null?null:{lo:value,hi:value};
+    }
+    const [lo,hi]=source.map(value=>forwardValue(value,a,6));
+    return {
+      lo:direct===null?lo:Math.min(lo,direct),hi:direct===null?hi:Math.max(hi,direct),
+      a,source,direct,fixed:lo===hi?lo:undefined,
+    };
+  }
+  const groupTotalTolerance=1e-8;
+  function groupAssetQuantities(pair,execution,record,pPath,aPath,paths){
+    const quantities=new Map(),ranges=[];
+    let planner=0,low=0,high=0,allReachable=true;
+    for(const {id,code,qty,applied} of groupTradeRows(pair,execution,record)){
+      planner+=qty;
+      // 호출부에서 검증한 명시 수량은 확정값이다. 옛 기록의 실제 shares는 역상 범위에 넣지 않는다.
+      const stated=finite(applied),range=stated===null?groupQtyRange(qty,pPath(code),aPath(code),paths):{lo:stated,hi:stated};
+      if(!range){allReachable=false;continue;}
+      low+=range.lo;high+=range.hi;
+      if(range.lo===range.hi)quantities.set(id,range.lo);
+      else ranges.push({id,...range});
+    }
+    const qty=plus(execution.qty),applied=plus(record.qty);
+    if(!allReachable||qty===null||applied===null)return quantities;
+    const target=applied-(qty-planner);
+    // 실제 도달하는 합계가 이미 확인됐으므로 다른 행의 상하한을 빼고 6자리 수량이 하나일 때만 복원한다.
+    for(const {id,lo,hi} of ranges){
+      const floor=round(Math.max(lo,target-(high-hi)-groupTotalTolerance),6);
+      const ceil=round(Math.min(hi,target-(low-lo)+groupTotalTolerance),6);
+      if(floor===ceil)quantities.set(id,floor);
+    }
+    return quantities;
+  }
   function groupSplitCheck(pair,execution,record,qty,applied,paths,allowEqual){
     const stated=(record.items||[]).filter(row=>row.qty!=null);
-    const reflected=new Map(stated.map(row=>[row.id,finite(row.qty)]));
-    const rows=(execution.rows||[]).map(row=>({code:groupTicker(pair,row),qty:finite(row.qty),applied:reflected.get(row.targetId)}))
-      .filter(row=>row.qty!==null&&(row.qty>0||row.qty===0&&row.applied!==undefined));
-    const statedCount=rows.filter(row=>row.applied!==undefined).length;
-    if(stated.length!==reflected.size||statedCount!==reflected.size)return ()=>false;
+    const rows=groupTradeRows(pair,execution,record).map(row=>({...row,applied:row.applied==null?undefined:finite(row.applied)}));
+    const matched=rows.filter(row=>row.applied!==undefined);
+    if(stated.length!==new Set(stated.map(row=>row.id)).size||matched.length!==stated.length||
+      new Set(matched.map(row=>row.id)).size!==matched.length)return ()=>false;
     // 총계가 비어 있어도 명시한 행은 현재 분할 경로에서 각각 성립해야 한다.
     const checkTotal=qty!==null&&applied!==null;
     const targetQty=checkTotal?applied-(qty-rows.reduce((sum,row)=>sum+row.qty,0)):0;
@@ -564,25 +617,10 @@ const linkedRecords=(()=>{
           target-=logical;continue;
         }
         if(!checkTotal)continue;
-        if(p===a){target-=qty;continue;}
-        const source=pathBounds(qty,p,6,paths.quantity);
-        if(!source){
-          const direct=sameUnit(p,a)?qty:directUnitValue(qty,p,a,6);
-          if(direct===null)return false;
-          target-=direct;continue;
-        }
-        const direct=sameUnit(p,a)?qty:null;
-        const [lo,hi]=source.map(value=>forwardValue(value,a,6));
-        if(lo===hi){
-          if(direct===null||direct===lo){target-=lo;continue;}
-          ranges.push({lo:Math.min(lo,direct),hi:Math.max(hi,direct),a,source,direct,fixed:lo});
-          continue;
-        }
-        ranges.push({
-          lo:direct===null?lo:Math.min(lo,direct),
-          hi:direct===null?hi:Math.max(hi,direct),
-          a,source,direct,
-        });
+        const range=groupQtyRange(qty,p,a,paths);
+        if(!range)return false;
+        if(range.lo===range.hi)target-=range.lo;
+        else ranges.push(range);
       }
       if(!checkTotal)return true;
       const matched=groupSumMatches(ranges,target,()=>remaining-->0);
@@ -591,7 +629,7 @@ const linkedRecords=(()=>{
   }
   // 양끝은 가지치기에만 쓴다. 남은 합계에 들어오는 실제 자산 수량을 차례로 찾아 마지막 행까지 확인한다.
   function groupSumMatches(rows,target,spend){
-    const tolerance=1e-8;
+    const tolerance=groupTotalTolerance;
     rows.sort((a,b)=>Number(a.fixed===undefined)-Number(b.fixed===undefined)||Number(!a.a.next)-Number(!b.a.next)||(a.hi-a.lo)-(b.hi-b.lo));
     const low=Array(rows.length+1).fill(0),high=low.slice();
     for(let i=rows.length-1;i>=0;i--){
@@ -628,9 +666,9 @@ const linkedRecords=(()=>{
   function relevantSplits(pair,original,record,extraRows){
     const execution=original.kind==="sell"?original.value[1]?.execution:null;
     const at=Date.parse(record.at);
-    const stated=execution?.group?new Set((record.items||[]).filter(row=>row.qty!=null).map(row=>row.id)):null;
+    const reflected=execution?.group?new Map((record.items||[]).map(row=>[row.id,row])):null;
     const tickers=execution?.group
-      ?new Set([...(execution.rows||[]),...(extraRows||[])].filter(r=>plus(r.qty)!==null||finite(r.qty)===0&&stated.has(r.targetId))
+      ?new Set([...(execution.rows||[]),...(extraRows||[])].filter(row=>groupRowHasQuantity(row,reflected.get(row.targetId)))
         .map(row=>groupTicker(pair,row)).filter(Boolean))
       :new Set([execution?groupTicker(pair,execution):linkTicker(original.ticker)].filter(Boolean));
     return (pair.planner?.splitLog||[]).filter(split=>split&&!split.dismissed&&!(Date.parse(split.appliedAt)<at)&&tickers.has(linkTicker(split.ticker)));
@@ -744,9 +782,10 @@ const linkedRecords=(()=>{
       if(result!==undefined&&serialized(result)!==serialized(candidate)){conflict=true;return true;}
       result=candidate;
       return false;
-    },{priceCorrection:true});
+    },{priceCorrection:true,project});
     if(!project)return result??null;
     // 범위 배열이 없어도 모든 증거가 같은 결과를 내면 후속 분할에 쓸 수 있다.
+    if(conflict&&group)return null;
     if(conflict||found===undefined)return undefined;
     return result??null;
   }
@@ -766,13 +805,17 @@ const linkedRecords=(()=>{
   function groupEditInAssets(pair,key,rows){
     const converted=editPaths(pair,key,(pSeq,aSeq,paths,original,record)=>{
       const pPath=groupPaths(pSeq,paths),aPath=groupPaths(aSeq,paths);
-      const previous=new Map(original.value[1].execution.rows.map(row=>[row.targetId,row.qty]));
+      const execution=original.value[1].execution;
+      const previous=new Map(execution.rows.map(row=>[row.targetId,row.qty]));
+      const quantities=groupAssetQuantities(pair,execution,record,pPath,aPath,paths);
       const reflected=new Map((record.items||[]).map(row=>[row.id,Math.abs(row.qty??row.shares)]));
       const out=[];
       for(const row of rows){
         const code=groupTicker(pair,row),p=pPath(code),a=aPath(code),old=plus(reflected.get(row.targetId));
-        const qty=!sameUnit(p,a)&&row.qty===previous.get(row.targetId)&&old!==null&&witnessMatch(row.qty,old,p,a,6,paths.quantity)
-          ?old:convertEdit(row.qty,p,a,6,paths);
+        let qty=convertEdit(row.qty,p,a,6,paths);
+        if(row.qty===previous.get(row.targetId)){
+          qty=quantities.get(row.targetId)??(!sameUnit(p,a)&&old!==null&&witnessMatch(row.qty,old,p,a,6,paths.quantity)?old:qty);
+        }
         if(plus(row.qty)!==null&&qty===null)return null;
         out.push({...row,qty});
       }
@@ -794,14 +837,13 @@ const linkedRecords=(()=>{
       };
       const execution=original.kind==="sell"?original.value[1]?.execution:null;
       if(execution?.group){
-        const pPath=groupPaths(p,paths)(code),aPath=groupPaths(a,paths)(code),rows=new Map();
+        const planner=groupPaths(p,paths),assets=groupPaths(a,paths),rows=new Map();
+        const quantities=groupAssetQuantities(pair,execution,record,planner,assets,paths);
         for(const row of execution.rows||[]){
-          const qty=plus(row.qty);
-          if(qty===null||groupTicker(pair,row)!==code)continue;
-          // 두 문서의 분할 경로가 같으면 옛 계좌에 qty가 없어도 체결 행의 양이 확정된다.
-          const converted=pPath===aPath?{before:qty,after:round(qty*(step.to/step.from),6)}
-            :adjusted(qty,null,pPath,aPath,6,paths.quantity);
-          if(converted)rows.set(row.targetId,converted);
+          if(!quantities.has(row.targetId)||groupTicker(pair,row)!==code)continue;
+          const before=quantities.get(row.targetId);
+          const converted=adjusted(finite(row.qty),before,planner(code),assets(code),6,paths.quantity);
+          rows.set(row.targetId,converted??{before,after:round(before*(step.to/step.from),6)});
         }
         return {rows};
       }
