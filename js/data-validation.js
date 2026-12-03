@@ -152,7 +152,21 @@ const externalData = (()=>{
           child(v,"buyPlan",q,(b,t)=>{stages(b.stages,`${t}.stages`);recordMap(b.buys,`${t}.buys`,trade);child(b,"lines",t);child(b,"wait",t);child(b,"notify",t,notify);});
         });
       });
-      recordMap(a.trades,`${p}.trades`,v=>records(v.items,`${p}.trades.items`,(x,q)=>{trade(x,q);numbers(x,["exact"],q);flags(x,["avgFresh"],q);}));
+      recordMap(a.trades,`${p}.trades`,(v,k)=>{
+        records(v.items,`${k}.items`,(x,q)=>{trade(x,q);numbers(x,["exact"],q);flags(x,["avgFresh"],q);});
+        if(Object.hasOwn(v,"splitBasis")){
+          const q=`${k}.splitBasis`,basis=v.splitBasis;
+          record(basis,q);
+          numbers(basis,["qty"],q,Number.MIN_VALUE);
+          const validIds=list=>Array.isArray(list)&&list.length<=200&&
+            new Set(list).size===list.length&&
+            list.every(id=>typeof id==="string"&&id.trim()&&id.length<=128);
+          if(!(Number(basis.qty)>0)||!validIds(basis.planner)||
+            Object.hasOwn(basis,"optional")&&(!validIds(basis.optional)||!basis.optional.length||
+              basis.planner.length+basis.optional.length>200||
+              basis.optional.some(id=>basis.planner.includes(id))))fail(q);
+        }
+      });
     });
     child(data,"ledger","자산",(v,p)=>records(v.years,`${p}.years`,(y,k)=>{
       numbers(y,["year"],k,1,9999,true);
