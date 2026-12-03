@@ -218,14 +218,63 @@ const linkedRecords=(()=>{
   }
   const appliedSplits=(splits,state,side)=>splits.filter((_,i)=>state[i][side]);
   const splitPath=(steps,{empty,prepend})=>steps.reduceRight((next,step)=>prepend(next,step),empty);
+  function parseSplitBasis(basis,splits){
+    if(!basis||!Array.isArray(basis.planner)||plus(basis.qty)===null)return null;
+    if(basis.optional!==undefined&&(!Array.isArray(basis.optional)||!basis.optional.length))return null;
+    const indexById=new Map(splits.map((s,i)=>[s.id,i]));
+    const required=new Set(),optional=new Set();
+    let prev=-1,last=-1;
+    for(const id of basis.planner){
+      const idx=indexById.get(id);
+      if(idx===undefined||idx<=prev)return null;
+      required.add(id);prev=idx;if(idx>last)last=idx;
+    }
+    prev=-1;
+    for(const id of basis.optional||[]){
+      const idx=indexById.get(id);
+      if(idx===undefined||idx<=prev||required.has(id))return null;
+      const s=splits[idx];
+      // optional에는 플래너 적용 범위가 미확정인 옛 이력만 허용해 확정·자산 단측·후속 이력 주입을 차단한다.
+      if(!s.planner||Array.isArray(s.plannerTrades))return null;
+      optional.add(id);prev=idx;if(idx>last)last=idx;
+    }
+    return {required,optional,last,indexById};
+  }
+  function mergeSplitBasis(first,second,splits){
+    if(!first||!second)return undefined;
+    if(first.qty!==second.qty)return null;
+    const aReq=new Set(first.planner),aOpt=new Set(first.optional||[]);
+    const bReq=new Set(second.planner),bOpt=new Set(second.optional||[]);
+    const planner=[],optional=[];
+    for(const s of splits){
+      const inA=aReq.has(s.id)||aOpt.has(s.id),inB=bReq.has(s.id)||bOpt.has(s.id);
+      if(aReq.has(s.id)&&bReq.has(s.id))planner.push(s.id);
+      else if(inA||inB){
+        if(!s.planner||Array.isArray(s.plannerTrades))return null;
+        optional.push(s.id);
+      }
+    }
+    return {qty:first.qty,planner,...(optional.length?{optional}:{})};
+  }
   // 실제 수량 입력 때 저장한 플래너 단위에서 재생한다. 먼저 이력 ID와 플래너의
   // 후속 반올림을 확인하고, 자산 수량은 정정 입력부터 누적 비율로 한 번만 반올림한다.
-  function editedQty(basis,qty,plannerSteps,assetsPath,paths,next){
-    const {planner,qty:input}=basis;
-    if(!Array.isArray(planner)||plus(input)===null||planner.length>plannerSteps.length||
-      planner.some((id,i)=>plannerSteps[i].id!==id))return null;
-    if(forwardValue(Number(input),splitPath(plannerSteps.slice(planner.length),paths),6)!==qty)return null;
-    const origin=splitPath(plannerSteps.slice(0,planner.length),paths);
+  function editedQty(basis,basisInfo,qty,plannerSteps,assetsPath,paths,next){
+    if(!basisInfo)return null;
+    const {required,optional,last,indexById}=basisInfo,input=basis.qty;
+    const originSteps=[],afterSteps=[];
+    let requiredCount=0;
+    for(const step of plannerSteps){
+      const idx=indexById.get(step.id);
+      if(idx===undefined)return null;
+      if(idx<=last){
+        if(required.has(step.id))requiredCount++;
+        else if(!optional.has(step.id))return null;
+        originSteps.push(step);
+      }else afterSteps.push(step);
+    }
+    if(requiredCount!==required.size)return null;
+    if(forwardValue(Number(input),splitPath(afterSteps,paths),6)!==qty)return null;
+    const origin=splitPath(originSteps,paths);
     return directUnitValue(Number(input),origin,assetsPath,6,{next,currentEdit:true});
   }
   function tradePrices(original,record){
@@ -463,45 +512,186 @@ const linkedRecords=(()=>{
       return !(Number.isFinite(r)&&r>0)||r>=min&&r<=max;
     };
   }
-  function searchSplitPair(pair,original,record,qty,applied,splits,key,locks,paths,allowEqual,accept,{priceCorrection=false,required,project=false,collapseCommon=false}={}){
+  // 6자리 소수(×10^6) 배정밀도 왕복 오차가 0.5×10^-6보다 충분히 작도록 10^7주(10^13) 이하만 축소한다.
+  const maxSafeBigInt=10n**13n;
+  function exactScaled(value,digits){
+    const frac=decimalFraction(value);
+    if(!frac)return null;
+    const scaled=frac[0]*10n**BigInt(digits);
+    return scaled%frac[1]===0n?scaled/frac[1]:null;
+  }
+  // 구간 [start, end)의 해당 종목 공통 이력을 거꾸로 통과할 때 모든 부분집합이
+  // 반올림 없는 정확한 6자리 숫자로 유지되는지 보수적으로 판정한다.
+  function exactThroughCommon(splits,choices,code,start,end,scaledVals,extraFactor=1n){
+    if(!scaledVals.length)return false;
+    for(const initial of scaledVals){
+      let m=initial,maxM=initial;
+      if(maxM*extraFactor>maxSafeBigInt)return false;
+      for(let i=end-1;i>=start;i--){
+        if(linkTicker(splits[i].ticker)!==code)continue;
+        const [f,t]=reduceRatio(BigInt(splits[i].from),BigInt(splits[i].to));
+        const fx=choices.fixed.get(i);
+        if(fx){
+          if(!fx[0])continue;
+          if((m*f)%t!==0n)return false;
+          m=(m*f)/t;maxM=(maxM*f)/t;
+        }else{
+          // 선택 이력은 최악의 경우(from 도움 없이 to 소비, 크기는 to 축소 없이 from 증가)로 확인한다.
+          if(m%t!==0n)return false;
+          m=m/t;maxM=maxM*f;
+        }
+        if(maxM*extraFactor>maxSafeBigInt)return false;
+      }
+    }
+    return true;
+  }
+  function collapseGroupCommonVars(pair,execution,record,splits,choices,extraRows){
+    const equalSides=([p,a])=>p===a;
+    const isCommonVar=v=>!v.mixed&&v.members.length===1&&v.members[0][1]&&v.members[0][2];
+    const bounds=new Map();
+    const markUnilateral=(code,idx)=>{
+      const b=bounds.get(code)||{first:Infinity,last:-1};
+      if(idx<b.first)b.first=idx;
+      if(idx>b.last)b.last=idx;
+      bounds.set(code,b);
+    };
+    const varByIndex=new Map();
+    for(const [i,choice] of choices.fixed)if(!equalSides(choice))markUnilateral(linkTicker(splits[i].ticker),i);
+    for(const v of choices.vars){
+      if(v.mixed){
+        varByIndex.set(v.index,v);
+        if(!v.opts.every(equalSides))markUnilateral(linkTicker(splits[v.index].ticker),v.index);
+      }else{
+        for(const [i,p,a] of v.members){
+          varByIndex.set(i,v);
+          if(p!==a)markUnilateral(linkTicker(splits[i].ticker),i);
+        }
+      }
+    }
+    const tradeRows=groupTradeRows(pair,execution,record);
+    const scaledByCode=code=>{
+      const vals=[];
+      for(const row of tradeRows)if(row.code===code)vals.push(row.qty);
+      for(const row of extraRows||[]){
+        if(groupTicker(pair,row)!==code)continue;
+        const n=finite(row.qty);
+        if(n!==null&&n>0)vals.push(n);
+      }
+      if(!vals.length)return null;
+      const scaled=vals.map(v=>exactScaled(v,6));
+      return scaled.every(v=>v!==null)?scaled:null;
+    };
+    const canDropPrefix=(code,first)=>{
+      const scaled=scaledByCode(code);
+      if(!scaled)return false;
+      let pTail=false,aTail=false,pTailFixedLossless=true,pTailDiv=1n,hasFixedPrefix=false;
+      for(let i=0;i<first;i++){
+        if(linkTicker(splits[i].ticker)===code&&choices.fixed.get(i)?.[0])hasFixedPrefix=true;
+      }
+      for(let i=first;i<splits.length;i++){
+        if(linkTicker(splits[i].ticker)!==code)continue;
+        const fx=choices.fixed.get(i);
+        if(fx){
+          if(fx[0]){
+            pTail=true;
+            if(fx[1]||splits[i].from!==1)pTailFixedLossless=false;
+            else pTailDiv*=BigInt(splits[i].to);
+          }
+          if(fx[1])aTail=true;
+        }else{
+          const v=varByIndex.get(i);
+          pTailFixedLossless=false;
+          if(v?.mixed){
+            if(v.opts.some(([p])=>p))pTail=true;
+            if(v.opts.some(([,a])=>a))aTail=true;
+          }else if(v){
+            for(const [idx,p,a] of v.members){
+              if(idx!==i)continue;
+              if(p)pTail=true;
+              if(a)aTail=true;
+            }
+          }
+        }
+      }
+      if(!pTail)return exactThroughCommon(splits,choices,code,0,first,scaled);
+      if(!aTail&&hasFixedPrefix&&pTailFixedLossless&&scaled.every(m=>m%pTailDiv===0n)){
+        return exactThroughCommon(splits,choices,code,0,first,scaled.map(m=>m/pTailDiv));
+      }
+      return false;
+    };
+    const canDropSuffix=(code,last)=>{
+      const rows=tradeRows.filter(row=>row.code===code);
+      if(!rows.length||rows.some(row=>row.applied==null||finite(row.applied)===null))return false;
+      const scaled=scaledByCode(code);
+      if(!scaled)return false;
+      let aFactor=1n;
+      for(let i=0;i<=last;i++){
+        if(linkTicker(splits[i].ticker)!==code)continue;
+        const fx=choices.fixed.get(i);
+        if(!fx||fx[0])return false;
+        if(fx[1]){
+          if(splits[i].from!==1)return false;
+          aFactor*=BigInt(splits[i].to);
+        }
+      }
+      if(rows.some(row=>{
+        const q=exactScaled(row.qty,6),a=exactScaled(row.applied,6);
+        return q===null||a===null||a!==q*aFactor;
+      }))return false;
+      return exactThroughCommon(splits,choices,code,last+1,splits.length,scaled,aFactor);
+    };
+    const dropPrefix=new Map(),dropSuffix=new Map();
+    return {
+      fixed:choices.fixed,
+      vars:choices.vars.filter(v=>{
+        if(v.mixed)return bounds.has(linkTicker(splits[v.index].ticker));
+        const code=linkTicker(splits[v.members[0][0]].ticker);
+        const b=bounds.get(code);
+        if(!b)return false;
+        if(!isCommonVar(v))return true;
+        const idx=v.members[0][0];
+        if(idx<b.first){
+          if(!dropPrefix.has(code))dropPrefix.set(code,canDropPrefix(code,b.first));
+          return !dropPrefix.get(code);
+        }
+        if(idx>b.last){
+          if(!dropSuffix.has(code))dropSuffix.set(code,canDropSuffix(code,b.last));
+          return !dropSuffix.get(code);
+        }
+        return true;
+      }),
+    };
+  }
+  function searchSplitPair(pair,original,record,qty,applied,splits,key,locks,paths,allowEqual,accept,{priceCorrection=false,required,collapseCommon=false,extraRows,onCollapsed}={}){
     const execution=original.kind==="sell"?original.value[1]?.execution:null;
     let choices=buildSplitChoices(splits,key,locks);
     if(required)choices=constrainChoices(splits,choices,required);
     const basis=record.splitBasis;
-    if(basis&&(execution?.group||!Array.isArray(basis.planner)))return false;
-    if(choices&&basis?.planner.length){
-      const last=splits.findIndex(split=>split.id===basis.planner.at(-1));
-      if(last<0)return false;
+    if(basis&&execution?.group)return false;
+    const basisInfo=basis?parseSplitBasis(basis,splits):null;
+    if(basis&&!basisInfo)return false;
+    if(choices&&basisInfo&&basisInfo.last>=0){
       // 정정 시점까지의 플래너 선택을 먼저 좁혀 역상이 없는 경우에도 큰 옛 이력을 반복 탐색하지 않는다.
-      const selected=new Set(basis.planner);
-      choices=constrainChoices(splits,choices,new Map(splits.slice(0,last+1).map(({id})=>[id,[selected.has(id),null]])));
+      choices=constrainChoices(splits,choices,new Map(splits.slice(0,basisInfo.last+1).map(({id})=>[
+        id,[basisInfo.required.has(id)?true:basisInfo.optional.has(id)?null:false,null],
+      ])));
     }
     // 후보마다 긴 기준 이력을 다시 전수 탐색하지 않는다. 공통 ID로 좁혀지지 않으면 보류한다.
     if(!choices||required&&choices.vars.length>4)return false;
     const equalSides=([p,a])=>p===a;
     if(execution?.group){
       const evaluate=groupSplitCheck(pair,execution,record,qty,applied,paths,allowEqual&&qty===applied);
-      // 종목별로 고정·선택 이력이 모두 양쪽에 같은 단계로만 적용되면 그 종목의 공통 후보는
-      // 행별 수량과 다음 환산에 영향을 주지 않는다. 미리보기·정정 경로에만 적용하고
+      // 종목별로 양쪽 동일 단계이거나, 단측 이력 앞뒤의 공통 구간이 모든 부분집합에서
+      // 반올림 없이 동일한 결과를 내는 경우만 미리보기·정정 경로에서 축소한다.
       // 기준·원격의 이력 ID 추론에는 선택을 그대로 남긴다.
-      if(collapseCommon){
-        const unbalanced=new Set();
-        for(const [i,choice] of choices.fixed)if(!equalSides(choice))unbalanced.add(linkTicker(splits[i].ticker));
-        for(const v of choices.vars){
-          if(v.mixed){
-            if(!v.opts.every(equalSides))unbalanced.add(linkTicker(splits[v.index].ticker));
-          }else{
-            for(const [i,p,a] of v.members)if(p!==a)unbalanced.add(linkTicker(splits[i].ticker));
-          }
-        }
-        choices={fixed:choices.fixed,vars:choices.vars.filter(v=>
-          v.mixed?unbalanced.has(linkTicker(splits[v.index].ticker))
-            :v.members.some(([i])=>unbalanced.has(linkTicker(splits[i].ticker))))};
-      }
+      if(collapseCommon)choices=collapseGroupCommonVars(pair,execution,record,splits,choices,extraRows);
       return enumerateAssignments(splits,choices,null,evaluate,accept);
     }
     if(collapseCommon&&!basis&&[...choices.fixed.values()].every(equalSides)&&choices.vars.every(v=>
       v.mixed?v.opts.every(equalSides):v.members.every(([,p,a])=>p===a))){
+      if(onCollapsed&&choices.vars.length){
+        onCollapsed(choices.vars.flatMap(v=>v.mixed?[splits[v.index].id]:v.members.map(([i])=>splits[i].id)));
+      }
       choices={fixed:choices.fixed,vars:[]};
     }
     const [sourcePrice,appliedPrice]=tradePrices(original,record);
@@ -532,7 +722,7 @@ const linkedRecords=(()=>{
     const matches=new Map();
     const check=(pPath,aPath,state)=>{
       if(basis){
-        return editedQty(basis,qty,appliedSplits(splits,state,0),aPath,paths)===applied&&
+        return editedQty(basis,basisInfo,qty,appliedSplits(splits,state,0),aPath,paths)===applied&&
           (sourcePrice===null||appliedPrice===null||
             (sameUnit(pPath,aPath)&&(priceCorrection||sourcePrice===appliedPrice))||
             witnessMatch(sourcePrice,appliedPrice,pPath,aPath,4,paths.price));
@@ -784,13 +974,19 @@ const linkedRecords=(()=>{
       if(pathBounds(qty,p,6,paths.quantity)&&
         (price===null||appliedPrice===null||pathBounds(price,p,4,paths.price)))return undefined;
     }
-    let result,conflict=false;
+    let result,conflict=false,collapsedIds=[];
+    const basisInfo=record.splitBasis?parseSplitBasis(record.splitBasis,splits):null;
     const serialized=value=>{
       if(!project&&!group&&value&&typeof value==="object")return JSON.stringify([value.qty,value.price]);
       return JSON.stringify(value?.rows?[...value.rows]:value);
     };
     const found=searchSplitPair(pair,original,record,qty,applied,splits,key,null,paths,qty===applied,(state,p,a)=>{
-      const candidate=convert(p,a,paths,original,record,appliedSplits(splits,state,0));
+      let candidate=convert(p,a,paths,original,record,appliedSplits(splits,state,0),basisInfo);
+      if(!project&&!group&&candidate?.splitBasis&&collapsedIds.length&&candidate.splitBasis!==record.splitBasis){
+        const req=new Set(candidate.splitBasis.planner),opt=new Set([...(candidate.splitBasis.optional||[]),...collapsedIds]);
+        const optional=splits.filter(s=>opt.has(s.id)&&!req.has(s.id)).map(s=>s.id);
+        candidate={...candidate,splitBasis:{...candidate.splitBasis,...(optional.length?{optional}:{})}};
+      }
       if(!ambiguous){result=candidate;return true;}
       if(project&&(!candidate||(!candidate.rows&&candidate.qty==null&&candidate.price==null))){
         // 단계별 반올림으로 설명되는 후보가 하나라도 있으면 그 경우와 다른 환산을 쓰지 않는다.
@@ -799,11 +995,13 @@ const linkedRecords=(()=>{
       }
       if(result!==undefined&&serialized(result)!==serialized(candidate)){conflict=true;return true;}
       if(!project&&!group&&result&&candidate&&JSON.stringify(result.splitBasis)!==JSON.stringify(candidate.splitBasis)){
-        result={...result,splitBasis:record.splitBasis};
+        const merged=mergeSplitBasis(result.splitBasis,candidate.splitBasis,splits);
+        if(merged===null){conflict=true;return true;}
+        result={...result,splitBasis:merged};
       }
       if(result===undefined)result=candidate;
       return false;
-    },{priceCorrection:true,project,collapseCommon:true});
+    },{priceCorrection:true,collapseCommon:true,extraRows,onCollapsed:ids=>{collapsedIds=ids;}});
     if(!project)return conflict||found===undefined?null:result??null;
     // 범위 배열이 없어도 모든 증거가 같은 결과를 내면 후속 분할에 쓸 수 있다.
     if(group&&(conflict||found===undefined))return result!==undefined?{ambiguous:true}:null;
@@ -848,7 +1046,7 @@ const linkedRecords=(()=>{
   // 증거가 모자란 옛 이력은 splitPreview에서 원래의 단계별 반올림을 적용한다.
   function splitEditedAmounts(pair,key,step){
     if(!plannerTradeKey(key))return null;
-    return editPaths(pair,key,(p,a,paths,original,record,plannerSteps)=>{
+    return editPaths(pair,key,(p,a,paths,original,record,plannerSteps,basisInfo)=>{
       const code=linkTicker(step.ticker);
       const adjusted=(value,applied,p,a,digits,cache)=>{
         if(p===a||pathBounds(value,p,digits,cache))return null;
@@ -871,7 +1069,7 @@ const linkedRecords=(()=>{
       const ticker=execution?groupTicker(pair,execution):linkTicker(original.ticker);
       if(code!==ticker)return null;
       const qty=plus(executionAmounts(original)?.qty),[price,appliedPrice]=tradePrices(original,record);
-      const after=record.splitBasis?editedQty(record.splitBasis,qty,plannerSteps,a,paths,step)
+      const after=record.splitBasis?editedQty(record.splitBasis,basisInfo,qty,plannerSteps,a,paths,step)
         :adjusted(qty,plus(record.qty),p,a,6,paths.quantity)?.after;
       return {qty:after,
         price:price===null||appliedPrice===null?undefined:adjusted(price,appliedPrice,p,a,4,paths.price)?.after};

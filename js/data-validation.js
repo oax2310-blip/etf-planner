@@ -158,9 +158,13 @@ const externalData = (()=>{
           const q=`${k}.splitBasis`,basis=v.splitBasis;
           record(basis,q);
           numbers(basis,["qty"],q,Number.MIN_VALUE);
-          if(!(Number(basis.qty)>0)||!Array.isArray(basis.planner)||basis.planner.length>200||
-            new Set(basis.planner).size!==basis.planner.length||
-            basis.planner.some(id=>typeof id!=="string"||!id.trim()||id.length>128))fail(q);
+          const validIds=list=>Array.isArray(list)&&list.length<=200&&
+            new Set(list).size===list.length&&
+            list.every(id=>typeof id==="string"&&id.trim()&&id.length<=128);
+          if(!(Number(basis.qty)>0)||!validIds(basis.planner)||
+            Object.hasOwn(basis,"optional")&&(!validIds(basis.optional)||!basis.optional.length||
+              basis.planner.length+basis.optional.length>200||
+              basis.optional.some(id=>basis.planner.includes(id))))fail(q);
         }
       });
     });
