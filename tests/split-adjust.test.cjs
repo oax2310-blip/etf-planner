@@ -404,6 +404,20 @@ test('통합 매도 자산 반영 rec.qty는 플래너 현재값이 아니라 �
       assert.equal(tradeBucket.trades.length,0);
       assert.ok(tradeBucket.skipped.some(s=>s.reason==='금액 행 수량 확인 불가'));
     }
+    // 17차 [3] rec.qty를 확인할 수 없어 skipped되면 같은 체결의 items 수량도 부분 변경하지 않고 assetsTrades에 넣지 않는다
+    {
+      const p={...planner(),plans:[{id:'gp',ticker:'TESTALT',fills:{'0':{price:10000,qty:9,plannedQty:10,execution:{group:true,sourcePrice:10000,qty:9,plannedQty:10,
+        rows:[{targetId:'one',ticker:'TEST',price:10000,qty:4,plannedQty:4},{targetId:'two',ticker:'TESTALT',price:10000,qty:3,plannedQty:3},{targetId:'three',ticker:'TEST',price:10000,qty:2,plannedQty:3}]}}}}]};
+      const a={allocation:{groups:[{id:'g',items:[{id:'one',ticker:'TESTALT',tradeTicker:'TEST',shares:16},{id:'two',ticker:'TESTALT',amount:30,base:10000},{id:'three',ticker:'TESTALT',tradeTicker:'TEST',amount:20,base:10000}]}],
+        trades:{'sell:gp:0':{at:'2026-02-01T00:00:00Z',qty:10,value:9,items:[{id:'one',shares:-4},{id:'two',amount:-3},{id:'three',amount:-2}]}}}};
+      const pv=api.splitPreview(p,a,{ticker:'TEST',from:1,to:2,exDate:'2026-02-03'});
+      const r=api.applySplit(p,a,pv,aOnly);
+      assert.equal(r.assetsDoc.allocation.trades['sell:gp:0'].qty,10);
+      assert.equal(r.assetsDoc.allocation.trades['sell:gp:0'].items[0].shares,-4);
+      assert.deepEqual(plain(r.assetsTrades),[]);
+      assert.equal(r.assetsDoc.allocation.groups[0].items[0].shares,32);
+      assert.ok(pv.items.find(x=>x.group==='trades').skipped.some(s=>s.reason==='금액 행 수량 확인 불가'));
+    }
   }
 });
 

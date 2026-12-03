@@ -218,7 +218,7 @@ const {splitPreview, applySplit, appendSplitLog} = (()=>{
               else skipQty="금액 행 수량 확인 불가";
             }
           }
-          if(skipQty)skip(item,[...path,"qty"],skipQty);
+          if(skipQty){skip(item,[...path,"qty"],skipQty);return;}
           else if(n!==null&&delta)change(item,target,rec,path,"qty","qty",opt.ticker,{after:n+delta});
         }else fields(item,target,rec,path,["price","execPrice"],["qty","plannedQty","shares","plannedShares"],s.ticker);
         for(const [i,row] of list(rec.items).entries()){

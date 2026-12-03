@@ -2044,7 +2044,8 @@ test('16차 누적 단측 분할에서 정상 부분 선택은 허용하고 구�
       assert.equal((await syncTradePair(both.full,base)).server.published.length,1,`${label}/${dir} 2회 정상 게시`);
       assert.equal((await syncTradePair(both.stale,base)).server.published.length,0,`${label}/${dir} 이전 1회 체결값(10@5000) 혼입 차단`);
       assert.equal((await syncTradePair(both.legacyFull,base)).server.published.length,1,`${label}/${dir} 옛 splitLog 2회 정상 게시`);
-      assert.equal((await syncTradePair(both.legacyStale,base)).server.published.length,0,`${label}/${dir} 옛 splitLog 1회 불일치(10@5000) 차단`);
+      // 옛 splitLog는 동기화 원격(remote=legacyFull)에 이미 2회 분할이 반영된 상태에서의 구형 탭 1회값 혼입을 차단한다.
+      assert.equal((await syncTradePair(both.legacyStale,both.legacyFull)).server.published.length,0,`${label}/${dir} 옛 splitLog 원격 2회 뒤 구형 1회 혼입(10@5000) 차단`);
 
       // (2) 정상 부분 선택: s1에서 해당 체결 제외, s2에서 포함 → 1회 결과(10주@5000원) 게시, 2회 값(20주@2500원) 차단
       const partial=plain(runTrade(runner,`(()=>{
@@ -2064,6 +2065,138 @@ test('16차 누적 단측 분할에서 정상 부분 선택은 허용하고 구�
       assert.equal((await syncTradePair(partialOver,base)).server.published.length,0,`${label}/${dir} 제외 이력에 2회 값(20@2500) 차단`);
     }
   }
+});
+
+test('17차 옛 splitLog·혼합 이력의 정상 부분 선택은 허용하고 base·remote 근거로 구형 혼입·과잉 값을 차단한다',async()=>{
+  const at='2026-11-01T00:00:00Z';
+  const otherPlan=makeSellPlan('other','111111',{holdings:[{shares:100}]});
+  const otherAsset=testAsset('other-asset','111111',100);
+  const fixtures=[
+    ['일반 매도','sell:p1:0',
+      {futures:{levels:[]},plans:[otherPlan,makeSellPlan('p1','111111',{holdings:[{shares:20}],checked:[true,false],fills:{0:{plannedQty:5,qty:5,price:10000}}})]},
+      testAllocation([otherAsset,testAsset('t1','111111',10)],{'sell:p1:0':{label:'매도 1회',at,qty:5,price:10000,value:null,items:[{id:'t1',shares:-5}]}})],
+    ['단일 추종 ETF 매도','sell:p2:0',
+      {futures:{levels:[]},plans:[otherPlan,makeSellPlan('p2','999999',{sellTargetId:'t1',holdings:[{shares:10}],checked:[true,false],fills:{0:{plannedQty:5,qty:5,price:20000,execution:{targetId:'t1',ticker:'111111',price:10000,currency:'KRW',fx:1,sourceQty:5,sourcePrice:20000,referencePrice:20000,plannedQty:5,qty:5}}}})]},
+      testAllocation([otherAsset,{...testAsset('t1','999999',10),tradeTicker:'111111'}],{'sell:p2:0':{label:'추종 매도 1회',at,qty:5,price:10000,value:5,items:[{id:'t1',shares:-5}]}})],
+    ['손절','cut:r1:0',
+      {futures:{levels:[]},plans:[otherPlan],rebuy:{items:[{id:'r1',name:'재매수',ticker:'111111',lowPrice:9000,shares:20,cuts:[{shares:5,plannedShares:5,price:10000}],stages:[{name:'25일선',price:8500,buys:[]}]}]}},
+      testAllocation([otherAsset,testAsset('t1','111111',10)],{'cut:r1:0':{label:'손절 1회',at,qty:5,price:10000,value:null,items:[{id:'t1',shares:-5}]}})],
+    ['재매수 현대 buys','rebuy:r1:25일선:0',
+      {futures:{levels:[]},plans:[otherPlan],rebuy:{items:[{id:'r1',name:'재매수',ticker:'111111',lowPrice:9000,shares:20,cuts:[],stages:[{name:'25일선',price:8500,buys:[{shares:5,plannedShares:5,price:10000}]}]}]}},
+      testAllocation([otherAsset,testAsset('t1','111111',30)],{'rebuy:r1:25일선:0':{label:'재매수 1차',at,qty:5,price:10000,value:null,items:[{id:'t1',shares:5}]}})],
+    ['재매수 옛 stage.done','rebuy:r1:25일선:0',
+      {futures:{levels:[]},plans:[otherPlan],rebuy:{items:[{id:'r1',name:'재매수',ticker:'111111',lowPrice:9000,shares:20,cuts:[],stages:[{name:'25일선',price:8500,done:true,shares:5,plannedShares:5,execPrice:10000}]}]}},
+      testAllocation([otherAsset,testAsset('t1','111111',30)],{'rebuy:r1:25일선:0':{label:'재매수 옛 체결',at,qty:5,price:10000,value:null,items:[{id:'t1',shares:5}]}})],
+    ['통합 매도','sell:gp:0',
+      {futures:{levels:[]},plans:[otherPlan,makeSellPlan('gp','069500',{holdings:[{shares:20}],checked:[true,false],fills:{0:{plannedQty:8,qty:8,price:10000,execution:{group:true,sourcePrice:10000,plannedQty:10,qty:8,rows:[{targetId:'t1',ticker:'111111',price:10000,qty:5,plannedQty:5},{targetId:'t2',ticker:'069500',price:10000,qty:3,plannedQty:5}]}}}})]},
+      testAllocation([otherAsset,testAsset('t1','111111',10),testAsset('t2','069500',10)],{'sell:gp:0':{label:'통합 매도',at,qty:8,price:null,value:8,items:[{id:'t1',shares:-5},{id:'t2',shares:-3}]}})],
+  ];
+  const runner=makeStorageSale();
+  vm.runInContext(loadFile('split-adjust.js'),runner.ctx,{filename:'split-adjust.js'});
+  const pOnly={allocation:false,trades:false},aOnly={plans:false,rebuy:false};
+  for(const [label,key,planner,alloc] of fixtures){
+    const base=[planner,{version:1,allocation:alloc}];
+    for(const [dir,groups] of [['planner',pOnly],['assets',aOnly]]){
+      for(const mixed of [false,true]){
+        runner.ctx.fx={base,key,groups,mixed};
+        const out=plain(runTrade(runner,`(()=>{
+          const [p0,a0]=fx.base;
+          const e1={id:'ls1',ticker:'111111',from:1,to:2,exDate:'2026-11-10',appliedAt:'2026-11-10T00:00:00Z'};
+          const r1=applySplit(p0,a0,splitPreview(p0,a0,e1),{groups:fx.groups,trades:{[fx.key]:false}});
+          const p1=appendSplitLog(r1.plannerData,{...e1,planner:r1.plannerChanged,assets:r1.assetsChanged});
+          const a1=r1.assetsDoc;
+          const e2={id:'ls2',ticker:'111111',from:1,to:2,exDate:'2026-11-11',appliedAt:'2026-11-11T00:00:00Z'};
+          const r2=applySplit(p1,a1,splitPreview(p1,a1,e2),{groups:fx.groups});
+          const p2=appendSplitLog(r2.plannerData,{...e2,planner:r2.plannerChanged,assets:r2.assetsChanged,...(fx.mixed?{plannerTrades:r2.plannerTrades,assetsTrades:r2.assetsTrades}:{})});
+          const a2=r2.assetsDoc;
+          // 2회 모두 포함 버전도 함께 생성(base가 s1 제외를 증명하면 2회 과잉값은 차단되어야 함)
+          const r1i=applySplit(p0,a0,splitPreview(p0,a0,e1),{groups:fx.groups});
+          const p1i=appendSplitLog(r1i.plannerData,{...e1,planner:r1i.plannerChanged,assets:r1i.assetsChanged});
+          const r2i=applySplit(p1i,r1i.assetsDoc,splitPreview(p1i,r1i.assetsDoc,e2),{groups:fx.groups});
+          const p2i=appendSplitLog(r2i.plannerData,{...e2,planner:r2i.plannerChanged,assets:r2i.assetsChanged,...(fx.mixed?{plannerTrades:r2i.plannerTrades,assetsTrades:r2i.assetsTrades}:{})});
+          return {afterExcl:[p1,a1],partial:[p2,a2],full:[p2i,r2i.assetsDoc]};
+        })()`));
+        const tag=`${label}/${dir}/${mixed?'혼합':'옛'}`;
+        // s1 제외 후 s2 포함 정상 부분 선택 → 최초 base·s1 이후 base 모두 게시 허용
+        assert.equal((await syncTradePair(out.partial,base)).server.published.length,1,`${tag} 부분 선택 게시`);
+        assert.equal((await syncTradePair(out.partial,out.afterExcl)).server.published.length,1,`${tag} s1제외 base 뒤 부분 선택 게시`);
+        // s1이 base에서 제외로 확정됐으므로 2회 적용값은 차단
+        assert.equal((await syncTradePair(out.full,out.afterExcl)).server.published.length,0,`${tag} s1제외 base 뒤 2회 과잉값 차단`);
+        // 반대로 원격이 이미 2회 적용 상태(out.full)일 때 1회값(out.partial)으로 되돌리는 혼입은 차단
+        assert.equal((await syncTradePair(out.partial,out.full)).server.published.length,0,`${tag} 원격 2회 뒤 구형 1회 혼입 차단`);
+      }
+    }
+  }
+});
+
+test('17차 공통·역순 분할(3:1과 1:3)의 단계별 반올림 오차는 보존해 허용하고 경계 초과 변조는 차단한다',async()=>{
+  const at='2026-11-01T00:00:00Z';
+  const runner=makeStorageSale();
+  vm.runInContext(loadFile('split-adjust.js'),runner.ctx,{filename:'split-adjust.js'});
+  const pOnly={allocation:false,trades:false},aOnly={plans:false,rebuy:false};
+  const makeBase=()=>[
+    {futures:{levels:[]},plans:[makeSellPlan('g','111111',{holdings:[{shares:10}],checked:[true,false],fills:{0:{plannedQty:1,qty:1,price:10000}}})]},
+    {version:1,allocation:testAllocation([testAsset('t1','111111',10)],{'sell:g:0':{label:'매도 1회',at,qty:1,price:10000,value:null,items:[{id:'t1',shares:-1}]}})},
+  ];
+  for(const scoped of [true,false]){
+    const tag=scoped?'새이력':'옛이력';
+    const base=makeBase();
+    const runSeq=steps=>{
+      runner.ctx.fx={base,steps,scoped};
+      return plain(runTrade(runner,`(()=>{
+        let [p,a]=fx.base;
+        for(const [i,[from,to,groups]] of fx.steps.entries()){
+          const e={id:'r'+i,ticker:'111111',from,to,exDate:'2026-11-1'+i,appliedAt:'2026-11-1'+i+'T00:00:00Z'};
+          const r=applySplit(p,a,splitPreview(p,a,e),{groups});
+          p=appendSplitLog(r.plannerData,{...e,planner:r.plannerChanged,assets:r.assetsChanged,...(fx.scoped?{plannerTrades:r.plannerTrades,assetsTrades:r.assetsTrades}:{})});
+          a=r.assetsDoc;
+        }
+        return [p,a];
+      })()`));
+    };
+    // 재현 A: 플래너 3:1 → 양쪽 1:3 (0.999999@10000 vs 3@3333.3333)
+    const rA=runSeq([[3,1,pOnly],[1,3,{}]]);
+    assert.equal(rA[0].plans[0].fills[0].qty,0.999999);
+    assert.equal(rA[1].allocation.trades['sell:g:0'].price,3333.3333);
+    assert.equal((await syncTradePair(rA,base)).server.published.length,1,`재현 A ${tag} 허용`);
+    for(const badQty of [1,1.000002,0.999998]){
+      const bad=plain(rA);bad[0].plans[0].fills[0].qty=badQty;
+      assert.equal((await syncTradePair(bad,base)).server.published.length,0,`재현 A ${tag} 수량 변조(${badQty}) 차단`);
+    }
+    for(const badPrice of [3333.3334,10000]){
+      const bad=plain(rA);bad[1].allocation.trades['sell:g:0'].price=badPrice;
+      assert.equal((await syncTradePair(bad,base)).server.published.length,0,`재현 A ${tag} 가격 변조(${badPrice}) 차단`);
+    }
+    // 재현 B: 자산 3:1 → 양쪽 1:3 (3@3333.3333 vs 0.999999@10000)
+    const rB=runSeq([[3,1,aOnly],[1,3,{}]]);
+    assert.equal((await syncTradePair(rB,base)).server.published.length,1,`재현 B ${tag} 허용`);
+    // 재현 C: 플래너 3:1→1:3, 자산 1:3→3:1 (0.999999@10000 vs 1@9999.9999)
+    const rC=runSeq([[3,1,pOnly],[1,3,pOnly],[1,3,aOnly],[3,1,aOnly]]);
+    assert.equal(rC[0].plans[0].fills[0].qty,0.999999);
+    assert.equal(rC[1].allocation.trades['sell:g:0'].price,9999.9999);
+    assert.equal((await syncTradePair(rC,base)).server.published.length,1,`재현 C ${tag} 허용`);
+    const badC=plain(rC);badC[0].plans[0].fills[0].qty=1.000002;
+    assert.equal((await syncTradePair(badC,base)).server.published.length,0,`재현 C ${tag} 경계 초과 차단`);
+  }
+  // 통합 매도 다중 종목에서의 공통·역분할 반올림 보존
+  const gBase=[
+    {futures:{levels:[]},plans:[makeSellPlan('gp','069500',{holdings:[{shares:10}],checked:[true,false],fills:{0:{plannedQty:4,qty:4,price:10000,execution:{group:true,sourcePrice:10000,plannedQty:5,qty:4,rows:[{targetId:'t1',ticker:'111111',price:10000,qty:1,plannedQty:2},{targetId:'t2',ticker:'069500',price:10000,qty:3,plannedQty:3}]}}}})]},
+    {version:1,allocation:testAllocation([testAsset('t1','111111',10),testAsset('t2','069500',10)],{'sell:gp:0':{label:'통합 매도',at,qty:4,price:null,value:4,items:[{id:'t1',shares:-1},{id:'t2',shares:-3}]}})},
+  ];
+  runner.ctx.fx={base:gBase,steps:[[3,1,pOnly],[1,3,{}]],scoped:true};
+  const rG=plain(runTrade(runner,`(()=>{
+    let [p,a]=fx.base;
+    for(const [i,[from,to,groups]] of fx.steps.entries()){
+      const e={id:'rg'+i,ticker:'111111',from,to,exDate:'2026-11-1'+i,appliedAt:'2026-11-1'+i+'T00:00:00Z'};
+      const r=applySplit(p,a,splitPreview(p,a,e),{groups});
+      p=appendSplitLog(r.plannerData,{...e,planner:r.plannerChanged,assets:r.assetsChanged,plannerTrades:r.plannerTrades,assetsTrades:r.assetsTrades});
+      a=r.assetsDoc;
+    }
+    return [p,a];
+  })()`));
+  assert.equal((await syncTradePair(rG,gBase)).server.published.length,1,'통합 매도 재현 A 허용');
+  const badG=plain(rG);badG[1].allocation.trades['sell:gp:0'].qty=6.001;
+  assert.equal((await syncTradePair(badG,gBase)).server.published.length,0,'통합 매도 재현 A 변조 차단');
 });
 
 test('12차 수집기 HEAD만 바뀌면 같은 쌍을 재게시하고, 상한에 닿으면 ref를 변경하지 않는다',async()=>{

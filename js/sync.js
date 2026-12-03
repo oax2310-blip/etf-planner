@@ -537,7 +537,7 @@ function syncPlannerRecords(beforePriceCollection=false,skipPrices=false){
       if(!skipPrices&&assetMerge.doc.allocation&&fillBases(assetMerge.doc.allocation,assetStore.prices))assetMerge.doc.allocation.savedAt=new Date().toISOString();
       if((!recordsSync.same(L.planner,planner)||!recordsSync.same(L.assets,assetMerge.doc))&&holdForTyping())return null;
       const next={planner,assets:assetMerge.doc};
-      linkedRecords.assertPaired(next);
+      linkedRecords.assertPaired(next,{base:B,remote:R});
       return next;
     },(next,stamp)=>same()?installRecords(cfg,next,stamp,assetMerge):false);
   })().catch(error=>{
