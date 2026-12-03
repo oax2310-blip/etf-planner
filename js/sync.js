@@ -477,9 +477,12 @@ function syncPlannerRecords(beforePriceCollection=false,skipPrices=false){
     });
     const opening=await capture();
     if(!skipPrices){
-      if(await readPrices(false,opening[0]))sync.redraw=true;
-      if(typeof readPushConfig==="function")await readPushConfig(opening[0]);
-      if(typeof readAlertHistory==="function")await readAlertHistory(opening[0]);
+      const [pricesChanged]=await Promise.all([
+        readPrices(false,opening[0]),
+        typeof readPushConfig==="function"?readPushConfig(opening[0]):null,
+        typeof readAlertHistory==="function"?readAlertHistory(opening[0]):null
+      ]);
+      if(pricesChanged)sync.redraw=true;
     }
     const expected=await capture();
     if(!same())return;

@@ -1067,6 +1067,33 @@ test('마지막 이평선 시세가 빠져도 미체결 목표가가 있으면 �
   assert.equal(count(),0);
 });
 
+test('실제 ETF를 매수하는 계획은 환율이 들어간 자산 평가로 미체결 회차와 알림 스위치를 함께 판정한다',()=>{
+  for(const [ticker,kind] of [['EXAMPLE','해외'],['111111','국내'],['BTC-USD','코인']]){
+    const currency=kind==='국내'?'KRW':'USD';
+    const r=setup({currency,tracking:true,trackingPrice:10000,fx:1000,names:['125일선'],
+      ma:{'125일선':60},price:50,budget:20,end:64});
+    const allocation=r.doc.allocation, initialTicker=r.item.ticker;
+    r.prices.stocks[ticker]={...r.prices.stocks[initialTicker],kind};
+    r.item.ticker=ticker;r.item.target=20;
+    delete allocation.total;
+    allocation.groups[0].items.push({id:'foreign',ticker:'ANOTHER',shares:100});
+    r.prices.stocks.ANOTHER={kind:'해외',asOf:'2026-01-02',close:50,ma:{}};
+    r.ctx.priceData={...r.prices,format:5,fx:{USDKRW:{close:1000,asOf:'2026-01-02',kind:'현물환율'}}};
+    const toggle=()=>r.input('[data-purchase-alert-all]');
+    r.render();
+    assert.ok(r.inputs('[data-purchase-buy]').some(input=>!input.disabled),ticker);
+    assert.equal(toggle().getAttribute('aria-checked'),'false',ticker);
+    toggle().onclick();
+    assert.equal(r.item.buyPlan.notify.stages,true,ticker);
+    assert.ok(r.rules().some(rule=>!rule.hidden),ticker);
+    assert.equal(toggle().getAttribute('aria-checked'),'true',ticker);
+    assert.equal(vm.runInContext('purchasePlanner.alertCount()',r.ctx),1,ticker);
+    toggle().onclick();
+    assert.equal(toggle().getAttribute('aria-checked'),'false',ticker);
+    assert.equal(r.rules().length,0,ticker);
+  }
+});
+
 test('비트코인(BTC-USD) 이동평균선 돌파: 시선 없이 일선·주선·월선으로 나누고 0.00000001 BTC 단위·달러 알림을 만들며 매수대기는 막는다',()=>{
   const ma={'25일선':70000,'32일선':72000,'25주선':80000,'25개월선':90000};
   const r=setup({bitcoin:true,currency:'USD',price:60000,ma,budget:1000,end:null,names:['25일선']}),other={id:'k',name:'국내 종목',ticker:'111111',shares:1};

@@ -1323,15 +1323,21 @@ function purchaseAlertable(it){
   const currency=plan?.currency;
   return !!kind&&(!plan?.wait||waitMarket(it))&&(!currency||currency===(kind==="국내"?"KRW":"USD"));
 }
-function purchaseLinesConfigured(it,allocation,prices){
-  const plan=it.buyPlan,lines=plan.lines,ticker=purchaseAlertTicker(it),entry=prices?.stocks?.[ticker];
-  const kind=purchaseQuoteKind(ticker),quote=entry?.kind===kind?entry:null,currency=kind==="국내"?"KRW":"USD";
-  const target=purchaseTargets(allocation,prices,it,plan)[0]?.it||it;
-  const trade={item:it,allocation,prices,currency,target,fx:assetFx(prices,allocation)};
-  // 순서 밖 도달로 잠시 숨긴 회차도 설정은 유지한다.
-  const rows=purchaseLineRows(plan,quote,trade);
-  if(rows.some(r=>!r.done&&purchaseAlertOn(plan,r)&&
-      (r.remainingShares>0||purchaseTrackingFill(r,it,prices,trade.fx,currency,target)?.shares!==0)))return true;
+function purchaseLinesConfigured(it,allocation,assetPrices){
+  const plan=it.buyPlan,lines=plan.lines,quote=lineEntry(it),currency=planCurrency(plan,it);
+  // 기준선은 플래너 시세에서, 보유 평가·환율·추종 ETF 주수는 회차표와 같은 자산 시세에서 읽는다.
+  const target=purchaseTargets(allocation,assetPrices,it,plan)[0]?.it||it;
+  const trade={item:it,allocation,prices:assetPrices,currency,target,fx:assetFx(assetPrices,allocation),inOrder:true};
+  const selection=purchaseLineSelection(plan,quote,trade);
+  const rows=selection.rows;
+  const isOn=r=>!r.done&&purchaseAlertOn(plan,r)&&
+    (r.remainingShares>0||purchaseTrackingFill(r,it,assetPrices,trade.fx,currency,target)?.shares!==0);
+  if(rows.some(isOn))return true;
+  // 순서 밖 도달로 잠시 숨긴 회차만 켜 둔 경우에도 그 설정을 끌 수 있다.
+  if(selection.skipped.length){
+    const hidden=new Set(selection.skipped.map(r=>r.key));
+    if(purchaseLineRows(plan,quote,{...trade,inOrder:false}).some(r=>hidden.has(r.key)&&isOn(r)))return true;
+  }
   const spent=rows.reduce((sum,r)=>sum+(r.actual||0)+(r.remainingShares>0?r.amount||0:0),0);
   if(purchaseBudget(plan,trade)<=spent)return false;
   const names=purchaseLineNames(lines),ma=name=>plus(quote?.ma?.[name]),end=plus(lines.end);
@@ -1348,13 +1354,13 @@ function purchaseLinesConfigured(it,allocation,prices){
   });
 }
 function purchaseOnTickers(){
-  const prices=priceDoc()||assetStore.prices,allocation=assetStore.doc.allocation,tickers=new Set();
+  const assetPrices=assetStore.prices,allocation=assetStore.doc.allocation,tickers=new Set();
   for(const group of allocation?.groups||[])for(const it of group.items||[]){
     const plan=it.buyPlan;
     if(!plan||!it.id||!purchaseAlertable(it))continue;
     let on;
     if(plan.wait)on=!!purchaseWaitLine(plan)&&purchaseAlertOn(plan,{key:"wait"});
-    else if(plan.lines)on=purchaseLinesConfigured(it,allocation,prices);
+    else if(plan.lines)on=purchaseLinesConfigured(it,allocation,assetPrices);
     else on=(plan.stages||[]).some(s=>s.id&&!s.done&&purchaseAlertOn(plan,s));
     if(on)tickers.add(purchaseAlertTicker(it));
   }

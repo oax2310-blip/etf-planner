@@ -63,22 +63,8 @@ const linkedRecords=(()=>{
   }
   const round=(n,digits)=>Number(n.toFixed(digits));
   const sameSequence=(a,b)=>a.length===b.length&&a.every((s,i)=>s.from===b[i].from&&s.to===b[i].to);
-  function invertInterval(value,steps,eps){
-    let lo=value,hi=value;
-    for(const {from,to} of [...steps].reverse()){
-      lo=Math.max(0,(lo-eps)*from/to);
-      hi=(hi+eps)*from/to;
-    }
-    return [lo,hi];
-  }
-  function scaleInterval(value,backSteps,forwardSteps,eps){
-    let [lo,hi]=invertInterval(value,backSteps,eps);
-    for(const {from,to} of forwardSteps){
-      lo=Math.max(0,lo*to/from-eps);
-      hi=hi*to/from+eps;
-    }
-    return [lo,hi];
-  }
+  // 13개는 선택지가 두 개씩인 경우만 전수 확인한다. 기존 혼합 선택의 제한과 비트 마스크는 유지한다.
+  const exhaustiveSplitChoices=vars=>vars.length<=12||vars.length===13&&vars.every(v=>!v.mixed||v.opts.length===2);
   function splitPaths(){
     const empty={next:null,previous:new Map()};
     function prepend(next,{from,to},optional=false){
@@ -236,7 +222,7 @@ const linkedRecords=(()=>{
       }
     };
     const test=selection=>(!possible||possible(state,selection))&&check(plannerPath(state),assetsPath(state))&&accept(state);
-    if(vars.length<=12){
+    if(exhaustiveSplitChoices(vars)){
       const walk=(i,selection)=>{
         if(i===vars.length)return test(selection);
         const v=vars[i],opts=v.mixed?v.opts:[true,false];
@@ -323,12 +309,12 @@ const linkedRecords=(()=>{
     const choices=buildSplitChoices(splits,key,locks);
     if(execution?.group){
       return enumerateAssignments(splits,choices,null,
-        (pSeq,aSeq)=>evaluateSplitGroup(pair,execution,qty,applied,pSeq,aSeq,allowEqual),accept);
+        (pSeq,aSeq)=>evaluateSplitGroup(pair,execution,qty,applied,pSeq,aSeq,paths,allowEqual),accept);
     }
     const [sourcePrice,appliedPrice]=tradePrices(original,record);
     let possible;
     if(choices.vars.length&&qty!==applied){
-      const checkpoint=choices.vars.length<=12?searchCheckpoint(splits,choices.vars):null;
+      const checkpoint=exhaustiveSplitChoices(choices.vars)?searchCheckpoint(splits,choices.vars):null;
       const quantity=splitRangeCheck(splits,choices,paths,checkpoint,qty,applied,6,paths.quantity);
       if(!quantity)return false;
       possible=quantity;
@@ -351,17 +337,22 @@ const linkedRecords=(()=>{
     };
     return enumerateAssignments(splits,choices,paths,check,accept,possible);
   }
-  function evaluateSplitGroup(pair,execution,qty,applied,pSeq,aSeq,allowEqual){
+  function evaluateSplitGroup(pair,execution,qty,applied,pSeq,aSeq,paths,allowEqual){
     const tickerOf=row=>linkTicker(row.ticker||assetTradeTicker(allocItemById(pair.assets?.allocation,row.targetId)));
     const rows=(execution.rows||[]).map(row=>({code:tickerOf(row),qty:plus(row.qty)})).filter(row=>row.qty!==null);
     if(!rows.length)return false;
     const diff=rows.some(({code})=>!sameSequence(pSeq.filter(s=>linkTicker(s.ticker)===code),aSeq.filter(s=>linkTicker(s.ticker)===code)));
     if(!diff)return allowEqual&&qty===applied;
     let lo=qty-rows.reduce((sum,row)=>sum+row.qty,0),hi=lo;
+    const path=steps=>steps.reduceRight((next,step)=>paths.prepend(next,step),paths.empty);
     for(const {code,qty:rowQty} of rows){
       const pRow=pSeq.filter(s=>linkTicker(s.ticker)===code);
       const aRow=aSeq.filter(s=>linkTicker(s.ticker)===code);
-      const [rLo,rHi]=scaleInterval(rowQty,pRow,aRow,0.0000005);
+      if(sameSequence(pRow,aRow)){lo+=rowQty;hi+=rowQty;continue;}
+      // 플래너 행에 도달하는 원본의 양끝에 자산 쪽 실제 반올림을 적용한다.
+      const source=pathBounds(rowQty,path(pRow),6,paths.quantity);
+      if(!source)return false;
+      const [rLo,rHi]=source.map(value=>forwardValue(value,path(aRow),6));
       lo+=rLo;hi+=rHi;
     }
     return applied>=lo-1e-8&&applied<=hi+1e-8;
