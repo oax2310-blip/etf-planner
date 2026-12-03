@@ -2199,6 +2199,131 @@ test('17차 공통·역순 분할(3:1과 1:3)의 단계별 반올림 오차는 �
   assert.equal((await syncTradePair(badG,gBase)).server.published.length,0,'통합 매도 재현 A 변조 차단');
 });
 
+// 18차: 서로 다른 단측 분할의 공통 원본은 단계별 반올림 역상(중간 격자)으로 찾는다.
+const splitAt='2026-11-01T00:00:00Z';
+const splitPOnly={allocation:false,trades:false},splitAOnly={plans:false,rebuy:false};
+// 분할 대상 종목 111111의 체결 종류별 원본·반영과 양쪽 수량·가격 경로
+function splitFixtures(q,price){
+  const alloc=(key,label,sign,extra={})=>testAllocation([{...testAsset('t1',extra.assetTicker||'111111',50),...(extra.assetTicker?{tradeTicker:'111111'}:{})}],
+    {[key]:{label,at:splitAt,qty:q,price,value:extra.value??null,items:[{id:'t1',shares:sign*q}]}});
+  const rebuyItem=extra=>({futures:{levels:[]},plans:[],rebuy:{items:[{id:'r1',name:'재매수',ticker:'111111',lowPrice:9000,shares:20,cuts:[],stages:[{name:'25일선',price:8500,buys:[]}],...extra}]}});
+  return [
+    ['일반 매도','sell:p1:0',
+      {futures:{levels:[]},plans:[makeSellPlan('p1','111111',{holdings:[{shares:20}],checked:[true,false],fills:{0:{plannedQty:q,qty:q,price}}})]},
+      alloc('sell:p1:0','매도 1회',-1),p=>p.plans[0].fills[0],['qty','price']],
+    ['단일 추종 ETF 매도','sell:p2:0',
+      {futures:{levels:[]},plans:[makeSellPlan('p2','999999',{sellTargetId:'t1',holdings:[{shares:20}],checked:[true,false],fills:{0:{plannedQty:q,qty:q,price:20000,execution:{targetId:'t1',ticker:'111111',price,currency:'KRW',fx:1,sourceQty:q,sourcePrice:20000,referencePrice:20000,plannedQty:q,qty:q}}}})]},
+      alloc('sell:p2:0','추종 매도 1회',-1,{assetTicker:'999999',value:q}),p=>p.plans[0].fills[0].execution,['qty','price']],
+    ['손절','cut:r1:0',rebuyItem({cuts:[{shares:q,plannedShares:q,price}]}),
+      alloc('cut:r1:0','손절 1회',-1),p=>p.rebuy.items[0].cuts[0],['shares','price']],
+    ['재매수 현대 buys','rebuy:r1:25일선:0',rebuyItem({stages:[{name:'25일선',price:8500,buys:[{shares:q,plannedShares:q,price}]}]}),
+      alloc('rebuy:r1:25일선:0','재매수 1차',1),p=>p.rebuy.items[0].stages[0].buys[0],['shares','price']],
+    ['재매수 옛 stage.done','rebuy:r1:25일선:0',rebuyItem({stages:[{name:'25일선',price:8500,done:true,shares:q,plannedShares:q,execPrice:price}]}),
+      alloc('rebuy:r1:25일선:0','재매수 옛 체결',1),p=>p.rebuy.items[0].stages[0],['shares','execPrice']],
+  ];
+}
+function splitRunner(){
+  const runner=makeStorageSale();
+  vm.runInContext(loadFile('split-adjust.js'),runner.ctx,{filename:'split-adjust.js'});
+  return runner;
+}
+// 실제 splitPreview·applySplit·appendSplitLog로 분할을 차례로 적용한다(scoped=false면 옛 이력).
+function applySplitSeq(runner,base,steps,scoped,prefix='q'){
+  runner.ctx.fx={base,steps,scoped,prefix};
+  return plain(runTrade(runner,`(()=>{
+    let [p,a]=fx.base;
+    for(const [i,[from,to,groups]] of fx.steps.entries()){
+      const day=String(10+i).padStart(2,'0');
+      const e={id:fx.prefix+i,ticker:'111111',from,to,exDate:'2026-11-'+day,appliedAt:'2026-11-'+day+'T00:00:00Z'};
+      const r=applySplit(p,a,splitPreview(p,a,e),{groups});
+      p=appendSplitLog(r.plannerData,{...e,planner:r.plannerChanged,assets:r.assetsChanged,...(fx.scoped?{plannerTrades:r.plannerTrades,assetsTrades:r.assetsTrades}:{})});
+      a=r.assetsDoc;
+    }
+    return [p,a];
+  })()`));
+}
+const splitValues=(pair,key,pick,[qtyField,priceField])=>{
+  const p=pick(pair[0]),a=pair[1].allocation.trades[key];
+  return {pQty:p[qtyField],pPrice:p[priceField],aQty:a.qty,aPrice:a.price};
+};
+
+test('18차 서로 다른 단측 분할(플래너 2:1→2:3, 자산 5:3→5:3)의 실제 원본은 모든 체결 종류에서 게시하고 경계 변조는 차단한다',async()=>{
+  const runner=splitRunner();
+  const pSteps=[[2,1,splitPOnly],[2,3,splitPOnly]],aSteps=[[5,3,splitAOnly],[5,3,splitAOnly]];
+  for(const [label,key,planner,alloc,pick,fields] of splitFixtures(0.333333,10000)){
+    const base=[planner,{version:1,allocation:alloc}];
+    for(const scoped of [true,false])for(const [order,steps] of [['정순',[...pSteps,...aSteps]],['역순',[...aSteps,...pSteps]]]){
+      const tag=`${label}/${scoped?'새이력':'옛이력'}/${order}`;
+      const pair=applySplitSeq(runner,base,steps,scoped);
+      assert.deepEqual(splitValues(pair,key,pick,fields),{pQty:0.249999,pPrice:13333.3333,aQty:0.12,aPrice:27777.7778},`${tag} 재현 값`);
+      assert.equal((await syncTradePair(pair,base)).server.published.length,1,`${tag} 정상 원본 0.333333 게시`);
+      if(label!=='일반 매도')continue;
+      const [qtyField,priceField]=fields;
+      const tampers=[
+        ['P 수량',bad=>v=>pick(bad[0])[qtyField]=v,[0.25,0.249998]],
+        ['A 수량',bad=>v=>bad[1].allocation.trades[key].qty=v,[0.120001]],
+        ['P 가격',bad=>v=>pick(bad[0])[priceField]=v,[13333.3332]],
+        ['A 가격',bad=>v=>bad[1].allocation.trades[key].price=v,[27777.7779]],
+      ];
+      for(const [what,setter,values]of tampers)for(const v of values){
+        const bad=plain(pair);setter(bad)(v);
+        assert.equal((await syncTradePair(bad,base)).server.published.length,0,`${tag} ${what} 변조(${v}) 차단`);
+      }
+    }
+  }
+  // 대조: 1주에 공통 3:1을 먼저 적용한 경우도 계속 게시한다.
+  const [,ctlKey,ctlPlanner,ctlAlloc]=splitFixtures(1,10000)[0];
+  const ctlBase=[ctlPlanner,{version:1,allocation:ctlAlloc}];
+  for(const scoped of [true,false]){
+    const pair=applySplitSeq(runner,ctlBase,[[3,1,{}],...pSteps,...aSteps],scoped);
+    assert.notEqual(pair[0].plans[0].fills[0].qty,pair[1].allocation.trades[ctlKey].qty);
+    assert.equal((await syncTradePair(pair,ctlBase)).server.published.length,1,`대조 공통 3:1 먼저 ${scoped?'새이력':'옛이력'} 게시`);
+  }
+});
+
+test('18차 단계별 반올림의 동점 경계(…5)를 지나는 정상 분할은 게시한다',async()=>{
+  const runner=splitRunner();
+  const cases=[
+    [4.505645,[[5,3,splitAOnly],[2,3,{}]],{pQty:6.758468,pPrice:6666.6667,aQty:4.055081,aPrice:11111.1111}],
+    [2.735746,[[2,1,{}],[2,3,splitPOnly],[3,2,splitAOnly]],null],
+  ];
+  for(const [q,steps,expected] of cases){
+    const [,key,planner,alloc,pick,fields]=splitFixtures(q,10000)[0];
+    const base=[planner,{version:1,allocation:alloc}];
+    for(const scoped of [true,false]){
+      const pair=applySplitSeq(runner,base,steps,scoped);
+      if(expected)assert.deepEqual(splitValues(pair,key,pick,fields),expected);
+      assert.notEqual(pair[0].plans[0].fills[0].qty,pair[1].allocation.trades[key].qty);
+      assert.equal((await syncTradePair(pair,base)).server.published.length,1,`${q} ${scoped?'새이력':'옛이력'} 동점 경계 게시`);
+    }
+  }
+});
+
+test('18차 시드 고정 무작위 분할 조합의 정상 반올림 결과는 모두 게시한다',async()=>{
+  const runner=splitRunner();
+  let seed=0x18c0ffee;
+  const rand=()=>((seed=(Math.imul(seed,1103515245)+12345)>>>0)/2**32);
+  const pickOne=list=>list[Math.floor(rand()*list.length)];
+  const ratios=[[1,2],[2,1],[1,3],[3,1],[2,3],[3,2],[5,3],[1,10],[3,5],[4,1]];
+  const scopes=[splitPOnly,splitAOnly,{}];
+  const [,key,,,pick,fields]=splitFixtures(1,1)[0];
+  let differ=0;
+  for(let n=0;n<300;n++){
+    const q=Math.floor(1+rand()*99_999_999)/1e6,price=Math.floor(1e7+rand()*1e9)/1e4;
+    const count=2+Math.floor(rand()*5);
+    const steps=Array.from({length:count},()=>[...pickOne(ratios),pickOne(scopes)]);
+    if(!steps.some(s=>s[2]!==steps[0][2]||s[2]!==scopes[2]))steps[0][2]=splitPOnly;
+    const [,,planner,alloc]=splitFixtures(q,price)[0];
+    const base=[planner,{version:1,allocation:alloc}];
+    const pair=applySplitSeq(runner,base,steps,n%2===0,'z');
+    const v=splitValues(pair,key,pick,fields);
+    if(v.pQty!==v.aQty)differ++;
+    assert.equal((await syncTradePair(pair,base)).server.published.length,1,
+      `무작위 ${n}: 원본 ${q}@${price} ${JSON.stringify(steps.map(([f,t,g])=>[f,t,g===splitPOnly?'P':g===splitAOnly?'A':'공통']))} → ${JSON.stringify(v)}`);
+  }
+  assert.ok(differ>200,`수량이 달라진 사례가 충분해야 한다(${differ})`);
+});
+
 test('12차 수집기 HEAD만 바뀌면 같은 쌍을 재게시하고, 상한에 닿으면 ref를 변경하지 않는다',async()=>{
   for(const exhaustion of [false,true]){
     const h=makeStorageSale(),base=readPair(h),server=gitRecords(base);

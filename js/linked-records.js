@@ -84,18 +84,36 @@ const linkedRecords=(()=>{
     for(const {from,to} of steps)v=round(v*(to/from),digits);
     return v;
   }
+  // forwardValue(x,steps,digits)===value인 원본 x의 구간. 단계 f(x)=round(x·to/from,digits), h=0.5·10^-digits.
+  // 뒤에서부터 [L,U]의 역상 [(L−h)/r,(U+h)/r]을 구한다. 중간 단계 입력은 앞 단계 반올림 결과라 digits자리 격자로
+  // 좁히고, 경계는 한 격자 넓힌 뒤 같은 round로 f(g)∈[L,U]를 확인해 다듬는다(…5 동점 처리). 첫 단계 입력(원본)은
+  // 가져온 기록 호환을 위해 자릿수를 가정하지 않는 실수 구간으로 둔다. 결과가 없으면 null.
+  function preimage(value,steps,digits){
+    const scale=10**digits,h=0.5/scale;
+    let lo=value,hi=value;
+    for(let i=steps.length-1;i>=0;i--){
+      const r=steps[i].to/steps[i].from,a=Math.max(0,(lo-h)/r),b=(hi+h)/r;
+      if(i===0)return [a,b];
+      const f=k=>round(k/scale*r,digits),limit=Math.ceil(b*scale)+1;
+      let kLo=Math.max(0,Math.floor(a*scale)-1),kHi=limit;
+      while(kLo<=limit&&f(kLo)<lo)kLo++;
+      while(kHi>=kLo&&f(kHi)>hi)kHi--;
+      if(kLo>kHi||f(kLo)>hi)return null;
+      lo=kLo/scale;hi=kHi/scale;
+    }
+    return [lo,hi];
+  }
   // 공통·역순 분할의 단계별 반올림 오차를 보존하되, 실제 동일 원본값에서 양쪽 결과로 도달하는지 정확히 검증한다.
   function witnessMatch(pVal,aVal,pSteps,aSteps,digits){
     if(!aSteps.length)return forwardValue(aVal,pSteps,digits)===pVal;
     if(!pSteps.length)return forwardValue(pVal,aSteps,digits)===aVal;
-    const eps=0.5*10**(-digits);
-    const [pLo,pHi]=invertInterval(pVal,pSteps,eps);
-    const [aLo,aHi]=invertInterval(aVal,aSteps,eps);
-    const lo=Math.max(pLo,aLo),hi=Math.min(pHi,aHi);
-    if(lo>hi+1e-12)return false;
+    const p=preimage(pVal,pSteps,digits),a=preimage(aVal,aSteps,digits);
+    if(!p||!a)return false;
+    const lo=Math.max(p[0],a[0]),hi=Math.min(p[1],a[1]);
+    if(lo>hi+Number.EPSILON*8*Math.max(1,hi))return false;
     const mid=(lo+hi)/2;
-    const candidates=[Math.round(mid),round(mid,2),round(mid,4),round(mid,6),mid,(lo+mid)/2,(mid+hi)/2,lo,hi];
-    return candidates.some(c=>c>=0&&forwardValue(c,pSteps,digits)===pVal&&forwardValue(c,aSteps,digits)===aVal);
+    // 구간 계산은 후보를 좁히는 데만 쓰고, 허용은 후보가 양쪽 결과에 정확히 도달할 때만 한다.
+    return [mid,lo,hi,round(mid,digits)].some(c=>c>=0&&forwardValue(c,pSteps,digits)===pVal&&forwardValue(c,aSteps,digits)===aVal);
   }
   function tradePrices(original,record){
     const execution=original.kind==="sell"?original.value[1]?.execution:null;
