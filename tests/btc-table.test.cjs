@@ -30,8 +30,8 @@ const btc=(extra={})=>({id:'btc',title:'가상 비트코인',ticker:'BTC-USD',cu
 
 test('비트코인 회차표는 매도·체결을 한 칸(머리 BTC)에 쌓고 수량은 BTC 소수 그대로, 기준가 칸은 센트 없이 보이며 기록은 바꾸지 않는다',()=>{
   const p=btc(),before=JSON.stringify(p),{draw,row}=load(p),html=draw();
-  assert.match(html,/sale-table hide-completed btc" id="saleTable"/);
-  assert.match(html,/<div class="purchase-table-head"><span>회차<\/span><span>기준가<\/span><span>매도 \/ 체결 <small>BTC<\/small><\/span><span>알림<\/span><span>상태<\/span><\/div>/);
+  assert.match(html,/sale-table hide-completed no-alert btc" id="saleTable"/);
+  assert.match(html,/<div class="purchase-table-head"><span>회차<\/span><span>기준가<\/span><span>매도 \/ 체결 <small>BTC<\/small><\/span><span>상태<\/span><\/div>/);
   assert.match(row(0),/class="purchase-qty">0\.00036134<\/div><div class="purchase-fill"><input type="number" min="0" max="0\.00036134" step="0\.00000001" inputmode="decimal" data-sale-filled="0" value="0"/);
   assert.match(row(0),/aria-label="1회 매도 누적 체결 수량 \(BTC\)"/);
   assert.match(row(1),/<span class="price">\$59,655<\/span><span class="krw">≈₩59655172\.41/,'기준가 칸은 센트를 빼고 반올림($59,655.17), 원화 환산은 원래 가격');

@@ -410,7 +410,7 @@ test('종목 목록: 옛 기록(rebuy에 종목 하나)은 한 종목으로 보�
   assert.equal(ctx.state.rebuy.items.length, 1);
   assert.deepEqual(Object.keys(ctx.state.rebuy), ['items'], '옛 칸은 종목 안으로 옮긴다');
   const {id, stages, ...moved} = plain(ctx.state.rebuy.items[0]);
-  assert.deepEqual([id, ctx.state.selectedRebuy, stages.length], ['id-1', 'id-1', 28]);
+  assert.deepEqual([id, ctx.state.selectedRebuy, stages.length], ['legacy-0', 'legacy-0', 28]);
   assert.deepEqual(moved, {...legacy, lowPrice: 9000});
 });
 
@@ -506,8 +506,9 @@ test('화면은 평균 손절가를 표시하고 그보다 높은 회차는 사�
 const fillFixture = () => ({id:'fill-test',name:'테스트 ETF',lowPrice:10000,shares:100,stepPct:1,sellPct:10,steps:2,cuts:[],stages:[{name:'25선',price:9900,done:false,shares:null,execPrice:null}]});
 
 test('손절 카드: 대기 계획 금액과 실제 누적 수량을 구분하고 기존 기록·알림 설정을 유지한다', () => {
-  const r={...fillFixture(),currentPrice:10000,notify:{cuts:true,cutsOverrides:{1:false}}},before=structuredClone(r);
+  const r={...fillFixture(),ticker:"000123",currentPrice:10000,notify:{cuts:true,cutsOverrides:{1:false}}},before=structuredClone(r);
   const {ctx,els}=ui({rebuy:{items:[r]}});
+  vm.runInContext(pricesSource,ctx);
   vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../js/trade-alerts.js'),'utf8'),ctx);
   ctx.renderRebuy();
   const cutHTML=()=>els.rebuyMain.innerHTML.split('id="rebuyCutRows">')[1].split('</section>')[0];
@@ -515,8 +516,8 @@ test('손절 카드: 대기 계획 금액과 실제 누적 수량을 구분하�
   assert.match(html,/<span class="purchase-round"><b>1회<\/b><\/span>/);
   assert.match(html,/<div class="stage-price"><span class="price">9900원<\/span><span class="krw">신저점 −1%<\/span><\/div><div class="purchase-qty">10주<\/div>/,'하락률은 손절가 아래, 계획 주수는 수량 칸');
   assert.match(html,/data-cut-qty="0"[^>]*value=""[^>]*placeholder="0"/,'대기 회차는 예정량을 누적 체결로 보여 주지 않는다');
-  assert.match(html,/data-rebuy-alert="cuts" data-alert-index="0" checked/);
-  assert.doesNotMatch(html,/data-rebuy-alert="cuts" data-alert-index="1" checked/);
+  assert.match(els.rebuyMain.innerHTML,/aria-checked="true" data-trade-card-alert="rebuy"/);
+  assert.doesNotMatch(html,/data-rebuy-alert=/);
   for(const table of ['rebuyCutTable','rebuyBuyTable'])assert.match(els.rebuyMain.innerHTML,new RegExp(`class="[^"]*purchase-table[^"]*" id="${table}"`),'달러선물 재매수와 같은 회차표');
   assert.deepEqual(plain(r),before,'조회로 저장된 설정과 체결을 바꾸지 않는다');
 
@@ -825,6 +826,7 @@ test('표시 구간 전체가 0주이면 빈 회차를 만들지 않고 손절�
 
 test('보유 주수 카드: 1칸 = 손절 1회(표시 회차), 1회 칸이 오른쪽 끝이고 손절한 만큼 비우며 다음 손절을 말풍선으로 가리킨다', () => {
   const r=flowFixture(),before=JSON.stringify(r),{ctx,els}=ui({rebuy:{items:[r]}});
+  vm.runInContext(pricesSource,ctx);
   vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../js/trade-alerts.js'),'utf8'),ctx);ctx.renderRebuy();
   const html=els.rebuyMain.innerHTML;
   const cells=[...html.match(/<div class="fr-cells rebuy-cells[^"]*"[^>]*>(.*?)<\/div>/)[1].matchAll(/<i class="([^"]+)"( style="[^"]*")?><\/i>/g)].map(m=>m[1]+(m[2]||''));
@@ -836,7 +838,7 @@ test('보유 주수 카드: 1칸 = 손절 1회(표시 회차), 1회 칸이 오�
   assert.match(html,/<b>986<\/b><span>\/ 1,000주<\/span>/,'보유 / 이탈 전 주수');
   assert.doesNotMatch(html,/buy-track-chip/,'진행 상태는 제목 아래 상태 칩(손절 1회 진행)과 같아 카드에 다시 적지 않는다');
   assert.match(html,/<span class="quote-state">손절 1회 진행 · 부분 체결<\/span>/);
-  assert.match(html,/<div class="fr-track-foot"><span>손절 평균가 <b>[\d.]+원<\/b>[^<]*<\/span><label class="trade-alert-toggle"[^>]*><input type="checkbox" data-rebuy-alert="breakdown"/,'아래 줄에 손절 평균가와 신저점 이탈 알림');
+  assert.match(html,/<div class="fr-track-foot"><span>손절 평균가 <b>[\d.]+원<\/b>[^<]*<\/span><\/div>/,'아래 줄에 손절 평균가');
   assert.match(html,/재매수: <span class="tr-name">25선<span class="tr-no">1<\/span><\/span> <b>9850원<\/b> 이상 약 /,'안내 줄은 재매수 시작 조건');
   assert.equal(JSON.stringify(r),before,'그리기만 해서는 기록을 바꾸지 않는다');
 });
@@ -878,7 +880,7 @@ test('손절 표는 끝나지 않은 가까운 5회만 바로 보이고 나머�
   assert.match(html,/<div id="rebuyCutRest" hidden>/);
   els.toggleRebuyCutRest.onclick();html=els.rebuyMain.innerHTML;
   assert.match(html,/<div id="rebuyCutRest">/);assert.match(html,/data-cut="29"/);
-  assert.match(html,/id="toggleRebuyStages"[^>]*aria-expanded="false"[^>]*><span>다른 단계 2개 · 기준가·알림<\/span>/,'범위 밖 32선·42선');
+  assert.match(html,/id="toggleRebuyStages"[^>]*aria-expanded="false"[^>]*><span>다른 단계 2개 · 기준가<\/span>/,'범위 밖 32선·42선');
   assert.match(html,/<div id="rebuyStageRows" hidden>.*data-stage-price="1".*data-stage-price="2"/s,'다른 단계의 기준가도 그 띠 안에서 고친다');
   els.toggleRebuyStages.onclick();assert.match(els.rebuyMain.innerHTML,/<div id="rebuyStageRows">/);
   assert.match(els.rebuyMain.innerHTML,/<span>시작 기준선 <b>25선<\/b><\/span><span>마지막 <b>25선 3회차<\/b><\/span><\/div>/,'범위 줄(비운 기준가가 없으면 추정 안내를 뺀다)');

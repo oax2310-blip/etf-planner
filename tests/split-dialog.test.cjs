@@ -181,3 +181,18 @@ test('저장 후 화면 그리기 실패가 있어도 성공한 자산 보정을
   const h=setup({renderFails:true});h.ui.open('TEST');h.preview();h.el('splitApply').click();
   assert.equal(h.stats().assetWrites,1);assert.equal(h.context.state.splitLog[0].assets,true);assert.equal(h.doc.allocation.groups[0].items[0].shares,36);assert.match(h.el('splitFeedback').textContent,/저장했습니다/);
 });
+
+test('16차 반영 이력은 실제로 바뀐 체결 키 목록(plannerTrades·assetsTrades)을 저장하고 제외·자산 실패를 정확히 구분한다',()=>{
+  const withTrade=()=>({allocation:{groups:[{items:[{id:'asset',name:'ETF',ticker:'TEST',shares:12,averagePrice:90,buyPlan:{lines:{end:60},stages:[{id:'end',done:true,price:60,shares:3,execPrice:60}]}}]}],trades:{'sell:plan:0':{label:'매도',qty:3,price:90,items:[{id:'asset',shares:-3}]}}}});
+  const h1=setup({doc:withTrade()});h1.ui.open('TEST');h1.preview();h1.el('splitApply').click();
+  assert.deepEqual(clone(h1.context.state.splitLog[0].plannerTrades),['sell:plan:0','sell:plan:1']);
+  assert.deepEqual(clone(h1.context.state.splitLog[0].assetsTrades),['buy:asset:end','sell:plan:0']);
+  const h2=setup({doc:withTrade()});h2.ui.open('TEST');h2.preview();
+  const box=h2.el('splitGroups').querySelectorAll('[data-split-trade]').find(x=>x.dataset.splitTrade==='sell:plan:0');
+  box.checked=false;box.onchange();h2.el('splitApply').click();
+  assert.deepEqual(clone(h2.context.state.splitLog[0].plannerTrades),['sell:plan:1']);
+  assert.deepEqual(clone(h2.context.state.splitLog[0].assetsTrades),['buy:asset:end']);
+  const h3=setup({doc:withTrade(),assetFails:true});h3.ui.open('TEST');h3.preview();h3.el('splitApply').click();
+  assert.deepEqual(clone(h3.context.state.splitLog[0].plannerTrades),['sell:plan:0','sell:plan:1']);
+  assert.deepEqual(clone(h3.context.state.splitLog[0].assetsTrades),[]);
+});

@@ -535,3 +535,5 @@
 #purchaseTable .status:is(.partial,.due){color:var(--warn)}
 #purchaseTable .purchase-row.next .purchase-round{color:var(--planner-blue)}
 #purchaseTable .purchase-sub{margin:0}
+
+.buy-wait .buy-wait-alert,.rebuy-card-alert{justify-content:flex-end}

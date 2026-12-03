@@ -24,16 +24,16 @@ function applyFuturePlanEdits(f,base,edited,alertEdits=[]){
     const level=next.levels[index];
     if(row.notify!==original.notify||alertEdits.includes(i)){
       if(typeof row.notify!=="boolean")return false;
-      level.notify=row.notify;level.tranches.forEach(t=>delete t.notify);changed=true;
+      level.notify=row.notify;(level.tranches||[]).forEach(t=>delete t.notify);changed=true;
     }
     if(qty!==Number(original.contracts)){
-      if(qty<level.tranches.filter(t=>t.completed).length)return false;
+      if(qty<(level.tranches||[]).filter(t=>t.completed).length)return false;
       resizeTranches(level,qty);changed=true;
     }
     if(price!==Number(original.price)){
       level.price=price;
       if(oldName)changedNames.push(oldName);
-      else level.tranches.forEach(t=>{if(!t.completed)t.price=price;});
+      else (level.tranches||[]).forEach(t=>{if(!t.completed)t.price=price;});
       changed=true;
     }
   }
@@ -48,7 +48,7 @@ function openFuturePlanDialog(){
   const f=state.futures,base=JSON.parse(JSON.stringify(f.levels));
   const active=base.find(l=>Number(l.contracts)>0),unit=active?movingLineUnit(futureLineName(active)):"일선";
   const contracts=base.reduce((n,l)=>n+Number(l.contracts||0),0);
-  futurePlanDraft={base,levels:JSON.parse(JSON.stringify(base)),unit,alertEdits:new Set(),basePlan:futurePlanConfigKey(f.buyPlan),autoEnabled:!!f.buyPlan||!contracts,autoDirty:false,
+  futurePlanDraft={base,levels:JSON.parse(JSON.stringify(base)),unit,basePlan:futurePlanConfigKey(f.buyPlan),autoEnabled:!!f.buyPlan||!contracts,autoDirty:false,
     endMode:f.buyPlan?.endLine?"ma":"price",endLine:f.buyPlan?.endLine||"150일선",manualEndPrice:f.buyPlan?.endLine?(f.buyPlan.manualEndPrice??""):(f.buyPlan?.endPrice??""),
     auto:f.buyPlan?JSON.parse(JSON.stringify(f.buyPlan)):{startLine:futureLineName(active)||"25일선",endPrice:"",contracts:contracts||"",units:["선","일선","개월선"]}};
   renderFuturePlanDialog();$("futurePlanDialog").showModal();
@@ -89,8 +89,10 @@ function futureAutoBreakdown(f){
     if(!(Number(l.contracts)>0))continue;
     const name=futureLineName(l),unit=movingLineUnit(name),key=l.planEnd?"end":unit||"manual";
     if(!groups.has(key))groups.set(key,{names:[],rounds:new Set(),contracts:0});
-    const group=groups.get(key);if(name)group.names.push(name);group.contracts+=l.tranches.length;
-    l.tranches.forEach((t,i)=>group.rounds.add(`${name||l.label}:${futureTrancheSlot(l,t,i)}`));
+    const group=groups.get(key),tranches=l.tranches||[];
+    if(name)group.names.push(name);
+    group.contracts+=tranches.length;
+    tranches.forEach((t,i)=>group.rounds.add(`${name||l.label}:${futureTrancheSlot(l,t,i)}`));
   }
   const labels={선:"시선",일선:"일선",주선:"주선",개월선:"월선",end:"종료가",manual:"기존 매수"};
   return [...MA_UNITS,"end","manual"].filter(key=>groups.has(key)).map(key=>{
@@ -128,9 +130,8 @@ function renderFuturePlanDialog(){
     <div id="futureAutoPreview" class="future-auto-preview" aria-live="polite"></div><p class="hint future-auto-hint">시세가 있는 기준선으로 회차와 계약 수를 계산합니다. 시작 기준선보다 짧은 시간축은 배분하지 않습니다. 이미 매수한 계약은 포함하고, 남은 계약만 자동 배분합니다.</p></div>
     <div id="futureManualFields"${draft.autoEnabled?' class="hidden"':""}>
     <div class="future-plan-toolbar"><label class="field"><span>시간축</span><select id="futurePlanUnit">${options(draft.unit)}</select></label><span id="futurePlanCount"></span></div>
-    <div class="future-plan-head"><span>기준선</span><span>기준가 (원)</span><span>계약 수</span></div><div class="future-plan-rows">${draft.levels.map((l,i)=>{const name=futureLineName(l),unit=movingLineUnit(name),bought=l.tranches.filter(t=>t.completed).length;return `<div class="future-plan-row${unit===draft.unit?"":" hidden"}" data-future-plan-unit="${unit}"><strong>${esc(movingLineText(name||l.label||`추가 ${i+1}`))}${bought?`<small>완료 ${bought}계약</small>`:""}</strong><input data-future-plan-price="${i}" type="text" inputmode="decimal" autocomplete="off" data-money data-money-min="0" data-money-step="any" value="${futureShown(l.price)}" required aria-label="${esc(movingLineText(name||l.label||`추가 ${i+1}`))} 기준가"><input data-future-plan-qty="${i}" type="number" min="${bought}" max="100" step="1" inputmode="numeric" value="${esc(l.contracts)}" required aria-label="${esc(movingLineText(name||l.label||`추가 ${i+1}`))} 계획 계약 수"><small class="future-plan-preview" data-future-plan-preview="${i}"></small></div>`;}).join("")}</div>
+    <div class="future-plan-head"><span>기준선</span><span>기준가 (원)</span><span>계약 수</span></div><div class="future-plan-rows">${draft.levels.map((l,i)=>{const name=futureLineName(l),unit=movingLineUnit(name),bought=(l.tranches||[]).filter(t=>t.completed).length;return `<div class="future-plan-row${unit===draft.unit?"":" hidden"}" data-future-plan-unit="${unit}"><strong>${esc(movingLineText(name||l.label||`추가 ${i+1}`))}${bought?`<small>완료 ${bought}계약</small>`:""}</strong><input data-future-plan-price="${i}" type="text" inputmode="decimal" autocomplete="off" data-money data-money-min="0" data-money-step="any" value="${futureShown(l.price)}" required aria-label="${esc(movingLineText(name||l.label||`추가 ${i+1}`))} 기준가"><input data-future-plan-qty="${i}" type="number" min="${bought}" max="100" step="1" inputmode="numeric" value="${esc(l.contracts)}" required aria-label="${esc(movingLineText(name||l.label||`추가 ${i+1}`))} 계획 계약 수"><small class="future-plan-preview" data-future-plan-preview="${i}"></small></div>`;}).join("")}</div>
     <details class="future-plan-add"><summary>기준선 추가</summary><div class="future-line-add"><input id="newLevelPeriod" type="number" min="1" max="400" step="1" value="200" aria-label="추가할 이동평균 기간"><select id="newLevelUnit" aria-label="추가할 이동평균 시간축">${options(draft.unit)}</select><button class="btn mini" id="addLevel" type="button">추가</button></div></details>
-    ${typeof tradeAlertToggle==="function"?`<details class="future-plan-notify"><summary>기준선 전체 알림</summary><p class="hint">변경한 기준선의 모든 회차에 적용합니다.</p><div class="future-plan-notify-grid">${draft.levels.map((l,i)=>{const name=futureLineName(l),done=Number(l.contracts)>0&&l.tranches.length>=Number(l.contracts)&&l.tranches.every(t=>t.completed);return `<div class="${movingLineUnit(name)===draft.unit?"":"hidden"}" data-future-notify-unit="${movingLineUnit(name)}">${tradeAlertToggle(tradeLevelEnabled(f,l),`data-future-plan-alert="${i}"`,movingLineText(`${name||l.label||`추가 ${i+1}`} 매수`),done,movingLineText(name||l.label||`추가 ${i+1}`))}</div>`;}).join("")}</div></details>`:""}
     </div>
     </div><p class="future-plan-error" id="futurePlanError" role="alert"></p><div class="dialog-foot"><button class="btn" id="cancelFuturePlan" type="button">취소</button><button class="btn primary" type="submit">저장</button></div></form>`;
   const updateAutoPreview=()=>{
@@ -169,14 +170,7 @@ function renderFuturePlanDialog(){
     $$("[data-future-plan-preview]").forEach(el=>{const i=Number(el.dataset.futurePlanPreview),l=draft.levels[i],prices=futureLineName(l)?futureBuyPrices(draft.levels,i):[Number(l.price)];el.textContent=Number(l.contracts)>0&&Number(l.price)>0?prices.map((p,j)=>`${j+1}차 ${fmtPrice(p)}원`).join(" · "):"";});
   };
   updatePreview();
-  $("futurePlanUnit").onchange=e=>{draft.unit=e.target.value;$$("[data-future-plan-unit]").forEach(row=>row.classList.toggle("hidden",row.dataset.futurePlanUnit!==draft.unit));$$("[data-future-notify-unit]").forEach(row=>row.classList.toggle("hidden",row.dataset.futureNotifyUnit!==draft.unit));};
-  $$("[data-future-plan-alert]").forEach(input=>{
-    if(input.disabled)return;
-    const i=Number(input.dataset.futurePlanAlert),l=draft.levels[i],flags=l.tranches.filter(t=>!t.completed).map(t=>tradeFutureTrancheEnabled(f,l,t)),name=movingLineText(futureLineName(l)||l.label||`추가 ${i+1}`);
-    input.checked=flags.length?flags.every(Boolean):tradeLevelEnabled(f,l);input.indeterminate=flags.some(Boolean)&&!flags.every(Boolean);
-    input.nextElementSibling.textContent=`${name} 알림 ${input.indeterminate?"일부 ON":input.checked?"ON":"OFF"}`;
-    input.onchange=()=>{l.notify=input.checked;l.tranches.forEach(t=>delete t.notify);draft.alertEdits.add(i);input.nextElementSibling.textContent=`${name} 알림 ${input.checked?"ON":"OFF"}`;};
-  });
+  $("futurePlanUnit").onchange=e=>{draft.unit=e.target.value;$$("[data-future-plan-unit]").forEach(row=>row.classList.toggle("hidden",row.dataset.futurePlanUnit!==draft.unit));};
   $$("[data-future-plan-price], [data-future-plan-qty]").forEach(input=>input.oninput=()=>{const isPrice=input.dataset.futurePlanPrice!=null,index=Number(isPrice?input.dataset.futurePlanPrice:input.dataset.futurePlanQty);if(isPrice&&!moneyInputValidate(input))return;draft.levels[index][isPrice?"price":"contracts"]=isPrice?(moneyInputNumber(input.value)??0):Number(input.value);updatePreview();});
   const activeInputs=()=>[...$("futurePlanForm").querySelectorAll(draft.autoEnabled?"#futureAutoFields input":"[data-future-plan-price], [data-future-plan-qty]")].filter(el=>!el.disabled&&!el.hidden&&!el.closest(".hidden, [hidden]"));
   activeInputs().filter(el=>el.hasAttribute("data-money")).forEach(el=>moneyInputValidate(el));
@@ -191,7 +185,7 @@ function renderFuturePlanDialog(){
       invalid.reportValidity();return;
     }
     const latest=state.futures,next=JSON.parse(JSON.stringify(latest));
-    if(futurePlanConfigKey(latest.buyPlan)!==draft.basePlan||!applyFuturePlanEdits(next,draft.base,draft.levels,[...draft.alertEdits])){$("futurePlanError").textContent="완료한 계약 수와 중복 기준선을 확인하세요. 기록이 갱신됐다면 창을 다시 열어 주세요.";return;}
+    if(futurePlanConfigKey(latest.buyPlan)!==draft.basePlan||!applyFuturePlanEdits(next,draft.base,draft.levels)){$("futurePlanError").textContent="완료한 계약 수와 중복 기준선을 확인하세요. 기록이 갱신됐다면 창을 다시 열어 주세요.";return;}
     if(draft.autoEnabled&&(!latest.buyPlan||draft.autoDirty||JSON.stringify(draft.levels)!==JSON.stringify(draft.base))){
       const entry=futuresEntry(priceData,latest),source=futureAutoSource(next,draft.auto,entry,priceData?.updatedAt,priceData),plan=futureAutoBuyPlan(source);
       if(plan.error||plan.startPrice>plan.config.endPrice){$("futurePlanError").textContent=futureEndLineShort(entry,source.buyPlan,priceData)?.long||plan.error||"종료가격은 시작 기준가 이상으로 입력하세요.";return;}

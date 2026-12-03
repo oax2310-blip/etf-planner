@@ -105,13 +105,17 @@ const splitDialog = (()=>{
   // 자산 저장 실패는 플래너만 선택해 다시 계산한다. 플래너 저장 실패는 먼저 저장한 자산 구역을 되돌린다.
   // 두 저장은 동기적으로 끝나므로 기존 1.5초 동기화 예약은 최종 기록만 읽는다. 실패하거나 0건이면 이력을 만들지 않는다.
   function apply(){
+    if(typeof withPlannerStorage!=="function")return applyNow();
+    return withPlannerStorage(applyNow);
+  }
+  function applyNow(){
     if(!shown||applying||blocked()||shown.duplicate&&!byId("splitDuplicateConfirm").checked)return;
     applying=true;let assetsSaved=false,committed=false,oldAllocation,oldAssets,before,notice="";
     try{
       absorb();before=state;oldAssets=assets();
       if(autoAction&&!splitAuto.pending([autoAction],before.splitLog).length){shown=null;message("다른 화면에서 이미 처리한 분할입니다. 대기 안내를 다시 확인하세요.");return;}
       let result=applySplit(before,oldAssets,shown,selection());if(!result.changedFields)return;
-      const entry={id:id(),ticker:shown.ticker,from:shown.from,to:shown.to,exDate:shown.exDate,appliedAt:new Date().toISOString(),planner:result.plannerChanged,assets:result.assetsChanged,source:autoAction?"auto":"manual",...(autoAction?{actionId:autoAction.id}:{})};
+      const entry={id:id(),ticker:shown.ticker,from:shown.from,to:shown.to,exDate:shown.exDate,appliedAt:new Date().toISOString(),planner:result.plannerChanged,assets:result.assetsChanged,plannerTrades:result.plannerTrades,assetsTrades:result.assetsTrades,source:autoAction?"auto":"manual",...(autoAction?{actionId:autoAction.id}:{})};
       externalData.planner(appendSplitLog(result.plannerData,entry));
       if(result.assetsChanged){
         oldAllocation=copy(oldAssets.allocation);
@@ -119,7 +123,7 @@ const splitDialog = (()=>{
         if(!assetsSaved){result=applySplit(before,oldAssets,shown,selection(true));notice="자산 기록을 저장하지 못해 플래너 기록만 반영했습니다. 자산 기록은 변경하지 않았습니다.";}
       }else if(!writable())notice="자산 기록을 저장할 수 없어 플래너 기록만 반영했습니다. 자산 기록은 변경하지 않았습니다.";
       if(!result.changedFields){shown=null;message("자산 기록을 저장하지 못해 반영하지 않았습니다. 기록은 변경하지 않았습니다.");return;}
-      const next=appendSplitLog(result.plannerData,{...entry,planner:result.plannerChanged,assets:assetsSaved});externalData.planner(next);
+      const next=appendSplitLog(result.plannerData,{...entry,planner:result.plannerChanged,assets:assetsSaved,plannerTrades:result.plannerTrades,assetsTrades:assetsSaved?result.assetsTrades:[]});externalData.planner(next);
       if(save(next)!==true)throw Error("플래너 기록을 이 기기에 저장하지 못해 반영하지 않았습니다. 저장 공간을 확인하세요.");
       committed=true;
       appliedCount=result.changedFields;shown=null;

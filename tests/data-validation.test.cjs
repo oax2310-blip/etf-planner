@@ -267,3 +267,18 @@ test('달러선물 보유 계약은 음수면 거부하고 0·양수·숫자 문
   data.futures.levels=[{days:25,contracts:0,tranches:[]}];data.futures.rebuy={cuts:[{contracts:1,price:1400,legs:[{month:'202612',contracts:1,settlementPrice:1450}]}]};
   assert.equal(validate.planner(data),data,'계약 필드가 없는 보유와 다른 위치의 contracts는 기존대로');
 });
+
+test('선택적 onAt은 다섯 종류의 외부 기록에서 유효한 시간대·길이·달력 날짜를 검사한다',()=>{
+  const onAt='2026-10-06T12:34:56.789+09:00',data=planner();
+  data.futures.rebuy={};data.rebuy={items:[{}]};
+  const targets=[data.plans[0],data.futures,data.futures.rebuy,data.rebuy.items[0]];
+  const buyPlan={},assets={allocation:{groups:[{items:[{buyPlan}]}]}};
+  for(const [plan,check] of [...targets.map(plan=>[plan,()=>validate.planner(data)]),[buyPlan,()=>validate.assets(assets)]]){
+    assert.doesNotThrow(check);assert.equal(plan.notify,undefined);
+    plan.notify={onAt};assert.doesNotThrow(check);assert.equal(plan.notify.onAt,onAt);
+    for(const value of [true,'2026-10-06T12:34:56','2026-02-31T12:34:56Z',onAt+'0'.repeat(25)]){
+      plan.notify.onAt=value;assert.throws(check,/notify\.onAt/);
+    }
+    plan.notify.onAt=onAt;
+  }
+});

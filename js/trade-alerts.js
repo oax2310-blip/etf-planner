@@ -28,32 +28,86 @@ function setTradeRebuyAll(r,kind,on){
   editTradeNotify(r)[kind]=on;delete r.notify[kind+"Overrides"];
   if(kind==="buys"&&Array.isArray(r.stages))r.stages.forEach(s=>delete s.notify);
 }
-// lead: 가격 칸 옆이 아닌 곳(카드 제목 줄 등)에 둘 때 글자 앞에 붙일 이름(예: "신저점 이탈" → "신저점 이탈 알림 OFF")
-// showState=false면 ON/OFF 글자 없이 체크박스 자체로 켜짐·꺼짐을 나타낸다.
-function tradeAlertToggle(on,attrs,name,done=false,lead="",showState=true){
-  return `<label class="trade-alert-toggle${done?" completed":""}" title="${esc(name)} 알림"><input type="checkbox" ${attrs} ${on&&!done?"checked":""} ${done?"disabled":""} aria-label="${esc(name)} 알림"><span>${lead?`${esc(lead)} `:""}${done?"완료":`알림${showState?` ${on?"ON":"OFF"}`:""}`}</span></label>`;
+// 카드 UI는 아래 규칙 산출기의 종목·매매 종류와 같은 키를 쓴다.
+const tradeCardKey=(kind,ticker)=>`${kind}:${String(ticker||"").trim().toUpperCase()}`;
+const tradeCardTicker=ticker=>/^[A-Z0-9][A-Z0-9.\/-]{0,11}$/.test(String(ticker||"").trim().toUpperCase());
+
+function futureBuyConfigured(f){
+  const levels=f.levels||[];
+  const assigned=levels.reduce((n,l)=>n+Math.max(0,Number(l.contracts)||0),0);
+  if(Number(f.buyPlan?.contracts)>assigned&&tradeNotify(f).levels===true)return true;
+  return levels.some(l=>{
+    const count=Number(l.contracts),tranches=l.tranches||[];
+    if(!(count>0))return !f.buyPlan&&(futureLineName(l)||Number(l.price)>0)&&tradeLevelEnabled(f,l);
+    return tranches.some(t=>!t.completed&&tradeFutureTrancheEnabled(f,l,t))||
+      tranches.length<count&&tradeLevelEnabled(f,l);
+  });
 }
-function tradeAlertAllButtons(attrs){return `<span class="trade-alert-actions"><span>알림</span><button class="btn mini ghost" type="button" ${attrs}="on">전체 ON</button><button class="btn mini ghost" type="button" ${attrs}="off">OFF</button></span>`;}
-function bindTradePlanAlerts(p){
-  onEdit("[data-sale-alert]",(v,el)=>setTradePlanAlert(p,Number(el.dataset.saleAlert),el.checked),renderPlans);
-  $$("[data-sale-alert-all]").forEach(b=>b.onclick=()=>{setTradePlanAll(p,b.dataset.saleAlertAll==="on");save();renderPlans();});
+function futureRebuyConfigured(f){
+  const r=futureRebuyOf(f),s=futureRebuySummary(f),on=(kind,key)=>futureRebuyAlertEnabled(f,kind,key);
+  const waitingFloor=!s.ready&&Number(r.lowPrice)>0&&maKey(r.floorLine)&&s.goal>s.cutSold;
+  if(!s.started&&(s.ready||waitingFloor)&&on("breakdown"))return true;
+  if(s.cuts.some(c=>futureCutRest(c)>0&&on("cuts",c.k-1)))return true;
+  if(waitingFloor){
+    const at=futureCutRestart(r)?.at||0, count=Math.min(60,futureRebuyQty(r.steps)||10,s.goal);
+    const slots=Math.max(count,s.cuts.length+Number(s.cuts.every(c=>c.recorded)));
+    if(Array.from({length:slots},(_,i)=>!s.cuts[i]?.done&&on("cuts",at+i)).some(Boolean))return true;
+  }
+  if(s.tranches.some(x=>!x.done&&x.amount>0&&on("buys",`stage:${x.i}`)))return true;
+  return !s.direct&&s.rest>0&&(s.waitingStart||s.waitingEnd)&&s.active.some(i=>!s.stages[i].done&&on("buys",`stage:${i}`));
 }
-function bindTradeFuturesAlerts(f){
-  onEdit("[data-tranche-alert]",(v,el)=>{const [li,ti]=el.dataset.trancheAlert.split(":").map(Number);setTradeFutureTrancheAlert(f.levels[li],ti,el.checked);},renderFutures);
-  $$("[data-level-alert-all]").forEach(b=>b.onclick=()=>{setTradeLevelAll(f,b.dataset.levelAlertAll==="on");save();renderFutures();});
+function rebuyConfigured(r){
+  const s=rebuySummary(r),on=(kind,i)=>tradeRebuyEnabled(r,kind,i);
+  if(Number(r.lowPrice)>0&&holdShares(r)>0&&(!s.started&&on("breakdown")||s.cuts.some(c=>!c.done&&c.qty>0&&on("cuts",c.k-1))))return true;
+  return s.tranches.some(x=>!x.done&&x.amount>0&&on("buys",x.i))||
+    s.rest>0&&s.stages.some((stage,i)=>!stage.done&&!(Number(stage.price)>0)&&on("buys",i));
 }
-function bindTradeRebuyAlerts(){
-  onEdit("[data-rebuy-alert]",(v,el)=>setTradeRebuyAlert(editRebuy(),el.dataset.rebuyAlert,el.dataset.alertIndex==null?null:Number(el.dataset.alertIndex),el.checked),renderRebuy);
-  $$("[data-rebuy-alert-all]").forEach(b=>b.onclick=()=>{setTradeRebuyAll(editRebuy(),b.dataset.rebuyAlertAll,b.dataset.alertOn==="on");save();renderRebuy();});
+// 알림을 켜 둔 미완료 회차는 시세를 기다리는 중에도 OFF로 바꿀 수 있다.
+// 시세 채우기와 회차 배분은 사본으로 읽고, 발송 규칙의 가격 검증은 그대로 사용한다.
+function tradeSettingGroups(data,priceDoc){
+  const groups=new Set(),add=(kind,ticker)=>{if(tradeCardTicker(ticker))groups.add(tradeCardKey(kind,ticker));};
+  for(const p of data.plans||[]){
+    const count=Number(p.stages);
+    if(!p.id||!Number.isInteger(count)||count<2||count>250)continue;
+    for(let i=0;i<count;i++)if(p.checked?.[i]!==true&&tradePlanEnabled(p,i)){add("plan",planTicker(p.ticker));break;}
+  }
+  const copy=JSON.parse(JSON.stringify(data)),prices=priceDoc?(priceDoc.format===PRICE_FORMAT?priceDoc:slimPrices(priceDoc)):null;
+  if(prices)fillPrices(copy,prices);
+  const f=copy.futures,month=priceMonth(f,prices);
+  if(month&&futureBuyConfigured(f))add("future",month);
+  if(month&&f.rebuy&&futureRebuyConfigured(f))add("future-rebuy",month);
+  for(const r of rebuyItems(copy))if(rebuyConfigured(r))add("rebuy",r.ticker);
+  return groups;
 }
-function tradeRebuyAllButtons(kind){return `<span class="trade-alert-actions"><span>알림</span><button class="btn mini ghost" type="button" data-rebuy-alert-all="${kind}" data-alert-on="on">전체 ON</button><button class="btn mini ghost" type="button" data-rebuy-alert-all="${kind}" data-alert-on="off">OFF</button></span>`;}
-// futures.rebuy.notify는 입력할 때만 저장한다. buysOverrides['stage:i']는 해당 단계의 1·2·3차 모두이며 옛 deadlines는 읽지 않는다.
+function tradeCardSwitch(kind,ticker,label){
+  const valid=tradeCardTicker(ticker);
+  const groups=tradeSettingGroups(state,typeof priceData==="undefined"||!priceData?.stocks?null:priceData);
+  return `<button class="purchase-alert-switch" type="button" role="switch" aria-label="${esc(label)} 알림" aria-checked="${groups.has(tradeCardKey(kind,ticker))}" data-trade-card-alert="${kind}"${valid?"":" disabled"}>알림</button>`;
+}
+function bindTradeCardSwitch(kind,ticker,redraw){
+  $$(`[data-trade-card-alert="${kind}"]`).forEach(button=>button.onclick=()=>{
+    const on=button.getAttribute("aria-checked")!=="true",onAt=on?new Date().toISOString():null;
+    const matches=value=>tradeCardKey(kind,value)===tradeCardKey(kind,ticker);
+    const apply=(plan,set)=>{set(plan,on);if(onAt)plan.notify.onAt=onAt;};
+    if(kind==="plan"){
+      for(const p of state.plans||[])if(matches(planTicker(p.ticker)))apply(p,setTradePlanAll);
+    }else if(kind==="future"){
+      apply(state.futures,setTradeLevelAll);
+    }else if(kind==="future-rebuy"){
+      apply(editFutureRebuy(state.futures),(r,on)=>{
+        const n=editTradeNotify(r);
+        for(const part of ["breakdown","cuts","buys"]){n[part]=on;delete n[part+"Overrides"];}
+      });
+    }else{
+      for(const r of editRebuyList())if(matches(r.ticker))apply(r,(plan,on)=>{
+        for(const part of ["breakdown","cuts","buys"])setTradeRebuyAll(plan,part,on);
+      });
+    }
+    save();redraw();
+  });
+}
+// futures.rebuy.notify는 입력할 때만 저장한다. buysOverrides['stage:i']는 해당 단계의 모든 회차에 적용한다.
 function futureRebuyAlertEnabled(f,kind,key){const n=tradeNotify(futureRebuyOf(f));return key==null?n[kind]===true:typeof n[kind+"Overrides"]?.[key]==="boolean"?n[kind+"Overrides"][key]:n[kind]===true;}
-function bindFutureRebuyAlerts(f){
-  onEdit("[data-frebuy-alert]",(v,el)=>{const n=editTradeNotify(editFutureRebuy(f)),kind=el.dataset.frebuyAlert,key=el.dataset.alertKey;if(key==null)n[kind]=el.checked;else(n[kind+"Overrides"]??={})[key]=el.checked;},renderFutures);
-  $$("[data-frebuy-alert-all]").forEach(b=>b.onclick=()=>{const n=editTradeNotify(editFutureRebuy(f)),kind=b.dataset.frebuyAlertAll;n[kind]=b.dataset.alertOn==="on";delete n[kind+"Overrides"];save();renderFutures();});
-}
-function futureRebuyAllButtons(kind){return `<span class="trade-alert-actions"><span>알림</span><button class="btn mini ghost" type="button" data-frebuy-alert-all="${kind}" data-alert-on="on">전체 ON</button><button class="btn mini ghost" type="button" data-frebuy-alert-all="${kind}" data-alert-on="off">OFF</button></span>`;}
 // 기준가 변경은 같은 시세 채우기 규칙을 사용한다. 자동으로 채운 값은 fingerprint에 넣지 않는다.
 function tradePriceBasis(obj,key,label,auto){
   const value=Number(obj[key]),mark=Number(obj.auto?.[key]);
@@ -76,15 +130,15 @@ const tradeTranchesToSend = s => s.tranches.filter(x=>!x.done&&x.amount>0&&x.pri
 // 비공개 수집 작업도 이 함수와 prices.js·rebuy.js를 실행해 화면과 같은 기준가·배분을 사용한다. 원본 기록은 바꾸지 않는다.
 // 완료 회차·단계와 배분 없는 회차는 제외한다. 시세·기준가가 있어야 발송되며 표시용 추정가는 쓰지 않는다.
 // quiet=true(수집 작업만)면 알림을 끈 미완료 매매 회차도 notify:false 규칙으로 더한다. 수집 작업은 그 회차에 도달 알림 없이 미체결 재알림만 보낸다.
-// 신저점 이탈·계약 수 없는 옛 기준선처럼 체결로 끝나지 않는 알림은 켤 때만 넣는다. 화면의 알림 개수는 quiet 없이 센다.
+// 신저점 이탈·계약 수 없는 옛 기준선처럼 체결로 끝나지 않는 알림은 켤 때만 넣는다.
 // 수집 작업 ma_alerts.py _rule은 quoteGroup·quoteKind·label을 재검증하고 하나라도 거부하면 연결 알림 전체를 보내지 않는다.
 // 새 시세 kind·알림 라벨을 만들면 데이터 저장소의 검증과 TRADE_LABEL_RE도 함께 고친다.
 function buildTradeAlertRules(data,priceDoc,quiet=false){
   const d=JSON.parse(JSON.stringify(data||{})),prices=priceDoc?(priceDoc.format===PRICE_FORMAT?priceDoc:slimPrices(priceDoc)):null;
   if(prices)fillPrices(d,prices);
-  const rules=[],add=(key,ticker,label,price,condition,basis,group="stocks",kind="국내",on=true)=>{
+  const rules=[],add=(key,ticker,label,price,condition,basis,group="stocks",kind="국내",on=true,notify)=>{
     price=Number(price);if(!on&&!quiet||!Number.isFinite(price)||price<=0||!ticker)return;
-    rules.push({id:key,kind:"trade",ticker:String(ticker).trim().toUpperCase(),label,targetPrice:price,condition,quoteGroup:group,quoteKey:String(ticker).trim().toUpperCase(),quoteKind:kind,enabled:true,revision:JSON.stringify(basis),...(on?{}:{notify:false})});
+    rules.push({id:key,kind:"trade",ticker:String(ticker).trim().toUpperCase(),label,targetPrice:price,condition,quoteGroup:group,quoteKey:String(ticker).trim().toUpperCase(),quoteKind:kind,enabled:true,revision:JSON.stringify(basis),...(on?typeof notify?.onAt==="string"&&notify.onAt.length<=40?{onAt:notify.onAt}:{}:{notify:false})});
   };
   for(const p of Array.isArray(d.plans)?d.plans:[]){
     if(!p?.id||!Number.isInteger(Number(p.stages))||p.stages<2||p.stages>250)continue;
@@ -93,7 +147,7 @@ function buildTradeAlertRules(data,priceDoc,quiet=false){
     const basis=[count,tradePriceBasis(p,"startPrice",p.startLabel,p.startAuto===true),tradePriceBasis(p,"endPrice",p.endLabel,true)];
     for(let i=0;i<count;i++)if(p.checked?.[i]!==true){
       const price=Number(p.fills?.[i]?.price)>0?Number(p.fills[i].price):Number(p.startPrice)>0&&Number(p.endPrice)>0?Number(p.startPrice)-(Number(p.startPrice)-Number(p.endPrice))*i/Math.max(count-1,1):null;
-      add(`trade:plan:${p.id}:${i}`,ticker,i===0?"분할매도 첫 매도":"분할매도 "+(i+1)+"회",price,Number(p.endPrice)>Number(p.startPrice)?"up":"down",basis,"stocks",kind,tradePlanEnabled(p,i));
+      add(`trade:plan:${p.id}:${i}`,ticker,i===0?"분할매도 첫 매도":"분할매도 "+(i+1)+"회",price,Number(p.endPrice)>Number(p.startPrice)?"up":"down",basis,"stocks",kind,tradePlanEnabled(p,i),p.notify);
     }
   }
   const f=d.futures,month=priceMonth(f,prices);
@@ -111,7 +165,7 @@ function buildTradeAlertRules(data,priceDoc,quiet=false){
         const slot=futureTrancheSlot(l,t,ti),price=Number(t.price),key=`${slot}:${price}`;
         if(seen.has(key))return;seen.add(key);
         const manual=futureFixedBuyPrice(l,t);
-        add(`trade:future:${i}${slot?`:${slot+1}`:""}${manual?`:manual:${manual}`:""}`,month,`달러선물 ${name}${line&&slot?` ${slot+1}차`:""}`,price,"up",["up",name,slot,f.buyPlan.startLine,f.buyPlan.endLine,manual],"futures","달러선물",on);
+        add(`trade:future:${i}${slot?`:${slot+1}`:""}${manual?`:manual:${manual}`:""}`,month,`달러선물 ${name}${line&&slot?` ${slot+1}차`:""}`,price,"up",["up",name,slot,f.buyPlan.startLine,f.buyPlan.endLine,manual],"futures","달러선물",on,f.notify);
       });
       each(true);if(quiet)each(false);
       continue;
@@ -131,12 +185,12 @@ function buildTradeAlertRules(data,priceDoc,quiet=false){
       else if(tradeLevelEnabled(f,l))groups.set(price,{on:true,manual:false});
       for(const [value,group] of groups){
         const basis=group.manual?[direction,name,t,"manual",value]:[direction,...basisOf(l),...(t?[t,...basisOf(next.level)]:[])];
-        add(`trade:future:${i}${t?`:${t+1}`:""}${group.manual?`:manual:${value}`:""}`,month,`달러선물 ${name}${t?` ${t+1}차`:""}`,value,direction,basis,"futures","달러선물",group.on);
+        add(`trade:future:${i}${t?`:${t+1}`:""}${group.manual?`:manual:${value}`:""}`,month,`달러선물 ${name}${t?` ${t+1}차`:""}`,value,direction,basis,"futures","달러선물",group.on,f.notify);
       }
     }
   }
   if(f?.rebuy&&month){
-    const r=futureRebuyOf(f),s=futureRebuySummary(f),addF=(key,label,price,condition,basis,on=true)=>add(`trade:future-rebuy:${key}`,month,label,price,condition,basis,"futures","달러선물",on);
+    const r=futureRebuyOf(f),s=futureRebuySummary(f),addF=(key,label,price,condition,basis,on=true)=>add(`trade:future-rebuy:${key}`,month,label,price,condition,basis,"futures","달러선물",on,r.notify);
     // 손절 회차 기준: 신저점·하단·회차 수·회차. 하단선(floorLine)은 선 이름이라 시세로 하단만 움직이면 같은 알림 이력이다.
     if(s.ready){
       if(!s.started&&futureRebuyAlertEnabled(f,"breakdown"))addF("breakdown","달러선물 신저점 손절 시작",r.lowPrice,"down",[r.lowPrice]);
@@ -151,7 +205,7 @@ function buildTradeAlertRules(data,priceDoc,quiet=false){
     const ticker=String(r.ticker||"").trim().toUpperCase(),q=stockEntry(prices,ticker),kind=usTicker(ticker)?"해외":"국내"; // 미국 종목은 달러 시세로
     if(!ticker||q&&q.kind!==kind)continue;
     const key=String(r.id||`legacy-${ri}`),s=rebuySummary(r),ready=Number(r.lowPrice)>0&&holdShares(r)>0;
-    const addR=(suffix,label,price,condition,basis,on=true)=>add(`trade:rebuy:${key}:${suffix}`,ticker,label,price,condition,basis,"stocks",kind,on);
+    const addR=(suffix,label,price,condition,basis,on=true)=>add(`trade:rebuy:${key}:${suffix}`,ticker,label,price,condition,basis,"stocks",kind,on,r.notify);
     // 신저점 이탈은 재매수 전까지만, 남은 손절 회차는 재매수를 시작한 뒤에도(재이탈) 알린다.
     if(ready){
       if(!s.started&&tradeRebuyEnabled(r,"breakdown"))addR("breakdown","재매수 신저점 이탈",r.lowPrice,"below",[Number(r.lowPrice)]);
@@ -165,11 +219,8 @@ function buildTradeAlertRules(data,priceDoc,quiet=false){
 }
 function renderTradeAlertSummary(){
   const target=$("tradeAlertsSummary");if(!target)return;
-  const plans=state.plans||[],f=state.futures,items=rebuyItems(state);
-  const saleCount=plans.reduce((n,p)=>n+Array.from({length:Number(p.stages)||0},(_,i)=>p.checked?.[i]!==true&&tradePlanEnabled(p,i)?1:0).reduce((a,b)=>a+b,0),0);
-  const fs=futureRebuySummary(f),futureCount=f?.rebuy?(!fs.started&&fs.ready&&futureRebuyAlertEnabled(f,"breakdown")?1:0)+(fs.ready?fs.cuts.filter(c=>futureCutRest(c)>0&&futureRebuyAlertEnabled(f,"cuts",c.k-1)).length:0)+tradeTranchesToSend(fs).filter(x=>futureRebuyAlertEnabled(f,"buys",`stage:${x.i}`)).length:0;
-  const levelCount=buildTradeAlertRules({futures:{...f,rebuy:undefined}},priceData).length+futureCount;
-  const rebuyCount=items.reduce((n,r)=>{const s=rebuySummary(r);return n+(!s.started&&tradeRebuyEnabled(r,"breakdown")?1:0)+s.cuts.filter(c=>!c.done&&c.qty>0&&tradeRebuyEnabled(r,"cuts",c.k-1)).length+tradeTranchesToSend(s).filter(x=>tradeRebuyEnabled(r,"buys",x.i)).length;},0);
-  const buyCount=typeof purchasePlanner==="object"?purchasePlanner.alertCount():0; // 분할매수는 자산 기록(assets-calc.js purchaseAlertRules)
-  target.innerHTML=`<div class="trade-alert-summary"><span>분할매도 <b>${saleCount}</b></span><span>분할매수 <b>${buyCount}</b></span><span>달러선물 <b>${levelCount}</b></span><span>재매수 <b>${rebuyCount}</b></span></div><p class="hint">각 화면의 가격 옆에서 알림을 켜세요. 기준가 변경은 자동 반영되며 완료한 회차·단계는 제외됩니다. 종목 코드와 시세·기준가가 있어야 발송됩니다.</p>`;
+  const groups=tradeSettingGroups(state,priceData?.stocks?priceData:null);
+  const count=kind=>[...groups].filter(key=>key.startsWith(kind+":")).length;
+  const buyCount=typeof purchasePlanner==="object"?purchasePlanner.alertCount():0;
+  target.innerHTML=`<div class="trade-alert-summary"><span>분할매도 <b>${count("plan")}</b></span><span>분할매수 <b>${buyCount}</b></span><span>달러선물 <b>${count("future")+count("future-rebuy")}</b></span><span>재매수 <b>${count("rebuy")}</b></span></div><p class="hint">각 종목 카드에서 알림을 켜세요. 종목 코드와 시세·기준가가 있어야 발송됩니다.</p>`;
 }

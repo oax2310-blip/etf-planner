@@ -2,6 +2,29 @@
 // 기능 규칙은 해당 함수 주석, 공통 작업 규칙은 AGENTS.md.
 const allocLink = (()=>{
 const allocOf=()=>assetStore.doc?.allocation||null;
+const allAllocItems=a=>(a?.groups||[]).flatMap(g=>g.items||[]);
+function uniqueAllocItem(a,id){
+  if(typeof id!=="string"||!id.trim())return null;
+  const matches=allAllocItems(a).filter(it=>it.id===id);
+  return matches.length===1?matches[0]:null;
+}
+function tradeItemsUnique(a,rec){
+  const items=Array.isArray(rec?.items)?rec.items:[];
+  return items.every(e=>typeof e?.id==="string"&&e.id.trim()&&allAllocItems(a).filter(it=>it.id===e.id).length<=1);
+}
+// 원본이 바뀌기 전에 기존 반영과 새 계좌를 같은 기준으로 검사한다. 반영 기록 자체가 없는 옛 체결은 허용한다.
+const tradeAccountsSafe=(a,keys,ids=[])=>keys.every(key=>tradeItemsUnique(a,a?.trades?.[key]))&&ids.every(id=>uniqueAllocItem(a,id));
+function prepareTrade(key,ids=[]){
+  assetStore.absorbLocal?.();
+  if(typeof tradeStorage==="object"&&tradeStorage.pending()){toast(tradeStorage.message);return false;}
+  if(tradeAccountsSafe(allocOf(),Array.isArray(key)?key:[key],ids))return true;
+  toast("기존 체결 또는 자산 계좌를 구분할 수 없습니다. 기록을 확인해 주세요.");
+  return false;
+}
+function buyKeyOwnerUnique(a,id){
+  return !!uniqueAllocItem(a,id)&&!allAllocItems(a).some(it=>it.id!==id&&typeof it.id==="string"&&
+    (it.id.startsWith(id+":")||id.startsWith(it.id+":")));
+}
 const nf1=new Intl.NumberFormat("ko-KR",{maximumFractionDigits:1}), nf2=new Intl.NumberFormat("ko-KR",{maximumFractionDigits:2}), nf8=new Intl.NumberFormat("ko-KR",{maximumFractionDigits:8});
 const man=v=>`${nf1.format(Math.round((Number(v)||0)*10)/10)}만원`, pc=v=>`${(Math.abs(v)<1?nf2:nf1).format(v)}%`;
 const qty=(n,it)=>`${nf8.format(n)}${linkStep(it)<1?" BTC":"주"}`;
@@ -10,18 +33,28 @@ const sign=d=>d<0?"−":"+";
 // 계획은 기준·실제 코드 쌍이 같은 줄에만 옮긴다. 기준 코드가 없으면 실제 코드가 있는 동일 쌍도 허용하고, 두 코드 모두 없으면 옮기지 않는다.
 function keepBuyPlans(alloc, removed, dry=false){
   const all=(alloc.groups||[]).flatMap(g=>g.items||[]), ids=new Set([...removed].map(it=>it.id)), taken=new Set(all.filter(it=>it.buyPlan&&!removed.has(it))), out={moved:[],lost:[]};
+  const trades=alloc.trades||{},keys=Object.keys(trades),changes=[];
+  const blocked=()=>({moved:[],lost:[],blocked:true});
+  if([...removed].some(it=>!uniqueAllocItem(alloc,it.id)&&(it.buyPlan||keys.some(key=>
+    key.startsWith(`buy:${it.id}:`)||Array.isArray(trades[key]?.items)&&trades[key].items.some(e=>e?.id===it.id)))))return blocked();
   for(const from of all.filter(it=>it.buyPlan&&removed.has(it))){
     const plan=from.buyPlan, code=linkTicker(from.ticker), trade=linkTicker(assetTradeTicker(from)), rank=new Map();
     for(const id of [...(Array.isArray(plan.buyPriority)?plan.buyPriority:[]),from.id])if(!rank.has(id))rank.set(id,rank.size);
+    const prefix=`buy:${from.id}:`,linked=keys.filter(k=>k.startsWith(prefix));
+    if(!buyKeyOwnerUnique(alloc,from.id)||!tradeAccountsSafe(alloc,linked))return blocked();
     const same=(code||trade)?all.filter(it=>!removed.has(it)&&linkTicker(it.ticker)===code&&linkTicker(assetTradeTicker(it))===trade):[];
     const to=same.some(it=>taken.has(it))?null:same.sort((x,y)=>(rank.get(x.id)??Infinity)-(rank.get(y.id)??Infinity))[0];
     if(!to){out.lost.push(from);continue;}
-    taken.add(to);out.moved.push({from,to});if(dry)continue;
+    const moves=linked.map(key=>[key,`buy:${to.id}:${key.slice(prefix.length)}`]);
+    if(!buyKeyOwnerUnique(alloc,to.id)||keys.some(key=>key.startsWith(`buy:${to.id}:`)))return blocked();
+    taken.add(to);out.moved.push({from,to});changes.push({from,to,plan,moves});
+  }
+  if(dry)return out;
+  for(const {from,to,plan,moves} of changes){
     const order=Array.isArray(plan.buyPriority)?plan.buyPriority.filter(id=>!ids.has(id)):[];
     if(order.length)plan.buyPriority=order;else delete plan.buyPriority;
     to.buyPlan=plan;delete from.buyPlan;
-    const prefix=`buy:${from.id}:`;
-    for(const key of Object.keys(alloc.trades||{}))if(key.startsWith(prefix)){alloc.trades[`buy:${to.id}:${key.slice(prefix.length)}`]=alloc.trades[key];delete alloc.trades[key];}
+    for(const [oldKey,newKey] of moves){trades[newKey]=trades[oldKey];delete trades[oldKey];}
   }
   return out;
 }
@@ -171,11 +204,22 @@ function matchBuyAverage(a,key,before,trade){
   }
   return changed;
 }
+const saveTrade=(paired,change)=>paired&&typeof saveLinkedTrade==="function"?saveLinkedTrade(change):change();
+const tradeToast=message=>typeof afterLinkedTrade==="function"?afterLinkedTrade(()=>toast(message)):toast(message);
+function savedAllocation(show){
+  const done=ok=>{if(ok===false)return false;show?.();return true;};
+  const saved=assetStore.saveSection("allocation");
+  return saved?.then?saved.then(done):done(saved);
+}
+function redrawTrade(result,draw){
+  if(result?.then)return result.then(value=>{draw?.();return value;});
+  draw?.();return result;
+}
 function apply(key, o, picks){
-  const a=allocOf();if(!a)return;
+  const a=allocOf();if(!a||!tradeAccountsSafe(a,[key],picks.map(p=>p.id)))return false;
   const before=buyAverageBefore(a,key),had=!!a.trades?.[key], rec=applyTrade(a,assetStore.prices,key,{...o.trade,ticker:o.ticker},o.label,picks),average=matchBuyAverage(a,key,before,o.trade);
-  if(rec||had)assetStore.saveSection("allocation");
-  if(rec)toast(`자산 배분 반영 · ${describe(rec)}${average?" · 평균매수가 맞춤":""}`);
+  if(!rec&&!had&&!o.saveSource)return true;
+  return savedAllocation(rec?()=>tradeToast(`자산 배분 반영 · ${describe(rec)}${average?" · 평균매수가 맞춤":""}`):null);
 }
 // ---------- 계좌 고르는 창 ----------
 let pending=null; // 창에서 고르는 중인 체크 {o, rows}
@@ -207,7 +251,7 @@ function reflected(key){
 function openDialog(o, rows){
   const d=dialog(), first=preferred(rows,o), buy=o.trade.sign>0, t=o.trade, rate=t.currency==="USD"?(summary(o.ticker,o.ownId)?.fx||0):1;
   const value=finite(t.value)??(finite(t.qty)&&finite(t.price)&&rate?t.qty*t.price*rate/1e4:null);
-  pending={o,rows};
+  pending={o,rows,accounts:rows.map(({g,it})=>tradeAccountIdentity(g,it)),reflection:tradeReflectionSnapshot(o.key)};
   $("linkWhat").textContent=[typeof movingLineText==="function"?movingLineText(o.label):o.label,finite(t.qty)?qty(t.qty,rows[0].it):"",value?`약 ${man(value)}`:""].filter(Boolean).join(" · ");
   $("linkHint").textContent=`어느 계좌에서 ${buy?"샀":"팔았"}나요? 계좌 이름을 누르면 그 계좌로 모두 반영합니다. 여러 계좌로 나눴으면 칸을 고치세요(주식은 주, 금액 종목은 지금 평가액 기준 만원).`;
   $("linkRows").innerHTML=rows.map((r,i)=>{const it=r.it, own=finite(it.shares)!==null?qty(finite(it.shares),it):"", n=r===first&&r.n!==null?r.n:"";
@@ -219,11 +263,43 @@ function openDialog(o, rows){
   inputs.forEach(x=>x.oninput=mark);
   if(!d.open)d.showModal();
 }
+const tradeAccountIdentity=(g,it)=>JSON.stringify([g.id,it]);
+function tradeReflectionSnapshot(key){
+  const a=allocOf(),rec=a?.trades?.[key];
+  const accounts=(Array.isArray(rec?.items)?rec.items:[]).map(e=>{
+    const item=uniqueAllocItem(a,e?.id),group=item&&(a.groups||[]).find(g=>(g.items||[]).includes(item));
+    return group?tradeAccountIdentity(group,item):null;
+  });
+  return JSON.stringify([rec,accounts]);
+}
+function pendingAccountsMatch(p,picks){
+  const groups=allocOf()?.groups||[];
+  return picks.every(({id})=>{
+    const at=p.rows.findIndex(r=>r.it.id===id),item=uniqueAllocItem(allocOf(),id);
+    const group=item&&groups.find(g=>(g.items||[]).includes(item));
+    return !!group&&p.accounts[at]===tradeAccountIdentity(group,item);
+  });
+}
+function commitCheck(o,picks){
+  if(!tradeAccountsSafe(allocOf(),[o.key],picks.map(p=>p.id)))return false;
+  return saveTrade(!o.saveSource,()=>{
+    const key=o.commit();if(!key)return false;
+    if(picks.length)return apply(key,o,picks);
+    if(o.saveSource)return savedAllocation();
+    // 통합 매도의 누적량이 0이면 이전 반영을 되돌린다. 창의 '반영 안 함'은 그대로 둔다.
+    if(o.picks&&allocOf()?.trades?.[key])return uncheck(key);
+    return true;
+  });
+}
 // 창 닫기: picks가 배열이면(반영·반영 안 함) 체크(commit)하고 고른 계좌에 반영(빈 배열이면 체크만), null이면(취소·닫기·Esc) 체크하지 않고 다시 그린다.
 function finish(picks){
-  const p=pending;pending=null;dialog().close();if(!p)return;
-  if(picks){const key=p.o.commit();if(key&&picks.length)apply(key,p.o,picks);}
-  p.o.redraw?.();
+  const p=pending;if(!p)return;
+  if(picks){
+    if(!prepareTrade(p.o.key,picks.map(x=>x.id)))return;
+    if(p.reflection!==tradeReflectionSnapshot(p.o.key)||!pendingAccountsMatch(p,picks)){toast("체결을 반영할 계좌나 기존 반영이 변경되었습니다. 창을 닫고 다시 선택해 주세요.");return;}
+  }
+  pending=null;dialog().close();
+  return redrawTrade(picks&&commitCheck(p.o,picks),p.o.redraw);
 }
 function initialize(){
   const d=dialog();if(!d)return;
@@ -232,60 +308,87 @@ function initialize(){
     const invalid=inputs.find(x=>(pending.rows[Number(x.dataset.linkN)]?.unit!=="shares"&&!moneyInputValidate(x))||!x.checkValidity());
     if(invalid){invalid.reportValidity();return;}
     const picks=inputs.map(x=>{const r=pending.rows[Number(x.dataset.linkN)], n=r?.unit==="shares"?Number(x.value):moneyInputNumber(x.value);return r&&n>0?{id:r.it.id,unit:r.unit,n}:null;}).filter(Boolean);
+    if(!picks.length){toast("반영할 계좌에 수량 또는 금액을 입력하세요.");return;}
     finish(picks);});
   $("linkSkip").onclick=()=>finish([]);
   d.querySelectorAll("[data-close-link]").forEach(b=>b.onclick=()=>finish(null));
   d.addEventListener("close",()=>{if(pending)finish(null);});
 }
 // ---------- 출처 화면이 부르는 함수 ----------
-// 체크: o = {ticker, ownId?, targetId?, trade(assets-calc.js 체결), label, prefer?: [반영 키 앞부분…], commit: () => 출처 키(체크를 저장한 뒤) 또는 false, redraw}
+// 체크: o = {ticker, ownId?, targetId?, trade(assets-calc.js 체결), label, key, prefer?: [반영 키 앞부분…], commit: () => 출처 키 또는 false, saveSource?, redraw}
 // 연결 종목이 없으면 체크만, 하나면 바로 반영, 여럿이거나 반영량을 계산할 수 없으면 linkDialog에서 계좌·양을 고른다.
 // 통합 매도의 picks는 지정한 계좌별 누적량 그대로 반영한다. 기존 targetId는 해당 자산 항목에만 반영한다(추종 ETF 분할매수 등).
 function check(o){
+  if(!prepareTrade(o.key)){o.redraw?.();return false;}
   if(Array.isArray(o.picks)){
-    const a=allocOf();if(!a||o.picks.some(p=>!allocItemById(a,p.id)||!Number.isFinite(p.n)||p.n<0)){o.redraw?.();return;}
-    const key=o.commit();if(key)apply(key,o,o.picks);o.redraw?.();return;
+    const ids=o.picks.map(p=>p.id);
+    if(!allocOf()||new Set(ids).size!==ids.length||!tradeAccountsSafe(allocOf(),[o.key],ids)||o.picks.some(p=>!Number.isFinite(p.n)||p.n<0)){o.redraw?.();return false;}
+    return redrawTrade(commitCheck(o,o.picks),o.redraw);
   }
   const a=allocOf(), size=plus(o.trade?.qty)||plus(o.trade?.value), rows=a&&size?tradeRows(a,assetStore.prices,o.ticker,o.trade,o.ownId).filter(r=>!o.targetId||r.it.id===o.targetId):[]; // 0주 회차는 체크만
-  if(o.targetId&&size&&!rows.length){toast("매수를 반영할 자산 항목을 다시 확인하세요.");o.redraw?.();return;}
+  if(o.targetId&&size&&(!rows.length||!uniqueAllocItem(a,o.targetId))){toast("매수를 반영할 자산 항목을 다시 확인하세요.");o.redraw?.();return;}
   if(rows.length>1||rows.length===1&&rows[0].n===null){openDialog(o,rows);return;}
-  const key=o.commit();
-  if(key&&rows.length)apply(key,o,[{id:rows[0].it.id,unit:rows[0].unit,n:rows[0].n}]);
-  o.redraw?.();
+  if(!tradeAccountsSafe(a,[o.key],rows.map(r=>r.it.id))){toast("체결을 반영할 자산 계좌를 구분할 수 없습니다.");o.redraw?.();return false;}
+  return redrawTrade(commitCheck(o,rows.map(r=>({id:r.it.id,unit:r.unit,n:r.n}))),o.redraw);
 }
-// 체크를 풀었을 때(출처 기록을 저장한 뒤): 반영한 양을 되돌린다.
-function uncheck(key,trade){
-  const a=allocOf(),before=buyAverageBefore(a,key),rec=a&&revertTrade(a,key);if(!rec)return;
-  const average=matchBuyAverage(a,key,before,trade);
-  assetStore.saveSection("allocation");toast(`자산 배분 되돌림 · ${rec.items.map(e=>allocItemById(a,e.id)?.name).filter(Boolean).slice(0,2).join(" · ")||rec.label}${average?" · 평균매수가 맞춤":""}`);
+// 체크를 풀었을 때 출처와 반영한 양을 함께 되돌린다.
+function uncheck(key,trade,saveSource=false,commit){
+  if(!tradeAccountsSafe(allocOf(),[key]))return false;
+  return saveTrade(!!commit,()=>{
+    if(commit&&!commit())return false;
+    const a=allocOf();
+    if(!a?.trades?.[key])return !saveSource||savedAllocation();
+    const before=buyAverageBefore(a,key),rec=revertTrade(a,key);if(!rec)return false;
+    const average=matchBuyAverage(a,key,before,trade);
+    return savedAllocation(()=>tradeToast(`자산 배분 되돌림 · ${rec.items.map(e=>allocItemById(a,e.id)?.name).filter(Boolean).slice(0,2).join(" · ")||rec.label}${average?" · 평균매수가 맞춤":""}`));
+  });
 }
-// 체크 기록을 한꺼번에 지울 때(재매수 체크 기록 초기화 — 출처 기록을 저장한 뒤): 반영한 것이 있으면 되돌릴지 묻는다. 되돌리지 않으면 반영 기록만 지운다(자산 배분은 그대로).
-function forget(keys, label){
-  const a=allocOf(), hit=(keys||[]).filter(k=>a?.trades?.[k]);if(!hit.length)return;
-  if(confirm(`자산 배분에 반영한 ${label} ${hit.length}건도 되돌릴까요?\n취소하면 자산 배분 보유량은 지금 그대로 둡니다.`)){hit.forEach(k=>revertTrade(a,k));toast(`자산 배분 되돌림 · ${hit.length}건`);}
-  else{hit.forEach(k=>delete a.trades[k]);if(!Object.keys(a.trades).length)delete a.trades;}
-  assetStore.saveSection("allocation");
+// 초기화에서 보유량 유지 선택은 반영 키만 지운다.
+function forget(keys,label,commit=()=>true){
+  if(!prepareTrade(keys))return false;
+  const a=allocOf(),hit=[...new Set(keys)].filter(k=>a?.trades?.[k]);
+  const revert=hit.length&&confirm(`자산 배분에 반영한 ${label} ${hit.length}건도 되돌릴까요?
+취소하면 자산 배분 보유량은 지금 그대로 둡니다.`);
+  if(!prepareTrade(keys)||allocOf()!==a)return false;
+  return saveTrade(true,()=>{
+    if(!commit())return false;
+    const current=allocOf();
+    if(revert)hit.forEach(k=>revertTrade(current,k));
+    else if(hit.length){hit.forEach(k=>delete current.trades[k]);if(!Object.keys(current.trades).length)delete current.trades;}
+    return !hit.length||savedAllocation(revert?()=>tradeToast(`자산 배분 되돌림 · ${hit.length}건`):null);
+  });
 }
-// 체크 뒤 체결 수량·가격·금액을 고쳤을 때(trade = 새 {qty, price, value}): 반영한 양을 같은 비율로 맞춘다.
-function rescale(key, trade){
-  const a=allocOf();if(!a?.trades?.[key])return;
-  const snapshot=buyAverageBefore(a,key),before=JSON.stringify(a.trades[key]),rec=rescaleTrade(a,key,trade),average=matchBuyAverage(a,key,snapshot,trade);
-  if(average||JSON.stringify(a.trades[key])!==before)assetStore.saveSection("allocation");
-  if(rec||average)toast(`자산 배분도 맞춤 · ${describe(rec||a.trades[key])}${average?" · 평균매수가 맞춤":""}`);
+// 수량·가격·금액 정정은 이미 반영한 양을 같은 비율로 맞춘다.
+function rescale(key,trade,saveSource=false,commit,previousQty){
+  if(!tradeAccountsSafe(allocOf(),[key]))return false;
+  return saveTrade(!!commit,()=>{
+    if(commit&&!commit())return false;
+    const a=allocOf(),existing=a?.trades?.[key];
+    if(!existing)return !saveSource||savedAllocation();
+    const snapshot=buyAverageBefore(a,key),before=JSON.stringify(existing);
+    if(existing.qty==null&&previousQty>0)existing.qty=previousQty;
+    const rec=rescaleTrade(a,key,trade),average=matchBuyAverage(a,key,snapshot,trade);
+    if(!saveSource&&!average&&JSON.stringify(a.trades[key])===before)return true;
+    return savedAllocation(rec||average?()=>tradeToast(`자산 배분도 맞춤 · ${describe(rec||a.trades[key])}${average?" · 평균매수가 맞춤":""}`):null);
+  });
 }
 // 체결가만 고칠 때는 자산 수량을 재반영하지 않는다. 호출부가 바꾼 회차 execPrice도 평균가·표식과 같은 저장에 담는다.
 function reprice(key,trade){
-  const a=allocOf(),average=a&&matchBuyAverage(a,key,buyAverageBefore(a,key),trade);
-  assetStore.saveSection("allocation");if(average)toast("자산 배분도 맞춤 · 평균매수가 맞춤");
+  const a=allocOf();if(!tradeAccountsSafe(a,[key]))return false;
+  const average=a&&matchBuyAverage(a,key,buyAverageBefore(a,key),trade);
+  return savedAllocation(average?()=>toast("자산 배분도 맞춤 · 평균매수가 맞춤"):null);
 }
 // 분할매수 기록 회차의 수량을 고치거나 취소할 때(출처 기록을 저장한 뒤): 바뀐 양만 지금 매수 1순위 계좌(targetId)에 더하거나 뺀다(이어 사기·되팔기 모두 1순위 기준).
 // 처음 반영한 계좌는 그대로 두고, 반영 기록 items에는 계좌별로 실제 더한 양을 합쳐 둔다. 뺄 보유량이 모자라면 0까지만 빼고 알린다.
 // o = {key, ticker(회차 실제 코드), targetId, trade: 바뀐 양 {sign, qty, price, value, currency}, total: 새 누적 {qty, value}}. total이 0이면 기록을 지운다.
 // 반영 기록이 없으면(처음에 '반영 안 함') 자산 배분은 그대로 둔다.
 function shift(o){
-  const a=allocOf(), rec=a?.trades?.[o.key];if(!rec)return;
+  const a=allocOf(),rec=a?.trades?.[o.key];
+  if(!tradeAccountsSafe(a,[o.key],rec?[o.targetId]:[]))return false;
+  if(!rec)return !o.saveSource||savedAllocation();
   const before=buyAverageBefore(a,o.key);
-  const it=allocItemById(a,o.targetId), row=it&&(plus(o.trade?.qty)||plus(o.trade?.value))?tradeRows(a,assetStore.prices,o.ticker,o.trade,o.targetId).find(r=>r.it.id===it.id):null;
+  const it=uniqueAllocItem(a,o.targetId), row=it&&(plus(o.trade?.qty)||plus(o.trade?.value))?tradeRows(a,assetStore.prices,o.ticker,o.trade,o.targetId).find(r=>r.it.id===it.id):null;
+  if(!it)return;
   const dir=o.trade?.sign<0?-1:1, items=Array.isArray(rec.items)?rec.items:[];let done=0,short=false,field="shares";
   if(row?.n){
     field=row.unit==="shares"?"shares":"amount";const step=field==="shares"?row.step:0.01, s=field==="amount"?allocationSummary(a,assetStore.prices):null;
@@ -299,9 +402,10 @@ function shift(o){
   if(!plus(o.total?.qty)&&!plus(o.total?.value)){delete a.trades[o.key];if(!Object.keys(a.trades).length)delete a.trades;}
   else Object.assign(rec,{qty:plus(o.total.qty),value:plus(o.total.value)});
   const average=matchBuyAverage(a,o.key,before,o.trade);
-  assetStore.saveSection("allocation");
-  if(done)toast(`자산 배분도 맞춤 · ${describe({items:[{id:it.id,[field]:done}]})}${short?" · 보유량이 모자라 일부만 뺐습니다":""}${average?" · 평균매수가 맞춤":""}`);
-  else if(row?.n&&dir<0)toast(`자산 배분 · ${it.name} 보유량이 없어 빼지 못했습니다`);
+  return savedAllocation(()=>{
+    if(done)toast(`자산 배분도 맞춤 · ${describe({items:[{id:it.id,[field]:done}]})}${short?" · 보유량이 모자라 일부만 뺐습니다":""}${average?" · 평균매수가 맞춤":""}`);
+    else if(row?.n&&dir<0)toast(`자산 배분 · ${it.name} 보유량이 없어 빼지 못했습니다`);
+  });
 }
-return {keepBuyPlans,keepTargets,line,holding,holdingsProfit,holdingsProfitLine,holdingProfit,holdingProfitLine,account,reflected,check,uncheck,forget,rescale,shift,reprice,initialize};
+return {prepareTrade,buyKeyOwnerUnique,keepBuyPlans,keepTargets,line,holding,holdingsProfit,holdingsProfitLine,holdingProfit,holdingProfitLine,account,reflected,check,uncheck,forget,rescale,shift,reprice,initialize};
 })();

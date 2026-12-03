@@ -122,12 +122,13 @@ function page(initial={},assets={}){
     renderPlans:()=>calls.tabs.push('plans'),renderRebuy:()=>calls.tabs.push('rebuy'),renderFutures:()=>calls.tabs.push('futures'),
     purchasePlanner:{select:(id,...extra)=>calls.selectedBuys.push(extra.length?[id,...extra]:id),render:()=>calls.tabs.push('buys')},futureRebuyExpanded:false,priceData:null});
   for(const file of ['js/ma-ladder.js','js/core.js','js/assets-calc.js','js/rebuy.js','js/alerts.js','js/alert-target.js','js/push.js'])vm.runInContext(source(file),ctx);
+  const renderRebuy=ctx.renderRebuy;
   ctx.renderRebuy=()=>calls.tabs.push('rebuy');
   const state=()=>plain(vm.runInContext('state',ctx));
   const records=()=>{const s=state();return JSON.stringify({plans:s.plans,futures:s.futures,rebuy:s.rebuy,alerts:s.alerts});};
   const flush=()=>{const tasks=[...frames.values()];frames.clear();tasks.forEach(fn=>fn());};
   const open=target=>{ctx.location.hash=ctx.pushAlertHash(target);ctx.openPlannerLocation();flush();};
-  return {ctx,calls,nodes,tabs,node,cards,rules,assetListeners,events,state,records,open,flush};
+  return {ctx,calls,nodes,tabs,node,cards,rules,assetListeners,events,state,records,open,flush,renderRebuy};
 }
 
 test('처음 열린 페이지에서 알림 종목의 분할매도 계획을 선택하고 매매 기록·완료 회차 접기는 보존한다',()=>{
@@ -267,6 +268,294 @@ test('ruleId의 메뉴와 legacy 재매수 ID를 라벨보다 우선한다',()=>
   r.open({ticker:'TEST',line:'60일선',ruleId:'rule'});assert.equal(r.nodes.alertsDialog.open,true);assert.deepEqual(r.calls.focused,['rule']);
 });
 
+const rebuyAccount=(name,next,extra={})=>({ticker:'069500',name,lowPrice:11000,steps:1,
+  cuts:[{shares:108,price:10000}],notify:{buys:true},stages:[
+    {name:'25일선',done:true,price:8000,execPrice:8000,shares:10},{name:next,done:false,price:0}],...extra});
+
+function rebuyAlertPage(rebuy,initial={}){
+  const p=page({rebuy,...initial});
+  for(const file of ['js/prices.js','js/trade-alerts.js'])vm.runInContext(source(file),p.ctx);
+  p.ctx.priceData={updatedAt:'2026-10-05T01:00:00Z',stocks:{'069500':{kind:'국내',asOf:'2026-10-05',
+    close:9500,ma:{'25일선':8000,'60일선':9000,'90일선':9200}}}};
+  p.rule=owner=>vm.runInContext('buildTradeAlertRules(state,priceData)',p.ctx).find(r=>r.id.startsWith(`trade:rebuy:${owner}:`));
+  p.picked=()=>vm.runInContext('rebuyPick().name',p.ctx);
+  return p;
+}
+
+test('익명 재매수 목록의 규칙 순번은 재정렬·삭제 뒤에도 다른 계좌를 열지 않는다',()=>{
+  const first=rebuyAccount('첫 계좌','60일선'),second=rebuyAccount('둘째 계좌','90일선'),
+    kept=rebuyAccount('열려 있던 계좌','60일선',{ticker:'111111',id:'kept'});
+  const p=rebuyAlertPage({items:[first,second,kept]},{tab:'rebuy',selectedRebuy:'kept'});
+  const rule=p.rule('legacy-1');
+  assert.equal(rule.id,'trade:rebuy:legacy-1:buy:90%EC%9D%BC%EC%84%A0:1');
+  const target={ticker:rule.ticker,line:rule.label,ruleId:rule.id};
+  const reorder='[state.rebuy.items[1],state.rebuy.items[0],state.rebuy.items[2]]';
+  vm.runInContext(`state.rebuy.items=${reorder}`,p.ctx);
+  p.open(target);
+  assert.equal(p.picked(),'열려 있던 계좌','옛 두 번째 순번에 들어온 첫 계좌로 바꾸면 안 된다');
+  assert.equal(p.ctx.applyPendingPushAlert(),false);
+
+  vm.runInContext(`state.rebuy.items=${reorder}`,p.ctx);
+  p.ctx.render();p.flush();
+  assert.equal(p.picked(),'열려 있던 계좌','목록 순서가 돌아와도 확인되지 않은 이동은 보류한다');
+  vm.runInContext('state.rebuy.items.splice(1,1)',p.ctx);
+  p.ctx.render();p.flush();
+  assert.equal(p.picked(),'열려 있던 계좌','삭제 뒤 옛 순번의 다른 종목으로 바꾸면 안 된다');
+  assert.equal(p.state().selectedRebuy,'kept');
+  assert.deepEqual(p.calls.focused,[]);
+  assert.match(p.ctx.location.hash,/^#alert\?/);
+});
+
+test('재매수 알림은 옛 단일·이전 ID·실제 ID·규칙 ID 없는 유일 종목을 고른다',()=>{
+  const first=rebuyAccount('첫 계좌','60일선'),second=rebuyAccount('둘째 계좌','90일선');
+  const singleton=rebuyAlertPage(second),old=singleton.rule('legacy-0');
+  const identified=rebuyAlertPage({items:[{...first,id:'first'},{...second,id:'second'}]});
+  for(const [p,ruleId,selectedId] of [
+    [singleton,old.id,null],
+    [rebuyAlertPage({items:[{...second,id:'legacy-0'}]}),old.id,'legacy-0'],
+    [identified,identified.rule('second').id,'second'],
+    [rebuyAlertPage({items:[{...first,ticker:'111111'},second]}),'',null],
+  ]){
+    const records=p.records();
+    p.open({ticker:second.ticker,line:old.label,ruleId});
+    assert.equal(p.picked(),'둘째 계좌');
+    assert.equal(p.state().selectedRebuy,selectedId);
+    assert.deepEqual(p.calls.focused,['rebuyMain']);
+    assert.equal(p.ctx.location.hash,'#rebuy');
+    assert.equal(p.records(),records);
+  }
+
+  const delayed=rebuyAlertPage({items:[{...first,id:'first'}]});
+  delayed.open({ticker:second.ticker,line:old.label,ruleId:identified.rule('second').id});
+  assert.equal(delayed.state().tab,'plans');
+  assert.deepEqual(delayed.calls.focused,[]);
+  delayed.ctx.restoredRebuy={...second,id:'second'};
+  vm.runInContext('state.rebuy.items.push(restoredRebuy)',delayed.ctx);
+  delayed.ctx.render();delayed.flush();
+  assert.equal(delayed.picked(),'둘째 계좌');
+  assert.deepEqual(delayed.calls.focused,['rebuyMain']);
+});
+
+test('재매수 이동 보류는 탭이나 삭제 알림의 카드 방문을 바꾸지 않는다',()=>{
+  const first=rebuyAccount('첫 계좌','60일선'),second=rebuyAccount('둘째 계좌','90일선'),
+    explicit=rebuyAccount('이전한 계좌','90일선',{id:'legacy-0'});
+  const id='a'.repeat(64),occurredAt=new Date().toISOString(),alertHistory={items:[{id,ticker:'069500',
+    line:'재매수 60일선',ruleId:'trade:rebuy:legacy-0:buy:60%EC%9D%BC%EC%84%A0:1',
+    occurredAt,trigger:'reach',body:'재매수 · 1개 회차 · 현재 9500'}],deletedIds:[id],deletedAt:{[id]:occurredAt}};
+  for(const [items,owner] of [[[first,second],'legacy-1'],[[first,explicit],'legacy-0'],[[first],'legacy-0'],[[first,second],null]]){
+    const p=rebuyAlertPage({items},{alertHistory});
+    for(const file of ['js/alert-history-store.js','js/alert-history.js'])vm.runInContext(source(file),p.ctx);
+    p.ctx.renderRebuy=()=>vm.runInContext('visitAlertCard("rebuy",rebuyPick().ticker)',p.ctx);
+    const rule=owner?p.rule(owner):{ticker:'069500',label:'재매수 90일선',id:''};
+    p.open({ticker:rule.ticker,line:rule.label,ruleId:rule.id});
+    assert.equal(p.state().tab,'plans');
+    vm.runInContext('state.tab="rebuy"',p.ctx); // 같은 탭으로 시작·복원하는 경우도 확인한다.
+    p.ctx.render();p.flush();
+    assert.equal(p.picked(),'첫 계좌');
+    assert.equal(p.state().alertHistory.items[0].readAt,undefined);
+    assert.equal(vm.runInContext('alertHistoryVisits.size',p.ctx),0);
+    assert.deepEqual(p.calls.focused,[]);
+    p.tabs.find(x=>x.dataset.tab==='rebuy').onclick();p.flush();
+    assert.ok(p.state().alertHistory.items[0].readAt,'직접 탭을 열면 기존 방문 확인을 수행한다');
+  }
+});
+
+function rebuySyncPage(items,tab='plans'){
+  const occurredAt=new Date().toISOString(), id='f'.repeat(64);
+  const alertHistory={items:[{id,ticker:'111111',line:'재매수 60일선',ruleId:'trade:rebuy:legacy-0:buy:60:1',
+    occurredAt,trigger:'reach',body:'재매수 · 1개 회차 · 현재 9500'}],deletedIds:[id],deletedAt:{[id]:occurredAt}};
+  const p=page({rebuy:{items},tab,alertHistory});
+  const buttons=items.map((_,i)=>({...p.node(`rebuy-${i}`),dataset:{rebuy:String(i)}}));
+  const query=p.ctx.document.querySelectorAll;
+  p.ctx.document.querySelectorAll=sel=>['#rebuyList [data-rebuy]','[data-rebuy]'].includes(sel)?buttons:query(sel);
+  p.ctx.document.getElementById=name=>p.nodes[name]??={...p.node(name),replaceChildren(){},querySelector:()=>null};
+  Object.assign(p.ctx,{setTimeout:()=>1,clearTimeout(){},setInterval(){},matchMedia:()=>({matches:false}),renderRebuy:p.renderRebuy});
+  for(const file of ['money-input','repo-security','data-validation','prices','price-chart','alert-history-store','alert-history','sync','member-link','member-go']){
+    vm.runInContext(source(`js/${file}.js`),p.ctx);
+  }
+  const run=code=>vm.runInContext(code,p.ctx);
+  return {...p,run,buttons,pick:()=>run('rebuyPick()?.ticker'),read:()=>p.state().alertHistory.items[0].readAt,
+    apply:()=>run('applyRemote(snapshotOf(state))'),
+    writeOtherTab:code=>run(`localStorage.setItem(STORAGE_KEY,JSON.stringify(${code}))`)};
+}
+
+const firstAnonymous=rebuyAccount('첫 종목','60일선',{ticker:'111111'});
+const secondAnonymous=rebuyAccount('둘째 종목','90일선');
+const oldRebuyAlert={ticker:'069500',line:'재매수 90일선'};
+
+function followMember(p,id,initial=false,tab='rebuy'){
+  p.ctx.location.hash=`#go?${new URLSearchParams({tab,id})}`;
+  p.ctx.openPlannerLocation(initial);
+}
+
+test('재매수 편입 주소의 #0·#1 충돌은 실제 진입에서 이동·선택·강조·방문·읽음을 만들지 않는다',()=>{
+  for(const id of ['#0','#1'])for(const sameTicker of [false,true])for(const reordered of [false,true]){
+    const named={...firstAnonymous,id};
+    const anonymous={...secondAnonymous,ticker:sameTicker?'111111':'069500'};
+    const items=id==='#0'?[anonymous,named]:[named,anonymous];
+    if(reordered)items.reverse();
+    const p=rebuySyncPage(items);
+    p.run('externalData.planner(JSON.parse(snapshotOf(state)))');
+    followMember(p,id);
+    p.flush();
+    assert.equal(p.state().tab,'plans',`${id}, 같은 종목=${sameTicker}, 재정렬=${reordered}`);
+    assert.equal(p.state().selectedRebuy,undefined);
+    assert.deepEqual(p.calls.focused,[]);
+    assert.deepEqual(p.calls.scrolled,[]);
+    assert.equal(p.run('alertHistoryVisits.size'),0);
+    assert.equal(p.read(),undefined);
+    assert.equal(p.ctx.location.hash,'#plans');
+    p.run('const incoming=JSON.parse(snapshotOf(state));incoming.rebuy.items.reverse();applyRemote(JSON.stringify(incoming))');
+    p.flush();
+    assert.equal(p.state().tab,'plans');
+    assert.equal(p.state().selectedRebuy,undefined);
+    assert.equal(p.run('alertHistoryVisits.size'),0);
+    assert.equal(p.read(),undefined);
+  }
+});
+
+test('모호한 편입 주소로 재매수 탭을 복원하면 늦은 동기화에도 읽지 않고 직접 선택하면 읽는다',()=>{
+  const p=rebuySyncPage([{...firstAnonymous,id:'#1'},secondAnonymous],'rebuy');
+  p.run('state.selectedRebuy="#1"');
+  followMember(p,'#1',true);
+  p.flush();
+  assert.equal(p.state().tab,'rebuy');
+  assert.equal(p.pick(),'111111');
+  assert.equal(p.read(),undefined);
+  p.apply();
+  p.flush();
+  assert.equal(p.run('alertHistoryVisits.size'),0);
+  assert.equal(p.read(),undefined);
+  assert.deepEqual(p.calls.focused,[]);
+  p.buttons[0].onclick();
+  assert.ok(p.read());
+});
+
+test('정상 편입 주소는 기록을 열고 뒤늦게 ID가 중복되면 다른 카드에 강조를 넘기지 않는다',()=>{
+  const p=rebuySyncPage([firstAnonymous,{...secondAnonymous,id:'stable'}]);
+  followMember(p,'stable');
+  assert.equal(p.pick(),'069500');
+  p.flush();
+  assert.deepEqual(p.calls.focused,['rebuy-1']);
+  assert.equal(p.read(),undefined);
+  const late=rebuySyncPage([firstAnonymous,{...secondAnonymous,id:'stable'}]);
+  followMember(late,'stable');
+  late.run('const incoming=JSON.parse(snapshotOf(state));incoming.rebuy.items[0].id="stable";applyRemote(JSON.stringify(incoming))');
+  late.flush();
+  assert.deepEqual(late.calls.focused,[]);
+  assert.deepEqual(late.calls.scrolled,[]);
+  assert.equal(late.read(),undefined);
+});
+
+test('분할매도 편입 주소도 명시적 ID를 순번으로 해석하거나 중복 ID의 첫 카드를 방문하지 않는다',()=>{
+  for(const id of ['#1','same']){
+    const p=rebuySyncPage([firstAnonymous,secondAnonymous],'buys');
+    const plans=[{id,ticker:'069500'},{ticker:'111111',...(id==='same'?{id}:{})}];
+    p.run(`const incoming=JSON.parse(snapshotOf(state));incoming.plans=${JSON.stringify(plans)};applyRemote(JSON.stringify(incoming))`);
+    const before=p.state().selectedPlan;
+    followMember(p,id,false,'plans');
+    p.flush();
+    assert.equal(p.state().tab,'buys');
+    assert.equal(p.state().selectedPlan,before);
+    assert.deepEqual(p.calls.focused,[]);
+    assert.equal(p.run('alertHistoryVisits.size'),0);
+  }
+});
+
+test('익명 재매수 선택은 applyRemote·storePlanner·storage 병합의 객체 교체 뒤에도 유지된다',()=>{
+  for(const source of ['푸시','목록']){
+    const p=rebuySyncPage([firstAnonymous,secondAnonymous]);
+    if(source==='푸시')p.open(oldRebuyAlert);
+    else{
+      p.ctx.openTab('rebuy');
+      p.buttons[1].onclick();
+    }
+    assert.equal(p.pick(),'069500');
+    assert.equal(p.ctx.location.hash.startsWith('#alert?'),false);
+    p.run('const selectedBefore=rebuyPick()');
+    p.apply();
+    assert.equal(p.pick(),'069500','동기화는 다른 종목으로 넘어가지 않는다');
+    assert.equal(p.run('rebuyPick()===selectedBefore'),false);
+    assert.equal(p.read(),undefined);
+    p.writeOtherTab('{...state,rebuy:{items:[state.rebuy.items[1],state.rebuy.items[0]]}}');
+    p.events.storage({key:'etf-exit-planner-standalone-v1'});
+    assert.equal(p.pick(),'069500','다른 탭에서 순서를 바꿔도 같은 카드가 열린다');
+    p.writeOtherTab('{...state,actions:{fromOther:true}}');
+    assert.equal(p.run('storePlanner(state)'),true);
+    p.ctx.render();
+    assert.equal(p.pick(),'069500');
+    assert.equal(p.read(),undefined);
+  }
+});
+
+test('자동으로 표시된 재매수 카드는 읽음을 만들지 않고 직접 선택 후 실제 저장·병합은 읽음을 유지한다',()=>{
+  const p=rebuySyncPage([firstAnonymous,secondAnonymous],'rebuy');
+  p.ctx.render();
+  assert.equal(p.pick(),'111111','처음에는 첫 카드를 볼 수 있다');
+  assert.equal(p.read(),undefined,'자동 표시만으로 확인하지 않은 알림을 읽음 처리하지 않는다');
+  p.writeOtherTab('{...state,actions:{fromOther:true}}');
+  p.buttons[0].onclick();
+  assert.ok(p.read(),'직접 카드 선택은 읽음을 저장한다');
+  assert.equal(p.pick(),'111111');
+  assert.equal(p.run('JSON.parse(localStorage.getItem(STORAGE_KEY)).alertHistory.items[0].readAt'),p.read());
+});
+
+test('실제 읽음 저장이 다른 탭 자료와 병합돼도 확인한 익명 카드가 유지된다',()=>{
+  const p=rebuySyncPage([firstAnonymous,secondAnonymous]);
+  p.open(oldRebuyAlert);
+  p.run('state.alertHistory.items[0].ticker="069500"; leaveAlertCard("rebuy"); const selectedBeforeRead=rebuyPick()');
+  p.writeOtherTab('{...state,actions:{fromOther:true}}');
+  p.ctx.render();
+  assert.ok(p.read());
+  assert.equal(p.run('rebuyPick()===selectedBeforeRead'),false,'읽음을 저장하는 중에 자료가 교체됐다');
+  assert.equal(p.pick(),'069500');
+  assert.equal(p.state().actions.fromOther,true);
+  p.buttons[0].onclick();
+  assert.equal(p.pick(),'111111','병합 뒤 그린 목록 버튼도 현재 기록을 선택한다');
+});
+
+test('선택한 익명 계좌가 사라지거나 같은 종목으로 바뀌면 다른 카드에 연결하지 않는다',()=>{
+  const p=rebuySyncPage([firstAnonymous,secondAnonymous]);
+  p.open(oldRebuyAlert);
+  p.run('const original=rebuyPick(); state.rebuy.items.reverse()');
+  assert.equal(p.pick(),'069500');
+  p.run('applyRemote(JSON.stringify({...state,rebuy:{items:[state.rebuy.items[1],{...original,name:"다른 계좌"}]}}))');
+  assert.equal(p.pick(),undefined);
+  assert.match(p.nodes.rebuyMain.innerHTML,/목록에서 재매수 종목을 선택하세요/);
+  assert.equal(p.read(),undefined);
+  p.run('applyRemote(JSON.stringify({...state,rebuy:{items:[state.rebuy.items[0],original]}}))');
+  assert.equal(p.pick(),undefined,'누락된 선택은 다른 동기화에서 자동 복구하지 않는다');
+  p.buttons[0].onclick();
+  assert.equal(p.pick(),'111111');
+  assert.ok(p.read());
+});
+
+test('겹친 재매수 규칙 ID는 이동을 보류하고 규칙 ID 없는 유일한 종목은 정확한 카드만 연다',()=>{
+  const first={...firstAnonymous,id:'second'}, second={...secondAnonymous,id:'second'};
+  for(const wrong of [first,{...first,ticker:'069500'}]){
+    const p=rebuySyncPage([wrong,second]);
+    assert.equal(p.run('externalData.planner(JSON.parse(JSON.stringify(state))).rebuy.items.length'),2);
+    p.open({...oldRebuyAlert,ruleId:'trade:rebuy:second:buy:90:1'});
+    assert.equal(p.ctx.applyPendingPushAlert(),false);
+    assert.equal(p.state().tab,'plans');
+    assert.equal(p.state().selectedRebuy,undefined);
+    assert.deepEqual(p.calls.focused,[]);
+    assert.equal(p.read(),undefined);
+  }
+  const p=rebuySyncPage([first,second]);
+  p.open(oldRebuyAlert);
+  assert.equal(p.pick(),'069500');
+  assert.equal(p.state().selectedRebuy,null,'충돌한 ID는 다음 시작의 선택으로 저장하지 않는다');
+  p.apply();
+  assert.equal(p.pick(),'069500');
+  assert.equal(p.read(),undefined);
+  const restored=rebuySyncPage([first,second],'rebuy');
+  restored.run('state.selectedRebuy="second"');
+  restored.ctx.render();
+  assert.equal(restored.pick(),undefined,'복원한 ID만으로는 같은 ID의 두 종목을 구분할 수 없다');
+  assert.equal(restored.read(),undefined);
+});
+
 test('포커스 실패로 닫힌 클라이언트는 새 플래너로 연다',async()=>{
   const {push,click,calls}=worker([{url:scope,async navigate(){return this;},async focus(){throw Error('closed');}}]);
   const notice=await push({ticker:'TEST',line:'분할매도 첫 매도'});await click(notice.data);
@@ -280,5 +569,349 @@ test('재알림을 누르면 같은 매매 단계(ruleId)로 이동하고 최초
   assert.equal(params.get('rule'),'trade:plan:origin:1');assert.equal(params.get('event'),first);
   assert.equal(notice.tag,'r'.repeat(64));
   const plainNotice=await push({ticker:'069500',line:'분할매도 2회',eventId:'r'.repeat(64),alertKey:'not-hex',ruleId:'trade:plan:origin:1'});
+  assert.equal(new URL(plainNotice.data.url).hash.includes('event='),true);
   assert.equal(new URLSearchParams(new URL(plainNotice.data.url).hash.slice(7)).get('event'),'r'.repeat(64));
+});
+
+const sellPlan=(id,ticker,title='계획',extra={})=>({id,ticker,title,currency:'KRW',startLabel:'60일선',endLabel:'25개월선',
+  startPrice:10000,endPrice:8000,stages:2,checked:[false,false],holdings:[],valueKrw:null,fx:1350,note:'',...extra});
+
+function planSyncPage({plans=[],tab='buys',selectedPlan=undefined,assets={},alertKind='plan',alertTicker='111111'}={}){
+  const occurredAt=new Date().toISOString(), alertId='e'.repeat(64);
+  const ruleId=alertKind==='buy'?'trade:buy:other:s1':'trade:plan:other:0';
+  const line=alertKind==='buy'?'분할매수 1차':'분할매도 첫 매도';
+  const alertHistory={items:[{id:alertId,ticker:alertTicker,line,ruleId,occurredAt,trigger:'reach',
+    body:`${line} · 1개 회차 · 현재 9500`}],deletedIds:[alertId],deletedAt:{[alertId]:occurredAt}};
+  const initial={plans,futures:{positions:[],levels:[]},tab,alertHistory,...(selectedPlan!==undefined?{selectedPlan}:{})};
+  const storage=new Map([['etf-exit-planner-standalone-v1',JSON.stringify(initial)]]);
+  const events={},assetListeners=[],frames=new Map(),calls={focused:[],scrolled:[]};
+  const makeNode=(name='')=>({
+    name,id:name,dataset:{},value:'',textContent:'',innerHTML:'',open:false,hidden:false,
+    classList:{toggle(){},add(){},remove(){}},closest:()=>null,style:{setProperty(){}},
+    isConnected:true,getClientRects:()=>[{}],getBoundingClientRect:()=>({top:240,height:60,bottom:60,width:200}),
+    focus:()=>calls.focused.push(name),scrollIntoView:()=>calls.scrolled.push(name),
+    addEventListener(){},getAttribute:()=>null,setAttribute(){},removeAttribute(){},setCustomValidity(){},
+    replaceChildren(){},querySelector:()=>null,querySelectorAll:()=>[],
+    showModal(){this.open=true;},close(){this.open=false;},
+  });
+  const nodes={};
+  const getNode=name=>(nodes[name]||=makeNode(name));
+  for(const n of ['plansView','buysView','futuresView','rebuyView','planList','planMain','rebuyList','rebuyMain',
+    'alertForm','alertFormError','alertsDialog','futureRebuyPanel','futureBuyCard','planDialog','planForm',
+    'addPlanBtn','deletePlanBtn','nameDialog','nameForm','syncBtn','closeSync','dataRepo','connectRepo',
+    'syncNow','refreshPricesBtn','refreshPricesDialogBtn','disconnectRepo','exportBtn','importInput',
+    'syncStatus','syncDialogStatus','priceRefreshTime','priceRefreshLabel','priceRefreshStatus',
+    'priceRefreshDot','priceStatus','syncRecoveryList','githubToken','collectionToken',
+    'localSaveWarning','plannerLocalSaveWarning','assetLocalSaveWarning','plannerLocalSaveMessage',
+    'assetLocalSaveMessage','plannerLocalSaveExport','assetLocalSaveExport','purchaseDialog','purchaseForm',
+    'purchaseSyncDialogStatus','purchaseRecovery','assetSyncNotice','purchaseExport','purchaseImport']){
+    getNode(n);
+  }
+  nodes.planForm.elements={};
+  nodes.nameForm.elements={cardName:makeNode('cardName')};
+  nodes.nameDialog.querySelector=()=>makeNode('closeName');
+  Object.assign(nodes.purchaseForm,{
+    lineEnd:makeNode('lineEnd'),lineLastPeriod:makeNode('lineLastPeriod'),lineLastUnit:makeNode('lineLastUnit'),
+    lineSet:makeNode('lineSet'),lineStartPeriod:makeNode('lineStartPeriod'),lineStartUnit:makeNode('lineStartUnit'),
+    lineBudget:makeNode('lineBudget'),waitPeriod:makeNode('waitPeriod'),waitUnit:makeNode('waitUnit'),
+    manualCurrency:makeNode('manualCurrency'),
+  });
+  const top=makeNode('top');top.querySelector=()=>({offsetTop:20});
+  const tabs=['plans','buys','futures','rebuy'].map(t=>{const b=makeNode(t);b.dataset.tab=t;b.addEventListener=(_,fn)=>b.onclick=fn;return b;});
+  let planButtons=[],purchaseButtons=[],purchaseCards=[];
+  Object.defineProperty(nodes.planList,'innerHTML',{
+    get(){return this._html||'';},
+    set(v){
+      this._html=v;planButtons=[];
+      const re=/data-plan="([^"]*)"(?:\s+data-plan-index="(\d+)")?/g;
+      let m,idx=0;
+      while((m=re.exec(v))){const b=makeNode(`plan-${idx}:${m[1]}`);b.dataset.plan=m[1];if(m[2]!==undefined)b.dataset.planIndex=m[2];planButtons.push(b);idx++;}
+    },
+  });
+  nodes.planList.querySelectorAll=sel=>sel==='[data-plan]'?planButtons:[];
+  Object.defineProperty(nodes.buysView,'innerHTML',{
+    get(){return this._html||'';},
+    set(v){
+      this._html=v;purchaseButtons=[];purchaseCards=[];
+      let m,idx=0;
+      const reSel=/data-purchase-select="([^"]*)"/g;
+      while((m=reSel.exec(v))){const b=makeNode(`buy-${idx++}:${m[1]}`);b.dataset.purchaseSelect=m[1];purchaseButtons.push(b);}
+      const reCard=/data-purchase-item="([^"]*)"/g;
+      while((m=reCard.exec(v))){const c=makeNode(`buy-card:${m[1]}`);c.dataset.purchaseItem=m[1];purchaseCards.push(c);}
+    },
+  });
+  const ctx=vm.createContext({
+    URL,URLSearchParams,Intl,crypto:require('node:crypto').webcrypto,console,
+    setTimeout:()=>1,clearTimeout(){},setInterval(){},
+    window:{isSecureContext:false},navigator:{},location:{hash:'',href:''},
+    matchMedia:()=>({matches:false}),
+    getComputedStyle:()=>({getPropertyValue:()=>'0px',paddingTop:'0px'}),
+    requestAnimationFrame:fn=>{const key=frames.size+1;frames.set(key,fn);return key;},
+    cancelAnimationFrame:key=>frames.delete(key),
+    document:{
+      baseURI:scope,readyState:'complete',hidden:false,activeElement:null,
+      addEventListener:(name,fn)=>{(events['doc:'+name]||=[]).push(fn);},
+      getElementById:name=>getNode(name),
+      querySelector:sel=>sel==='.top'?top:null,
+      querySelectorAll:sel=>sel==='.tab'||sel==='.tab[data-tab]'||sel==='nav.tabs .tab[data-tab]'?tabs
+        :sel==='[data-plan]'?planButtons:sel==='[data-purchase-select]'?purchaseButtons
+        :sel==='[data-purchase-item]'?purchaseCards:[],
+      createRange:()=>({selectNodeContents(){},getBoundingClientRect:()=>({width:10})}),
+      createElement:()=>makeNode('el'),
+    },
+    localStorage:{
+      getItem:k=>storage.has(k)?storage.get(k):null,
+      setItem:(k,v)=>storage.set(k,String(v)),
+      removeItem:k=>storage.delete(k),
+    },
+    addEventListener:(name,fn)=>{(events[name]||=[]).push(fn);},
+    scrollY:80,scrollTo:opts=>calls.scrolled.push(opts),
+    history:{replaceState:(_,__,h)=>{ctx.location.hash=h;}},
+    assetStore:{
+      doc:assets,prices:null,status:{state:'off'},localSaveFailed:false,recovery:()=>[],
+      subscribe:fn=>assetListeners.push(fn),saveSection(){},start(){},refreshConfig(){},
+    },
+    allocLink:{line:()=>'',holding:()=>null,holdingsProfitLine:()=>'',holdingProfitLine:()=>'',holdingsProfit:()=>null,holdingProfit:()=>null,initialize(){}},
+    itemSearch:{create:()=>({input:null,render(){},clear(){},focus(){}})},
+    purchaseChartView:{mount:()=>()=>{}},
+    stockNames:{
+      planName:p=>p.title||p.ticker||'',titleParts:s=>({main:s,tag:''}),clashes:()=>()=>false,
+      remember(){},lineText:s=>s,alertName:i=>i.name||i.ticker,alertKind:()=>({menu:'분할매도',text:'분할매도'}),
+    },
+    renderFutures(){},futureRebuyExpanded:false,
+  });
+  for(const f of ['ma-ladder','money-input','repo-security','data-validation','price-chart','core','prices',
+    'assets-calc','rebuy','trade-alerts','alerts','alert-target','alert-history-store','alert-history',
+    'sync','plans','purchases','member-link','member-go','push']){
+    vm.runInContext(source(`js/${f}.js`),ctx);
+  }
+  const run=code=>vm.runInContext(code,ctx);
+  run('purchasePlanner.initialize()');
+  const flush=()=>{const list=[...frames.values()];frames.clear();list.forEach(fn=>fn());};
+  const state=()=>plain(run('state'));
+  const stored=()=>JSON.parse(storage.get('etf-exit-planner-standalone-v1'));
+  const read=(i=0)=>state().alertHistory.items[i]?.readAt;
+  const storedRead=(i=0)=>stored().alertHistory.items[i]?.readAt;
+  const emitStorage=nextObj=>{
+    storage.set('etf-exit-planner-standalone-v1',JSON.stringify(nextObj));
+    for(const fn of events.storage||[])fn({key:'etf-exit-planner-standalone-v1'});
+  };
+  return {ctx,run,flush,state,stored,read,storedRead,calls,tabs,nodes,
+    planButtons:()=>planButtons,buyButtons:()=>purchaseButtons,assetListeners,emitStorage,
+    applyPlans:nextPlans=>run(`const incoming=JSON.parse(snapshotOf(state));incoming.plans=${JSON.stringify(nextPlans)};applyRemote(JSON.stringify(incoming))`),
+    openGo:(id,tabName='plans',initialFlag=false)=>{ctx.location.hash=`#go?${new URLSearchParams({tab:tabName,id})}`;ctx.openPlannerLocation(initialFlag);},
+    openPush:target=>{ctx.location.hash=ctx.pushAlertHash(target);ctx.openPlannerLocation(false);flush();},
+  };
+}
+
+test('분할매도 편입 링크 진입 뒤 늦은 동기화로 대상이 중복·삭제·교체돼도 다른 카드 방문과 readAt을 만들지 않는다',()=>{
+  const base=[sellPlan('other','111111','첫 계획'),sellPlan('stable','069500','안정 계획')];
+  const cases=[
+    ['다른 종목 ID 중복',[sellPlan('stable','111111','첫 계획'),sellPlan('stable','069500','안정 계획')],'069500'],
+    ['같은 종목 ID 중복',[sellPlan('stable','069500','A'),sellPlan('stable','069500','B')],undefined],
+    ['대상 삭제 후 other만 남김',[sellPlan('other','111111','첫 계획')],undefined],
+    ['같은 ID의 다른 종목 교체',[sellPlan('other','222222','첫 계획'),sellPlan('stable','111111','교체 계획')],undefined],
+  ];
+  for(const [label,nextPlans,expectedTicker] of cases){
+    for(const afterFrame of [false,true]){
+      const p=planSyncPage({plans:plain(base)});
+      p.openGo('stable','plans');
+      assert.equal(p.run('selected()?.ticker'),'069500',label);
+      assert.equal(p.read(),undefined);
+      if(afterFrame){p.flush();assert.deepEqual(p.calls.focused,['plan-1:stable']);p.calls.focused.length=0;p.calls.scrolled.length=0;}
+      p.applyPlans(nextPlans);
+      assert.equal(p.run('selected()?.ticker'),expectedTicker,`${label} (afterFrame=${afterFrame})`);
+      assert.equal(p.read(),undefined,`${label}: 상태에 111111 readAt 생성 금지`);
+      assert.equal(p.storedRead(),undefined,`${label}: 저장소에 111111 readAt 기록 금지`);
+      p.flush();
+      assert.deepEqual(p.calls.focused,[],`${label}: 잘못된 강조 금지`);
+      assert.deepEqual(p.calls.scrolled,[],`${label}: 잘못된 스크롤 금지`);
+      assert.equal(p.read(),undefined);
+      assert.equal(p.storedRead(),undefined);
+      // 대조군: 111111 카드를 직접 클릭하면 정상적으로 readAt이 저장된다.
+      const idx=nextPlans.findIndex(x=>x.ticker==='111111');
+      if(idx>=0){
+        p.planButtons()[idx].onclick();
+        assert.equal(p.run('selected()?.ticker'),'111111',`${label}: 직접 선택`);
+        assert.ok(p.read(),`${label}: 직접 선택 후 readAt 생성`);
+        assert.equal(p.storedRead(),p.read(),`${label}: 저장소에도 readAt 기록`);
+      }
+    }
+  }
+});
+
+test('분할매도 선택은 storage·absorbPlanner·storePlanner·읽음 저장 중 객체 교체·앱 시작에서도 안전하다',()=>{
+  const base=[sellPlan('other','111111','첫 계획'),sellPlan('stable','069500','안정 계획')];
+  // 1) storage·absorbPlanner·storePlanner 객체 교체 및 삭제/중복 차단
+  const p=planSyncPage({plans:plain(base)});
+  p.openGo('stable','plans');p.flush();
+  p.run('const beforeRef=selected()');
+  p.emitStorage({...p.state(),plans:[sellPlan('stable','069500','안정 계획'),sellPlan('other','111111','첫 계획')]});
+  assert.equal(p.run('selected()===beforeRef'),false,'storage로 객체 교체');
+  assert.equal(p.run('selected()?.ticker'),'069500','재정렬 후에도 같은 계획 유지');
+  assert.equal(p.read(),undefined);
+  p.run(`localStorage.setItem(STORAGE_KEY,JSON.stringify({...state,actions:{fromTab:true}}));assertStore=storePlanner(state)`);
+  assert.equal(p.run('assertStore'),true);
+  p.ctx.render();
+  assert.equal(p.run('selected()?.ticker'),'069500');
+  assert.equal(p.read(),undefined);
+  // absorbPlanner로 stable 삭제가 들어오면 other(111111)로 넘어가지 않는다.
+  p.run(`localStorage.setItem(STORAGE_KEY,JSON.stringify({...state,plans:[state.plans[1]]}))`);
+  assert.equal(p.run('absorbPlanner()'),true);
+  p.ctx.render();
+  assert.equal(p.run('selected()'),null);
+  assert.equal(p.read(),undefined);
+  assert.equal(p.storedRead(),undefined);
+
+  // 2) 읽음 저장 중 다른 탭 자료와 병합돼 state.plans 객체가 교체돼도 현재 객체로 이어진다.
+  const r=planSyncPage({plans:plain(base),alertTicker:'069500'});
+  r.openGo('stable','plans');r.flush();
+  r.run('state.alertHistory.items[0].readAt=undefined; leaveAlertCard("plan"); const beforeRead=selected()');
+  r.run('localStorage.setItem(STORAGE_KEY,JSON.stringify({...state,actions:{fromOther:true}}))');
+  r.ctx.renderPlans();
+  assert.ok(r.read(),'069500 읽음 저장');
+  assert.equal(r.run('selected()===beforeRead'),false,'읽음 저장 중 객체 교체');
+  assert.equal(r.run('selected()?.ticker'),'069500');
+  assert.equal(r.state().actions.fromOther,true);
+  r.planButtons()[0].onclick();
+  assert.equal(r.run('selected()?.ticker'),'111111','교체 뒤 그린 목록 버튼도 현재 계획을 선택한다');
+
+  // 3) 앱 시작: 저장된 selectedPlan이 삭제·중복됐거나 미지정 복수 계획이면 자동 표시로 readAt을 만들지 않는다.
+  for(const [plans,selectedPlan,expected] of [
+    [[sellPlan('other','111111')], 'stable', null],
+    [[sellPlan('same','111111'),sellPlan('same','069500')], 'same', null],
+    [[sellPlan('other','111111'),sellPlan('stable','069500')], null, '111111'],
+  ]){
+    const s=planSyncPage({plans,tab:'plans',selectedPlan});
+    s.ctx.openPlannerLocation(true);s.flush();
+    assert.equal(s.run('selected()?.ticker??null'),expected);
+    assert.equal(s.read(),undefined,'앱 시작 자동 표시만으로 readAt 금지');
+    s.applyPlans(plans);
+    assert.equal(s.read(),undefined,'시작 직후 늦은 동기화에서도 readAt 금지');
+    s.planButtons()[0].onclick();
+    assert.ok(s.read(),'직접 선택하면 readAt 생성');
+  }
+});
+
+test('분할매도 푸시는 중복 ID·규칙 ID 없는 중복 종목을 보류하고, 유일 종목·직접 목록 선택·늦은 동기화 해소·정상 ID를 정확히 처리한다',()=>{
+  const sameDiff=[sellPlan('same','111111','첫 계획'),sellPlan('same','069500','둘째 계획')];
+  const sameTicker=[sellPlan('same','069500','A'),sellPlan('same','069500','B')];
+  // 1) 다른 종목·같은 종목의 중복 ID 푸시는 이동·선택·강조·방문 보류
+  for(const [label,plans] of [['다른 종목 중복 ID',sameDiff],['같은 종목 중복 ID',sameTicker]]){
+    const p=planSyncPage({plans:plain(plans),tab:'buys'});
+    const target={ticker:'069500',line:'분할매도 첫 매도',ruleId:'trade:plan:same:0'};
+    assert.equal(p.ctx.pushAlertDestination(target),null,label);
+    p.openPush(target);
+    assert.equal(p.ctx.applyPendingPushAlert(),false,label);
+    assert.equal(p.state().tab,'buys',`${label}: 탭 이동 보류`);
+    assert.deepEqual(p.calls.focused,[],`${label}: 강조 보류`);
+    assert.equal(p.read(),undefined,`${label}: readAt 미생성`);
+    assert.equal(p.storedRead(),undefined);
+    // 이미 분할매도 탭에 있어도 보류 푸시 중에는 방문을 차단한다.
+    p.run('state.tab="plans"');p.ctx.render();p.flush();
+    assert.equal(p.read(),undefined,`${label}: 같은 탭 렌더에서도 readAt 미생성`);
+    assert.deepEqual(p.calls.focused,[]);
+  }
+
+  // 2) 규칙 ID 없는 유일 종목(충돌 ID 보유)은 069500만 열고 충돌 ID를 selectedPlan에 저장하지 않는다.
+  const noRuleUnique=planSyncPage({plans:plain(sameDiff),tab:'buys'});
+  noRuleUnique.openPush({ticker:'069500',line:'분할매도 첫 매도',ruleId:''});
+  assert.equal(noRuleUnique.state().tab,'plans');
+  assert.equal(noRuleUnique.run('selected()?.ticker'),'069500');
+  assert.equal(noRuleUnique.state().selectedPlan,null,'충돌 ID는 저장하지 않는다');
+  assert.deepEqual(noRuleUnique.calls.focused,['planMain']);
+  assert.equal(noRuleUnique.read(),undefined);
+  noRuleUnique.applyPlans(plain(sameDiff));
+  assert.equal(noRuleUnique.run('selected()?.ticker'),'069500','동기화 후에도 069500 유지');
+  assert.equal(noRuleUnique.read(),undefined);
+
+  // 3) 규칙 ID 없는 중복 종목은 보류
+  const noRuleDup=planSyncPage({plans:[sellPlan('a','069500'),sellPlan('b','069500')],tab:'buys'});
+  noRuleDup.openPush({ticker:'069500',line:'분할매도 첫 매도',ruleId:''});
+  assert.equal(noRuleDup.state().tab,'buys');
+  assert.deepEqual(noRuleDup.calls.focused,[]);
+
+  // 4) 직접 목록 선택: 중복 ID에서 둘째(069500) 클릭 시 069500만, 첫째(111111) 클릭 시 111111 방문·readAt 생성
+  const direct=planSyncPage({plans:plain(sameDiff),tab:'plans'});
+  direct.openPush({ticker:'069500',line:'분할매도 첫 매도',ruleId:'trade:plan:same:0'});
+  assert.equal(direct.read(),undefined);
+  direct.planButtons()[1].onclick();
+  assert.equal(direct.run('selected()?.ticker'),'069500');
+  assert.equal(direct.read(),undefined,'둘째 클릭으로 첫째(111111)를 방문하지 않는다');
+  direct.planButtons()[0].onclick();
+  assert.equal(direct.run('selected()?.ticker'),'111111');
+  assert.ok(direct.read(),'첫째(111111) 직접 클릭은 보류 푸시를 해제하고 readAt을 저장한다');
+  assert.equal(direct.storedRead(),direct.read());
+
+  // 5) 늦은 동기화로 중복 ID가 해소되면 보류 중이던 푸시가 정확히 069500으로 이동한다.
+  const late=planSyncPage({plans:plain(sameDiff),tab:'buys'});
+  late.openPush({ticker:'069500',line:'분할매도 첫 매도',ruleId:'trade:plan:same:0'});
+  assert.equal(late.state().tab,'buys');
+  assert.equal(late.read(),undefined);
+  late.applyPlans([sellPlan('other','111111','첫 계획'),sellPlan('same','069500','둘째 계획')]);
+  late.flush();
+  assert.equal(late.state().tab,'plans');
+  assert.equal(late.run('selected()?.ticker'),'069500');
+  assert.equal(late.state().selectedPlan,'same');
+  assert.deepEqual(late.calls.focused,['planMain']);
+  assert.equal(late.read(),undefined);
+
+  // 6) 정상 명시적 ID 이동
+  const normal=planSyncPage({plans:[sellPlan('other','111111'),sellPlan('stable','069500')],tab:'buys'});
+  normal.openPush({ticker:'069500',line:'분할매도 첫 매도',ruleId:'trade:plan:stable:0'});
+  assert.equal(normal.state().tab,'plans');
+  assert.equal(normal.run('selected()?.ticker'),'069500');
+  assert.equal(normal.state().selectedPlan,'stable');
+  assert.deepEqual(normal.calls.focused,['planMain']);
+  assert.equal(normal.read(),undefined);
+
+  // 7) 이미 확정 선택된 111111 분할매도 탭에서 보류 푸시가 들어와도 pushAllowsAlertCardVisit이 방문을 차단한다.
+  const held=planSyncPage({plans:[sellPlan('other','111111')],tab:'plans',selectedPlan:'other'});
+  held.openPush({ticker:'069500',line:'분할매도 첫 매도',ruleId:'trade:plan:missing:0'});
+  assert.equal(held.run('selected()?.ticker'),'111111');
+  assert.equal(held.read(),undefined,'보류 푸시 중에는 기존 확정 분할매도 카드도 방문하지 않는다');
+  assert.equal(held.storedRead(),undefined);
+  held.planButtons()[0].onclick();
+  assert.ok(held.read(),'직접 선택 시 보류 푸시가 해제되고 readAt이 기록된다');
+});
+
+test('분할매수 편입 링크와 푸시도 대상 삭제·교체·중복 ID에서 다른 종목의 readAt을 만들지 않는다',()=>{
+  const mkAssets=items=>({version:1,allocation:{groups:[{id:'g1',name:'계좌1',items}]}});
+  const buyItem=(id,ticker,name)=>({id,ticker,name,buyPlan:{stages:[{id:'s1',price:10000,amount:10}]}});
+  // 1) 편입 링크 진입 후 늦은 자산 동기화로 삭제·중복·교체
+  for(const [label,nextItems] of [
+    ['삭제',[buyItem('other','111111','A')]],
+    ['다른 종목 ID 중복',[buyItem('stable','111111','A'),buyItem('stable','069500','B')]],
+    ['교체',[buyItem('other','222222','A'),buyItem('stable','111111','B')]],
+  ]){
+    const p=planSyncPage({tab:'plans',alertKind:'buy',assets:mkAssets([buyItem('other','111111','A'),buyItem('stable','069500','B')])});
+    p.openGo('stable','buys');
+    assert.equal(p.read(),undefined,label);
+    p.ctx.assetStore.doc=mkAssets(nextItems);
+    for(const fn of p.assetListeners)fn('change');
+    p.flush();
+    assert.deepEqual(p.calls.focused,[],`${label}: 잘못된 강조 차단`);
+    assert.equal(p.read(),undefined,`${label}: 111111 readAt 생성 금지`);
+    assert.equal(p.storedRead(),undefined);
+    const idx=nextItems.findIndex(x=>x.ticker==='111111');
+    p.buyButtons()[idx].onclick();
+    assert.ok(p.read(),`${label}: 직접 선택 대조군 readAt 생성`);
+  }
+
+  // 2) 분할매수 중복 ID 푸시 보류 및 직접 목록 선택
+  const dupAssets=mkAssets([buyItem('same','111111','A'),buyItem('same','069500','B')]);
+  const q=planSyncPage({tab:'plans',alertKind:'buy',assets:dupAssets});
+  const buyTarget={ticker:'069500',line:'분할매수 1차',ruleId:'trade:buy:same:s1'};
+  assert.equal(q.ctx.pushAlertDestination(buyTarget),null);
+  q.openPush(buyTarget);
+  assert.equal(q.state().tab,'plans');
+  assert.deepEqual(q.calls.focused,[]);
+  assert.equal(q.read(),undefined);
+  q.ctx.openTab('buys');
+  q.buyButtons()[1].onclick();
+  assert.equal(q.run('purchasePlanner.picked()?.ticker'),'069500');
+  assert.equal(q.read(),undefined);
+  q.buyButtons()[0].onclick();
+  assert.equal(q.run('purchasePlanner.picked()?.ticker'),'111111');
+  assert.ok(q.read());
 });

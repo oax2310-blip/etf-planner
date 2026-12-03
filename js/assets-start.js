@@ -35,7 +35,7 @@ el("importInput").onchange=async e=>{ const file=e.target.files?.[0]; if(!file) 
   try{ const incoming=cleanAssets(externalData.assets(JSON.parse(await file.text()))); if(!incoming||assetsBlank(incoming)) throw Error("자산 현황 백업 형식이 아닙니다.");
     const names=ASSET_SECTIONS.filter(s=>incoming[s]).map(s=>({allocation:"자산 배분",ledger:"월별 손익",savings:"저축 계획",installments:"할부 계산"}[s]));
     if(!confirm(`${names.join("·")} 기록을 이 파일로 바꿀까요? 지금 기록은 이 기기에 보관합니다.`)) return;
-    assetStore.restore(incoming); render(); alert("복원했습니다."); }
+    if((await assetStore.restore(incoming))===false)throw Error("이 기기에 저장하지 못해 복원하지 않았습니다."); render(); alert("복원했습니다."); }
   catch(err){ alert(`복원 실패: ${err.message}`); }
   e.target.value=""; };
 // 탭 전환은 모든 탭 파일을 불러온 뒤 연결한다(불러오는 중 누른 탭이 아직 없는 화면 함수를 부르지 않게).

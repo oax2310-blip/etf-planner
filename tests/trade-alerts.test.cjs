@@ -337,3 +337,145 @@ test('quiet 계산은 달러선물 계약 회차만 더하고 같은 가격에 �
   l.contracts=6;l.tranches=[0,0,1,1,2,2].map(slot=>({slot,completed:false,notify:false}));l.tranches[3].notify=true;l.tranches[4].completed=l.tranches[5].completed=true;
   assert.deepEqual(get().map(r=>[r.id,r.notify]),[['trade:future:0',false],['trade:future:0:2',undefined]],'완료한 가격 회차는 제외');
 });
+
+test('카드 스위치는 유효 미완료 규칙 중 하나만 ON이어도 켜지고 두 계획의 예외를 함께 정리한다',()=>{
+  const ctx=load(),a=sale({notify:{start:false,sales:false,saleOverrides:{1:true}}}),
+    b=sale({id:'second',notify:{start:false,sales:true,saleOverrides:{2:false}}}),c=sale({id:'other',ticker:'BBB'});
+  let checked=true,saves=0;
+  const button={getAttribute:()=>String(checked)};
+  Object.assign(ctx,{state:{plans:[a,b,c]},priceData:quote(),esc:String,$$:()=>[button],save:()=>saves++});
+  const before=JSON.stringify(ctx.state);
+  assert.match(ctx.tradeCardSwitch('plan','AAA','분할매도'),/aria-checked="true"/);
+  assert.equal(JSON.stringify(ctx.state),before);
+  ctx.bindTradeCardSwitch('plan','AAA',()=>{});
+  button.onclick();
+  assert.deepEqual(a.notify,{start:false,sales:false});
+  assert.deepEqual(b.notify,{start:false,sales:false});
+  checked=false;button.onclick();
+  const stamp=a.notify.onAt;
+  assert.ok(Number.isFinite(Date.parse(stamp)));
+  assert.equal(b.notify.onAt,stamp);
+  assert.equal(c.notify,undefined);
+  checked=true;button.onclick();
+  assert.equal(a.notify.onAt,stamp);
+  assert.equal(b.notify.onAt,stamp);
+  assert.equal(saves,3);
+});
+
+test('네 매매 카드에서 기준가 대기 중에도 저장된 ON을 한 번 눌러 OFF로 바꾼다',()=>{
+  const stamp='2026-10-05T01:01:00Z';
+  const salePlan=sale({startAuto:true,startLabel:'60일선',startPrice:null,endPrice:null,
+    notify:{start:true,sales:true,onAt:stamp}});
+  const future={positions:[{month:'202612',contracts:8}],buyPlan:{startLine:'25일선',endLine:'32일선',contracts:3,units:['일선']},
+    levels:[{days:25,contracts:3,notify:false,tranches:[{slot:0,notify:true},{slot:1},{slot:2}]},{days:32,contracts:0}],
+    notify:{levels:false,onAt:stamp},
+    rebuy:{lowPrice:1400,floorLine:'25일선',contracts:8,steps:2,cuts:[],stages:[],
+      notify:{cuts:false,cutsOverrides:{1:true},onAt:stamp}}};
+  const etf=rebuy({lowPrice:120,shares:400,sellPct:5,stages:[{name:'25선',notify:true}],
+    cuts:[{shares:100,price:120}],notify:{breakdown:false,cuts:false,buys:false,onAt:stamp}});
+  const state={plans:[salePlan],futures:future,rebuy:{items:[etf]}};
+  const missing={updatedAt:stamp,stocks:{},futures:{}};
+  const recovered={updatedAt:'2026-10-05T01:03:00Z',stocks:{
+    AAA:{kind:'해외',asOf:'2026-10-05',close:115,ma:{'60일선':100,'25개월선':120}},
+    TEST:{kind:'해외',asOf:'2026-10-05',close:105,ma:{'25선':110}}},
+    futures:{202612:{kind:'달러선물',asOf:'2026-10-05',close:1420,ma:{'25일선':1400,'32일선':1430}}}};
+  for(const [kind,ticker,plan] of [['plan','AAA',salePlan],['future','202612',future],
+    ['future-rebuy','202612',future.rebuy],['rebuy','TEST',etf]]){
+    const ctx=load(),current=()=>ctx.tradeCardSwitch(kind,ticker,kind),selector=r=>r.id.startsWith(`trade:${kind}:`);
+    const button={getAttribute:()=>String(current().includes('aria-checked="true"'))};
+    Object.assign(ctx,{state,priceData:missing,esc:String,$$:()=>[button],save(){}});
+    const before=JSON.stringify(state);
+    assert.equal(ctx.buildTradeAlertRules(state,missing).filter(selector).length,0,kind);
+    assert.match(current(),/aria-checked="true"/,kind);
+    assert.equal(JSON.stringify(state),before,kind);
+    ctx.bindTradeCardSwitch(kind,ticker,()=>{});
+    button.onclick();
+    assert.match(current(),/aria-checked="false"/,kind);
+    assert.equal(plan.notify.onAt,stamp,kind);
+    assert.ok(!Object.keys(plan.notify).some(key=>key.endsWith('Overrides')),kind);
+    assert.equal(ctx.buildTradeAlertRules(state,recovered).filter(selector).length,0,kind);
+  }
+});
+
+test('시세 대기 중 종료한 계좌와 계약은 묶음 스위치와 요약 개수에서 빠진다',()=>{
+  const ctx=load(),target={innerHTML:''},first=sale({id:'a',checked:[true,true,true],notify:{start:true,sales:true}}),
+    second=sale({id:'b',startPrice:null,endPrice:null,notify:{sales:false,saleOverrides:{2:true}}});
+  const future=futurePlan({levels:[{days:25,contracts:1,tranches:[{completed:true,notify:true}]}],notify:{levels:true}});
+  Object.assign(ctx,{state:{plans:[first,second],futures:future},priceData:{stocks:{}},esc:String,$:()=>target});
+  assert.match(ctx.tradeCardSwitch('plan','AAA','분할매도'),/aria-checked="true"/);
+  assert.match(ctx.tradeCardSwitch('future','202612','달러선물'),/aria-checked="false"/);
+  ctx.renderTradeAlertSummary();
+  assert.match(target.innerHTML,/분할매도 <b>1<\/b>/);
+  second.checked=[false,false,true];
+  assert.match(ctx.tradeCardSwitch('plan','AAA','분할매도'),/aria-checked="false"/);
+  ctx.renderTradeAlertSummary();
+  assert.match(target.innerHTML,/분할매도 <b>0<\/b>/);
+});
+
+test('선택적 onAt은 켜진 분할매도·선물·선물 재매수·재매수 규칙의 다른 출력을 바꾸지 않는다',()=>{
+  const ctx=load(),f=futurePlan();
+  ctx.setTradeLevelAll(f,true);
+  const data={plans:[sale({notify:{start:true,sales:false}})],futures:{...f,
+    rebuy:{lowPrice:1400,floorPrice:1300,contracts:8,steps:2,stages:[{name:'25선',price:1390}],notify:{breakdown:true,cuts:true}}},
+    rebuy:{items:[rebuy({notify:{breakdown:true,cuts:true,buys:true}})]}};
+  const baseline=plain(ctx.buildTradeAlertRules(data,null,true)),onAt='2026-10-06T01:01:00.000Z';
+  for(const plan of [data.plans[0],data.futures,data.futures.rebuy,data.rebuy.items[0]])plan.notify.onAt=onAt;
+  const result=plain(ctx.buildTradeAlertRules(data,null,true));
+  assert.deepEqual(result.map(({onAt,...rule})=>rule),baseline);
+  assert.deepEqual(new Set(result.filter(r=>r.notify!==false).map(r=>r.id.split(':')[1])),new Set(['plan','future','future-rebuy','rebuy']));
+  for(const rule of result)assert.equal(rule.onAt,rule.notify===false?undefined:onAt);
+});
+
+test('선물과 두 재매수 스위치는 기존 예외를 걷고 ON 시각을 저장한다',()=>{
+  const ctx=load(),f=futurePlan(),r=rebuy({notify:{cutsOverrides:{0:true},buysOverrides:{0:false}},stages:[{name:'25선',price:9900,notify:false}]});
+  f.rebuy={notify:{cutsOverrides:{0:true},buysOverrides:{'stage:0':false}},stages:[]};
+  f.levels[0].notify=false;f.levels[0].tranches[0].notify=true;
+  let checked=false;
+  const button={getAttribute:()=>String(checked)};
+  Object.assign(ctx,{state:{futures:f,rebuy:{items:[r]}},$$:()=>[button],save(){}});
+  for(const [kind,ticker,plan] of [['future','202612',f],['future-rebuy','202612',f.rebuy],['rebuy','TEST',r]]){
+    ctx.bindTradeCardSwitch(kind,ticker,()=>{});
+    checked=false;button.onclick();const stamp=plan.notify.onAt;
+    assert.ok(Number.isFinite(Date.parse(stamp)));
+    assert.ok(!Object.keys(plan.notify).some(key=>key.endsWith('Overrides')));
+    checked=true;button.onclick();assert.equal(plan.notify.onAt,stamp);
+  }
+  assert.equal(f.levels[0].notify,undefined);
+  assert.equal(f.levels[0].tranches[0].notify,undefined);
+  assert.equal(r.stages[0].notify,undefined);
+});
+
+test('옛 단일 재매수 카드의 스위치는 목록으로 이전해도 기존 규칙과 알림 이동을 유지한다',()=>{
+  const ctx=load(),ticker='069500',stamp='2026-10-05T01:03:00.000Z';
+  const legacy={ticker,lowPrice:11000,steps:1,cuts:[{shares:108,price:10000}],notify:{buys:true},
+    stages:[{name:'25일선',done:true,price:8000,execPrice:8000,shares:10},{name:'60일선',done:false,price:0}]};
+  const state={rebuy:legacy},prices={updatedAt:stamp,stocks:{[ticker]:{kind:'국내',asOf:'2026-10-05',
+    close:9500,ma:{'25일선':8000,'60일선':9000}}}};
+  const saved=[],switchHtml=()=>ctx.tradeCardSwitch('rebuy',ticker,'재매수');
+  const button={getAttribute:()=>String(switchHtml().includes('aria-checked="true"'))};
+  Object.assign(ctx,{state,priceData:prices,esc:String,$$:()=>[button],id:()=>'new-id',
+    Date:class extends Date{constructor(){super(stamp);}},assetStore:{doc:{}},save:()=>saved.push(plain(state))});
+  for(const name of ['assets-calc.js','push.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../js',name),'utf8'),ctx);
+
+  const [rule]=plain(ctx.buildTradeAlertRules(state,prices));
+  assert.match(rule.id,/^trade:rebuy:legacy-0:buy:/);
+  assert.equal(button.getAttribute(),'true');
+  assert.equal(Object.hasOwn(legacy,'id'),false);
+  ctx.bindTradeCardSwitch('rebuy',ticker,()=>{});
+  button.onclick();
+  assert.equal(button.getAttribute(),'false');
+  button.onclick();
+  assert.equal(button.getAttribute(),'true');
+
+  assert.equal(saved[0].rebuy.items[0].id,'legacy-0');
+  assert.equal(saved[0].rebuy.items[0].notify.buys,false);
+  const stored=saved[1].rebuy.items[0];
+  assert.deepEqual(stored.cuts,legacy.cuts);
+  assert.deepEqual(stored.stages,legacy.stages);
+  assert.equal(stored.notify.onAt,stamp);
+  assert.deepEqual(plain(ctx.buildTradeAlertRules(saved[1],prices)),[{...rule,onAt:stamp}]);
+  assert.equal(ctx.pushAlertDestination({ticker,ruleId:rule.id}).rebuyRecord,state.rebuy.items[0]);
+
+  state.rebuy.items.unshift(legacy);
+  assert.equal(ctx.pushAlertDestination({ticker,ruleId:rule.id}),null);
+});
