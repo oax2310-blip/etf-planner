@@ -66,11 +66,12 @@ const linkedRecords=(()=>{
   const splitSearchLimit=65536;
   const splitOptions=v=>v.mixed?v.opts:[true,false];
   const exhaustiveSplitChoices=vars=>vars.length<=16&&vars.reduce((n,v)=>n*splitOptions(v).length,1)<=splitSearchLimit;
+  const stepHash=({from,to})=>Math.imul(from*1009+to,2654435761)|0;
   function splitPaths(){
-    const empty={next:null,previous:new Map()};
+    const empty={next:null,len:0,hash:0,previous:new Map()};
     function prepend(next,{from,to},optional=false){
       const key=(optional?"?":"")+from+":"+to;
-      if(!next.previous.has(key))next.previous.set(key,{from,to,next,optional,previous:new Map()});
+      if(!next.previous.has(key))next.previous.set(key,{from,to,next,optional,len:next.len+1,hash:(next.hash+stepHash({from,to}))|0,previous:new Map()});
       return next.previous.get(key);
     }
     return {empty,prepend,quantity:new Map(),price:new Map()};
@@ -265,9 +266,12 @@ const linkedRecords=(()=>{
       };
       return walk(0,0);
     }
-    // 긴 옛 이력은 제외가 적은 조합부터 확인한다. 탐색을 마치지 못한 결과는 이력 잠금의 근거로 삼을 수 없다.
-    for(const v of vars)setChoice(v,splitOptions(v)[0]);
+    // 긴 옛 이력은 모두 제외(동일 단위)와 제외가 적은 조합부터 확인한다. 탐색을 마치지 못한 결과는 이력 잠금의 근거로 삼을 수 없다.
     let remaining=Math.max(1,Math.floor(splitSearchLimit*16/splits.length));
+    for(const v of vars)setChoice(v,splitOptions(v).at(-1));
+    const none=remaining--<=0?undefined:test();
+    if(none!==false)return none;
+    for(const v of vars)setChoice(v,splitOptions(v)[0]);
     const omit=(start,count)=>{
       if(!count)return remaining--<=0?undefined:test();
       for(let i=start;i<=vars.length-count;i++){
@@ -324,16 +328,14 @@ const linkedRecords=(()=>{
     }
     return best;
   }
-  function splitRangeCheck(splits,choices,paths,checkpoint,pVal,aVal,digits,cache){
+  function splitRangeCheck(splits,choices,paths,segments,pVal,aVal,digits,cache){
     const p=pathBounds(pVal,possiblePath(splits,choices,0,paths),digits,cache);
     const a=pathBounds(aVal,possiblePath(splits,choices,1,paths),digits,cache);
     if(!intersects(p,a))return null;
-    if(!checkpoint)return ()=>true;
+    if(!segments)return ()=>true;
 
-    const {fixed}=choices,{index,before,after}=checkpoint;
+    const {before,after,start,end}=segments;
     const inputs=[Math.max(p[0],a[0]),Math.min(p[1],a[1])];
-    const start=[0,1].map(side=>buildSplitPath(splits,fixed,side,paths,0,index));
-    const end=[0,1].map(side=>buildSplitPath(splits,fixed,side,paths,index));
     const outputs=[pVal,aVal],prefixBounds=new Map(),suffixBounds=new Map(),forward=new Map();
     const forwardBounds=path=>{
       if(!forward.has(path))forward.set(path,inputs.map(x=>forwardValue(x,path,digits)));
@@ -349,6 +351,20 @@ const linkedRecords=(()=>{
       return intersects(pStart,pEnd)&&intersects(aStart,aEnd);
     };
   }
+  function samePathCheck({before,after,start,end}){
+    const headDiff=new Map(),tailDiff=new Map();
+    const diff=(paths,state)=>{
+      const [p,a]=paths.map(path=>path(state));
+      return [p.len-a.len,(p.hash-a.hash)|0];
+    };
+    return (state,selection)=>{
+      const head=selection&before,tail=selection&after;
+      if(!headDiff.has(head))headDiff.set(head,diff(start,state));
+      if(!tailDiff.has(tail))tailDiff.set(tail,diff(end,state));
+      const [hl,hh]=headDiff.get(head),[tl,th]=tailDiff.get(tail);
+      return hl+tl===0&&((hh+th)|0)===0;
+    };
+  }
   function searchSplitPair(pair,original,record,qty,applied,splits,key,locks,paths,allowEqual,accept,{priceCorrection=false,required}={}){
     const execution=original.kind==="sell"?original.value[1]?.execution:null;
     const all=buildSplitChoices(splits,key,locks);
@@ -361,16 +377,23 @@ const linkedRecords=(()=>{
     }
     const [sourcePrice,appliedPrice]=tradePrices(original,record);
     let possible;
-    if(choices.vars.length&&qty!==applied){
+    if(choices.vars.length){
+      const sameAllowed=allowEqual&&qty===applied;
       const checkpoint=exhaustiveSplitChoices(choices.vars)?searchCheckpoint(splits,choices.vars):null;
-      const quantity=splitRangeCheck(splits,choices,paths,checkpoint,qty,applied,6,paths.quantity);
-      if(!quantity)return false;
-      possible=quantity;
-      if(sourcePrice!==null&&appliedPrice!==null){
-        const price=splitRangeCheck(splits,choices,paths,checkpoint,sourcePrice,appliedPrice,4,paths.price);
-        if(!price)return false;
-        possible=(state,selection)=>quantity(state,selection)&&price(state,selection);
-      }
+      const segments=checkpoint&&{
+        ...checkpoint,
+        start:[0,1].map(side=>buildSplitPath(splits,choices.fixed,side,paths,0,checkpoint.index)),
+        end:[0,1].map(side=>buildSplitPath(splits,choices.fixed,side,paths,checkpoint.index)),
+      };
+      const quantity=splitRangeCheck(splits,choices,paths,segments,qty,applied,6,paths.quantity);
+      const price=quantity&&sourcePrice!==null&&appliedPrice!==null
+        ?splitRangeCheck(splits,choices,paths,segments,sourcePrice,appliedPrice,4,paths.price):quantity;
+      if(!sameAllowed&&(!quantity||!price))return false;
+      const pairCheck=quantity&&price?(quantity===price?quantity:(state,selection)=>quantity(state,selection)&&price(state,selection)):null;
+      if(sameAllowed&&segments){
+        const samePath=samePathCheck(segments);
+        possible=pairCheck?(state,selection)=>samePath(state,selection)||pairCheck(state,selection):samePath;
+      }else if(!sameAllowed)possible=pairCheck;
     }
     const matches=new Map();
     const check=(pPath,aPath)=>{
@@ -480,8 +503,8 @@ const linkedRecords=(()=>{
       if(!sSplits.length)continue;
       const sameIds=name==="remote"&&sSplits.length===targetIds.length&&sSplits.every((s,i)=>s.id===targetIds[i]);
       const remoteMatches=sameIds?new Set():null;
-      let common=null;
-      const result=searchSplitPair(snap,sOrig,sRec,sQty,sApplied,sSplits,key,locks,paths,true,state=>{
+      let common=null,allowPriceEdit=false;
+      const collect=state=>{
         if(remoteMatches)remoteMatches.add(assignmentKey(state));
         if(!common)common=state.slice();
         else for(let i=0;i<state.length;i++){
@@ -489,12 +512,18 @@ const linkedRecords=(()=>{
           if(first&&(state[i][0]!==first[0]||state[i][1]!==first[1]))common[i]=null;
         }
         return false;
-      });
+      };
+      let result=searchSplitPair(snap,sOrig,sRec,sQty,sApplied,sSplits,key,locks,paths,true,collect);
+      const [sPrice,sAppliedPrice]=tradePrices(sOrig,sRec);
+      if(!common&&sQty===sApplied&&sPrice!==null&&sAppliedPrice!==null&&sPrice!==sAppliedPrice){
+        allowPriceEdit=true;
+        result=searchSplitPair(snap,sOrig,sRec,sQty,sApplied,sSplits,key,locks,paths,true,collect,{priceCorrection:true});
+      }
       if(result===undefined){
         if(!common)return {locks,remoteSameSplits,constraints,unresolved:true};
         // 제한 전에 찾은 일부 결과만으로는 ID를 고정할 수 없다. 현재 후보를 기준에도 대입한다.
-        const inherited=new Map(locks);
-        constraints.push(required=>searchSplitPair(snap,sOrig,sRec,sQty,sApplied,sSplits,key,inherited,paths,true,()=>true,{required})===true);
+        const inherited=new Map(locks),options=allowPriceEdit?{priceCorrection:true}:{};
+        constraints.push(required=>searchSplitPair(snap,sOrig,sRec,sQty,sApplied,sSplits,key,inherited,paths,true,()=>true,{...options,required})===true);
         continue;
       }
       if(common){
@@ -582,11 +611,11 @@ const linkedRecords=(()=>{
     const value=plus(amounts?.value), appliedValue=plus(record.value);
     const [price,appliedPrice]=tradePrices(original,record);
     const priceOnly=qty===applied;
-    // 같은 수량이어도 엇갈린 분할 경로에서는 단위가 맞는 가격이어야 한다. 동일 경로의 가격 정정은 허용한다.
+    // 같은 수량·같은 가격이어도 엇갈린 분할 경로에서는 단위가 맞는 수량·가격이어야 한다. 동일 경로의 가격 정정은 허용한다.
     const valueMismatch=value!==null&&appliedValue!==null&&value!==appliedValue;
-    if(valueMismatch||qty!==null&&applied!==null&&(!priceOnly||price!==null&&appliedPrice!==null&&price!==appliedPrice)&&
+    if(valueMismatch||qty!==null&&applied!==null&&
       !splitExplainsTrade(pair,key,original,record,qty,applied,context,priceOnly)){
-      const field=priceOnly&&!valueMismatch?"가격의 분할 단위가":"수량 또는 금액이";
+      const field=priceOnly&&!valueMismatch&&price!==null&&appliedPrice!==null&&price!==appliedPrice?"가격의 분할 단위가":"수량 또는 금액이";
       throw Error(`체결과 계좌 반영에 기록한 ${field} 달라 동기화를 보류했습니다. 이전 화면을 닫고 체결과 자산 기록을 확인해 주세요.`);
     }
   }
