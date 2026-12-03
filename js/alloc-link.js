@@ -233,8 +233,8 @@ function apply(key, o, picks){
     const reflected=new Map([...rec.items,...unchanged].map(row=>[row.id,row]));
     rec.items=picks.map(({id,unit,qty})=>{
       const row=reflected.get(id);
-      if(!row)return {id,[unit]:0,qty};
-      return unit==="amount"||qty!==Math.abs(row.shares)?{...row,qty}:row;
+      if(!row)return unit==="shares"?{id,shares:0,qty}:{id,amount:0,qty};
+      return unit!=="shares"||qty!==Math.abs(row.shares)?{...row,qty}:row;
     });
   }
   const average=matchBuyAverage(a,key,before,o.trade);
