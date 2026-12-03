@@ -392,6 +392,7 @@ function rescale(key,trade,saveSource=false,commit,previousQty){
     const snapshot=buyAverageBefore(a,key),before=JSON.stringify(existing);
     if(existing.qty==null&&previousQty>0)existing.qty=previousQty;
     const rec=rescaleTrade(a,key,adjusted),average=matchBuyAverage(a,key,snapshot,adjusted);
+    if(adjusted.splitBasis)existing.splitBasis=adjusted.splitBasis;
     if(!saveSource&&!average&&JSON.stringify(a.trades[key])===before)return true;
     return savedAllocation(rec||average?()=>tradeToast(`자산 배분도 맞춤 · ${describe(rec||a.trades[key])}${average?" · 평균매수가 맞춤":""}`):null);
   });

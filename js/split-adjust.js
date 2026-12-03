@@ -176,9 +176,11 @@ const {splitPreview, applySplit, appendSplitLog} = (()=>{
       trade(item,key,rec.label||"자산 반영 체결",target=>{
         const execRows=s.execution?list(s.execution.rows):[],execById=new Map(execRows.filter(r=>r?.targetId).map(r=>[r.targetId,r]));
         const itemTicker=row=>reference(row?.ticker)||actual(assetById.get(row?.id))||(s.execution?resolvedExecution(execById.get(row?.id)):"");
+        const qtyTicker=row=>resolvedExecution(execById.get(row?.id))||itemTicker(row);
         const adjusted=typeof linkedRecords==="object"&&(s.execution||match(s.ticker))
           ?linkedRecords.splitEditedAmounts({planner:plannerData,assets:assetsDoc},key,opt):null;
         if(s.execution){
+          if(typeof linkedRecords==="object"&&adjusted===null){skip(item,[...path,"qty"],"체결 행 수량 확인 불가");return;}
           const n=number(rec.qty),unknownRows=[];
           let knownSum=0,delta=0,skipQty="";
           // 체결 환산량(qty)은 실제 반영량(shares·amount)과 별개다. 옛 행의 qty 누락은 기존 역산 규칙을 이용한다.
@@ -190,8 +192,8 @@ const {splitPreview, applySplit, appendSplitLog} = (()=>{
             if(rowQty!==null){
               const v=Math.abs(rowQty);
               knownSum+=v;
-              if(match(itemTicker(row)))delta+=(converted?.after??round(v*opt.to/opt.from,6))-v;
-            }else unknownRows.push({row,ticker:itemTicker(row)});
+              if(match(qtyTicker(row)))delta+=(converted?.after??round(v*opt.to/opt.from,6))-v;
+            }else unknownRows.push({row,ticker:qtyTicker(row)});
           }
           // 옛 통합 매도는 계좌 반영이 0으로 반올림된 행을 저장하지 않은 경우가 있다.
           for(const {before,after} of pending.values()){
@@ -236,7 +238,7 @@ const {splitPreview, applySplit, appendSplitLog} = (()=>{
         }
         for(const [i,row] of list(rec.items).entries()){
           const rp=[...path,"items",i],ticker=itemTicker(row);
-          change(item,target,row,rp,"qty","qty",ticker,{after:adjusted?.rows?.get(row.id)?.after??undefined});
+          change(item,target,row,rp,"qty","qty",qtyTicker(row),{after:adjusted?.rows?.get(row.id)?.after??undefined});
           fields(item,target,row,rp,["price","execPrice"],["plannedQty","shares","plannedShares"],ticker);
           if(number(row?.shares)!==null)fields(item,target,row,rp,[],["exact"],ticker);
         }
