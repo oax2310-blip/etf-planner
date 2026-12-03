@@ -1607,6 +1607,148 @@ test('13차 이전 화면이 취소 원본 한 키만 덮어쓰면 반영 기록
   assert.match(reopened.nodes.syncStatus.textContent,/취소된 체결의 계좌 반영.*보류/);
 });
 
+async function syncTradePair(pair,base){
+  const h=makeStorageSale(true,makeStorage({
+    [plannerTradeKey]:JSON.stringify(pair[0]),[assetTradeKey]:JSON.stringify(pair[1]),
+  }));
+  const server=gitRecords(base);
+  connectRecords(h,server,base);
+  await h.ctx.syncNow();
+  return {h,server};
+}
+
+test('14차 매도·손절·재매수 수량 불일치는 반영 원본을 덮어쓴 뒤에도 게시하지 않는다',async()=>{
+  for(const [open,key,change] of [
+    [makeStorageSale,saleKey,(ctx,qty)=>ctx.recordPlanQuantity(ctx.state.plans[0],0,qty)],
+    [makeStorageRebuy,'cut:a:0',(ctx,qty)=>ctx.applyRebuyCut(0,{shares:qty,price:9900})],
+    [makeStorageRebuy,'rebuy:a:25일선:0',(ctx,qty)=>ctx.applyRebuyBuy(0,0,{shares:qty,price:9000,partial:true})],
+  ]){
+    const left=open(),right=open(),base=readPair(left);
+    change(left.ctx,3);change(right.ctx,4);
+    const [p,a]=readPair(left),otherAssets=readPair(right)[1];
+    assert.equal(a.allocation.trades[key].qty,3,key);
+    assert.equal(otherAssets.allocation.trades[key].qty,4,key);
+    const mixed=[p,otherAssets];
+    const {h,server}=await syncTradePair(mixed,base);
+    assert.match(h.nodes.syncStatus.textContent,/수량 또는 금액이 달라 동기화를 보류/);
+    assert.deepEqual(readPair(h),mixed);
+    assert.deepEqual(recordsFiles.map(server.record),base);
+    assert.equal(server.published.length,0,key);
+    const normal=await syncTradePair([p,a],base);
+    assert.equal(normal.server.published.length,1,key);
+    assert.equal(normal.server.record(recordsFiles[1]).allocation.trades[key].qty,3);
+  }
+});
+
+test('14차 금액 기준 매도는 실제 계좌 금액 대신 체결 금액을 비교한다',async()=>{
+  const edit=makePlanHarness({realStorage:true,
+    plans:[makeSellPlan('stable','111111',{holdings:[],valueKrw:20,fills:{0:{plannedValue:10,value:2,price:10000}}})],
+    alloc:testAllocation([{id:'a',ticker:'111111',name:'가상 ETF',amount:48,base:20000}],
+      {[saleKey]:{value:2,price:10000,items:[{id:'a',amount:-1}]}}),
+  });
+  const base=readPair(edit);
+  edit.ctx.recordPlanQuantity(edit.ctx.state.plans[0],0,5);
+  const pair=readPair(edit),fill=pair[0].plans[0].fills[0],record=pair[1].allocation.trades[saleKey];
+  assert.equal(fill.value,record.value);
+  assert.ok(record.items[0].amount);
+  assert.notEqual(Math.abs(record.items[0].amount),record.value);
+  const normal=await syncTradePair(pair,base);
+  assert.equal(normal.server.published.length,1);
+  record.value++;
+  const {server,h}=await syncTradePair(pair,base);
+  assert.equal(server.published.length,0);
+  assert.match(h.nodes.syncStatus.textContent,/수량 또는 금액이 달라 동기화를 보류/);
+});
+
+test('14차 통합·추종 ETF 매도는 표시 수량이 달라도 실제 체결 수량이 맞으면 게시한다',async()=>{
+  for(const group of [false,true]){
+    const items=group?[{...testAsset('a','111111'),tradeTicker:'069500'},testAsset('b','111111')]:[testAsset('a','069500')];
+    const h=makePlanHarness({realStorage:true,alloc:testAllocation(items),
+      plans:[makeSellPlan('stable','111111',group?{}:{sellTargetId:'a'})]});
+    const base=readPair(h);
+    if(group)h.ctx.recordPlanGroupFill(h.ctx.state.plans[0],0,new Map([['a',4]]));
+    else h.ctx.recordPlanQuantity(h.ctx.state.plans[0],0,4);
+    const pair=readPair(h),fill=pair[0].plans[0].fills[0],record=pair[1].allocation.trades[saleKey];
+    assert.equal(fill.execution.qty,record.qty);
+    assert.notEqual(fill.qty,record.qty);
+    assert.equal((await syncTradePair(pair,base)).server.published.length,1);
+    record.qty++;
+    assert.equal((await syncTradePair(pair,base)).server.published.length,0);
+  }
+});
+
+test('14차 보유량 한도·반영 안 함·옛 수량 없는 반영은 허용한다',async()=>{
+  const edit=makePlanHarness({realStorage:true,
+    plans:[makeSellPlan('stable','111111',{fills:{0:{plannedQty:10,qty:1,price:10000}}})],
+    alloc:testAllocation([testAsset('a','111111',1)],{[saleKey]:tradeRecord('a',1)})});
+  const base=readPair(edit);
+  edit.ctx.recordPlanQuantity(edit.ctx.state.plans[0],0,5);
+  const pair=readPair(edit),record=pair[1].allocation.trades[saleKey];
+  assert.equal(record.qty,5);
+  assert.equal(record.items[0].shares,-2);
+  assert.equal((await syncTradePair(pair,base)).server.published.length,1);
+  delete record.qty;
+  assert.equal((await syncTradePair(pair,base)).server.published.length,1);
+  delete pair[1].allocation.trades[saleKey];
+  assert.equal((await syncTradePair(pair,base)).server.published.length,1);
+});
+
+test('14차 액면분할은 한 원본만 한두 번 환산해도 분할 이력과 맞으면 게시한다',async()=>{
+  const h=makeStorageSale();
+  h.ctx.recordPlanQuantity(h.ctx.state.plans[0],0,5);
+  const base=readPair(h);
+  base[1].allocation.trades[saleKey].at='2026-11-01T00:00:00Z';
+  vm.runInContext(loadFile('split-adjust.js'),h.ctx,{filename:'split-adjust.js'});
+  for(const groups of [{allocation:false,trades:false},{plans:false}])for(const count of [1,2]){
+    h.ctx.splitFixture={base,groups,count};
+    const pair=plain(runTrade(h,`(()=>{
+      const {base,groups,count}=splitFixture;
+      let [p,a]=base;
+      for(let i=0;i<count;i++){
+        const exDate='2026-11-1'+i;
+        const entry={ticker:'111111',from:1,to:2+i,exDate,id:'split-'+i,appliedAt:exDate+'T00:00:00Z'};
+        const r=applySplit(p,a,splitPreview(p,a,entry),{groups});
+        p=appendSplitLog(r.plannerData,{...entry,planner:r.plannerChanged,assets:r.assetsChanged});a=r.assetsDoc;
+      }
+      return [p,a];
+    })()`));
+    assert.notEqual(pair[0].plans[0].fills[0].qty,pair[1].allocation.trades[saleKey].qty);
+    assert.equal((await syncTradePair(pair,base)).server.published.length,1);
+    const price=pair[1].allocation.trades[saleKey].price;
+    pair[1].allocation.trades[saleKey].price=pair[0].plans[0].fills[0].price;
+    assert.equal((await syncTradePair(pair,base)).server.published.length,0);
+    pair[1].allocation.trades[saleKey].price=price;
+    pair[1].allocation.trades[saleKey].qty++;
+    assert.equal((await syncTradePair(pair,base)).server.published.length,0);
+  }
+});
+
+test('14차 통합 매도에서 한 종목의 분할은 해당 체결 행만 환산해도 게시한다',async()=>{
+  const h=makePlanHarness({realStorage:true,plans:[makeSellPlan('stable','111111')],alloc:testAllocation([
+    {...testAsset('a','111111',9),tradeTicker:'069500'},testAsset('b','111111'),
+  ])});
+  h.ctx.recordPlanGroupFill(h.ctx.state.plans[0],0,new Map([['a',4],['b',3]]));
+  const base=readPair(h);
+  base[1].allocation.trades[saleKey].at='2026-11-01T00:00:00Z';
+  assert.equal(base[0].plans[0].fills[0].execution.qty,7);
+  vm.runInContext(loadFile('split-adjust.js'),h.ctx,{filename:'split-adjust.js'});
+  for(const groups of [{allocation:false,trades:false},{plans:false}])for(const [from,to] of [[1,2],[3,1]]){
+    h.ctx.splitFixture={base,groups,from,to};
+    const pair=plain(runTrade(h,`(()=>{
+      const {base:[p,a],groups,from,to}=splitFixture;
+      const entry={ticker:'069500',from,to,exDate:'2026-11-10',id:'split',appliedAt:'2026-11-10T00:00:00Z'};
+      const r=applySplit(p,a,splitPreview(p,a,entry),{groups});
+      return [appendSplitLog(r.plannerData,{...entry,planner:r.plannerChanged,assets:r.assetsChanged}),r.assetsDoc];
+    })()`));
+    const qty=pair[0].plans[0].fills[0].execution.qty, splitQty=3+Number((4*to/from).toFixed(6));
+    assert.ok(Math.abs(qty-(groups.plans===false?7:splitQty))<1e-9);
+    assert.ok(Math.abs(pair[1].allocation.trades[saleKey].qty-(groups.plans===false?splitQty:7))<1e-9);
+    assert.equal((await syncTradePair(pair,base)).server.published.length,1);
+    pair[1].allocation.trades[saleKey].qty++;
+    assert.equal((await syncTradePair(pair,base)).server.published.length,0);
+  }
+});
+
 test('12차 수집기 HEAD만 바뀌면 같은 쌍을 재게시하고, 상한에 닿으면 ref를 변경하지 않는다',async()=>{
   for(const exhaustion of [false,true]){
     const h=makeStorageSale(),base=readPair(h),server=gitRecords(base);

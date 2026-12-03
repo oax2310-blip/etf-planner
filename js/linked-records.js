@@ -52,13 +52,69 @@ const linkedRecords=(()=>{
       if(buys.length)item.buys=buys;else delete item.buys;
     }
   }
-  // 잠금을 모르는 이전 화면이 한 원본만 덮어쓴 경우, 취소된 회차에 남은 반영을 게시하지 않는다.
+  function executionAmounts(original){
+    const {kind,value}=original;
+    if(kind==="sell"){
+      const fill=value[1];
+      // 통합·추종 ETF 매도에서 바깥 qty·value는 기준 ETF로 환산한 표시값이다.
+      return fill?.execution?{qty:fill.execution.qty}:fill;
+    }
+    return {qty:Array.isArray(value)?value[0]:value?.shares};
+  }
+  function splitExplainsQuantity(pair,original,record,qty,applied){
+    const execution=original.kind==="sell"?original.value[1]?.execution:null;
+    const at=Date.parse(record.at);
+    const tickerOf=row=>linkTicker(row.ticker||assetTradeTicker(allocItemById(pair.assets?.allocation,row.targetId)));
+    const splits=(pair.planner.splitLog||[]).filter(split=>!split.dismissed&&!(Date.parse(split.appliedAt)<at));
+    const round=(n,digits)=>Number(n.toFixed(digits));
+    // 플래너·자산에서 일부만 환산한 이력은 해당 종목과 환산값이 맞을 때 인정한다.
+    if(!execution?.group){
+      const ticker=execution?tickerOf(execution):linkTicker(original.ticker);
+      const matches=splits.filter(split=>linkTicker(split.ticker)===ticker);
+      // 일반 매도는 출처와 반영의 체결가도 같은 단위다. 수량 비율만 우연히 같은 정정은 제외한다.
+      const sourcePrice=original.kind==="sell"&&!execution?plus(original.value[1]?.price):null;
+      const appliedPrice=plus(record.price);
+      function explains(side,other,before,after,price,afterPrice){
+        const fits=steps=>{
+          let q=before,p=price;
+          for(const {from,to} of steps){
+            q=round(q*(to/from),6);
+            if(p!==null)p=round(p*(from/to),4);
+          }
+          return q===after&&(p===null||afterPrice===null||p===afterPrice);
+        };
+        if(matches.some(split=>split[side]&&fits([split])))return true;
+        const oneSided=matches.filter(split=>split[side]&&!split[other]);
+        return oneSided.length>1&&fits(oneSided);
+      }
+      return explains("planner","assets",applied,qty,appliedPrice,sourcePrice)||
+        explains("assets","planner",qty,applied,sourcePrice,appliedPrice);
+    }
+    return splits.some(({ticker,from,to,planner,assets})=>{
+      const code=linkTicker(ticker);
+      const changed=(execution.rows||[]).filter(row=>tickerOf(row)===code).map(row=>plus(row.qty)).filter(Boolean);
+      if(!changed.length)return false;
+      const affected=changed.reduce((sum,n)=>sum+n,0), rest=qty-affected;
+      const scaled=changed.reduce((sum,n)=>sum+round(n*to/from,6),0);
+      // 플래너 쪽이 환산됐다면 이미 반올림한 행을 역산하지 않는다. 6자리 반올림 오차는 행당 최대 0.0000005주다.
+      return planner&&Math.abs(affected-(applied-rest)*to/from)<=changed.length*0.0000005+1e-8||
+        assets&&Math.abs(rest+scaled-applied)<1e-8;
+    });
+  }
+  // 취소 후 잔존 반영과 구형 탭 경쟁의 서로 다른 체결을 게시 전에 감지한다.
   function assertPaired(pair){
     for(const key of keys(pair)){
-      if(!trades(pair)[key])continue;
-      const original=target(pair.planner,key);
-      if(original&&(original.kind==="sell"?!original.value.some(Boolean):original.value===null)){
+      const record=trades(pair)[key], original=record&&target(pair.planner,key);
+      if(!original)continue;
+      if(original.kind==="sell"?!original.value.some(Boolean):original.value===null){
         throw Error("취소된 체결의 계좌 반영이 남아 동기화를 보류했습니다. 이전 화면을 닫고 체결과 자산 기록을 확인해 주세요.");
+      }
+      // 반영의 체결 입력값만 비교한다. 계좌의 items 증감은 환산·반올림·보유량 한도로 달라질 수 있다.
+      const amounts=executionAmounts(original), qty=plus(amounts?.qty), applied=plus(record.qty);
+      const value=plus(amounts?.value), appliedValue=plus(record.value);
+      if(value!==null&&appliedValue!==null&&value!==appliedValue||
+        qty!==null&&applied!==null&&qty!==applied&&!splitExplainsQuantity(pair,original,record,qty,applied)){
+        throw Error("체결과 계좌 반영에 기록한 수량 또는 금액이 달라 동기화를 보류했습니다. 이전 화면을 닫고 체결과 자산 기록을 확인해 주세요.");
       }
     }
   }
