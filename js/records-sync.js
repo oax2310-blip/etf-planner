@@ -9,7 +9,7 @@ const recordsSync=(()=>{
   const stale=()=>Object.assign(Error("다른 화면에서 기록을 바꿨습니다. 다시 확인합니다."),{stale:true});
   const same=(a,b)=>JSON.stringify(a??null)===JSON.stringify(b??null);
   const stamp=()=>[tradeStorage.revision(),...parts.map(part=>tradeStorage.read(localKeys[part]))];
-  const verify=expected=>{if(tradeStorage.pending()||!same(stamp(),expected))throw stale();};
+  const verify=expected=>{if(tradeStorage.pending()||stamp().some((value,index)=>value!==expected[index]))throw stale();};
   const encode=text=>{
     const bytes=new TextEncoder().encode(text),chunks=[];
     for(let i=0;i<bytes.length;i+=0x8000)chunks.push(String.fromCharCode(...bytes.subarray(i,i+0x8000)));
@@ -29,11 +29,13 @@ const recordsSync=(()=>{
     if(!repo.default_branch||!(/^[A-Za-z0-9._/-]+$/).test(repo.default_branch))throw Error("데이터 저장소의 기본 브랜치를 확인해 주세요.");
     return repo.default_branch.split("/").map(encodeURIComponent).join("/");
   }
-  async function readTree(cfg,expected,ref){
+  async function readHead(cfg,expected,ref){
     const response=await request(cfg,expected,"GET",`/git/ref/heads/${ref}`);
     if(response.status===404||response.status===409)throw Error("데이터 저장소의 기본 브랜치를 먼저 초기화해 주세요.");
     if(!response.ok)throw Error(`기록 읽기 실패 (${response.status})`);
-    const head=(await response.json()).object.sha;
+    return (await response.json()).object.sha;
+  }
+  async function readTree(cfg,expected,head){
     const tree=(await json(cfg,expected,"GET",`/git/commits/${head}`)).tree.sha;
     const listing=await json(cfg,expected,"GET",`/git/trees/${tree}`);
     if(listing.truncated)throw Error("데이터 저장소의 파일 목록을 모두 읽지 못했습니다.");
@@ -55,17 +57,21 @@ const recordsSync=(()=>{
   }
   async function transaction(cfg,expected,decide,accept){
     const ref=await branch(cfg,expected);
-    let parent=await readTree(cfg,expected,ref), remote=await readPair(cfg,expected,parent), next=await decide(remote);
+    let parent=await readTree(cfg,expected,await readHead(cfg,expected,ref)), remote=await readPair(cfg,expected,parent), next=await decide(remote);
     for(let attempt=0;next;attempt++){
       verify(expected);
       const changed=parts.filter(part=>next[part]!==undefined&&!same(next[part],remote[part]));
       if(!changed.length)return accept(next,expected);
-      const latest=await readTree(cfg,expected,ref);
-      if(!same(latest.shas,parent.shas)){
-        if(attempt>=maxRetries)throw retry();
-        parent=latest;remote=await readPair(cfg,expected,parent);next=await decide(remote);continue;
+      // 같은 커밋 SHA의 트리와 블롭은 바뀌지 않는다. ref가 움직인 경우에만 목록을 다시 읽는다.
+      const head=await readHead(cfg,expected,ref);
+      if(head!==parent.head){
+        const latest=await readTree(cfg,expected,head);
+        if(!same(latest.shas,parent.shas)){
+          if(attempt>=maxRetries)throw retry();
+          parent=latest;remote=await readPair(cfg,expected,parent);next=await decide(remote);continue;
+        }
+        parent=latest;
       }
-      parent=latest;
       const entries=await Promise.all(changed.map(async part=>{
         const content=encode(JSON.stringify(next[part],null,2)+"\n");
         const {sha}=await json(cfg,expected,"POST","/git/blobs",{encoding:"base64",content});
@@ -77,8 +83,9 @@ const recordsSync=(()=>{
       if(result.ok)return accept(next,expected);
       if(result.status!==409&&result.status!==422)throw Error(`기록 저장 실패 (${result.status})`);
       if(attempt>=maxRetries)throw retry();
-      const current=await readTree(cfg,expected,ref);
-      if(current.head===parent.head)throw Error(`기록 저장 실패 (${result.status})`);
+      const currentHead=await readHead(cfg,expected,ref);
+      if(currentHead===parent.head)throw Error(`기록 저장 실패 (${result.status})`);
+      const current=await readTree(cfg,expected,currentHead);
       if(!same(current.shas,parent.shas)){
         remote=await readPair(cfg,expected,current);next=await decide(remote);
       }

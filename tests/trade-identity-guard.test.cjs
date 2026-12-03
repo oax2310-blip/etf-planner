@@ -1998,6 +1998,11 @@ test('16차 금액 행 통합 매도의 누적·순차·역분할·부분 선택
       assert.equal((await syncAssetOnly([pair[0],edited],pair,pair)).server.published.length,1,`${kind} ${label} assets 게시`);
       const bad=plain(pair);bad[1].allocation.trades[saleKey].qty=13;
       assert.equal((await syncTradePair(bad,base)).server.published.length,0,`${kind} ${label} index 불일치 차단`);
+      if(label==='자산 단독 2회'){
+        bad[1].allocation.trades[saleKey].qty=16.000001;
+        assert.equal((await syncTradePair(bad,base)).server.published.length,0,`${kind} 최소 수량 단위 변조 차단`);
+        bad[1].allocation.trades[saleKey].qty=13;
+      }
       const badEdited=plain(bad[1]);badEdited.savings={savedAt:'2026-11-20T00:00:00Z',actual:[{ym:'2026-11',amount:100}]};
       assert.equal((await syncAssetOnly([bad[0],badEdited],bad,bad)).server.published.length,0,`${kind} ${label} assets 불일치 차단`);
     }
@@ -2490,7 +2495,7 @@ test('20차 가변 이력 11·12·13개와 총 200건의 불일치는 적은 반
 
 test('20차 같은 비율이어도 옛 이력 선택 범위와 기준·원격의 잠금을 지킨다',async()=>{
   const runner=splitRunner();
-  for(const [legacy,selected,published] of [[11,9,1],[12,10,1],[13,11,0],[13,12,1]]){
+  for(const [legacy,selected,published] of [[11,9,1],[12,10,1],[13,11,1],[13,12,1],[14,12,0],[14,13,1]]){
     const {pair,base,keys:[key]}=splitSearchFixture(legacy,40);
     // 원본 1주@8192에서 P 쪽을 selected번 1:2 분할. 새 이력의 1:2→2:1은 양쪽에서 값이 복원된다.
     const fill=pair[0].plans[0].fills[0],record=pair[1].allocation.trades[key];
@@ -2584,7 +2589,7 @@ test('21차 서로 다른 비율의 혼합 이력 200건과 정상 체결 24건�
 
 test('21차 서로 다른 옛 비율이 섞여도 11·12·13개 선택 경계와 잠금을 지킨다',async()=>{
   const runner=splitRunner();
-  for(const [legacy,applyAll,accepted] of [[11,false,true],[12,false,true],[13,false,false],[13,true,true]]){
+  for(const [legacy,applyAll,accepted] of [[11,false,true],[12,false,true],[13,false,true],[13,true,true],[14,false,false]]){
     const {pair,base}=interleavedSplitFixture(runner,legacy,200-legacy,1,applyAll);
     const {verdict}=measureSplitSearch(runner,pair,base);
     const tag=`옛 이력 ${legacy}건, 전체 적용 ${applyAll}`;
@@ -2650,6 +2655,42 @@ test('21차 자산 게시 검증도 양보 뒤 최신 저장 상태를 확인한
     assert.equal(server.published.length,stale?0:1);
     if(stale)assert.ok(server.requests.every(({method})=>method==='GET'),'이전 검사 결과의 Git 쓰기 차단');
   }
+});
+
+test('기록 저장 전 HEAD가 같으면 트리를 재조회하지 않고 파일 쌍을 한 번에 게시한다',async()=>{
+  const h=makeStorageSale(),base=readPair(h),server=gitRecords(base);
+  connectRecords(h,server,base);
+  cancelSale(h);
+  await h.ctx.syncNow();
+  const paths=server.requests.filter(r=>r.method==='GET').map(r=>r.path);
+  assert.equal(paths.filter(p=>p==='/git/ref/heads/main').length,2);
+  assert.equal(paths.filter(p=>p.startsWith('/git/commits/')).length,1);
+  assert.equal(paths.filter(p=>p.startsWith('/git/trees/')).length,1);
+  assert.equal(server.published.length,1);
+  assert.deepEqual(recordsOutcome(server),[0,20,null]);
+});
+
+test('시세 응답을 기다리는 중에도 푸시 설정과 알림내역을 읽고, 기록 비교는 세 읽기가 모두 끝난 뒤 시작한다',async()=>{
+  const h=makeStorageSale(),base=readPair(h),server=gitRecords(base),started=[];
+  const finish=new Map(),hold=name=>{started.push(name);return new Promise(resolve=>finish.set(name,resolve));};
+  connectRecords(h,server,base);
+  h.ctx.fetch=(url,options)=>new URL(url).pathname.endsWith('/contents/etf-planner-prices.json')
+    ?hold('prices'):server.fetch(url,options);
+  h.ctx.readPushConfig=()=>hold('push');
+  h.ctx.readAlertHistory=()=>hold('history');
+  const sync=h.ctx.syncNow();
+  try{
+    await eventually(()=>started.length===3);
+    assert.deepEqual(started.sort(),['history','prices','push']);
+    assert.equal(server.requests.length,0);
+  }finally{
+    // 기준 코드에서 실패해도 후속 읽기를 해제해 테스트가 종료되게 한다.
+    h.ctx.readPushConfig=()=>false;h.ctx.readAlertHistory=()=>false;
+    for(const resolve of finish.values())resolve(new Response(null,{status:404}));
+    await sync;
+  }
+  assert.ok(server.requests.some(r=>r.path==='/git/ref/heads/main'));
+  assert.equal(server.published.length,0);
 });
 
 test('12차 수집기 HEAD만 바뀌면 같은 쌍을 재게시하고, 상한에 닿으면 ref를 변경하지 않는다',async()=>{
