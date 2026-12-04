@@ -365,7 +365,7 @@ const linkedRecords=(()=>{
     flush();
     return state=>parts.reduce((path,part)=>part(path,state),empty);
   }
-  function enumerateAssignments(splits,{fixed,vars},paths,check,accept,possible){
+  function enumerateAssignments(splits,{fixed,vars},paths,check,accept,possible,stopIfNonExhaustive=false){
     const state=splits.map((_,i)=>fixed.get(i)||[false,false]);
     const sequence=side=>paths?buildSplitPath(splits,fixed,side,paths):state=>splits.filter((_,i)=>state[i][side]);
     const plannerPath=sequence(0),assetsPath=sequence(1);
@@ -375,13 +375,18 @@ const linkedRecords=(()=>{
         for(const [i,pOn,aOn] of v.members)state[i]=[pick&&pOn,pick&&aOn];
       }
     };
+    const exhaustive=exhaustiveSplitChoices(vars);
     const test=selection=>{
       if(possible&&!possible(state,selection))return false;
-      const p=plannerPath(state),a=assetsPath(state);
+      const p=paths?plannerPath(state):null,a=paths?assetsPath(state):null;
       const matched=check(p,a,state);
-      return matched&&accept(state,p,a);
+      // 판정 예산 소진(undefined)은 불일치(false)와 다르다. 미완료를 그대로 올려 일부 후보로 이력 ID를 잠그지 않는다.
+      if(matched===undefined)return undefined;
+      if(!matched)return false;
+      const accepted=paths?accept(state,p,a):accept(state,plannerPath(state),assetsPath(state));
+      return accepted||(!exhaustive&&stopIfNonExhaustive?undefined:false);
     };
-    if(exhaustiveSplitChoices(vars)){
+    if(exhaustive){
       const walk=(i,selection)=>{
         if(i===vars.length)return test(selection);
         const v=vars[i],opts=splitOptions(v);
@@ -545,7 +550,7 @@ const linkedRecords=(()=>{
     }
     return true;
   }
-  function collapseGroupCommonVars(pair,execution,record,splits,choices,extraRows){
+  function collapseGroupCommonVars(pair,execution,record,splits,choices,extraRows,allowDrop){
     const equalSides=([p,a])=>p===a;
     const isCommonVar=v=>!v.mixed&&v.members.length===1&&v.members[0][1]&&v.members[0][2];
     const bounds=new Map();
@@ -621,48 +626,120 @@ const linkedRecords=(()=>{
     };
     const canDropSuffix=(code,last)=>{
       const rows=tradeRows.filter(row=>row.code===code);
-      if(!rows.length||rows.some(row=>row.applied==null||finite(row.applied)===null))return false;
+      if(!rows.length)return false;
       const scaled=scaledByCode(code);
       if(!scaled)return false;
-      let aFactor=1n;
+      let aFactor=1n,pFactor=1n;
       for(let i=0;i<=last;i++){
         if(linkTicker(splits[i].ticker)!==code)continue;
         const fx=choices.fixed.get(i);
-        if(!fx||fx[0])return false;
+        if(!fx||fx[0]&&fx[1])return false;
         if(fx[1]){
-          if(splits[i].from!==1)return false;
+          if(pFactor>1n||splits[i].from!==1)return false;
           aFactor*=BigInt(splits[i].to);
+        }else if(fx[0]){
+          if(aFactor>1n||splits[i].from!==1)return false;
+          pFactor*=BigInt(splits[i].to);
         }
       }
-      if(rows.some(row=>{
+      const allStated=rows.every(row=>row.applied!=null&&finite(row.applied)!==null);
+      if(!allStated){
+        // 행별 qty가 생략된 경우(recordPlanGroupFill이 shares===qty일 때 생략)는
+        // 다른 종목에 단측 분할이 없고 총계가 정확히 일치할 때만 축소한다(미세 변조는 축소 금지).
+        if(extraRows?.length)return false;
+        const totalQty=plus(execution.qty),totalApplied=plus(record.qty);
+        if(totalQty===null||totalApplied===null)return false;
+        for(const otherCode of bounds.keys())if(otherCode!==code)return false;
+        const extraQty=totalQty-tradeRows.reduce((sum,r)=>sum+r.qty,0);
+        let expected=Math.abs(extraQty)<=1e-12?0n:exactScaled(extraQty,6);
+        if(expected===null)return false;
+        for(const r of tradeRows){
+          const q=exactScaled(r.qty,6);if(q===null)return false;
+          if(r.code!==code){
+            if(r.applied!=null){const a=exactScaled(r.applied,6);if(a===null||a!==q)return false;}
+            expected+=q;
+          }else if(pFactor>1n){
+            if(q%pFactor!==0n)return false;
+            const a=q/pFactor;
+            if(r.applied!=null&&exactScaled(r.applied,6)!==a)return false;
+            expected+=a;
+          }else{
+            const a=q*aFactor;
+            if(r.applied!=null&&exactScaled(r.applied,6)!==a)return false;
+            expected+=a;
+          }
+        }
+        if(exactScaled(totalApplied,6)!==expected)return false;
+      }
+      if(pFactor>1n){
+        if(allStated&&rows.some(row=>{
+          const q=exactScaled(row.qty,6),a=exactScaled(row.applied,6);
+          return q===null||a===null||q!==a*pFactor;
+        })||scaled.some(m=>m%pFactor!==0n))return false;
+        return exactThroughCommon(splits,choices,code,last+1,splits.length,scaled.map(m=>m/pFactor),pFactor);
+      }
+      if(allStated&&rows.some(row=>{
         const q=exactScaled(row.qty,6),a=exactScaled(row.applied,6);
         return q===null||a===null||a!==q*aFactor;
       }))return false;
       return exactThroughCommon(splits,choices,code,last+1,splits.length,scaled,aFactor);
     };
-    const dropPrefix=new Map(),dropSuffix=new Map();
-    return {
-      fixed:choices.fixed,
-      vars:choices.vars.filter(v=>{
-        if(v.mixed)return bounds.has(linkTicker(splits[v.index].ticker));
-        const code=linkTicker(splits[v.members[0][0]].ticker);
-        const b=bounds.get(code);
-        if(!b)return false;
-        if(!isCommonVar(v))return true;
-        const idx=v.members[0][0];
-        if(idx<b.first){
-          if(!dropPrefix.has(code))dropPrefix.set(code,canDropPrefix(code,b.first));
-          return !dropPrefix.get(code);
-        }
-        if(idx>b.last){
-          if(!dropSuffix.has(code))dropSuffix.set(code,canDropSuffix(code,b.last));
-          return !dropSuffix.get(code);
-        }
-        return true;
-      }),
+    const dropPrefix=new Map(),dropSuffix=new Map(),dropped=new Set();
+    const drop=v=>{
+      if(v.mixed)return false;
+      if(allowDrop&&v.members.some(([i])=>!allowDrop.has(i)))return false;
+      for(const [i] of v.members)dropped.add(i);
+      return true;
     };
+    const vars=choices.vars.filter(v=>{
+      if(v.mixed)return bounds.has(linkTicker(splits[v.index].ticker));
+      const code=linkTicker(splits[v.members[0][0]].ticker);
+      const b=bounds.get(code);
+      if(!b)return !drop(v);
+      if(!isCommonVar(v))return true;
+      const idx=v.members[0][0];
+      if(idx<b.first){
+        if(!dropPrefix.has(code))dropPrefix.set(code,canDropPrefix(code,b.first));
+        return !(dropPrefix.get(code)&&drop(v));
+      }
+      if(idx>b.last){
+        if(!dropSuffix.has(code))dropSuffix.set(code,canDropSuffix(code,b.last));
+        return !(dropSuffix.get(code)&&drop(v));
+      }
+      return true;
+    });
+    return {fixed:choices.fixed,vars,dropped};
   }
-  function searchSplitPair(pair,original,record,qty,applied,splits,key,locks,paths,allowEqual,accept,{priceCorrection=false,required,collapseCommon=false,extraRows,onCollapsed}={}){
+  function buildGroupPaths(splits,fixed,side,paths,codes){
+    const builders=new Map();
+    for(const code of codes){
+      const parts=[];
+      let run=[];
+      const flush=()=>{
+        if(!run.length)return;
+        const steps=run,cache=new Map();
+        parts.push(path=>{
+          if(!cache.has(path))cache.set(path,steps.reduce((next,step)=>paths.prepend(next,step),path));
+          return cache.get(path);
+        });
+        run=[];
+      };
+      for(let i=splits.length-1;i>=0;i--){
+        if(linkTicker(splits[i].ticker)!==code)continue;
+        if(fixed.has(i)){
+          if(fixed.get(i)[side])run.push(splits[i]);
+        }else{
+          flush();
+          const split=splits[i];
+          parts.push((path,state)=>state[i][side]?paths.prepend(path,split):path);
+        }
+      }
+      flush();
+      builders.set(code,state=>parts.reduce((path,part)=>part(path,state),paths.empty));
+    }
+    return state=>code=>builders.get(code)?.(state)??paths.empty;
+  }
+  function searchSplitPair(pair,original,record,qty,applied,splits,key,locks,paths,allowEqual,accept,{priceCorrection=false,required,collapseCommon=false,extraRows,onCollapsed,allowDrop,onDropped,stopIfNonExhaustive=false}={}){
     const execution=original.kind==="sell"?original.value[1]?.execution:null;
     let choices=buildSplitChoices(splits,key,locks);
     if(required)choices=constrainChoices(splits,choices,required);
@@ -680,19 +757,24 @@ const linkedRecords=(()=>{
     if(!choices||required&&choices.vars.length>4)return false;
     const equalSides=([p,a])=>p===a;
     if(execution?.group){
-      const evaluate=groupSplitCheck(pair,execution,record,qty,applied,paths,allowEqual&&qty===applied);
       // 종목별로 양쪽 동일 단계이거나, 단측 이력 앞뒤의 공통 구간이 모든 부분집합에서
-      // 반올림 없이 동일한 결과를 내는 경우만 미리보기·정정 경로에서 축소한다.
-      // 기준·원격의 이력 ID 추론에는 선택을 그대로 남긴다.
-      if(collapseCommon)choices=collapseGroupCommonVars(pair,execution,record,splits,choices,extraRows);
-      return enumerateAssignments(splits,choices,null,evaluate,accept);
-    }
-    if(collapseCommon&&!basis&&[...choices.fixed.values()].every(equalSides)&&choices.vars.every(v=>
-      v.mixed?v.opts.every(equalSides):v.members.every(([,p,a])=>p===a))){
-      if(onCollapsed&&choices.vars.length){
-        onCollapsed(choices.vars.flatMap(v=>v.mixed?[splits[v.index].id]:v.members.map(([i])=>splits[i].id)));
+      // 반올림 없이 동일한 결과를 내는 경우만 축소한다(호출부에서 축소 인덱스를 추적해 이력 잠금·원격 대조를 유지).
+      if(collapseCommon&&!required){
+        const collapsed=collapseGroupCommonVars(pair,execution,record,splits,choices,extraRows,allowDrop);
+        choices=collapsed;
+        onDropped?.(collapsed.dropped);
       }
-      choices={fixed:choices.fixed,vars:[]};
+      const evaluate=groupSplitCheck(pair,execution,record,qty,applied,splits,choices.fixed,paths,allowEqual&&qty===applied);
+      return enumerateAssignments(splits,choices,null,evaluate,accept,null,stopIfNonExhaustive);
+    }
+    if(collapseCommon&&!required&&!basis&&[...choices.fixed.values()].every(equalSides)&&choices.vars.every(v=>
+      v.mixed?v.opts.every(equalSides):v.members.every(([,p,a])=>p===a))){
+      const indices=choices.vars.flatMap(v=>v.mixed?[v.index]:v.members.map(([i])=>i));
+      if(!allowDrop||indices.every(i=>allowDrop.has(i))){
+        if(onCollapsed&&indices.length)onCollapsed(indices.map(i=>splits[i].id));
+        if(onDropped&&indices.length)onDropped(new Set(indices));
+        choices={fixed:choices.fixed,vars:[]};
+      }
     }
     const [sourcePrice,appliedPrice]=tradePrices(original,record);
     let possible;
@@ -739,7 +821,7 @@ const linkedRecords=(()=>{
       }
       return byAssets.get(aPath);
     };
-    return enumerateAssignments(splits,choices,paths,check,accept,possible);
+    return enumerateAssignments(splits,choices,paths,check,accept,possible,stopIfNonExhaustive);
   }
   const groupTicker=(pair,row)=>linkTicker(row.ticker||assetTradeTicker(allocItemById(pair.assets?.allocation,row.targetId)));
   function groupPaths(sequence,{empty,prepend}){
@@ -797,20 +879,22 @@ const linkedRecords=(()=>{
     }
     return quantities;
   }
-  function groupSplitCheck(pair,execution,record,qty,applied,paths,allowEqual){
+  function groupSplitCheck(pair,execution,record,qty,applied,splits,fixed,paths,allowEqual){
     const stated=(record.items||[]).filter(row=>row.qty!=null);
     const rows=groupTradeRows(pair,execution,record).map(row=>({...row,applied:row.applied==null?undefined:finite(row.applied)}));
     const matched=rows.filter(row=>row.applied!==undefined);
     if(stated.length!==new Set(stated.map(row=>row.id)).size||matched.length!==stated.length||
       new Set(matched.map(row=>row.id)).size!==matched.length)return ()=>false;
+    const codes=new Set(rows.map(row=>row.code).filter(Boolean));
+    const pGroup=buildGroupPaths(splits,fixed,0,paths,codes),aGroup=buildGroupPaths(splits,fixed,1,paths,codes);
     // 총계가 비어 있어도 명시한 행은 현재 분할 경로에서 각각 성립해야 한다.
     const checkTotal=qty!==null&&applied!==null;
     const targetQty=checkTotal?applied-(qty-rows.reduce((sum,row)=>sum+row.qty,0)):0;
     let remaining=splitSearchLimit;
-    return (pSeq,aSeq)=>{
+    return (_p,_a,state)=>{
       if(!rows.length)return false;
       if(remaining--<=0)return undefined;
-      const pPath=groupPaths(pSeq,paths),aPath=groupPaths(aSeq,paths);
+      const pPath=pGroup(state),aPath=aGroup(state);
       if(rows.every(({code})=>pPath(code)===aPath(code)))return (!checkTotal||allowEqual)&&
         rows.every(row=>row.applied===undefined||row.applied===row.qty);
       const ranges=[];
@@ -828,12 +912,12 @@ const linkedRecords=(()=>{
         else ranges.push(range);
       }
       if(!checkTotal)return true;
-      const matched=groupSumMatches(ranges,target,()=>remaining-->0);
+      const matched=groupSumMatches(ranges,target,()=>remaining-->0,paths.quantity);
       return remaining<0?undefined:matched;
     };
   }
   // 양끝은 가지치기에만 쓴다. 남은 합계에 들어오는 실제 자산 수량을 차례로 찾아 마지막 행까지 확인한다.
-  function groupSumMatches(rows,target,spend){
+  function groupSumMatches(rows,target,spend,qtyCache){
     const tolerance=groupTotalTolerance;
     rows.sort((a,b)=>Number(a.fixed===undefined)-Number(b.fixed===undefined)||Number(!a.a.next)-Number(!b.a.next)||(a.hi-a.lo)-(b.hi-b.lo));
     const low=Array(rows.length+1).fill(0),high=low.slice();
@@ -853,8 +937,13 @@ const linkedRecords=(()=>{
       for(let s=a;s.next;s=s.next)steps.push(s);
       let next=floor;
       while(next<=ceil&&spend()){
-        let bounds=[next,ceil];
-        for(let j=steps.length-1;j>=0&&bounds;j--)bounds=invertStep(bounds,steps[j],6);
+        const pt=round(next,6);
+        let bounds;
+        if(qtyCache&&a.next&&pt===round(ceil,6))bounds=pt>=next&&pt<=ceil?pathBounds(pt,a,6,qtyCache):null;
+        else{
+          bounds=[next,ceil];
+          for(let j=steps.length-1;j>=0&&bounds;j--)bounds=invertStep(bounds,steps[j],6);
+        }
         if(!intersects(source,bounds))return false;
         const value=forwardValue(Math.max(source[0],bounds[0]),a,6);
         if(search(i+1,wanted-value))return true;
@@ -868,24 +957,27 @@ const linkedRecords=(()=>{
     }
     return search(0,target);
   }
+  function tradeSplits(pair,record){
+    const at=Date.parse(record.at);
+    return (pair.planner?.splitLog||[]).filter(split=>split&&!split.dismissed&&!(Date.parse(split.appliedAt)<at));
+  }
   function relevantSplits(pair,original,record,extraRows){
     const execution=original.kind==="sell"?original.value[1]?.execution:null;
-    const at=Date.parse(record.at);
     const reflected=execution?.group?new Map((record.items||[]).map(row=>[row.id,row])):null;
     const tickers=execution?.group
       ?new Set([...(execution.rows||[]),...(extraRows||[])].filter(row=>groupRowHasQuantity(row,reflected.get(row.targetId)))
         .map(row=>groupTicker(pair,row)).filter(Boolean))
       :new Set([execution?groupTicker(pair,execution):linkTicker(original.ticker)].filter(Boolean));
-    return (pair.planner?.splitLog||[]).filter(split=>split&&!split.dismissed&&!(Date.parse(split.appliedAt)<at)&&tickers.has(linkTicker(split.ticker)));
+    return tradeSplits(pair,record).filter(split=>tickers.has(linkTicker(split.ticker)));
   }
   // 옛 splitLog(plannerTrades·assetsTrades 없음)는 동기화 기준(base)·원격(remote)의 실제 체결 상태와 대조해
   // 이미 적용·제외가 확정된 이력을 고정하고, 같은 이력에서 더 적은 분할로 되돌아가는 구형 탭 혼입을 막는다.
-  const assignmentKey=state=>state.map(([p,a])=>Number(p)+2*Number(a)).join("");
+  const assignmentKey=(state,wildcards)=>state.map(([p,a],i)=>wildcards?.has(i)?"*":Number(p)+2*Number(a)).join("");
   function inferLegacyEvidence(context,key,recordAt,targetSplits,paths){
     const locks=new Map(),constraints=[];
-    let remoteSameSplits=null;
+    let remoteSameSplits=null,remoteWildcards=null;
     const hasLegacy=targetSplits.some(s=>!Array.isArray(s.plannerTrades)||!Array.isArray(s.assetsTrades));
-    if(!hasLegacy||!context)return {locks,remoteSameSplits,constraints};
+    if(!hasLegacy||!context)return {locks,remoteSameSplits,remoteWildcards,constraints};
     const targetIds=targetSplits.map(s=>s.id);
     for(const [name,snap] of [["base",context.base],["remote",context.remote]]){
       if(!snap?.planner||!snap?.assets)continue;
@@ -897,24 +989,25 @@ const linkedRecords=(()=>{
       if(!sSplits.length)continue;
       const sameIds=name==="remote"&&sSplits.length===targetIds.length&&sSplits.every((s,i)=>s.id===targetIds[i]);
       const remoteMatches=sameIds?new Set():null;
-      let common=null,allowPriceEdit=false;
+      let common=null,allowPriceEdit=false,dropped=new Set();
       const collect=state=>{
-        if(remoteMatches)remoteMatches.add(assignmentKey(state));
-        if(!common)common=state.slice();
+        if(remoteMatches)remoteMatches.add(assignmentKey(state,dropped));
+        if(!common)common=state.map((choice,i)=>dropped.has(i)?null:choice);
         else for(let i=0;i<state.length;i++){
           const first=common[i];
           if(first&&(state[i][0]!==first[0]||state[i][1]!==first[1]))common[i]=null;
         }
         return false;
       };
-      let result=searchSplitPair(snap,sOrig,sRec,sQty,sApplied,sSplits,key,locks,paths,true,collect);
+      const onDropped=set=>{dropped=set;};
+      let result=searchSplitPair(snap,sOrig,sRec,sQty,sApplied,sSplits,key,locks,paths,true,collect,{collapseCommon:true,onDropped,stopIfNonExhaustive:true});
       const [sPrice,sAppliedPrice]=tradePrices(sOrig,sRec);
       if(!common&&sQty===sApplied&&sPrice!==null&&sAppliedPrice!==null&&sPrice!==sAppliedPrice){
-        allowPriceEdit=true;
-        result=searchSplitPair(snap,sOrig,sRec,sQty,sApplied,sSplits,key,locks,paths,true,collect,{priceCorrection:true});
+        allowPriceEdit=true;dropped=new Set();
+        result=searchSplitPair(snap,sOrig,sRec,sQty,sApplied,sSplits,key,locks,paths,true,collect,{priceCorrection:true,collapseCommon:true,onDropped,stopIfNonExhaustive:true});
       }
       if(result===undefined){
-        if(!common)return {locks,remoteSameSplits,constraints,unresolved:true};
+        if(!common)return {locks,remoteSameSplits,remoteWildcards,constraints,unresolved:true};
         // 제한 전에 찾은 일부 결과만으로는 ID를 고정할 수 없다. 현재 후보를 기준에도 대입한다.
         const inherited=new Map(locks),options=allowPriceEdit?{priceCorrection:true}:{};
         constraints.push(required=>searchSplitPair(snap,sOrig,sRec,sQty,sApplied,sSplits,key,inherited,paths,true,()=>true,{...options,required})===true);
@@ -922,23 +1015,23 @@ const linkedRecords=(()=>{
       }
       if(common){
         common.forEach((choice,i)=>{if(choice)locks.set(sSplits[i].id,choice);});
-        if(remoteMatches)remoteSameSplits=remoteMatches;
+        if(remoteMatches){remoteSameSplits=remoteMatches;remoteWildcards=dropped.size?dropped:null;}
       }
     }
-    return {locks,remoteSameSplits,constraints};
+    return {locks,remoteSameSplits,remoteWildcards,constraints};
   }
   function splitExplainsTrade(pair,key,original,record,qty,applied,context,priceOnly){
     const splits=relevantSplits(pair,original,record);
     const execution=original.kind==="sell"?original.value[1]?.execution:null;
     if(!splits.length&&!execution?.group&&!record.splitBasis)return priceOnly;
     const paths=splitPaths();
-    const {locks,remoteSameSplits,constraints,unresolved}=inferLegacyEvidence(context,key,record.at,splits,paths);
+    const {locks,remoteSameSplits,remoteWildcards,constraints,unresolved}=inferLegacyEvidence(context,key,record.at,splits,paths);
     return !unresolved&&searchSplitPair(pair,original,record,qty,applied,splits,key,locks,paths,priceOnly,state=>{
-      if(remoteSameSplits&&!remoteSameSplits.has(assignmentKey(state)))return false;
+      if(remoteSameSplits&&!remoteSameSplits.has(assignmentKey(state,remoteWildcards)))return false;
       if(!constraints.length)return true;
       const required=new Map(splits.map(({id},i)=>[id,state[i]]));
       return constraints.every(matches=>matches(required));
-    },{priceCorrection:priceOnly});
+    },{priceCorrection:priceOnly,collapseCommon:!constraints.length,allowDrop:remoteSameSplits?remoteWildcards||new Set():null});
   }
   // 기존 체결의 양쪽 경로로 새 입력을 자산 단위에 옮긴다. 누적 분할 단위가 같으면 그대로 쓰고,
   // 플래너 반올림의 실제 역상이 없으면 현재 단위 비율의 직접 환산을 시도한다.
@@ -974,14 +1067,14 @@ const linkedRecords=(()=>{
       if(pathBounds(qty,p,6,paths.quantity)&&
         (price===null||appliedPrice===null||pathBounds(price,p,4,paths.price)))return undefined;
     }
-    let result,conflict=false,collapsedIds=[];
+    let result,conflict=false,collapsedIds=[],omitted=[];
     const basisInfo=record.splitBasis?parseSplitBasis(record.splitBasis,splits):null;
     const serialized=value=>{
       if(!project&&!group&&value&&typeof value==="object")return JSON.stringify([value.qty,value.price]);
       return JSON.stringify(value?.rows?[...value.rows]:value);
     };
     const found=searchSplitPair(pair,original,record,qty,applied,splits,key,null,paths,qty===applied,(state,p,a)=>{
-      let candidate=convert(p,a,paths,original,record,appliedSplits(splits,state,0),basisInfo);
+      let candidate=convert(p,a,paths,original,record,appliedSplits(splits,state,0),basisInfo,omitted);
       if(!project&&!group&&candidate?.splitBasis&&collapsedIds.length&&candidate.splitBasis!==record.splitBasis){
         const req=new Set(candidate.splitBasis.planner),opt=new Set([...(candidate.splitBasis.optional||[]),...collapsedIds]);
         const optional=splits.filter(s=>opt.has(s.id)&&!req.has(s.id)).map(s=>s.id);
@@ -1001,15 +1094,68 @@ const linkedRecords=(()=>{
       }
       if(result===undefined)result=candidate;
       return false;
-    },{priceCorrection:true,collapseCommon:true,extraRows,onCollapsed:ids=>{collapsedIds=ids;}});
+    },{priceCorrection:true,collapseCommon:true,extraRows,onCollapsed:ids=>{collapsedIds=ids;},
+      onDropped:indices=>{omitted=[...indices].map(i=>splits[i]);}});
     if(!project)return conflict||found===undefined?null:result??null;
     // 범위 배열이 없어도 모든 증거가 같은 결과를 내면 후속 분할에 쓸 수 있다.
     if(group&&(conflict||found===undefined))return result!==undefined?{ambiguous:true}:null;
     if(conflict||found===undefined)return undefined;
     return result??null;
   }
+  // 체결 뒤 자산 쪽 누적 분할 단위의 분모가 1이 아니면 처음 정수였던 반영도 소수 격자로 옮겨졌다.
+  // 이 근거는 현재 반영량·보유량이 정수로 돌아와도 남으므로 소수점 정정 단위를 유지한다(플래너만 분할된 자산은 정수 계약 유지).
+  // 후보 경로가 여럿이면 모든 후보의 자산 단위가 소수 격자일 때만 근거로 쓴다.
+  function fractionalAssetUnit(path,optional){
+    const [num,den]=pathUnit(path);
+    if(den===1n)return false;
+    const ratios=optional.map(({from,to})=>reduceRatio(BigInt(to),BigInt(from)));
+    const numerators=Array(ratios.length+1);
+    numerators[ratios.length]=1n;
+    for(let i=ratios.length-1;i>=0;i--)numerators[i]=numerators[i+1]*ratios[i][0];
+    // 남은 후보를 모두 고려해도 분모를 약분할 수 없으면 소수 단위다.
+    if(numerators[0]%den!==0n)return true;
+    if(ratios.length>16)return false; // 옛 적용 여부를 제한 안에서 확인할 수 없으면 소수 단위의 근거로 삼지 않는다.
+    function integerCandidate(i,n,d){
+      if(d===1n)return true;
+      if(numerators[i]%d!==0n)return false;
+      const [mult,div]=ratios[i];
+      const [nextNum,nextDen]=reduceRatio(n*mult,d*div);
+      return integerCandidate(i+1,n,d)||integerCandidate(i+1,nextNum,nextDen);
+    }
+    return !integerCandidate(0,num,den);
+  }
+  // 미리보기가 shares·exact를 바꿀 때 사용한 코드 표기를 따른다.
+  const reflectedTicker=(alloc,row)=>planTicker(row.ticker)||planTicker(assetTradeTicker(allocItemById(alloc,row.id)));
+  const noSplitAlias=(splits,code)=>splits.every(s=>linkTicker(s.ticker)!==linkTicker(code)||planTicker(s.ticker)===code);
+  function reflectedShareIds(pair,key,record,units,splits){
+    const alloc=pair.assets?.allocation;
+    const ids=new Set(),paths=splitPaths();
+    const assetSplits=Number.isFinite(Date.parse(record.at))?splits.filter(s=>s.assets):[];
+    for(const row of record.items||[]){
+      if(finite(row?.shares)===null)continue;
+      const code=reflectedTicker(alloc,row);
+      if(!code)continue;
+      if(!units.has(code)){
+        // 출처 밖 종목과 분할매수는 양쪽 qty·price로 적용 여부를 역산할 수 없다.
+        // 명시 적용만 근거로 삼고, 적용 범위를 모르는 옛 이력으로 정수 단위가 될 수 있는지도 본다.
+        const matches=assetSplits.filter(s=>planTicker(s.ticker)===code);
+        const applied=matches.filter(s=>Array.isArray(s.assetsTrades)&&s.assetsTrades.includes(key));
+        const optional=matches.filter(s=>!Array.isArray(s.assetsTrades));
+        units.set(code,fractionalAssetUnit(splitPath(applied,paths),optional));
+      }
+      if(units.get(code))ids.add(row.id);
+    }
+    return ids;
+  }
   function tradeEditInAssets(pair,key,trade){
-    const converted=editPaths(pair,key,(p,a,paths,original,record,plannerSteps)=>{
+    const record=trades(pair)[key];
+    if(!record)return trade;
+    const purchase=key.startsWith("buy:"); // 분할매수의 출처와 반영 기록은 이미 같은 문서·수량 단위에 있다.
+    const original=purchase?null:target(pair.planner,key);
+    if(!purchase&&!original)return trade;
+    let fractional=null;
+    const converted=purchase?trade:editPaths(pair,key,(p,a,paths,original,record,plannerSteps,_basis,omitted)=>{
+      fractional=fractional!==false&&fractionalAssetUnit(a,omitted);
       const previousQty=plus(executionAmounts(original)?.qty),[previousPrice,appliedPrice]=tradePrices(original,record);
       const changedQty=plus(trade.qty)!==null&&trade.qty!==previousQty;
       const splitBasis=changedQty&&(p.next||a.next)?{qty:trade.qty,planner:plannerSteps.map(s=>s.id)}:record.splitBasis;
@@ -1019,11 +1165,26 @@ const linkedRecords=(()=>{
       if(plus(trade.qty)!==null&&qty===null||plus(trade.price)!==null&&price===null)return null;
       return {...trade,qty,price,splitBasis};
     });
-    return converted===undefined?trade:converted;
+    if(converted===null)return null;
+    const units=new Map(),splits=tradeSplits(pair,record);
+    if(fractional!==null){
+      const execution=original.kind==="sell"?original.value[1]?.execution:null;
+      const source=execution
+        ?planTicker(execution.ticker)||planTicker(assetTradeTicker(allocItemById(pair.assets?.allocation,execution.targetId)))
+        :planTicker(original.ticker);
+      if(noSplitAlias(splits,source))units.set(source,fractional);
+    }
+    const fractionalShareIds=reflectedShareIds(pair,key,record,units,splits);
+    return fractionalShareIds.size?{...(converted??trade),fractionalShareIds}:converted??trade;
   }
   function groupEditInAssets(pair,key,rows){
-    const converted=editPaths(pair,key,(pSeq,aSeq,paths,original,record)=>{
+    const fractional=new Map();
+    const converted=editPaths(pair,key,(pSeq,aSeq,paths,original,record,_steps,_basis,omitted)=>{
       const pPath=groupPaths(pSeq,paths),aPath=groupPaths(aSeq,paths);
+      for(const row of rows){
+        const code=groupTicker(pair,row);
+        fractional.set(row.targetId,fractional.get(row.targetId)!==false&&fractionalAssetUnit(aPath(code),omitted.filter(s=>linkTicker(s.ticker)===code)));
+      }
       const execution=original.value[1].execution;
       const previous=new Map(execution.rows.map(row=>[row.targetId,row.qty]));
       const quantities=groupAssetQuantities(pair,execution,record,pPath,aPath,paths);
@@ -1040,7 +1201,18 @@ const linkedRecords=(()=>{
       }
       return out;
     },{extraRows:rows});
-    return converted===undefined?rows:converted;
+    if(converted===undefined)return rows;
+    if(!converted)return null;
+    const record=trades(pair)[key],alloc=pair.assets?.allocation,splits=tradeSplits(pair,record);
+    const reflected=new Map((record.items||[]).map(row=>[row.id,row]));
+    let scoped;
+    return converted.map(row=>{
+      const saved=reflected.get(row.targetId),code=planTicker(row.ticker)||reflectedTicker(alloc,{id:row.targetId});
+      const same=(!saved||reflectedTicker(alloc,saved)===code)&&noSplitAlias(splits,code);
+      const fractionalSplit=same?fractional.get(row.targetId)
+        :(scoped??=reflectedShareIds(pair,key,record,new Map(),splits)).has(row.targetId);
+      return fractionalSplit?{...row,fractionalSplit:true}:row;
+    });
   }
   // 입력 때 남긴 정정 근거 또는 확인 가능한 역상 부재를 후속 분할에 사용한다.
   // 증거가 모자란 옛 이력은 splitPreview에서 원래의 단계별 반올림을 적용한다.

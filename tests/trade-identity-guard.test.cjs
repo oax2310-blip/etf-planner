@@ -3614,8 +3614,8 @@ test('일반·추종·통합 매도, 손절, 신·구 재매수와 단측·혼�
       edit(0);
       const c0=readPair(h);
       assert.equal(c0[1].allocation.trades?.[key],undefined,`${tag} 취소 반영 삭제`);
-      const assetScale=steps.reduce((n,[f,t,g])=>g===splitAOnly?n*t/f:n,1);
-      assert.equal(c0[1].allocation.groups[0].items[0].shares,Math.round(initialShares*assetScale),`${tag} 취소 최초 보유량 복원`);
+      const expectedRestored=Number((split[1].allocation.groups[0].items[0].shares-split[1].allocation.trades[key].items[0].shares).toFixed(6));
+      assert.equal(c0[1].allocation.groups[0].items[0].shares,expectedRestored,`${tag} 취소 최초 보유량 복원`);
     }
   }
 
@@ -4618,11 +4618,11 @@ test('9차 같은 종목의 공통 옛 이력과 확정 단측 이력 혼재 시
       assert.equal(edited[0].plans[0].fills[0].execution.rows[0].qty,16,`${pos}/${count}`);
       assert.equal(receipt.qty,35,`${pos}/${count}`);
       assert.deepEqual(receipt.items.map(r=>r.shares),[-32,-3],`${pos}/${count}`);
-      if(count===17){
-        const syncPair=plain(edited),syncBefore=plain(pair);
-        if(pos==='suffix')for(const doc of [syncPair[0],syncBefore[0]])for(let j=7;j<=17;j++){doc.splitLog[j].plannerTrades=keys;doc.splitLog[j].assetsTrades=keys;}
-        assert.deepEqual(await lateSplitPublications(syncPair,syncBefore),[1,1],`${pos}/17 양쪽 게시`);
-      }
+      const syncStart=performance.now();
+      assert.deepEqual(await lateSplitPublications(plain(edited),plain(pair)),[1,1],`${pos}/${count} 원본 비명시 유지 양쪽 게시`);
+      const syncElapsed=Math.round(performance.now()-syncStart);
+      t.diagnostic(`같은 종목 ${pos} 옛 ${count}건 원본 유지 양쪽 게시 ${syncElapsed}ms`);
+      assert.ok(syncElapsed<1000,`${pos}/${count} 양쪽 게시 시간 ${syncElapsed}ms`);
       h.ctx.recordPlanQuantity(h.ctx.state.plans[0],0,0);
       const cancelled=readPair(h);
       assert.equal(cancelled[1].allocation.trades?.[saleKey],undefined,`${pos}/${count} 취소`);
@@ -4630,8 +4630,8 @@ test('9차 같은 종목의 공통 옛 이력과 확정 단측 이력 혼재 시
     }
   }
 
-  // 2) 플래너 단측 확정 1:2 대칭 경로(17건 비명시 공통 + 확정 플래너 단측 1:2)
-  {
+  // 2) 플래너 단측 확정 1:2 대칭 경로(17건 비명시 공통 + 확정 플래너 단측 1:2 앞/뒤 위치 모두 원본 17건 유지 게시)
+  for(const pos of ['prefix','suffix']){
     const pair=plain(base);
     pair[0].plans[0].fills[0].execution.rows[0].qty=24;
     pair[0].plans[0].fills[0].execution.qty=27;
@@ -4643,15 +4643,18 @@ test('9차 같은 종목의 공통 옛 이력과 확정 단측 이력 혼재 시
       return {ticker:'111111',id:'p'+i,from:i%2?1:2,to:i%2?2:1,planner:true,assets:true,
         exDate:date,appliedAt:date+'T00:00:00Z',...(i<17?{}:{plannerTrades:keys,assetsTrades:keys})};
     });
-    pair[0].splitLog=[...common,{ticker:'111111',id:'pUni',from:1,to:2,planner:true,assets:false,
-      exDate:'2026-01-01',appliedAt:'2026-01-01T00:00:00Z',plannerTrades:keys,assetsTrades:[]}];
+    const pUni={ticker:'111111',id:'pUni',from:1,to:2,planner:true,assets:false,
+      exDate:pos==='prefix'?'2026-01-01':'2000-06-01',appliedAt:(pos==='prefix'?'2026-01-01':'2000-06-01')+'T00:00:00Z',
+      plannerTrades:keys,assetsTrades:[]};
+    pair[0].splitLog=pos==='prefix'?[...common,pUni]:[pUni,...common];
     const h=openSplitPair(pair);
     const start=performance.now();
     h.ctx.recordPlanGroupFill(h.ctx.state.plans[0],0,new Map([['a',32]]));
-    assert.ok(performance.now()-start<1000);
+    assert.ok(performance.now()-start<1000,`${pos} 플래너 단측 정정 시간`);
     const edited=readPair(h);
-    assert.equal(edited[1].allocation.trades[saleKey].qty,19);
-    assert.deepEqual(edited[1].allocation.trades[saleKey].items.map(r=>r.shares),[-16,-3]);
+    assert.equal(edited[1].allocation.trades[saleKey].qty,19,`${pos} 플래너 단측 총계`);
+    assert.deepEqual(edited[1].allocation.trades[saleKey].items.map(r=>r.shares),[-16,-3],`${pos} 플래너 단측 행`);
+    assert.deepEqual(await lateSplitPublications(plain(edited),plain(pair)),[1,1],`${pos} 플래너 단측 원본 17건 게시`);
   }
 
   // 3) 반올림으로 결과가 실제로 달라지는 후보(손실 자산 단측 3:1 뒤 공통 옛 1:2에서 A=1주 → 0.333333 vs 0.333334)는 축소하지 않고 차단한다.
@@ -4688,8 +4691,8 @@ test('9차 같은 종목의 공통 옛 이력과 확정 단측 이력 혼재 시
     assert.equal(next[1].allocation.trades[saleKey].items[0].shares,-18);
   }
 
-  // 5) 같은 종목 17건 비명시 공통 + 확정 단측 이력에서 뒤바뀐 행(3/24)은 정정·미리보기 모두 차단한다.
-  {
+  // 5) 같은 종목 17건 비명시 공통 + 확정 단측 이력에서 뒤바뀐 행(3/24)은 앞/뒤 모두 정정·미리보기·게시에서 차단한다.
+  for(const pos of ['prefix','suffix']){
     const swapped=plain(base);
     swapped[1].allocation.trades[saleKey].items=[{id:'a',shares:-24,qty:3},{id:'b',shares:-3,qty:24}];
     const common=Array.from({length:199},(_,i)=>{
@@ -4697,15 +4700,738 @@ test('9차 같은 종목의 공통 옛 이력과 확정 단측 이력 혼재 시
       return {ticker:'111111',id:'sw'+i,from:i%2?1:2,to:i%2?2:1,planner:true,assets:true,
         exDate:date,appliedAt:date+'T00:00:00Z',...(i<17?{}:{plannerTrades:keys,assetsTrades:keys})};
     });
-    swapped[0].splitLog=[...common,{ticker:'111111',id:'aUni',from:1,to:2,planner:false,assets:true,
-      exDate:'2026-01-01',appliedAt:'2026-01-01T00:00:00Z',plannerTrades:[],assetsTrades:keys}];
+    const uni={ticker:'111111',id:'aUni',from:1,to:2,planner:false,assets:true,
+      exDate:pos==='prefix'?'2026-01-01':'2000-06-01',appliedAt:(pos==='prefix'?'2026-01-01':'2000-06-01')+'T00:00:00Z',
+      plannerTrades:[],assetsTrades:keys};
+    swapped[0].splitLog=pos==='prefix'?[...common,uni]:[uni,...common];
     const h=openSplitPair(swapped),before=diskPair(h);
     h.ctx.recordPlanGroupFill(h.ctx.state.plans[0],0,new Map([['a',16]]));
-    assert.deepEqual(diskPair(h),before);
+    assert.deepEqual(diskPair(h),before,`${pos} 뒤바뀐 행 정정 차단`);
     assert.match(h.alerts.at(-1),/기존 체결의 분할 단위/);
     runner.ctx.swPair=swapped;
     const pv=plain(runTrade(runner,'splitPreview(...swPair,{ticker:"111111",from:1,to:2,exDate:"2026-11-20"})'));
-    assert.ok(pv.items.some(item=>item.skipped.some(skip=>skip.path.includes(saleKey))));
-    assert.ok(!pv.items.some(item=>item.document==='assets'&&item.trades.some(tr=>tr.key===saleKey)));
+    assert.ok(pv.items.some(item=>item.skipped.some(skip=>skip.path.includes(saleKey))),`${pos} 미리보기 건너뜀`);
+    assert.ok(!pv.items.some(item=>item.document==='assets'&&item.trades.some(tr=>tr.key===saleKey)),`${pos} 자산 반영 미수정`);
+    assert.deepEqual(await lateSplitPublications(swapped,swapped),[0,0],`${pos} 뒤바뀐 행 게시 차단`);
+  }
+});
+
+test('후속 보완 [1]: 역분할 후 일반·통합 매도, 손절, 재매수, 매수 취소(shift·uncheck), 연속 정정, 보유량 0 경계와 양쪽 동기화에서 소수점 수량을 유지한다',async()=>{
+  const runner=splitRunner();
+
+  // 1) 일반 매도 · 손절 · 신 재매수: 10주 보유 → 1주 체결 → 3:1 역분할(자산 단독) → 연속 정정(1→2→3→4→1) → 취소 복원 및 양쪽 게시
+  for(const [idx,[label,key,planner,allocation,pick,[qtyField,priceField]]] of splitFixtures(1,10000).entries()){
+    if(idx===1||idx===4)continue; // 일반 매도(0), 손절(2), 신 재매수(3)
+    const sign=idx===3?1:-1;
+    allocation.groups[0].items[0].shares=10+sign*1; // 최초 10주 → 1주 체결 뒤 매도·손절 9주, 재매수 11주
+    if(idx===0)planner.plans[0].fills[0].plannedQty=10;
+    const initial=[planner,{version:1,allocation}];
+    const split=applySplitSeq(runner,initial,[[3,1,splitAOnly]],true,`fr${idx}`);
+    const beforeShares=split[1].allocation.groups[0].items[0].shares;
+    const expectedOriginal=Number((beforeShares-split[1].allocation.trades[key].items[0].shares).toFixed(6));
+    assert.equal(split[1].allocation.trades[key].items[0].shares,sign*0.333333,`${label} 역분할 반영량`);
+    const h=openSplitPair(split);
+    const edit=q=>{
+      if(idx===0)h.ctx.recordPlanQuantity(h.ctx.state.plans[0],0,q);
+      else if(idx===2)h.ctx.applyRebuyCut(0,q?{shares:q,price:pick(split[0])[priceField],plannedShares:10,partial:true}:null);
+      else h.ctx.applyRebuyBuy(0,0,q?{shares:q,[priceField]:pick(split[0])[priceField],plannedShares:10,partial:true}:null);
+    };
+    let prev=split;
+    for(const [q,aQty] of [[2,0.666667],[3,1],[4,1.333333],[1,0.333333]]){
+      edit(q);
+      const cur=readPair(h),rec=cur[1].allocation.trades[key];
+      assert.equal(rec.qty,aQty,`${label} ${q}주 자산 수량`);
+      assert.equal(rec.items[0].shares,sign*aQty,`${label} ${q}주 계좌 증감`);
+      assert.equal(cur[1].allocation.groups[0].items[0].shares,Number((expectedOriginal+sign*aQty).toFixed(6)),`${label} ${q}주 보유량`);
+      assert.deepEqual(await lateSplitPublications(cur,prev),[1,1],`${label} ${q}주 양쪽 게시`);
+      prev=cur;
+    }
+    edit(0);
+    const cancelled=readPair(h);
+    assert.equal(cancelled[1].allocation.trades?.[key],undefined,`${label} 취소 기록 삭제`);
+    assert.equal(cancelled[1].allocation.groups[0].items[0].shares,expectedOriginal,`${label} 취소 보유량 복원`);
+    assert.deepEqual(await lateSplitPublications(cancelled,prev),[1,1],`${label} 취소 양쪽 게시`);
+  }
+
+  // 2) 통합 매도: 10주 보유 A(111111)·20주 보유 B(069500) → A 1주·B 2주 매도 → A 3:1 역분할(자산 단독) → A 연속 정정(1→2→3→4→1, B 보존) → 취소
+  {
+    const gh=makePlanHarness({realStorage:true,plans:[makeSellPlan('stable','111111',{stages:1,checked:[false]})],alloc:testAllocation([
+      testAsset('a','111111',10),{...testAsset('b','111111',20),tradeTicker:'069500'},
+    ])});
+    gh.ctx.recordPlanGroupFill(gh.ctx.state.plans[0],0,new Map([['a',1],['b',2]]));
+    const gBase=readPair(gh);gBase[1].allocation.trades[saleKey].at=splitAt;
+    const gSplit=applySplitSeq(runner,gBase,[[3,1,splitAOnly]],true,'gfr');
+    assert.equal(gSplit[1].allocation.groups[0].items[0].shares,3);
+    assert.equal(gSplit[1].allocation.trades[saleKey].items[0].shares,-0.333333);
+    const h=openSplitPair(gSplit);
+    let prev=gSplit;
+    for(const [q,aQty,heldA] of [[2,0.666667,2.666666],[3,1,2.333333],[4,1.333333,2],[1,0.333333,3]]){
+      h.ctx.recordPlanGroupFill(h.ctx.state.plans[0],0,new Map([['a',q]]));
+      const cur=readPair(h),rec=cur[1].allocation.trades[saleKey];
+      assert.equal(rec.items.find(r=>r.id==='a').shares,-aQty,`통합 매도 A=${q} 계좌 증감`);
+      assert.equal(rec.items.find(r=>r.id==='b').shares,-2,`통합 매도 A=${q} B 보존`);
+      assert.equal(cur[1].allocation.groups[0].items[0].shares,heldA,`통합 매도 A=${q} 보유량`);
+      assert.deepEqual(await lateSplitPublications(cur,prev),[1,1],`통합 매도 A=${q} 양쪽 게시`);
+      prev=cur;
+    }
+    h.ctx.recordPlanQuantity(h.ctx.state.plans[0],0,0);
+    const cancelled=readPair(h);
+    assert.equal(cancelled[1].allocation.trades?.[saleKey],undefined);
+    assert.deepEqual(cancelled[1].allocation.groups[0].items.map(it=>it.shares),[3.333333,20],'통합 매도 취소 시 A 3.333333·B 20 복원');
+    assert.deepEqual(await lateSplitPublications(cancelled,prev),[1,1],'통합 매도 취소 양쪽 게시');
+  }
+
+  // 3) 통합 매도 소수 보유(<1주) 경계: 3주 보유 → 1주 매도(2주) → 3:1 역분할(보유 0.666667주) → 2주·3주(보유 0 경계) 정정 → 취소(1주 복원)
+  {
+    const gh=makePlanHarness({realStorage:true,plans:[makeSellPlan('stable','111111',{stages:1,checked:[false]})],alloc:testAllocation([
+      testAsset('a','111111',3),
+    ])});
+    gh.ctx.recordPlanGroupFill(gh.ctx.state.plans[0],0,new Map([['a',1]]));
+    const gBase=readPair(gh);gBase[1].allocation.trades[saleKey].at=splitAt;
+    const gSplit=applySplitSeq(runner,gBase,[[3,1,splitAOnly]],true,'gzero');
+    assert.equal(gSplit[1].allocation.groups[0].items[0].shares,0.666667);
+    const h=openSplitPair(gSplit);
+    h.ctx.recordPlanGroupFill(h.ctx.state.plans[0],0,new Map([['a',2]]));
+    assert.equal(readPair(h)[1].allocation.groups[0].items[0].shares,0.333333);
+    h.ctx.recordPlanGroupFill(h.ctx.state.plans[0],0,new Map([['a',3]]));
+    assert.equal(readPair(h)[1].allocation.groups[0].items[0].shares,0,'전량 정정 시 보유 0 경계');
+    h.ctx.recordPlanQuantity(h.ctx.state.plans[0],0,0);
+    assert.equal(readPair(h)[1].allocation.groups[0].items[0].shares,1,'전량 취소 시 1주 복원');
+  }
+
+  // 4) 분할매수 취소(allocLink.shift 및 allocLink.uncheck, fresh·0 경계): 9주→1주 매수(10주)→3:1 역분할(3.333333주, shares:0.333333)→취소 시 3주 복원
+  {
+    const bh=makePlanHarness({realStorage:true,plans:[],alloc:testAllocation([
+      {...testAsset('a','111111',9),averagePrice:10000},
+      {id:'fresh',name:'신규',ticker:'111111',amount:0},
+      {...testAsset('low','111111',1),averagePrice:10000},
+      {...testAsset('u','111111',9),averagePrice:10000},
+    ])});
+    const bStore=vm.runInContext('assetStore',bh.ctx),a=bStore.doc.allocation;
+    bh.ctx.applyTrade(a,bStore.prices,'buy:a:s1',{sign:1,qty:1,price:10000,currency:'KRW',value:1},'매수 1차',[{id:'a',unit:'shares',n:1}]);
+    bh.ctx.applyTrade(a,bStore.prices,'buy:fresh:s1',{sign:1,qty:1,price:10000,currency:'KRW',value:1},'신규 매수',[{id:'fresh',unit:'shares',n:1}]);
+    bh.ctx.applyTrade(a,bStore.prices,'buy:low:s1',{sign:1,qty:1,price:10000,currency:'KRW',value:1},'소량 매수',[{id:'low',unit:'shares',n:1}]);
+    bh.ctx.applyTrade(a,bStore.prices,'buy:u:s1',{sign:1,qty:1,price:10000,currency:'KRW',value:1},'단독 매수',[{id:'u',unit:'shares',n:1}]);
+    const splitBuy=applySplitSeq(runner,[{plans:[],futures:{}},bStore.doc],[[3,1,splitAOnly]],true,'buy');
+    splitBuy[1].allocation.groups[0].items[2].shares=0.1; // 보유량 0 경계 테스트용 수동 하향
+    const sh=makePlanHarness({realStorage:true,plans:[],alloc:splitBuy[1].allocation});
+    const {assetStore:sStore,allocLink:sLink}=vm.runInContext('({assetStore,allocLink})',sh.ctx);
+    // allocLink.shift 경로(purchases.js clearFill 기본 경로)
+    sLink.shift({key:'buy:a:s1',ticker:'111111',targetId:'a',trade:{sign:-1,qty:0.333333,price:30000,currency:'KRW',value:1},total:{qty:0,value:0},saveSource:true});
+    assert.equal(sStore.doc.allocation.groups[0].items[0].shares,3,'shift 매수 취소 시 3.333333→3주 복원');
+    assert.equal(sStore.doc.allocation.trades?.['buy:a:s1'],undefined);
+    // fresh:true 계좌 shift 취소 시 shares 칸 삭제
+    sLink.shift({key:'buy:fresh:s1',ticker:'111111',targetId:'fresh',trade:{sign:-1,qty:0.333333,price:30000,currency:'KRW',value:1},total:{qty:0,value:0},saveSource:true});
+    assert.equal(Object.hasOwn(sStore.doc.allocation.groups[0].items[1],'shares'),false,'shift fresh 매수 취소 시 shares 삭제');
+    // 보유 0.1 < 0.333333 경계 shift 취소 시 0 하한 유지
+    sLink.shift({key:'buy:low:s1',ticker:'111111',targetId:'low',trade:{sign:-1,qty:0.333333,price:30000,currency:'KRW',value:1},total:{qty:0,value:0},saveSource:true});
+    assert.equal(sStore.doc.allocation.groups[0].items[2].shares,0,'shift 보유량 부족 취소 시 0 하한');
+    // allocLink.uncheck 경로(!followsLead)
+    sLink.uncheck('buy:u:s1',{sign:1,qty:0.333333,price:30000,currency:'KRW',value:1},true);
+    assert.equal(sStore.doc.allocation.groups[0].items[3].shares,3,'uncheck 매수 취소 시 3.333333→3주 복원');
+    assert.equal(sStore.doc.allocation.trades,undefined);
+  }
+});
+
+test('후속 보완 [2]: 12·17건 앞뒤 공통 이력과 24체결 조합, 기준·원격 이력 ID 잠금, 행별 변조, 손실 분할 반올림 분기를 검증한다',async t=>{
+  const runner=splitRunner();
+  const makeGroup24=(pos,count)=>{
+    const plans=Array.from({length:24},(_,k)=>makeSellPlan(`p${k}`,'111111',{stages:1,checked:[false]}));
+    const alloc=testAllocation([
+      testAsset('a','111111',1000),{...testAsset('b','111111',1000),tradeTicker:'069500'},
+    ]);
+    const h=makePlanHarness({realStorage:true,plans,alloc});
+    const keys=[];
+    for(let k=0;k<24;k++){
+      h.ctx.recordPlanGroupFill(h.ctx.state.plans[k],0,new Map([['a',12],['b',3]]));
+      keys.push(`sell:p${k}:0`);
+    }
+    const base=readPair(h);
+    for(const key of keys){
+      const rec=base[1].allocation.trades[key];
+      rec.at='2000-01-01T00:00:00Z';rec.qty=27;
+      rec.items=[{id:'a',shares:-24,qty:24},{id:'b',shares:-3,qty:3}];
+    }
+    base[1].allocation.groups[0].items[0].shares=1000-24*24;
+    const common=Array.from({length:199},(_,i)=>{
+      const date=new Date(Date.parse('2001-01-01')+i*45*86400000).toISOString().slice(0,10);
+      return {ticker:'111111',id:'m'+i,from:i%2?1:2,to:i%2?2:1,planner:true,assets:true,
+        exDate:date,appliedAt:date+'T00:00:00Z',...(i<count?{}:{plannerTrades:keys,assetsTrades:keys})};
+    });
+    const uni={ticker:'111111',id:'aUni',from:1,to:2,planner:false,assets:true,
+      exDate:pos==='prefix'?'2026-01-01':'2000-06-01',appliedAt:(pos==='prefix'?'2026-01-01':'2000-06-01')+'T00:00:00Z',
+      plannerTrades:[],assetsTrades:keys};
+    base[0].splitLog=pos==='prefix'?[...common,uni]:[uni,...common];
+    const edited=plain(base);
+    edited[0].plans[0].fills[0].execution.rows[0].qty=16;
+    edited[0].plans[0].fills[0].execution.qty=19;
+    edited[1].allocation.trades[keys[0]].qty=35;
+    edited[1].allocation.trades[keys[0]].items=[{id:'a',shares:-32,qty:32},{id:'b',shares:-3,qty:3}];
+    edited[1].allocation.groups[0].items[0].shares-=8;
+    return {base,edited,keys};
+  };
+
+  // 1) 24체결 조합 × prefix/suffix × 12/17건 원본 비명시 유지: assertPairedForSync + verify + 실제 양쪽 게시
+  runner.ctx.MessageChannel=MessageChannel;runner.ctx.performance=performance;
+  for(const pos of ['prefix','suffix']){
+    for(const count of [12,17]){
+      const {base,edited}=makeGroup24(pos,count);
+      runner.ctx.syncArg=[{planner:edited[0],assets:edited[1]},{base:{planner:base[0],assets:base[1]},remote:{planner:base[0],assets:base[1]}}];
+      let verifyCalls=0;
+      runner.ctx.syncVerify=()=>{verifyCalls++;};
+      const start=performance.now();
+      await runTrade(runner,'linkedRecords.assertPairedForSync(syncArg[0],syncArg[1],syncVerify)');
+      const elapsed=Math.round(performance.now()-start);
+      t.diagnostic(`24체결 ${pos}/${count} assertPairedForSync ${elapsed}ms (verify ${verifyCalls}회)`);
+      assert.ok(elapsed<2000,`24체결 ${pos}/${count} 검증 시간 ${elapsed}ms`);
+      assert.ok(verifyCalls>0,`24체결 ${pos}/${count} MessageChannel 양보·verify 호출`);
+      if(count===17){
+        assert.deepEqual(await lateSplitPublications(edited,base),[1,1],`24체결 ${pos}/17 실제 양쪽 게시`);
+      }
+    }
+  }
+
+  // 2) 기준·원격 이력 ID 잠금: 비명시 단측 분할(aUni)이 12·17건 비명시 공통 이력 앞/뒤에 있어도 롤백(24→12) 차단
+  for(const pos of ['prefix','suffix']){
+    for(const count of [12,17]){
+      const {base,keys}=makeGroup24(pos,count);
+      // 단측 이력 자체도 비명시(plannerTrades/assetsTrades 없음)로 두고 단일 체결로 격리
+      base[0].plans=base[0].plans.slice(0,1);
+      base[1].allocation.trades={[keys[0]]:base[1].allocation.trades[keys[0]]};
+      for(const log of base[0].splitLog){
+        if(log.id==='aUni'){delete log.plannerTrades;delete log.assetsTrades;}
+        else if(Array.isArray(log.plannerTrades)){log.plannerTrades=[keys[0]];log.assetsTrades=[keys[0]];}
+      }
+      const rollback=plain(base);
+      rollback[1].allocation.trades[keys[0]].qty=15;
+      rollback[1].allocation.trades[keys[0]].items=[{id:'a',shares:-12,qty:12},{id:'b',shares:-3,qty:3}];
+      // 기준 없이 단독은 동일 단위로 통과하지만, 기준·원격이 aUni 적용을 잠그면 롤백을 차단해야 한다.
+      runner.ctx.rbArg=[{planner:rollback[0],assets:rollback[1]},{base:{planner:base[0],assets:base[1]},remote:{planner:base[0],assets:base[1]}}];
+      assert.doesNotThrow(()=>runTrade(runner,'linkedRecords.assertPaired(rbArg[0])'),`${pos}/${count} 단독 롤백은 기본 통과`);
+      assert.throws(()=>runTrade(runner,'linkedRecords.assertPaired(rbArg[0],rbArg[1])'),pairedBlocked,`${pos}/${count} 기준·원격 ID 잠금으로 비명시 단측 롤백 차단`);
+      const plannerSync=await syncTradePair(rollback,base);
+      const assetSync=await syncAssetOnly(rollback,base,base);
+      assert.deepEqual([plannerSync.server.published.length,assetSync.server.published.length],[0,0],`${pos}/${count} 롤백 양쪽 게시 차단`);
+    }
+  }
+
+  // 3) 행별 수량 변조(A 31주·A 33주·B 4주, prefix의 A 32.000001주)는 17건 비명시에서 차단
+  for(const pos of ['prefix','suffix']){
+    const {base,edited,keys}=makeGroup24(pos,17);
+    base[0].plans=base[0].plans.slice(0,1);edited[0].plans=edited[0].plans.slice(0,1);
+    base[1].allocation.trades={[keys[0]]:base[1].allocation.trades[keys[0]]};
+    edited[1].allocation.trades={[keys[0]]:edited[1].allocation.trades[keys[0]]};
+    for(const log of [...base[0].splitLog,...edited[0].splitLog]){
+      if(Array.isArray(log.plannerTrades))log.plannerTrades=log.plannerTrades.filter(k=>k===keys[0]);
+      if(Array.isArray(log.assetsTrades))log.assetsTrades=log.assetsTrades.filter(k=>k===keys[0]);
+    }
+    const cases=[
+      ['A 31주',r=>{r.qty=34;r.items[0].qty=31;}],
+      ['A 33주',r=>{r.qty=36;r.items[0].qty=33;}],
+      ['B 4주',r=>{r.qty=36;r.items[1].qty=4;}],
+      ['행 qty 생략 총계 34주 변조',r=>{r.qty=34;delete r.items[0].qty;delete r.items[1].qty;}],
+    ];
+    if(pos==='prefix')cases.push(['A 32.000001주',r=>{r.qty=35.000001;r.items[0].qty=32.000001;}]);
+    for(const [label,mutate] of cases){
+      const bad=plain(edited);mutate(bad[1].allocation.trades[keys[0]]);
+      runner.ctx.badArg=[{planner:bad[0],assets:bad[1]},{base:{planner:base[0],assets:base[1]},remote:{planner:base[0],assets:base[1]}}];
+      assert.throws(()=>runTrade(runner,'linkedRecords.assertPaired(badArg[0],badArg[1])'),pairedBlocked,`${pos}/17 ${label} 변조 차단`);
+    }
+    if(pos==='suffix'){
+      // [aUni(1:2), c0(2:1)]처럼 후속 2:1이 비명시 1건뿐일 때:
+      // 1) base(12→24)가 축소한 c0을 거짓 잠금([false,false])하지 않아야 c0=ON에서만 도달하는 32.000001(명시 qty)이 허용된다.
+      // 2) 행 qty 생략 + 총계 35.000001은 expected(35)와 달라 축소하지 않아야 c0=ON 증인이 정상 허용된다.
+      const minimalBase=plain(base),minimalEdit=plain(edited);
+      const twoLogs=[minimalBase[0].splitLog[0],minimalBase[0].splitLog[1]]; // aUni(1:2), m0(2:1 비명시)
+      minimalBase[0].splitLog=plain(twoLogs);minimalEdit[0].splitLog=plain(twoLogs);
+      const onOnly=plain(minimalEdit);
+      onOnly[1].allocation.trades[keys[0]].qty=35.000001;
+      onOnly[1].allocation.trades[keys[0]].items[0].qty=32.000001;
+      runner.ctx.onOnlyArg=[{planner:onOnly[0],assets:onOnly[1]},{base:{planner:minimalBase[0],assets:minimalBase[1]},remote:{planner:minimalBase[0],assets:minimalBase[1]}}];
+      assert.doesNotThrow(()=>runTrade(runner,'linkedRecords.assertPaired(onOnlyArg[0],onOnlyArg[1])'),'축소된 공통 이력을 거짓 잠금하지 않음');
+      const omittedOnOnly=plain(onOnly);
+      delete omittedOnOnly[1].allocation.trades[keys[0]].items[0].qty;
+      delete omittedOnOnly[1].allocation.trades[keys[0]].items[1].qty;
+      runner.ctx.omittedArg=[{planner:omittedOnOnly[0],assets:omittedOnOnly[1]},{base:{planner:minimalBase[0],assets:minimalBase[1]},remote:{planner:minimalBase[0],assets:minimalBase[1]}}];
+      assert.doesNotThrow(()=>runTrade(runner,'linkedRecords.assertPaired(omittedArg[0],omittedArg[1])'),'행 qty 생략 총계 35.000001은 축소하지 않고 c0=ON 증인으로 허용');
+    }
+  }
+
+  // 4) 손실 분할의 반올림 분기 ID 잠금 + 17건 비축소 손실 공통 이력의 빠른 정상 통과 및 변조 차단
+  {
+    const h=makePlanHarness({realStorage:true,plans:[makeSellPlan('stable','111111',{stages:1,checked:[false]})],alloc:testAllocation([
+      testAsset('a','111111',50),{...testAsset('b','111111',40),tradeTicker:'069500'},
+    ])});
+    h.ctx.recordPlanGroupFill(h.ctx.state.plans[0],0,new Map([['a',1],['b',3]]));
+    const pair=readPair(h),rec=pair[1].allocation.trades[saleKey];
+    rec.at='2000-01-01T00:00:00Z';
+    // revA(3:1 자산 단측) + s0(1:2 비명시 공통): s0=ON이면 A=1→0.333334, s0=OFF이면 A=1→0.333333
+    pair[0].splitLog=[
+      {ticker:'111111',id:'revA',from:3,to:1,planner:false,assets:true,exDate:'2000-06-01',appliedAt:'2000-06-01T00:00:00Z',plannerTrades:[],assetsTrades:[saleKey]},
+      {ticker:'111111',id:'s0',from:1,to:2,planner:true,assets:true,exDate:'2001-01-01',appliedAt:'2001-01-01T00:00:00Z'},
+    ];
+    const onPair=plain(pair);
+    onPair[1].allocation.trades[saleKey].qty=3.333334;
+    onPair[1].allocation.trades[saleKey].items=[{id:'a',shares:-0.333334,qty:0.333334},{id:'b',shares:-3,qty:3}];
+    const offPair=plain(pair);
+    offPair[1].allocation.trades[saleKey].qty=3.333333;
+    offPair[1].allocation.trades[saleKey].items=[{id:'a',shares:-0.333333,qty:0.333333},{id:'b',shares:-3,qty:3}];
+    runner.ctx.lossyArg=[{planner:offPair[0],assets:offPair[1]},{base:{planner:onPair[0],assets:onPair[1]},remote:{planner:onPair[0],assets:onPair[1]}}];
+    assert.doesNotThrow(()=>runTrade(runner,'linkedRecords.assertPaired(lossyArg[0])'),'단독 0.333333 허용');
+    assert.throws(()=>runTrade(runner,'linkedRecords.assertPaired(lossyArg[0],lossyArg[1])'),pairedBlocked,'기준·원격이 s0=ON(0.333334) 잠근 뒤 0.333333(s0=OFF) 전환 차단');
+
+    // 비축소 손실(revA 3:1 뒤 17건 비명시 공통): 정상 기준·원격은 조기 종료로 빠르게 통과하고 변조는 차단
+    const lossy17=plain(pair);
+    lossy17[0].plans[0].fills[0].execution.rows[0].qty=12;
+    lossy17[0].plans[0].fills[0].execution.qty=15;
+    lossy17[1].allocation.trades[saleKey].qty=7;
+    lossy17[1].allocation.trades[saleKey].items=[{id:'a',shares:-4,qty:4},{id:'b',shares:-3,qty:3}];
+    lossy17[0].splitLog=[
+      {ticker:'111111',id:'revA',from:3,to:1,planner:false,assets:true,exDate:'2000-06-01',appliedAt:'2000-06-01T00:00:00Z',plannerTrades:[],assetsTrades:[saleKey]},
+      ...Array.from({length:17},(_,i)=>{
+        const date=new Date(Date.parse('2001-01-01')+i*45*86400000).toISOString().slice(0,10);
+        return {ticker:'111111',id:'l'+i,from:i%2?1:2,to:i%2?2:1,planner:true,assets:true,exDate:date,appliedAt:date+'T00:00:00Z'};
+      }),
+    ];
+    const lStart=performance.now();
+    runner.ctx.l17Arg=[{planner:lossy17[0],assets:lossy17[1]},{base:{planner:lossy17[0],assets:lossy17[1]},remote:{planner:lossy17[0],assets:lossy17[1]}}];
+    assert.doesNotThrow(()=>runTrade(runner,'linkedRecords.assertPaired(l17Arg[0],l17Arg[1])'),'손실 3:1 뒤 17건 비명시 정상 통과');
+    const lElapsed=Math.round(performance.now()-lStart);
+    t.diagnostic(`손실 3:1 뒤 17건 비명시 assertPaired ${lElapsed}ms`);
+    assert.ok(lElapsed<1000,`손실 3:1 뒤 17건 검증 시간 ${lElapsed}ms`);
+    const badEdited=plain(lossy17);
+    badEdited[1].allocation.trades[saleKey].qty=8;
+    badEdited[1].allocation.trades[saleKey].items[0].qty=5;
+    runner.ctx.l17Bad=[{planner:badEdited[0],assets:badEdited[1]},{base:{planner:lossy17[0],assets:lossy17[1]},remote:{planner:lossy17[0],assets:lossy17[1]}}];
+    assert.throws(()=>runTrade(runner,'linkedRecords.assertPaired(l17Bad[0],l17Bad[1])'),pairedBlocked,'손실 3:1 뒤 17건 편집 변조 차단');
+  }
+});
+
+
+// 1차 보완 [1]: 자산 단독 역분할 뒤 반영량·보유량이 정수로 돌아와도 분할 이력(자산 누적 단위)으로 소수 정정 단위를 유지한다.
+test('1차 보완 [1]: 최초 9주·1주 매도 뒤 3:1 역분할은 2→3→4→1주 정정과 취소에서 정수 경계를 지나도 소수점 보유량을 맞춘다',async()=>{
+  const runner=splitRunner();
+  const close=(a,b,msg)=>assert.ok(Math.abs(a-b)<1e-9,`${msg}: ${a} ≠ ${b}`);
+  for(const scoped of [true,false])for(const [idx,[name,key,planner,allocation,pick,[,priceField]]] of splitFixtures(1,10000).entries()){
+    const sign=idx>=3?1:-1,label=`${name}/${scoped?'새 이력':'옛 이력'}`;
+    allocation.groups[0].items[0].shares=9+sign;
+    if(idx===0)planner.plans[0].fills[0].plannedQty=10;
+    if(idx===1)planner.plans[0].fills[0].execution.plannedQty=10;
+    const split=applySplitSeq(runner,[planner,{version:1,allocation}],[[3,1,splitAOnly]],scoped,`nine${idx}`);
+    const start=split[1].allocation.groups[0].items[0].shares,original=Number((start-sign*0.333333).toFixed(6));
+    close(start,Number(((9+sign)/3).toFixed(6)),`${label} 분할 직후`);
+    const h=openSplitPair(split);
+    const edit=q=>{
+      if(idx<=1)h.ctx.recordPlanQuantity(h.ctx.state.plans[0],0,q);
+      else if(idx===2)h.ctx.applyRebuyCut(0,q?{shares:q,price:pick(split[0])[priceField],plannedShares:10,partial:true}:null);
+      else h.ctx.applyRebuyBuy(0,0,q?{shares:q,price:pick(split[0])[priceField],plannedShares:10,partial:true}:null);
+    };
+    let prev=split;
+    for(const [q,aQty] of [[2,0.666667],[3,1],[4,1.333333],[1,0.333333]]){
+      edit(q);
+      const cur=readPair(h),rec=cur[1].allocation.trades[key];
+      assert.equal(rec.qty,aQty,`${label} ${q}주 자산 체결 수량`);
+      assert.equal(rec.items[0].shares,sign*aQty,`${label} ${q}주 계좌 증감`);
+      close(cur[1].allocation.groups[0].items[0].shares,original+sign*aQty,`${label} ${q}주 보유량`);
+      assert.deepEqual(await lateSplitPublications(cur,prev),[1,1],`${label} ${q}주 양쪽 게시`);
+      prev=cur;
+    }
+    edit(0);
+    const cancelled=readPair(h);
+    assert.equal(cancelled[1].allocation.trades?.[key],undefined,`${label} 취소 기록 삭제`);
+    close(cancelled[1].allocation.groups[0].items[0].shares,original,`${label} 취소 보유량`);
+    // 저장·재로드 뒤에도 같은 값이다.
+    const reload=openSplitPair(cancelled);
+    close(vm.runInContext('assetStore',reload.ctx).doc.allocation.groups[0].items[0].shares,original,`${label} 재로드 보유량`);
+    assert.deepEqual(await lateSplitPublications(cancelled,prev),[1,1],`${label} 취소 양쪽 게시`);
+  }
+});
+
+test('1차 보완 [1]: 처음부터 정수인 역분할 반영(9주·3주 매도→2주·-1주)과 통합 매도 여러 종목·같은 종목 다중 계좌도 소수 정정·취소를 맞춘다',async()=>{
+  const runner=splitRunner();
+  const close=(a,b,msg)=>assert.ok(Math.abs(a-b)<1e-9,`${msg}: ${a} ≠ ${b}`);
+  // 일반 매도: 9주 → 3주 매도(6주) → 3:1 역분할(2주, -1주) → 4·6·1주 정정 → 취소(3주)
+  {
+    const [,key,planner,allocation]=splitFixtures(3,10000)[0];
+    allocation.groups[0].items[0].shares=6;planner.plans[0].fills[0].plannedQty=10;
+    const split=applySplitSeq(runner,[planner,{version:1,allocation}],[[3,1,splitAOnly]],true,'int');
+    assert.deepEqual([split[1].allocation.groups[0].items[0].shares,split[1].allocation.trades[key].items[0].shares],[2,-1],'분할 뒤 모두 정수');
+    const h=openSplitPair(split);let prev=split;
+    for(const [q,held] of [[4,1.666667],[6,1],[1,2.666667]]){
+      h.ctx.recordPlanQuantity(h.ctx.state.plans[0],0,q);
+      const cur=readPair(h);
+      close(cur[1].allocation.groups[0].items[0].shares,held,`정수 시작 ${q}주 보유량`);
+      assert.deepEqual(await lateSplitPublications(cur,prev),[1,1],`정수 시작 ${q}주 양쪽 게시`);
+      prev=cur;
+    }
+    h.ctx.recordPlanQuantity(h.ctx.state.plans[0],0,0);
+    close(readPair(h)[1].allocation.groups[0].items[0].shares,3,'정수 시작 취소 보유량');
+  }
+  // 통합 매도: A(111111) 두 계좌 9·9주, B(069500) 20주 → A1 3·A2 1·B 2주 → A 3:1 역분할(자산 단독) → A 행 정정, B 보존
+  {
+    const gh=makePlanHarness({realStorage:true,plans:[makeSellPlan('stable','111111',{stages:1,checked:[false]})],alloc:testAllocation([
+      testAsset('a1','111111',9),testAsset('a2','111111',9),{...testAsset('b','111111',20),tradeTicker:'069500'},
+    ])});
+    gh.ctx.recordPlanGroupFill(gh.ctx.state.plans[0],0,new Map([['a1',3],['a2',1],['b',2]]));
+    const gBase=readPair(gh);gBase[1].allocation.trades[saleKey].at=splitAt;
+    const gSplit=applySplitSeq(runner,gBase,[[3,1,splitAOnly]],true,'gint');
+    const held=pair=>Object.fromEntries(pair[1].allocation.groups[0].items.map(it=>[it.id,it.shares]));
+    assert.deepEqual(held(gSplit),{a1:2,a2:2.666667,b:18},'분할 직후');
+    const h=openSplitPair(gSplit);let prev=gSplit;
+    for(const [a1,a2,want] of [[4,2,{a1:1.666667,a2:2.333333,b:18}],[6,3,{a1:1,a2:2,b:18}],[1,4,{a1:2.666667,a2:1.666667,b:18}]]){
+      h.ctx.recordPlanGroupFill(h.ctx.state.plans[0],0,new Map([['a1',a1],['a2',a2]]));
+      const cur=readPair(h),got=held(cur);
+      for(const id of Object.keys(want))close(got[id],want[id],`통합 A1=${a1}·A2=${a2} ${id}`);
+      assert.equal(cur[1].allocation.trades[saleKey].items.find(r=>r.id==='b').shares,-2,'B 행 보존');
+      assert.deepEqual(await lateSplitPublications(cur,prev),[1,1],`통합 A1=${a1}·A2=${a2} 양쪽 게시`);
+      prev=cur;
+    }
+    h.ctx.recordPlanQuantity(h.ctx.state.plans[0],0,0);
+    const got=held(readPair(h));
+    for(const [id,v] of Object.entries({a1:3,a2:3,b:20}))close(got[id],v,`통합 취소 ${id}`);
+  }
+  // 플래너만 분할(자산 미분할)은 정수 계약을 유지한다: 1:2 플래너 단독 분할 뒤 3주 정정 = 자산 1.5주 → 정수 반올림
+  {
+    const [,key,planner,allocation]=splitFixtures(1,10000)[0];
+    allocation.groups[0].items[0].shares=9;planner.plans[0].fills[0].plannedQty=10;
+    const split=applySplitSeq(runner,[planner,{version:1,allocation}],[[1,2,splitPOnly]],true,'pOnly');
+    const h=openSplitPair(split);
+    h.ctx.recordPlanQuantity(h.ctx.state.plans[0],0,3);
+    const cur=readPair(h);
+    assert.ok(Number.isInteger(cur[1].allocation.groups[0].items[0].shares),'플래너 단독 분할의 자산 보유량은 정수');
+    assert.ok(Number.isInteger(cur[1].allocation.trades[key].items[0].shares),'플래너 단독 분할의 계좌 증감은 정수');
+  }
+  // 확정 자산 단측 1:2 뒤 옛 공통 3:1(범위 없음)은 '양쪽 적용'(자산 단위 2/3)과 '적용 안 함'(자산 단위 2) 후보가 같은 환산값으로 모두 성립한다.
+  // 후보가 갈리면 소수 격자 근거로 쓰지 않고 기존 정수 배분을 유지한다(두 계좌 -4·-2주 → 플래너 2주 = 자산 4주 정정).
+  {
+    const planner={futures:{levels:[]},plans:[makeSellPlan('p1','111111',{holdings:[{shares:20}],checked:[true,false],fills:{0:{plannedQty:9,qty:9,price:10000}}})]};
+    const allocation=testAllocation([testAsset('t1','111111',30),testAsset('t2','111111',30)],
+      {'sell:p1:0':{label:'매도 1회',at:splitAt,qty:9,price:10000,value:null,items:[{id:'t1',shares:-6},{id:'t2',shares:-3}]}});
+    const split=applySplitSeq(runner,[planner,{version:1,allocation}],[[1,2,splitAOnly],[3,1,{}]],true,'mixed');
+    delete split[0].splitLog[1].plannerTrades;delete split[0].splitLog[1].assetsTrades;
+    assert.deepEqual(split[1].allocation.trades['sell:p1:0'].items.map(r=>r.shares),[-4,-2],'분할 뒤 정수 반영');
+    assert.equal(split[0].plans[0].fills[0].qty,3,'플래너 3주');
+    const h=openSplitPair(split);
+    h.ctx.recordPlanQuantity(h.ctx.state.plans[0],0,2);
+    const cur=readPair(h);
+    assert.equal(cur[1].allocation.trades['sell:p1:0'].qty,4,'자산 4주로 정정');
+    assert.deepEqual(cur[1].allocation.trades['sell:p1:0'].items.map(r=>r.shares),[-3,-1],'후보가 갈리면 기존 정수 배분 유지');
+  }
+});
+
+// 옛 일반 매도는 execution 없이 기준 ETF 수량을 저장하고, 계좌별 실제 ETF는 applyTrade가 converted로 표시한다.
+function legacyConvertedSale(runner,qty,accounts){
+  const key='sell:p:0';
+  const planner={futures:{levels:[]},plans:[makeSellPlan('p','999999',{
+    stages:1,startPrice:10000,endPrice:10000,holdings:[],valueKrw:8,checked:[false],
+    fills:{0:{qty,plannedQty:8,price:10000,value:qty,plannedValue:8}},
+  })]};
+  const allocation=testAllocation(accounts.map(([id,ticker])=>({...testAsset(id,'999999',8),tradeTicker:ticker})));
+  runner.ctx.legacySale={allocation,key,qty,picks:accounts.map(([id,,n])=>({id,unit:'shares',n}))};
+  const applied=plain(runTrade(runner,`(()=>{
+    const {allocation,key,qty,picks}=legacySale;
+    const record=applyTrade(allocation,{},key,{ticker:"999999",sign:-1,qty,price:10000,value:qty},"매도",picks);
+    record.at="2026-05-01T00:00:00Z";
+    return allocation;
+  })()`));
+  return [planner,{version:1,allocation:applied}];
+}
+
+test('2차 보완: 옛 converted 매도는 실제 ETF만 역분할한 뒤 2→3→1주 정정과 취소를 저장·재로드·양쪽 게시한다',async()=>{
+  const runner=splitRunner(),key='sell:p:0';
+  const base=legacyConvertedSale(runner,1,[['a','111111',1]]);
+  assert.deepEqual(base[1].allocation.trades[key].items,[{id:'a',shares:-1,converted:true}]);
+  let pair=applySplitSeq(runner,base,[[2,1,splitAOnly]],true,'converted');
+  assert.deepEqual(pair[0].splitLog[0].assetsTrades,[key]);
+  assert.deepEqual(pair[0].splitLog[0].plannerTrades,[]);
+  assert.equal(pair[0].plans[0].fills[0].qty,1);
+  assert.equal(pair[1].allocation.trades[key].qty,1);
+  assert.equal(pair[1].allocation.trades[key].items[0].shares,-0.5);
+  assert.equal(pair[1].allocation.groups[0].items[0].shares,3.5);
+  assert.deepEqual(await lateSplitPublications(pair,base),[1,1],'실제 ETF 역분할 게시');
+  for(const [qty,held] of [[2,3],[3,2.5],[1,3.5],[0,4]]){
+    const h=openSplitPair(pair);
+    h.ctx.recordPlanQuantity(h.ctx.state.plans[0],0,qty);
+    const next=readPair(h),rec=next[1].allocation.trades?.[key],fill=next[0].plans[0].fills?.[0];
+    if(qty){
+      assert.deepEqual([fill.qty,fill.price,fill.value,rec.qty,rec.price,rec.value],[qty,10000,qty,qty,10000,qty]);
+      assert.deepEqual(rec.items,[{id:'a',shares:-qty/2,converted:true}],`${qty}주 정정`);
+      assert.deepEqual(Object.keys(rec).sort(),Object.keys(pair[1].allocation.trades[key]).sort(),'계좌별 분할 근거는 저장하지 않는다');
+    }else assert.deepEqual([rec,fill],[undefined,undefined],'양쪽 체결 취소');
+    assert.equal(next[1].allocation.groups[0].items[0].shares,held,`${qty}주 정정 뒤 보유량`);
+    assert.deepEqual(await lateSplitPublications(next,pair),[1,1],`${qty}주 양쪽 게시`);
+    pair=next;
+  }
+  const reload=openSplitPair(pair);
+  assert.equal(vm.runInContext('assetStore.doc.allocation.groups[0].items[0].shares',reload.ctx),4);
+});
+
+test('2차 보완: 명시된 실제 ETF 분할만 해당 계좌의 소수 단위를 바꾸고 미분할 계좌의 converted 내림·exact를 유지한다',async()=>{
+  const runner=splitRunner(),key='sell:p:0';
+  const base=legacyConvertedSale(runner,2,[['a1','111111',2],['a2','111111',2],['b','222222',2],['c','333333',1],['d','999999',2]]);
+  // 같은 계좌에 2:1→1:2→2:1, 두 번째 ETF에는 4:1. 기준 ETF와 C는 미분할.
+  let pair=applySplitSeq(runner,base,[[2,1,splitAOnly],[1,2,splitAOnly],[2,1,splitAOnly],[4,1,splitAOnly,'222222']],true,'multi');
+  assert.deepEqual(pair[1].allocation.trades[key].items.map(r=>r.shares),[-1,-1,-0.5,-1,-2]);
+  const shares=next=>next[1].allocation.groups[0].items.map(it=>it.shares);
+  for(const [qty,deltas,held,exact] of [
+    [4,[-2,-2,-1,-2,-4],[2,2,1,6,4],undefined],
+    [3,[-1.5,-1.5,-0.75,-1,-3],[2.5,2.5,1.25,7,5],-1.5],
+    [1,[-0.5,-0.5,-0.25,0,-1],[3.5,3.5,1.75,8,7],-0.5],
+    [2,[-1,-1,-0.5,-1,-2],[3,3,1.5,7,6],undefined],
+    [8,[-4,-4,-2,-4,-8],[0,0,0,4,0],undefined],
+  ]){
+    const h=openSplitPair(pair);
+    h.ctx.recordPlanQuantity(h.ctx.state.plans[0],0,qty);
+    const next=readPair(h),items=next[1].allocation.trades[key].items;
+    assert.deepEqual(items.map(r=>r.shares),deltas,`${qty}주에서 계좌별 증감`);
+    assert.equal(items.find(r=>r.id==='c').exact,exact,`${qty}주에서 미분할 converted exact`);
+    assert.deepEqual(shares(next),held);
+    assert.deepEqual(await lateSplitPublications(next,pair),[1,1]);
+    pair=next;
+  }
+  const h=openSplitPair(pair);
+  h.ctx.recordPlanQuantity(h.ctx.state.plans[0],0,0);
+  const cancelled=readPair(h);
+  assert.deepEqual(shares(cancelled),[4,4,2,8,8]);
+  assert.deepEqual(await lateSplitPublications(cancelled,pair),[1,1]);
+
+  // 기준 티커만 1:2로 분할: 자산 기록의 바깥 체결 단위는 그대로, 실제 ETF의 1.5주는 내림한다.
+  const source=legacyConvertedSale(runner,2,[['a','111111',2]]);
+  const split=applySplitSeq(runner,source,[[1,2,splitPOnly,'999999']],true,'source');
+  const sourceTab=openSplitPair(split);
+  sourceTab.ctx.recordPlanQuantity(sourceTab.ctx.state.plans[0],0,3);
+  const edited=readPair(sourceTab),rec=edited[1].allocation.trades[key];
+  assert.deepEqual([rec.qty,rec.price,rec.value],[1.5,10000,1.5]);
+  assert.deepEqual(rec.items,[{id:'a',shares:-1,converted:true,exact:-1.5}]);
+  assert.deepEqual(await lateSplitPublications(edited,split),[1,1]);
+
+  const both=applySplitSeq(runner,source,[[1,2,splitPOnly,'999999'],[2,1,splitAOnly]],true,'both');
+  const bothTab=openSplitPair(both);
+  bothTab.ctx.recordPlanQuantity(bothTab.ctx.state.plans[0],0,3);
+  const bothEdited=readPair(bothTab),fill=bothEdited[0].plans[0].fills[0],reflection=bothEdited[1].allocation.trades[key];
+  assert.deepEqual([fill.qty,fill.price,reflection.qty,reflection.price,reflection.value],[3,5000,1.5,10000,1.5]);
+  assert.deepEqual(reflection.items,[{id:'a',shares:-0.75,converted:true}]);
+  assert.equal(bothEdited[1].allocation.groups[0].items[0].shares,3.25);
+  assert.deepEqual(await lateSplitPublications(bothEdited,both),[1,1]);
+});
+
+test('2차 보완: 0주로 내림돼 exact만 남은 옛 환산 반영을 역분할한 뒤에도 다시 늘릴 수 있다',async()=>{
+  const runner=splitRunner(),key='sell:p:0';
+  const base=legacyConvertedSale(runner,2,[['a','111111',1]]);
+  const originalTab=openSplitPair(base);
+  originalTab.ctx.recordPlanQuantity(originalTab.ctx.state.plans[0],0,1);
+  const rounded=readPair(originalTab);
+  assert.deepEqual(rounded[1].allocation.trades[key].items,[{id:'a',shares:0,converted:true,exact:-0.5}]);
+  const split=applySplitSeq(runner,rounded,[[2,1,splitAOnly]],true,'exact');
+  assert.deepEqual(split[1].allocation.trades[key].items,[{id:'a',shares:0,converted:true,exact:-0.25}]);
+  const h=openSplitPair(split);
+  h.ctx.recordPlanQuantity(h.ctx.state.plans[0],0,2);
+  const restored=readPair(h),rec=restored[1].allocation.trades[key];
+  assert.deepEqual(rec.items,[{id:'a',shares:-0.5,converted:true}]);
+  assert.equal(restored[1].allocation.groups[0].items[0].shares,3.5);
+  assert.deepEqual(await lateSplitPublications(restored,split),[1,1]);
+});
+
+test('2차 보완: 실제 ETF의 비명시·명시 제외·반대 비율 후보로 정수 단위가 가능하면 소수 정정 근거로 쓰지 않는다',()=>{
+  const runner=splitRunner(),key='sell:p:0';
+  const base=legacyConvertedSale(runner,2,[['a','111111',2]]);
+  const cases=[
+    ['옛 단측 이력만',[[2,1,splitAOnly]],false,()=>{},-1],
+    ['명시 제외',[[2,1,{...splitAOnly,trades:false}]],true,()=>{},-3],
+    ['명시 역분할 + 비명시 분할',[[2,1,splitAOnly],[1,2,{...splitAOnly,trades:false}]],true,
+      p=>delete p.splitLog[1].assetsTrades,-1],
+    ['명시 역분할 + 비명시 역분할',[[2,1,splitAOnly],[2,1,{...splitAOnly,trades:false}]],true,
+      p=>delete p.splitLog[1].assetsTrades,-1.5],
+    ['명시 역분할 + 명시 적용 제외 분할',[[2,1,splitAOnly],[1,2,{...splitAOnly,trades:false}]],true,()=>{},-1.5],
+    ['명시 역분할 + 명시 적용 분할',[[2,1,splitAOnly],[1,2,splitAOnly]],true,()=>{},-3],
+  ];
+  for(const [label,steps,scoped,legacy,expected] of cases){
+    const pair=applySplitSeq(runner,base,steps,scoped,'candidate');
+    legacy(pair[0]);
+    const h=openSplitPair(pair);
+    h.ctx.recordPlanQuantity(h.ctx.state.plans[0],0,3);
+    assert.equal(readPair(h)[1].allocation.trades[key].items[0].shares,expected,label);
+  }
+  // 1/6 뒤 2/3과 3/2의 적용 여부가 갈려도 어떤 부분집합도 정수 단위를 만들지 않는다.
+  const excluded={...splitAOnly,trades:false};
+  const sixth=legacyConvertedSale(runner,6,[['a','111111',6]]);
+  const ambiguous=applySplitSeq(runner,sixth,[[6,1,splitAOnly],[3,2,excluded],[2,3,excluded]],true,'sixth');
+  for(const log of ambiguous[0].splitLog.slice(1))delete log.assetsTrades;
+  const tab=openSplitPair(ambiguous);
+  tab.ctx.recordPlanQuantity(tab.ctx.state.plans[0],0,3);
+  assert.equal(readPair(tab)[1].allocation.trades[key].items[0].shares,-0.5);
+});
+
+test('2차 보완: 연결 코드가 같아도 분할 미리보기에서 제외된 실제 ETF 표기에는 소수 단위를 전파하지 않는다',()=>{
+  const runner=splitRunner(),key='sell:p:0';
+  const base=legacyConvertedSale(runner,2,[['a','111111',2],['b','A111111',1]]);
+  const split=applySplitSeq(runner,base,[[2,1,splitAOnly]],true,'alias');
+  assert.deepEqual(split[1].allocation.groups[0].items.map(it=>it.shares),[3,7]);
+  assert.deepEqual(split[1].allocation.trades[key].items.map(r=>r.shares),[-1,-1]);
+  const h=openSplitPair(split);
+  h.ctx.recordPlanQuantity(h.ctx.state.plans[0],0,3);
+  assert.deepEqual(readPair(h)[1].allocation.trades[key].items,[
+    {id:'a',shares:-1.5,converted:true},{id:'b',shares:-1,converted:true,exact:-1.5},
+  ]);
+});
+
+test('2차 보완: 옛 converted 손절·신구 재매수도 실제 ETF의 역분할 뒤 계좌 증감과 취소를 맞춘다',async()=>{
+  const runner=splitRunner();
+  for(const [label,key,planner,,,fields] of splitFixtures(1,10000).slice(2)){
+    const sign=key.startsWith('cut:')?-1:1,[,priceField]=fields;
+    planner.rebuy.items[0].ticker='999999';
+    const asset={...testAsset('a','999999',8),tradeTicker:'111111',averagePrice:8000};
+    runner.ctx.rebuySetup={allocation:testAllocation([asset]),key,sign};
+    const allocation=plain(runTrade(runner,`(()=>{
+      const {allocation,key,sign}=rebuySetup;
+      const record=applyTrade(allocation,{},key,{ticker:"999999",sign,qty:1,price:10000},"재매수",[{id:"a",unit:"shares",n:1}]);
+      record.at="2026-05-01T00:00:00Z";
+      return allocation;
+    })()`));
+    let pair=applySplitSeq(runner,[planner,{version:1,allocation}],[[2,1,splitAOnly]],true,'rebuyTrack');
+    for(const qty of [2,3,1,0]){
+      const h=openSplitPair(pair),fill=qty?{shares:qty,[priceField]:10000,plannedShares:8,partial:true}:null;
+      if(sign<0)h.ctx.applyRebuyCut(0,fill);
+      else h.ctx.applyRebuyBuy(0,0,fill);
+      const next=readPair(h),saved=next[1].allocation,it=saved.groups[0].items[0];
+      assert.equal(it.shares,4+sign*qty/2,`${label} ${qty}주 보유`);
+      assert.equal(it.averagePrice,16000,`${label} ${qty}주 기존 평균가`);
+      if(qty)assert.deepEqual(saved.trades[key].items,[{id:'a',shares:sign*qty/2,converted:true}]);
+      else assert.equal(saved.trades?.[key],undefined);
+      assert.deepEqual(await lateSplitPublications(next,pair),[1,1],`${label} ${qty}주 게시`);
+      pair=next;
+    }
+  }
+});
+
+test('2차 보완: 옛 converted 통합 매도는 정수로 시작한 실제 ETF 행만 소수점으로 재반영한다',async()=>{
+  const runner=splitRunner();
+  const assets=[{...testAsset('a','069500',8),tradeTicker:'111111'},testAsset('b','069500',8)];
+  const h=makePlanHarness({realStorage:true,plans:[makeSellPlan('stable','069500',{stages:1,checked:[false]})],alloc:testAllocation(assets)});
+  h.ctx.recordPlanGroupFill(h.ctx.state.plans[0],0,new Map([['a',2],['b',1]]));
+  const base=readPair(h);
+  runner.ctx.groupSetup={allocation:testAllocation(assets),key:saleKey};
+  base[1].allocation=plain(runTrade(runner,`(()=>{
+    const {allocation,key}=groupSetup;
+    const record=applyTrade(allocation,{},key,{ticker:"069500",sign:-1,qty:3,price:10000},"통합 매도",[{id:"a",unit:"shares",n:2},{id:"b",unit:"shares",n:1}]);
+    record.at="2026-05-01T00:00:00Z";
+    return allocation;
+  })()`));
+  let pair=applySplitSeq(runner,base,[[2,1,splitAOnly]],true,'groupTrack');
+  assert.deepEqual(pair[1].allocation.trades[saleKey].items,[{id:'a',shares:-1,converted:true},{id:'b',shares:-1}]);
+  assert.deepEqual(pair[1].allocation.groups[0].items.map(r=>r.shares),[3,7]);
+  for(const [qty,held] of [[3,2.5],[2,3],[1,3.5],[0,4]]){
+    const tab=openSplitPair(pair);
+    if(qty)tab.ctx.recordPlanGroupFill(tab.ctx.state.plans[0],0,new Map([['a',qty]]));
+    else tab.ctx.recordPlanQuantity(tab.ctx.state.plans[0],0,0);
+    const next=readPair(tab),saved=next[1].allocation;
+    assert.deepEqual(saved.groups[0].items.map(it=>it.shares),[held,qty?7:8]);
+    if(qty)assert.deepEqual(saved.trades[saleKey].items.map(r=>r.shares),[-qty/2,-1]);
+    else assert.equal(saved.trades?.[saleKey],undefined);
+    assert.deepEqual(await lateSplitPublications(next,pair),[1,1]);
+    pair=next;
+  }
+});
+
+test('2차 보완: 옛 converted 분할매수는 1순위 종목과 관계없이 실제 ETF를 정정·취소한다',async t=>{
+  for(const leadTicker of ['222222','999999'])await t.test(leadTicker,async()=>{
+    const runner=splitRunner(),key='buy:owner:s1';
+    const owner=makeBuyItem('owner','999999',{tradeTicker:leadTicker,buyPlan:{
+      stages:[{id:'s1',price:10000,tradeTicker:'999999',tradePrice:10000,tradeCurrency:'KRW',shares:1,plannedShares:8,actual:1,partial:true}],
+    }});
+    const other={...testAsset('other','999999',8),tradeTicker:'111111',averagePrice:8000};
+    runner.ctx.buySetup={allocation:testAllocation([owner,other]),key};
+    const allocation=plain(runTrade(runner,`(()=>{
+      const {allocation,key}=buySetup;
+      const record=applyTrade(allocation,{},key,{ticker:"999999",sign:1,qty:1,price:10000,value:1},"매수",[{id:"other",unit:"shares",n:1}]);
+      record.at="2026-05-01T00:00:00Z";
+      return allocation;
+    })()`));
+    const pair=applySplitSeq(runner,[{plans:[],futures:{levels:[]}},{version:1,allocation}],[[2,1,splitAOnly]],true,'purchase');
+    assert.deepEqual(pair[0].splitLog[0].assetsTrades,[key]);
+    assert.equal(pair[1].allocation.groups[0].items[0].buyPlan.stages[0].shares,1);
+    assert.deepEqual(pair[1].allocation.trades[key].items,[{id:'other',shares:0.5,converted:true}]);
+    const open=storage=>{
+      const h=makePurchaseHarness({items:pair[1].allocation.groups[0].items,trades:pair[1].allocation.trades,realStorage:true,storage});
+      vm.runInContext(loadFile('linked-records.js'),h.ctx,{filename:'linked-records.js'});
+      h.ctx.state=pair[0];
+      h.ctx.purchasePlanner.selectRecord(h.items()[0]);
+      h.ctx.purchasePlanner.render();
+      return h;
+    };
+    let storage,previous=pair;
+    for(const [qty,held] of [[2,5],[3,5.5],[1,4.5],[0,4]]){
+      const h=open(storage);
+      const input=h.controls('[data-purchase-shares], [data-purchase-buy-shares]')[0];
+      input.value=String(qty);input.dispatch('change');
+      storage=h.storage;
+      const savedDoc=JSON.parse(storage.getItem(assetTradeKey)),saved=savedDoc.allocation;
+      const [plan,account]=saved.groups[0].items;
+      assert.deepEqual([plan.shares,account.shares,account.averagePrice],[owner.shares,held,16000],`${qty}주 정정 후 저장`);
+      if(qty)assert.deepEqual(saved.trades[key].items,[{id:'other',shares:qty/2,converted:true}]);
+      else assert.equal(saved.trades?.[key],undefined);
+      const next=[pair[0],savedDoc];
+      assert.equal((await syncAssetOnly(next,previous,previous)).server.published.length,1);
+      previous=next;
+    }
+    assert.equal(open(storage).items()[1].shares,4,'취소 후 재로드');
+  });
+});
+
+// 1차 보완 [2]: 통합 매도 B(069500)·A(111111) 두 계좌, B 확정 자산 단측 3:1·B 비명시 공통 1:2·A 확정 플래너 단측 3:1·A 비명시 공통 2:1/1:2 교대.
+function exhaustedLegacyGroup({commons=15,bStated=true,aStated=false}={}){
+  const h=makePlanHarness({realStorage:true,plans:[makeSellPlan('p','111111',{stages:1,checked:[false]})],alloc:testAllocation([
+    {...testAsset('b','111111',100),tradeTicker:'069500'},testAsset('a1','111111',100),testAsset('a2','111111',100),
+  ])});
+  h.ctx.recordPlanGroupFill(h.ctx.state.plans[0],0,new Map([['b',3],['a1',3],['a2',3]]));
+  const base=readPair(h),key='sell:p:0',execution=base[0].plans[0].fills[0].execution;
+  assert.deepEqual(execution.rows.map(r=>r.targetId),['b','a1','a2'],'행 순서 B, A-1, A-2');
+  execution.rows.forEach(r=>{r.qty=r.targetId==='b'?3:1;});execution.qty=5;
+  const rec=base[1].allocation.trades[key];
+  rec.at='2026-01-01T00:00:00Z';rec.qty=7;
+  rec.items=[{id:'b',shares:-1,...(bStated?{qty:1}:{})},{id:'a1',shares:-3,...(aStated?{qty:3}:{})},{id:'a2',shares:-3,...(aStated?{qty:3}:{})}];
+  const day=i=>{const d=new Date(Date.parse('2026-02-01')+i*86400000).toISOString().slice(0,10);return {exDate:d,appliedAt:d+'T00:00:00Z'};};
+  base[0].splitLog=[
+    {ticker:'069500',id:'bRev',from:3,to:1,planner:false,assets:true,plannerTrades:[],assetsTrades:[key],...day(0)},
+    {ticker:'069500',id:'bCommon',from:1,to:2,planner:true,assets:true,...day(1)},
+    {ticker:'111111',id:'aRev',from:3,to:1,planner:true,assets:false,plannerTrades:[key],assetsTrades:[],...day(2)},
+    ...Array.from({length:commons},(_,i)=>({ticker:'111111',id:'c'+i,from:i%2?1:2,to:i%2?2:1,planner:true,assets:true,...day(3+i)})),
+  ];
+  const edited=plain(base),erec=edited[1].allocation.trades[key];
+  edited[0].plans[0].fills[0].execution.rows.forEach(r=>{r.qty=1;});edited[0].plans[0].fills[0].execution.qty=3;
+  erec.qty=6.333333;erec.items[0].shares=-0.333333;if(bStated)erec.items[0].qty=0.333333;
+  edited[1].allocation.groups[0].items[0].shares=Number((edited[1].allocation.groups[0].items[0].shares+0.666667).toFixed(6));
+  return {base,edited,key};
+}
+test('1차 보완 [2]: 판정 예산 소진은 불일치가 아니다 — 15·16·17건 비명시 경계, 여러 종목·같은 종목 다중 계좌, 행 qty 명시·생략 혼합에서 정상 정정은 양쪽 게시하고 변조는 차단한다',async()=>{
+  const runner=splitRunner();
+  const paired=(pair,base)=>{
+    runner.ctx.exArg=[{planner:pair[0],assets:pair[1]},{base:{planner:base[0],assets:base[1]},remote:{planner:base[0],assets:base[1]}}];
+    try{runTrade(runner,'linkedRecords.assertPaired(exArg[0],exArg[1])');return 'ok';}catch(e){return e.message;}
+  };
+  // 지적 재현 그대로(비명시 16건): 정상 정정 게시, B=0.333335 변조 차단, 실제 양쪽 동기화 게시 1회·0회
+  {
+    const {base,edited,key}=exhaustedLegacyGroup();
+    assert.equal(paired(edited,base),'ok','B 0.333333 정정 정상 통과');
+    assert.deepEqual(await lateSplitPublications(edited,base),[1,1],'정상 정정 양쪽 게시');
+    const bad=plain(edited),r=bad[1].allocation.trades[key];r.items[0].qty=0.333335;r.qty=6.333335;
+    assert.match(paired(bad,base),pairedBlocked,'B 0.333335 변조 차단');
+    assert.deepEqual(await lateSplitPublications(bad,base),[0,0],'변조 양쪽 게시 0회');
+    // 모든 비명시 공통 이력을 명시적으로 제외한 같은 기록도 정상 증인으로 통과한다.
+    const scope=pair=>{const out=plain(pair);for(const log of out[0].splitLog)if(!Array.isArray(log.plannerTrades)){log.plannerTrades=[];log.assetsTrades=[];}return out;};
+    assert.equal(paired(scope(edited),scope(base)),'ok','명시 제외 증인 통과');
+  }
+  // 비명시 15·17건 경계(공통 14·16건)와 행 qty 명시·생략 혼합. A의 15건 손실 교대 경로는 ±0.000002주까지 반올림 역상 증인이 있어(BASE 동일) 0.00001주 변조로 확인한다.
+  for(const [commons,tag,options,tamper] of [
+    [14,'B 명시',{bStated:true},r=>{r.items[0].qty=0.333335;r.qty=6.333335;}],
+    [16,'B 명시',{bStated:true},r=>{r.items[0].qty=0.333335;r.qty=6.333335;}],
+    [15,'모두 명시',{bStated:true,aStated:true},r=>{r.items[1].qty=3.00001;r.qty=6.333343;}],
+    [15,'A만 명시',{bStated:false,aStated:true},r=>{r.items[2].qty=2.99999;r.qty=6.333323;}],
+    [15,'모두 생략',{bStated:false},r=>{r.qty=6.5;}],
+  ]){
+    const {base,edited,key}=exhaustedLegacyGroup({commons,...options});
+    assert.equal(paired(edited,base),'ok',`공통 ${commons}건 ${tag} 정상 통과`);
+    const bad=plain(edited);tamper(bad[1].allocation.trades[key]);
+    assert.match(paired(bad,base),pairedBlocked,`공통 ${commons}건 ${tag} 변조 차단`);
   }
 });
