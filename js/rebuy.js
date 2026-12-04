@@ -1009,8 +1009,8 @@ function applyRebuyBuy(i,t,rec){
 }
 // 표시 전용: 실제 회차 계획 수량까지 채운 표지를 같은 기억 판정에 넣는다. 체결 입력이나 저장을 하지는 않는다.
 const rebuyPauseCutRest=c=>c.done?0:c.recorded?Math.max(0,c.plannedQty-c.qty):c.qty;
-function rebuyStopAfterCut(state,cut){
-  const mark=state.cutMark,rest=rebuyPauseCutRest(cut);
+function rebuyStopAfterCut(state,cut,rest){
+  const mark=state.cutMark;
   if(!mark||!(rest>0))return state;
   const qty=cut.recorded?cut.qty:0;
   const shareCuts=state.shareCuts?.slice();if(shareCuts)shareCuts[cut.k-1]=qty+rest;
@@ -1020,12 +1020,16 @@ function rebuyStopAfterCut(state,cut){
 }
 function rebuyPauseText(s,cuts=s.cuts,round=c=>c.k){
   const reason="현재가가 평균 손절가 위였음";
-  const next=cuts.find(c=>rebuyPauseCutRest(c)>0);
+  // 체결 편집의 합계 한도보다 많은 계획 수량은 가상으로 팔지 않는다. 이미 보유/목표를 다 팔았으면 재개를 예고하지 않는다.
+  const available=Math.max(0,s.cutSold===undefined?s.held:s.goal-s.cutSold);
+  const rest=c=>Math.min(available,rebuyPauseCutRest(c));
+  if(available===0&&cuts.some(c=>rebuyPauseCutRest(c)>0))return `${reason} · 추가로 손절할 수량이 없어 재개할 수 없음`;
+  const next=cuts.find(c=>rest(c)>0);
   if(!next)return `${reason} · 남은 손절 회차가 없어 재개할 수 없음`;
   const previous=s.rebuyStopMemory;
-  const canResume=c=>!rebuyStopHeld(previous,rebuyStopAfterCut(s.stopState,c));
-  if(!previous||canResume(next))return `${reason} · 재손절 뒤 재개`;
-  const later=cuts.find(c=>c.k>next.k&&rebuyPauseCutRest(c)>0&&canResume(c));
+  const canResume=c=>!rebuyStopHeld(previous,rebuyStopAfterCut(s.stopState,c,rest(c)));
+  if(!previous||canResume(next))return rest(next)<rebuyPauseCutRest(next)?`${reason} · 손절 가능한 수량을 채우면 재개`:`${reason} · 재손절 뒤 재개`;
+  const later=cuts.find(c=>c.k>next.k&&rest(c)>0&&canResume(c));
   return later?`${reason} · ${round(next)}회${next.recorded?" 잔량":""} 체결로는 재개하지 않음 · ${round(later)}회 손절 뒤 재개`
     :`${reason} · 남은 손절 회차를 채워도 재개할 수 없음`;
 }

@@ -676,3 +676,26 @@ test('6차: 마지막 손절 삭제 뒤 재개 안내는 남은 회차 자체의
   card.cuts[1]=ctx.rebuyCutRecord(card,1,String(s.cuts[1].qty),true);
   assert.equal(!!state(ctx,card,mixed,ctx.slimPrices(q)).rebuyPaused,false);
 });
+
+test('6차: 추가 손절 한도가 없거나 남은 계획보다 적으면 실제 가능한 수량으로만 재개를 안내한다',()=>{
+  const ctx=load(),r=r6card({cuts:[{shares:90,price:10000},{shares:10,price:10000,partial:true,plannedShares:20}]}),d=data(r);
+  r.currentPrice=9400;
+  const memory=ctx.buildRebuyStops(d,round2Doc(10100,1410),null,date),p=round2Doc(9400,1330,memory);
+  const note=()=>ctx.rebuyPauseText(state(ctx,r,d,p));
+  assert.equal(ctx.rebuyCutRecord(r,1,'20',true),false);
+  assert.match(note(),/추가로 손절할 수량이 없어 재개할 수 없음/);
+  r.cuts[0].shares=85;
+  assert.equal(ctx.rebuyCutRecord(r,1,'20',true),false);
+  assert.match(note(),/손절 가능한 수량을 채우면 재개/);
+  r.cuts[1]=ctx.rebuyCutRecord(r,1,'15');
+  assert.equal(r.cuts[1].shares,15);
+  assert.equal(!!state(ctx,r,d,p).rebuyPaused,false);
+  const futures=fRecord({cuts:[{contracts:23,price:1400},{contracts:4,price:1400,partial:true,plannedQty:8}]});
+  const fxDoc=round2Doc(9400,1410),fxMemory=ctx.buildRebuyStops({futures},fxDoc,null,date).futures;
+  assert.equal(ctx.setFutureCutQty(futures,1,'8'),false);
+  assert.match(ctx.rebuyPauseText(ctx.futureRebuySummary(futures,fxMemory)),/재개할 수 없음/);
+  futures.rebuy.cuts[0].contracts=20;
+  assert.match(ctx.rebuyPauseText(ctx.futureRebuySummary(futures,fxMemory)),/재손절 뒤 재개/,'선물 계획은 이미 실제 남은 목표 3계약으로 제한한다');
+  assert.notEqual(ctx.setFutureCutQty(futures,1,'7'),false);
+  assert.equal(!!ctx.futureRebuySummary(futures,fxMemory).rebuyPaused,false);
+});
