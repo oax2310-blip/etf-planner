@@ -73,6 +73,24 @@ test('옛 카드에서 환율을 직접 고치면 동일 현물에서 유지되�
   assert.equal(p.fx,1412.36);assert.match(r.els.planMain.innerHTML,/현물 USD\/KRW.*로 자동/);
 });
 
+test('카드 환율은 숫자 안전 범위를 넘으면 저장하지 않고 경계값은 허용한다',()=>{
+  const p=pctPlan(),r=draw([p],null),input=r.els.planFx;
+  const edit=value=>{input.value=String(value);return r.handlers['#planFx'](input.value,input);};
+  const before=plain(p);
+  assert.equal(edit(Number.MAX_SAFE_INTEGER+1),false);
+  assert.deepEqual(p,before);
+  assert.notEqual(edit(Number.MAX_SAFE_INTEGER),false);
+  assert.equal(p.fx,Number.MAX_SAFE_INTEGER);
+});
+
+test('옛 카드의 숫자 문자열은 같은 환율로 다시 입력해도 직접 수정으로 표시하지 않는다',()=>{
+  const prices=quote(520);prices.fx={USDKRW:{kind:'현물환율',asOf:today,close:1400,ma:{}}};
+  const p=pctPlan({fx:'1481'}),r=draw([p],prices),input=r.els.planFx;
+  input.value='1481';assert.notEqual(r.handlers['#planFx'](input.value,input),false);
+  assert.equal(p.fx,1481);assert.equal(p.auto?.fx,undefined);
+  assert.equal(r.ctx.fillPrices({plans:[p]},prices),true);assert.equal(p.fx,1400);
+});
+
 test('종료 직접은 이름과 가격만 필수이며 시세·창을 열 때 가격으로 빈 칸을 복원하지 않는다',()=>{
   const {ctx,fields,els,input,submit}=load({prices:quote(520)});
   ctx.openPlanDialog();

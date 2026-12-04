@@ -559,7 +559,8 @@ function renderPlans(){
   bindSalePriority(p);
   const inlineEdit=(id,text,key)=>{const el=$(id);if(!el)return;moneyInputValidate(el);const fit=()=>el.style.width=`${Math.max(3,el.value.length-(el.value.split(".").length-1)*.6)+.4}ch`; fit(); el.oninput=fit;
     el.onkeydown=e=>{if(e.key==="Enter")el.blur();if(e.key==="Escape"){el.value=moneyInputText(text);moneyInputValidate(el);fit();el.blur();}};
-    onEdit("#"+id,v=>{if(!moneyInputValidate(el)){el.reportValidity();return false;}v=moneyInputNumber(v);if(!(v>0)||v===p[key])return false;if(key==="fx"&&positivePlanFx(v)===null)return false;p[key]=v;if(key==="fx")markPlanManualFx(p);if(key==="startPrice"&&planEndPct(p))p.endPrice=pctEndPrice(v,planEndPct(p),p.ticker,p.currency);},renderPlans);};
+    onEdit("#"+id,v=>{if(!moneyInputValidate(el)){el.reportValidity();return false;}v=moneyInputNumber(v);if(!(v>0)||v===p[key])return false;if(key==="fx"&&positivePlanFx(v)===null)return false;
+      const prior=p[key];p[key]=v;if(key==="fx"&&v!==positivePlanFx(prior))markPlanManualFx(p);if(key==="startPrice"&&planEndPct(p))p.endPrice=pctEndPrice(v,planEndPct(p),p.ticker,p.currency);},renderPlans);};
   inlineEdit("startPrice",startText,"startPrice"); inlineEdit("planFx",String(p.fx),"fx");
   const note=$("planNote"); note.oninput=()=>$("memoCount").textContent=memoCount(note.value); $("saveNote").onclick=()=>{p.note=note.value;save();renderPlans();};
   // 체크는 잔량까지 전량 체결, 입력칸은 누적 실제 체결. 부분 체결은 중간 체크 상태로 표시하며 완료 수에는 넣지 않는다.
@@ -800,7 +801,7 @@ $("planForm").addEventListener("submit",e=>{
       if(old&&currency==="USD"&&!quote&&positivePlanFx(priorAuto?.fx)!==null)p.auto={at:String(priorAuto.at||""),...p.auto,fx:priorAuto.fx};
     }
   }
-  if(old&&currency==="USD"&&fx!==priorFx)markPlanManualFx(p);
+  if(old&&currency==="USD"&&fx!==positivePlanFx(priorFx))markPlanManualFx(p);
   if(!old)state.plans.push(p);editingPlan=null;editingId=null;editingSnap=null;selectPlanCard(p);save();planDialog.close();render();});
 // 자산 페이지에서 계좌·보유량 또는 실제 ETF 시세가 바뀌면 분할매도에도 반영한다. 입력 중에는 다시 그리지 않는다.
 if(typeof assetStore==="object"&&typeof assetStore.subscribe==="function")assetStore.subscribe(type=>{

@@ -202,6 +202,60 @@ test('환율을 수정할 때 기준 시각보다 오래된 시세는 표식으�
   assert.equal(r.ctx.fillPrices({plans:[p]},r.ctx.priceData),false);
 });
 
+test('옛 USD 환율의 숫자 문자열은 저장 때만 숫자로 바꾸고 수치가 같으면 직접 수정으로 표시하지 않는다',()=>{
+  for(const fx of ['1481',1481])for(const edited of [false,true]){
+    const r=openPlanWithFx();r.type('fx','1481');r.submit();
+    const p=r.ctx.state.plans[0];p.fx=fx;
+    r.ctx.priceData.fx=planSpot(1400);
+    r.api.openPlanDialog(p);
+    if(edited)r.type('fx','1510');
+    r.submit();
+    assert.equal(r.writes.length,2);
+    assert.equal(JSON.parse(r.writes.at(-1)).plans[0].fx,edited?1510:1481);
+    assert.equal(p.auto?.fx,edited?1400:undefined);
+    assert.equal(p.auto?.at,edited?r.ctx.priceData.updatedAt:undefined);
+    assert.equal(r.ctx.fillPrices({plans:[p]},r.ctx.priceData),!edited);
+    assert.equal(p.fx,edited?1510:1400);
+  }
+});
+
+test('종목 또는 기준선을 바꿔 저장해도 과거 시세로 자동 기준 시각을 되돌리지 않는다',()=>{
+  for(const currency of ['USD','KRW'])for(const changed of ['ticker','endN']){
+    const r=openPlanWithFx();r.type('currency',currency);r.type('fx','1510');r.submit();
+    const p=r.ctx.state.plans[0],at='2026-10-03T12:00:00Z',kind=currency==='USD'?'해외':'국내';
+    p.auto={at,fx:1400,endPrice:82};p.endPrice=81;
+    if(currency==='KRW')p.ticker='111111';
+    r.ctx.priceData.fx=planSpot(1377);
+    for(const code of [p.ticker,currency==='USD'?'BBB':'222222'])
+      r.ctx.priceData.stocks[code]={kind,close:100,asOf:'2026-10-02',ma:{'25개월선':76,'26개월선':75}};
+    r.api.openPlanDialog(p);
+    const value=changed==='ticker'?(currency==='USD'?'BBB':'222222'):'26';
+    r.type(changed,value);r.submit();
+    assert.equal(r.writes.length,2);
+    assert.equal(changed==='ticker'?p.ticker:p.endLabel,changed==='ticker'?value:'26개월선');
+    assert.equal(p.auto?.at,at);
+    assert.equal(p.auto?.fx,currency==='USD'?1400:undefined);
+    const saved=JSON.stringify(p);
+    assert.equal(r.ctx.fillPrices({plans:[p]},r.ctx.priceData),false);
+    assert.equal(JSON.stringify(p),saved,'과거 스냅샷이 환율과 기준가를 다시 쓰지 않는다');
+  }
+});
+
+test('현물이 없을 때 종목을 바꿔도 기존 현물 기준을 유지하고 복구된 같은 시세에는 덮어쓰지 않는다',()=>{
+  const r=openPlanWithFx(1400);r.type('fx','1510');r.submit();
+  const p=r.ctx.state.plans[0];assert.equal(p.auto.fx,1400);
+  r.ctx.priceData={...r.ctx.priceData,updatedAt:'2026-10-03T12:00:00Z',fx:{},
+    stocks:{BBB:{kind:'해외',close:100,asOf:'2026-10-03',ma:{'25개월선':80}}}};
+  r.api.openPlanDialog(p);r.type('ticker','BBB');r.submit();
+  assert.equal(r.writes.length,2);assert.equal(p.ticker,'BBB');
+  assert.equal(p.fx,1510);assert.equal(p.auto?.fx,1400);
+  assert.equal(p.auto?.at,r.ctx.priceData.updatedAt);assert.equal(p.auto?.endPrice,80);
+  r.ctx.priceData.fx=planSpot(1400,'2026-10-03');
+  assert.equal(r.ctx.fillPrices({plans:[p]},r.ctx.priceData),false);assert.equal(p.fx,1510);
+  r.ctx.priceData={...r.ctx.priceData,updatedAt:'2026-10-04T12:00:00Z',fx:planSpot(1412.356,'2026-10-04')};
+  assert.equal(r.ctx.fillPrices({plans:[p]},r.ctx.priceData),true);assert.equal(p.fx,1412.36);
+});
+
 test('원화에서 비트코인 코드를 입력하면 통화가 USD로 고정되고 현물 환율을 채운다',()=>{
   const r=openPlanWithFx();r.type('currency','KRW');r.ctx.priceData.fx=planSpot(1400);
   r.type('ticker','비트코인');
@@ -314,6 +368,23 @@ test('검색해서 고르면 국내 코드·통화·여러 계좌 수량·기준
   const p=r.ctx.state.plans[0];assert.equal(p.ticker,'123456');assert.equal(p.currency,'KRW');assert.equal(p.holdings[0].shares,15);
   assert.equal(p.fx,1500,'새 원화 계획에는 현물 환율을 저장한다');
   assert.equal(p.valueKrw,null);assert.equal(JSON.stringify(r.allocation),assetsBefore,'계획 저장은 자산 보유량을 바꾸지 않는다');
+});
+
+test('환율을 비우고 포커스를 벗어나도 자산 검색 결과 버튼을 다시 만들지 않아 곧바로 고를 수 있다',()=>{
+  const r=linkedPlanDialog();r.api.openPlanDialog();
+  const search=r.node('planSearch'),list=r.node('planItemList'),form=r.node('planForm');
+  search.value='AAA';search.oninput();
+  assert.equal(optionCount(list.innerHTML),1);assert.match(list.innerHTML,/data-pick="AAA"/);
+  let html=list.innerHTML,renders=0;
+  Object.defineProperty(list,'innerHTML',{get:()=>html,set:value=>{html=value;renders++;}});
+  r.type('fx','');
+  assert.equal(r.fields.fx.value,'');
+  form.events.focusout({target:r.fields.fx});
+  assert.equal(r.fields.fx.value,'1,500');
+  assert.equal(renders,0,'같은 HTML이어도 다시 쓰면 누르던 버튼이 사라진다');
+  clickIn(list,'data-pick',{pick:'AAA'});
+  assert.equal(r.fields.ticker.value,'AAA');assert.equal(r.fields.title.value,'가상 추종 ETF');
+  assert.equal(r.fields.fx.value,'1,500');assert.equal(fxIsAuto(r),true);
 });
 
 test('수정 창은 목록에 있는 종목을 고른 상태로 열고 이미 계획이 있는 종목을 표시한다',()=>{
