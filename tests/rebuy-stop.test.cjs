@@ -447,12 +447,13 @@ test('4차: 액면분할은 중지를 풀지 않고, 병합 뒤 같은 슬롯 �
   const halved=adjust(initial,2,1,'reverse'),q=halved.rebuy.items[0],low=doc(18800,null,old);
   assert.equal(q.cuts[0].shares,10);
   assert.equal(buys(rules(ctx,halved,low,false)).length,0);
+  const staleMemory=plain(old);delete staleMemory['etf:synthetic'].cutUnits;
+  assert.equal(buys(rules(ctx,halved,doc(18800,null,staleMemory),true)).length,0,'당일 순서가 불명확한 순수 병합은 유지한다');
   q.cuts[0]=ctx.rebuyCutRecord(q,0,'15',true);
   assert.equal(q.cuts[0].shares,15);
   assert.deepEqual(plain(ctx.buildRebuyStops(halved,low,old,nextDate)),{});
   for(const quiet of [false,true])assert.ok(buys(rules(ctx,halved,low,quiet)).length>0);
-  const staleMemory=plain(old);delete staleMemory['etf:synthetic'].cutUnits;
-  assert.equal(buys(rules(ctx,halved,doc(18800,null,staleMemory),true)).length,0,'옛 표지는 분할 이후 같은 슬롯의 단위를 추정하지 않는다');
+
   const skipped=adjust(initial,1,2,'skipped',true);
   assert.equal(skipped.rebuy.items[0].cuts[0].shares,20);
   const mark=ctx.buildRebuyStops(skipped,doc(10100),null,date)['etf:synthetic'];
@@ -558,4 +559,120 @@ test('5차: 단일 ETF가 목록으로 이전되어도 옛 무명 카드에 적�
   const low=round2Doc(4700,1330,memory);low.stocks['111111'].ma={'25선':4650,'60선':4800};
   for(const quiet of [false,true])assert.equal(buys(rules(ctx,ctx.state,low,quiet)).length,0);
   assert.deepEqual(plain(ctx.buildRebuyStops(ctx.state,low,memory,nextDate)),plain(memory));
+});
+
+const r6card=(extra={})=>etf({stages:[{name:'25선',price:9300},{name:'60선',price:9600}],
+  cuts:[{shares:20,price:10000,partial:true,plannedShares:30}],...extra});
+const r6memory=()=>({'etf:synthetic':{cutMark:{count:1,last:1,sold:20,lastQty:20},since:date,ticker:'111111'}});
+const r6split=(ctx,d,from,to,id,day=nextDate,include=true)=>{
+  const opt={ticker:'111111',from,to,exDate:day};
+  const a=ctx.applySplit(d,{},ctx.splitPreview(d,{},opt),include?{}:{trades:{'cut:synthetic:0':false}});
+  return ctx.appendSplitLog(a.plannerData,{...opt,id,appliedAt:day+'T03:00:00Z',planner:a.plannerChanged,assets:false,plannerTrades:a.plannerTrades});
+};
+const r6quote=(ratio,memory,close=9400/ratio)=>{
+  const raw=round2Doc(close,1330,memory);
+  raw.updatedAt=nextDate+'T08:00:00Z';
+  raw.stocks['111111'].asOf=nextDate;
+  raw.stocks['111111'].ma={'25선':9300/ratio,'60선':9600/ratio};
+  return raw;
+};
+function r6check(ctx,d,raw,memory,paused){
+  const cached=ctx.slimPrices(raw),r=d.rebuy.items[0];
+  assert.deepEqual(plain(cached.rebuyStops),plain(memory));
+  assert.equal(!!state(ctx,r,d,cached).rebuyPaused,paused);
+  for(const input of [raw,cached])for(const quiet of [false,true]){
+    assert.equal(buys(rules(ctx,d,input,quiet)).length,paused?0:4);
+  }
+  assert.deepEqual(plain(ctx.buildRebuyStops(d,raw,memory,nextDate)),paused?plain(memory):{});
+}
+
+test('6차: 옛 20주 기억은 분할만 유지하고 같은 회차 50주·15주 체결은 재개한다',()=>{
+  const ctx=load(),memory=r6memory();
+  for(const [from,to,pure,added] of [[1,2,40,50],[2,1,10,15]]){
+    const d=r6split(ctx,data(r6card()),from,to,'later'),r=d.rebuy.items[0],raw=r6quote(to/from,memory);
+    assert.equal(r.cuts[0].shares,pure);
+    r6check(ctx,d,raw,memory,true);
+    assert.match(ctx.rebuyPauseText(state(ctx,r,d,ctx.slimPrices(raw))),/재손절 뒤 재개/);
+    r.cuts[0]=ctx.rebuyCutRecord(r,0,String(added),true);
+    assert.equal(r.cuts[0].shares,added);
+    r6check(ctx,d,raw,memory,false);
+    const high=r6quote(to/from,memory,10100/(to/from)),renewed=ctx.buildRebuyStops(d,high,memory,nextDate);
+    assert.equal(renewed['etf:synthetic'].cutMark.lastQty,added);
+    assert.equal(renewed['etf:synthetic'].since,nextDate);
+    r.stopEpoch='round-six-reset';
+    r6check(ctx,d,raw,memory,false);
+  }
+});
+
+test('6차: 기억 이후 새 별칭 이력만 불확실하게 보고 기억 속 이력은 ID 이전으로 바꾸지 않는다',()=>{
+  const ctx=load(),r=r6card();delete r.id;
+  const doubled=r6split(ctx,{rebuy:r},1,2,'before-memory',date);
+  const before=ctx.buildRebuyStops(doubled,r6quote(2,undefined,5050),null,date);
+  assert.deepEqual(plain(before['etf:legacy-0'].cutUnits),[['before-memory',1,2,false]]);
+  ctx.state=doubled;ctx.editRebuyList();
+  const d=ctx.state,card=d.rebuy.items[0],raw=r6quote(2,before);
+  assert.equal(card.id,'legacy-0');
+  assert.equal(card.cuts[0].shares,40);
+  r6check(ctx,d,raw,before,true);
+  card.cuts[0]=ctx.rebuyCutRecord(card,0,'50',true);
+  r6check(ctx,d,raw,before,false);
+  // 기억에 없는 별칭은 같은 종목이어도 이 카드에 적용한 분할이라고 단정할 수 없다.
+  const prior=ctx.buildRebuyStops({rebuy:r},round2Doc(10100,1410),null,date);
+  assert.deepEqual(plain(prior['etf:legacy-0'].cutUnits),[]);
+  r6check(ctx,d,r6quote(2,prior),prior,true);
+  // 명시적 새 키의 후속 분할만 환산하고, 앞의 기억된 별칭 분할은 중복 적용하지 않는다.
+  const again=r6split(ctx,d,2,1,'after-migration');
+  assert.equal(again.rebuy.items[0].cuts[0].shares,25);
+  r6check(ctx,again,r6quote(1,before),before,false);
+});
+
+test('6차: 옛 기억의 날짜, 당일 접미사, 제외·불명 이력과 순차 소수 반올림으로 수량 범위를 확인한다',()=>{
+  const ctx=load(),memory=r6memory();
+  const held=(d,qty,expected)=>{
+    const r=d.rebuy.items[0],raw=r6quote(1,memory,r.cuts[0].price*0.94);
+    r.cuts[0].shares=qty;
+    assert.equal(!!state(ctx,r,d,ctx.slimPrices(raw)).rebuyPaused,expected,JSON.stringify(d.splitLog));
+  };
+  // 한국 시각 기억일이 시작되기 1초 전: 그때 적용한 이력을 기억 수량에 또 곱하지 않는다.
+  const pre=r6split(ctx,data(r6card({cuts:[{shares:10,price:20000}]})),1,2,'before','2026-11-09');
+  pre.splitLog[0].appliedAt='2026-11-09T14:59:59Z';
+  held(pre,20,true);held(pre,21,false);
+  const sameDay=r6split(ctx,data(r6card()),2,1,'same-day',date);
+  sameDay.splitLog[0].appliedAt='2026-11-09T15:00:00Z';
+  held(sameDay,15,true);held(sameDay,21,false);
+  // 당일 분할→병합: 순서상 첫 분할만으로 환산되는 경우는 없다.
+  const back=r6split(ctx,r6split(ctx,data(r6card()),1,2,'same-day-up',date),2,1,'same-day-down',date);
+  held(back,20,true);held(back,25,false);
+  const excluded=r6split(ctx,data(r6card()),1,2,'excluded',nextDate,false);
+  assert.deepEqual(plain(excluded.splitLog[0].plannerTrades),[]);
+  held(excluded,20,true);held(excluded,21,false);
+  const unknown=r6split(ctx,data(r6card()),2,1,'unknown');
+  delete unknown.splitLog[0].plannerTrades;
+  held(unknown,15,true);held(unknown,21,false);
+  const adjacent=r6split(ctx,r6split(ctx,data(r6card({cuts:[{shares:20.9999999,price:10000}]})),11,1,'round-a'),1,9,'round-b');
+  const r=adjacent.rebuy.items[0],rounded=r.cuts[0].shares;
+  assert.equal(rounded,17.181819);
+  held(adjacent,17.181819,true);held(adjacent,17.181820,false);
+  r.cuts[0]=ctx.rebuyCutRecord(r,0,'18',true);
+  assert.equal(r.cuts[0].shares,18);
+  held(adjacent,18,false);
+});
+
+test('6차: 마지막 손절 삭제 뒤 재개 안내는 남은 회차 자체의 분할 이력을 쓴다',()=>{
+  const ctx=load(),original=data(r6card({cuts:[{shares:20,price:10000},{shares:4,price:9450,partial:true,plannedShares:20}]}));
+  const doubled=r6split(ctx,original,1,2,'known',nextDate,false),r=doubled.rebuy.items[0];
+  const memory=ctx.buildRebuyStops(doubled,r6quote(2,undefined,11000),null,nextDate);
+  assert.deepEqual(plain(memory['etf:synthetic'].cutUnits),[['known',1,2,false]]);
+  r.cuts[1]=ctx.rebuyCutRecord(r,1,'0',true);
+  // 두 번째 슬롯만 변환에서 제외된 별도 병합은 첫 슬롯 이력에만 속한다.
+  const opt={ticker:'111111',from:2,to:1,exDate:'2026-11-12'};
+  const a=ctx.applySplit(doubled,{},ctx.splitPreview(doubled,{},opt));
+  const mixed=ctx.appendSplitLog(a.plannerData,{...opt,id:'first-only',appliedAt:'2026-11-12T03:00:00Z',planner:true,assets:false,plannerTrades:a.plannerTrades});
+  const card=mixed.rebuy.items[0]; card.currentPrice=4700;
+  const q=r6quote(2,memory);
+  const s=state(ctx,card,mixed,ctx.slimPrices(q));
+  assert.ok(s.rebuyPaused);
+  assert.match(ctx.rebuyPauseText(s),/재손절 뒤 재개/);
+  card.cuts[1]=ctx.rebuyCutRecord(card,1,String(s.cuts[1].qty),true);
+  assert.equal(!!state(ctx,card,mixed,ctx.slimPrices(q)).rebuyPaused,false);
 });
