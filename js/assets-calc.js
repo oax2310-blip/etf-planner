@@ -550,7 +550,7 @@ function syncPurchaseTargets(before, after, prices){
 //   qty(주)·price(체결 통화)·value(만원)는 반영할 때의 체결 크기 — 체크 뒤 체결 수량·가격·금액을 고치면 같은 비율로 items를 다시 맞춘다(rescaleTrade).
 //   기준 티커와 실제 ETF 단위가 다르면 투자 금액을 실제 ETF 가격으로 나눈 주수를 내림하고 items[].converted로 표시해 금액 비율로 정정한다.
 // 출처 키(기존 반영을 되돌리는 데 쓰는 형식): 'sell:계획 id:회차', 'cut:재매수 종목 id:회차', 'rebuy:재매수 종목 id:단계 이름:회차', 'buy:자산 종목 id:회차 키(이동평균선 돌파) 또는 회차 id(직접 입력)'.
-// 종목마다 단위: 보유 수량 칸(shares, 0 포함)이 있으면 수량(비트코인 0.00000001, 나머지 신규 주문은 1주; 역분할 등으로 이미 소수점이 생긴 보유·반영, 또는 체결 뒤 자산 쪽 분할 이력이 정수 격자를 깬 반영(fractionalSplit)의 취소·정정은 소수점 유지), 없으면 금액(amount, 만원). 빈 종목(수량 없고 금액 0)은 체결 수량을 알면 수량.
+// 종목마다 단위: 보유 수량 칸(shares, 0 포함)이 있으면 수량(비트코인 0.00000001, 나머지 신규 주문은 1주; 이미 소수점이 생겼거나 체결 뒤 실제 ETF의 분할로 정수 격자가 깨진 반영의 정정·취소는 소수점 유지), 없으면 금액(amount, 만원). 빈 종목(수량 없고 금액 0)은 체결 수량을 알면 수량.
 //   금액 종목이 시세를 따라가면(base) 금액 칸은 '넣을 때 가격' 기준이라, 지금 평가액 V만원을 사고팔면 amount를 V × (amount ÷ 지금 평가액)만큼 바꾼다(기준 가격 base는 그대로 — 입력 대비 수익률 유지).
 //   금액 0에서 사면 기준 가격을 지금 시세로 다시 잡는다(resetBase).
 const linkTicker = t => { const s=String(t||"").trim().toUpperCase(); return s==="비트코인"?"BTC-USD":s.replace(/^A(\d[0-9A-Z]{5})$/,"$1"); };
@@ -559,7 +559,7 @@ const linkRound = (v, step) => (step<1 ? Number((Math.round(v/step)*step).toFixe
 const hasShareFraction = v => { const n=finite(v); return n!==null&&Math.abs(n-Math.round(n))>1e-12; };
 const shareAdjustStep = (it, ...values) => { const step=linkStep(it); return step<1?step:values.some(hasShareFraction)?1e-6:step; };
 const shareHoldStep = (it, ...values) => { const step=linkStep(it); return step<1?step:values.some(hasShareFraction)?1e-8:step; };
-// 체결 뒤 자산 쪽 분할이 정수 격자를 깬 반영(fractionalSplit — linkedRecords가 분할 이력으로 확인)은 반영량·보유량이 정수여도 소수 6자리로 정정한다.
+// linkedRecords가 실제 ETF의 분할 근거를 확인한 계좌는 반영량·보유량이 정수여도 소수 6자리로 정정한다.
 const shareSplitStep = it => { const step=linkStep(it); return step<1?step:1e-6; };
 function allocItemById(alloc, id){ for(const g of alloc?.groups||[])for(const it of g.items||[])if(it.id===id)return it; return null; }
 // 연결 종목 [{g, it}]: 종목 코드가 같은 종목 + ownId 종목(분할매수 계획이 붙은 종목). 종목 코드가 비었으면 ownId만.
@@ -603,7 +603,7 @@ function applyTrade(alloc, prices, key, trade, label, picks){
     const it=allocItemById(alloc,p?.id), n=plus(p?.n);if(!it||!n)continue;
     if(p.unit==="shares"){
       const fresh=finite(it.shares)===null, prevRow=previous?.items?.find(e=>e?.id===it.id);
-      const orderStep=!previous?linkStep(it):p.fractionalSplit&&!prevRow?.converted?shareSplitStep(it):hasShareFraction(prevRow?.shares)||hasShareFraction(it.shares)?shareAdjustStep(it,n):linkStep(it), delta=linkRound(sign*n,orderStep);
+      const orderStep=!previous?linkStep(it):p.fractionalSplit?shareSplitStep(it):hasShareFraction(prevRow?.shares)||hasShareFraction(it.shares)?shareAdjustStep(it,n):linkStep(it), delta=linkRound(sign*n,orderStep);
       const add=delta?bumpField(it,"shares",delta,shareHoldStep(it,it.shares,delta)):0;
       if(add)items.push({id:it.id,shares:add,...(fresh?{fresh:true}:{}),...(trade?.ticker&&linkTicker(trade.ticker)!==linkTicker(assetTradeTicker(it))?{converted:true}:{})});
     }else{
@@ -634,7 +634,8 @@ function revertTrade(alloc, key){
 // 반영한 양을 다시 맞춘다. 수량은 같은 최소 단위·방향의 계좌별 합계를 먼저 반올림하고, 남는 최소 단위는 소수부가 큰 계좌부터 배분한다(4주+4주를 7주로 고쳐도 합계 7주).
 // 반올림·내림 전 양은 items[].exact에 두고 다음 수정의 기준으로 쓴다(수량은 반영량과 다를 때, 금액은 0.01만원 아래라 0이 될 때만 저장).
 // 크게 줄여 반영량이 0이 된 계좌도 다시 고치면 같은 비율로 돌아오고, 추종 ETF 주수 내림이 고칠 때마다 쌓이지 않는다.
-// exact는 반영량과 방향이 같고 최소 단위 2개 안일 때만 읽는다(없거나 맞지 않으면 지금 반영량 — 반영량만 고친 옛 기록·다른 경로 호환).
+// exact는 반영량과 방향이 같고 최소 단위 2개 안일 때만 읽는다(없거나 맞지 않으면 지금 반영량).
+// 옛 converted 행의 exact 판정은 새 분할 정정 단위 때문에 기존에 읽던 반올림 전 값을 버리지 않도록 기존 반영 단위를 사용한다.
 // 비율을 알 수 없거나(0·빈 값) 그대로면 바꾸지 않는다. 바뀐 기록(없으면 null).
 function rescaleTrade(alloc, key, trade){
   const rec=alloc?.trades?.[key];if(!rec)return null;
@@ -643,12 +644,13 @@ function rescaleTrade(alloc, key, trade){
   const fShares=rq??rv??rpq, fAmount=rv??rpq??rq;
   const start=(e,field,step)=>{const n=finite(e[field]), x=finite(e.exact);return x&&(!n||Math.sign(x)===Math.sign(n))&&Math.abs(x-(n||0))<2*step?x:n;};
   const keep=(e,exact,n,step)=>{if(exact&&Math.abs(exact-n)>step*1e-6)e.exact=Number(exact.toPrecision(12));else delete e.exact;};
-  const rescaleStep=(it,e)=>trade?.fractionalSplit&&!e.converted?shareSplitStep(it):hasShareFraction(e.shares)||!e.converted&&hasShareFraction(it.shares)&&hasShareFraction(q)?shareAdjustStep(it,e.shares,q):linkStep(it);
+  const recordedStep=(it,e)=>hasShareFraction(e.shares)||!e.converted&&hasShareFraction(it.shares)&&hasShareFraction(q)?shareAdjustStep(it,e.shares,q):linkStep(it);
   const targets=new Map(), groups=new Map();
   for(const e of Array.isArray(rec.items)?rec.items:[]){
     const it=allocItemById(alloc,e?.id);if(!it||finite(e.shares)===null)continue;
     const factor=e.converted?fAmount:fShares;if(!factor||factor===1)continue;
-    const step=rescaleStep(it,e), from=start(e,"shares",step);if(!from)continue;
+    const baseStep=recordedStep(it,e),step=trade?.fractionalShareIds?.has(e.id)?shareSplitStep(it):baseStep;
+    const from=start(e,"shares",e.converted?baseStep:step);if(!from)continue;
     const sign=from<0?-1:1, key=`${step}:${sign}:${!!e.converted}`, rows=groups.get(key)||[], scaled=Math.abs(from)/step*factor;
     rows.push({e,step,sign,scaled,base:Math.floor(scaled),fraction:scaled-Math.floor(scaled)});groups.set(key,rows);
   }

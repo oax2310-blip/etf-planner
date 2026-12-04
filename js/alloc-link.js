@@ -384,7 +384,7 @@ function rescale(key,trade,saveSource=false,commit,previousQty){
   if(!tradeAccountsSafe(allocOf(),[key]))return false;
   return saveTrade(!!commit,()=>{
     const a=allocOf(),existing=a?.trades?.[key];
-    const adjusted=existing&&commit&&typeof linkedRecords==="object"
+    const adjusted=existing&&(commit||saveSource&&key.startsWith("buy:"))&&typeof linkedRecords==="object"&&typeof state==="object"
       ?linkedRecords.tradeEditInAssets({planner:state,assets:{allocation:a}},key,trade):trade;
     if(!adjusted){toast("기존 체결의 분할 단위를 확인할 수 없습니다.");return false;}
     if(commit&&!commit())return false;

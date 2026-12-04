@@ -52,9 +52,10 @@ const itemName=it=>String(it?.name||"").trim()||String(it?.ticker||"").trim();
 const leadName=(it,s)=>itemName(targetsOf(it,it.buyPlan,s)[0]?.it||it);
 const planTitleName=(it,s)=>String(it?.buyPlan?.cardName||"").trim()||leadName(it,s);
 // 매수 1순위 계좌. 기록한 회차의 이어 사기·되팔기(수량 늘리기·줄이기·0·체크 해제)도 처음 반영한 계좌가 아니라 이 계좌에 바뀐 양만 반영한다(alloc-link.js shift).
-// 1순위 계좌의 실제 매수 코드가 회차 코드와 같을 때만 따르며(주수 단위가 같음), 다르거나 이미 반영한 수량을 모르는 옛 기록은 처음 반영한 계좌를 그대로 고친다.
+// 1순위 계좌의 실제 매수 코드가 회차 코드와 같고 기존 수량이 같은 단위일 때만 따른다. 옛 환산 수량·다른 코드·수량 미확인 회차는 처음 반영한 계좌를 고친다.
 const leadOf=(it,plan=it.buyPlan)=>targetsOf(it,plan)[0]?.it||it;
-const followsLead=(r,lead)=>!!r?.recorded&&r.shares!==null&&r.shares!==undefined&&!!lead&&linkTicker(assetTradeTicker(lead))===linkTicker(assetTradeTicker(r.tradeItem));
+const followsLead=(r,lead)=>!!r?.recorded&&r.shares!==null&&r.shares!==undefined&&!!lead&&linkTicker(assetTradeTicker(lead))===linkTicker(assetTradeTicker(r.tradeItem))&&
+  !doc.allocation?.trades?.[r.key]?.items?.some(row=>row?.converted&&finite(row.shares)!==null);
 const lineOptions=(it,plan=it.buyPlan)=>({item:it,target:leadOf(it,plan),allocation:doc.allocation,prices,fx:assetFx(prices,doc.allocation),currency:planCurrency(plan,it),inOrder:true});
 // 다른 ETF로 사는지는 계획이 붙은 줄이 아니라 종목 코드로 판단한다. 같은 코드의 다른 계좌 줄은 같은 종목이라 예상·잔액·'→' 표시를 하지 않는다.
 const otherCode=(it,code)=>!!code&&linkTicker(code)!==linkTicker(it?.ticker);
@@ -905,6 +906,7 @@ function renderPurchases(){
   }
   const activeFound=id=>selected&&id===String(selected.it.id??"")?findItemByRef(selected.it):uniqueItem(id);
   function preparePurchaseTrade(it,key,ids=[]){
+    if(typeof absorbPlanner==="function")absorbPlanner(); // 다른 탭에서 적용한 분할 이력을 정정 전에 읽는다.
     if(!allocLink.prepareTrade(key,ids))return false;
     doc=assetStore.doc;
     if(purchaseTradeKeySafe(it))return true;
