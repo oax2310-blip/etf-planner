@@ -5435,3 +5435,66 @@ test('1차 보완 [2]: 판정 예산 소진은 불일치가 아니다 — 15·16
     assert.match(paired(bad,base),pairedBlocked,`공통 ${commons}건 ${tag} 변조 차단`);
   }
 });
+
+test('4차: 다른 탭 ETF 초기화·첫 손절 이후 예전 탭의 실제 메모 저장은 새 체결을 보존한다',()=>{
+  const first=makeStorageRebuy(),second=makeStorageRebuy(true,first.storage);
+  first.ctx.confirm=()=>true;first.ctx.renderRebuy();second.ctx.renderRebuy();
+  first.nodes.rReset.dispatch('click');
+  first.ctx.applyRebuyCut(0,{shares:10,price:10450});
+  const before=readPair(first),fresh=before[0].rebuy.items[0];
+  assert.ok(fresh.stopEpoch);
+  assert.deepEqual(fresh.cuts,[{shares:10,price:10450}]);
+  second.nodes.rNote.value='다른 탭에서 입력한 가상 메모';second.nodes.rSave.dispatch('click');
+  const after=readPair(second);
+  assert.deepEqual(after[0].rebuy.items[0].cuts,fresh.cuts);
+  assert.equal(after[0].rebuy.items[0].stopEpoch,fresh.stopEpoch);
+  assert.equal(after[0].rebuy.items[0].note,'다른 탭에서 입력한 가상 메모');
+  assert.deepEqual(after[1],before[1]);
+});
+
+test('4차: 새 ETF 계획/옛 계획의 충돌 선택에서 연동 손절과 잔고가 같은 세대를 따른다',async()=>{
+  for(const side of ['local','remote']){
+    const [p,a]=readPair(makeStorageRebuy());
+    const r=p.rebuy.items[0],old=plain([p,a]),fresh=plain([p,a]);
+    r.cuts=[{shares:20,price:10000},{shares:20,price:10000}];
+    a.allocation.trades={};a.allocation.groups[0].items[0].shares=100;
+    for(const [q,b] of [old,fresh]){q.rebuy.items[0].cuts=plain(r.cuts);b.allocation.trades={};b.allocation.groups[0].items[0].shares=100;}
+    Object.assign(fresh[0].rebuy.items[0],{stopEpoch:'generation-r4',cuts:[{shares:20,price:10450}]});
+    old[0].rebuy.items[0].cuts.push({shares:5,price:9950});
+    old[1].allocation.trades['cut:a:2']=tradeRecord('target',5);
+    old[1].allocation.trades['cut:a:2'].price=9950;
+    old[1].allocation.groups[0].items[0].shares=95;
+    const server=gitRecords(old),h=makeStorageRebuy(true,makeStorage({[plannerTradeKey]:JSON.stringify(fresh[0]),[assetTradeKey]:JSON.stringify(fresh[1])}));
+    connectRecords(h,server,[p,a]);
+    const pending=h.ctx.syncNow();await eventually(()=>h.nodes.conflictDialog?.open);
+    h.nodes[side==='local'?'keepLocal':'keepRemote'].dispatch('click');await pending;
+    const [planner,assets]=recordsFiles.map(server.record),selected=side==='local'?fresh:old;
+    assert.deepEqual(planner.rebuy.items[0].cuts,selected[0].rebuy.items[0].cuts);
+    assert.equal(planner.rebuy.items[0].stopEpoch,selected[0].rebuy.items[0].stopEpoch);
+    assert.equal(assets.allocation.groups[0].items[0].shares,side==='local'?100:95);
+    assert.deepEqual(assets.allocation.trades??{},selected[1].allocation.trades);
+    const writes=server.published.length;await h.ctx.syncNow();assert.equal(server.published.length,writes);
+  }
+});
+
+test('4차: 옛 단일 ETF와 새 목록이 충돌하면 선택한 ETF와 다른 종목을 함께 보존한다',async()=>{
+  for(const [side,legacyId] of [['remote','a'],['remote',undefined],['local','a']]){
+    const [p,a]=readPair(makeStorageRebuy());
+    const item=p.rebuy.items[0];p.rebuy={...item,id:legacyId,items:null,cuts:[{shares:20,price:10000},{shares:20,price:10000}]};
+    a.allocation.trades={};
+    const older=plain(p),fresh=plain(p),cardId=legacyId??'legacy-0';
+    older.rebuy.cuts[1]={shares:4,price:10000};
+    const {items,...oldCard}=fresh.rebuy;
+    fresh.rebuy={items:[{...oldCard,id:cardId,stopEpoch:'generation-r4',cuts:[{shares:20,price:10450}]},{id:'other',ticker:'069500',cuts:[]}]};
+    const server=gitRecords([older,a]),h=makeStorageRebuy(true,makeStorage({[plannerTradeKey]:JSON.stringify(fresh),[assetTradeKey]:JSON.stringify(a)}));
+    connectRecords(h,server,[p,a]);
+    const pending=h.ctx.syncNow();await eventually(()=>h.nodes.conflictDialog?.open);
+    h.nodes[side==='local'?'keepLocal':'keepRemote'].dispatch('click');await pending;
+    const selected=server.record(recordsFiles[0]).rebuy;
+    assert.equal(selected.cuts,undefined);
+    assert.deepEqual(selected.items.find(x=>x.id===cardId).cuts,(side==='remote'?older.rebuy:fresh.rebuy.items[0]).cuts);
+    assert.equal(selected.items.find(x=>x.id===cardId).stopEpoch,side==='remote'?undefined:'generation-r4');
+    assert.equal(selected.items.find(x=>x.id==='other').ticker,'069500');
+    assert.deepEqual(readPair(h)[0].rebuy,selected);
+  }
+});

@@ -2003,3 +2003,20 @@ test('3차 재매수 초기화 표지가 원격 기록으로 동기화되고 다
   assert.equal(h.server.writes,1);
   assert.equal(next.server.writes,0);
 });
+
+test('4차: 실제 JSON 복원에서 items 생략·null인 옛 ETF는 stopEpoch를 모두 확인한다',async()=>{
+  const h=harness({connect:false});await h.restored();
+  h.context.confirm=()=>true;const messages=[];h.context.alert=text=>messages.push(text);
+  const restore=h.elements.get('importInput').onchange;
+  for(const items of [undefined,null]){
+    const source={...empty(),rebuy:{id:'legacy-test',ticker:'111111',items,cuts:[]}};
+    await restore({target:{files:[{text:async()=>JSON.stringify(source)}]}});
+    assert.equal(h.context.state.rebuy.id,'legacy-test');
+    assert.equal(h.context.state.rebuy.stopEpoch,undefined);
+    const raw=h.items.get('test-state');
+    source.rebuy.stopEpoch=7;
+    await restore({target:{files:[{text:async()=>JSON.stringify(source)}]}});
+    assert.match(messages.at(-1),/stopEpoch/);
+    assert.equal(h.items.get('test-state'),raw);
+  }
+});

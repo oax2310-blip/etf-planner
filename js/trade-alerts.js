@@ -207,7 +207,7 @@ function buildTradeAlertRules(data,priceDoc,quiet=false){
   for(const [ri,r] of rebuyItems(d).entries()){
     const ticker=String(r.ticker||"").trim().toUpperCase(),q=stockEntry(prices,ticker),kind=usTicker(ticker)?"해외":"국내"; // 미국 종목은 달러 시세로
     if(!ticker||q&&q.kind!==kind)continue;
-    const key=rebuyAlertItemId(r,ri),s=rebuySummary(r,stopHistory.etf(r,ri)),ready=Number(r.lowPrice)>0&&holdShares(r)>0;
+    const key=rebuyAlertItemId(r,ri),s=rebuySummary(r,stopHistory.etf(r,ri),stopHistory.split(ri)),ready=Number(r.lowPrice)>0&&holdShares(r)>0;
     const addR=(suffix,label,price,condition,basis,on=true)=>add(`trade:rebuy:${key}:${suffix}`,ticker,label,price,condition,rebuyTradeEpochBasis(r,basis),"stocks",kind,on,r.notify);
     // 신저점 이탈은 재매수 전까지만, 남은 손절 회차는 재매수를 시작한 뒤에도(재이탈) 알린다.
     if(ready){

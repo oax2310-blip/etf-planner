@@ -3,8 +3,8 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
-const source=['ma-ladder','prices','rebuy','trade-alerts','assets-calc','futures-rebuy','data-validation'].map(f=>fs.readFileSync(path.join(__dirname,'../js',f+'.js'),'utf8')).join('\n;\n');
-const load=()=>{const ctx=vm.createContext({});vm.runInContext(source,ctx);Object.assign(ctx,vm.runInContext('({etfRebuyReached,futureRebuyReached})',ctx));return ctx;};
+const source=['ma-ladder','prices','rebuy','trade-alerts','assets-calc','futures-rebuy','data-validation','split-adjust'].map(f=>fs.readFileSync(path.join(__dirname,'../js',f+'.js'),'utf8')).join('\n;\n');
+const load=()=>{const ctx=vm.createContext({});vm.runInContext(source,ctx);Object.assign(ctx,vm.runInContext('({etfRebuyReached,futureRebuyReached,splitPreview,applySplit,appendSplitLog})',ctx));return ctx;};
 const plain=x=>JSON.parse(JSON.stringify(x)),date='2026-11-10',nextDate='2026-11-11';
 const etf=(extra={})=>({id:'synthetic',ticker:'111111',name:'검증용 ETF',lowPrice:11000,shares:100,currentPrice:9900,stepPct:5,sellPct:20,steps:4,
   cuts:[{shares:20,price:10000}],stages:[{name:'125선',price:9400},{name:'200선',price:9900}],notify:{buys:true,cuts:true},...extra});
@@ -20,7 +20,7 @@ const doc=(close=null,fx=null,rebuyStops)=>({updatedAt:date+'T02:00:00Z',
 const rules=(ctx,d,p,quiet)=>plain(ctx.buildTradeAlertRules(d,p,quiet));
 const buys=rs=>rs.filter(x=>/^trade:(?:rebuy:[^:]+|future-rebuy):buy:/.test(x.id));
 const fields=s=>plain([s.plan,s.planKeys,s.rest,s.cycle??null,s.tranches.map(({paused,...x})=>x)]);
-const state=(ctx,r,p,q,i=0)=>ctx.rebuySummary(r,ctx.rebuyStopHistory(p,q).etf(r,i));
+const state=(ctx,r,p,q,i=0)=>{const h=ctx.rebuyStopHistory(p,q);return ctx.rebuySummary(r,h.etf(r,i),h.split(i));};
 
 test('ETF 현재가 상한은 상승 회차의 도달·일반/quiet 알림만 막고 배분·입력을 유지한다',()=>{
   const ctx=load(),r=etf(),d=data(r),old=plain(d),base=ctx.rebuySummary(r);
@@ -46,7 +46,7 @@ test('기억은 시세에만 남으며 ETF 재손절로 해제되고 다시 넘�
   const ctx=load(),r=etf();
   r.stages[0].buys=[{shares:3,price:9400}];
   const d=data(r),initial=plain(d),prior=ctx.buildRebuyStops(d,doc(10100),null,date);
-  assert.deepEqual(plain(prior),{'etf:synthetic':{cutMark:{count:1,last:1,sold:20,lastQty:20},since:date,ticker:'111111'}});
+  assert.deepEqual(plain(prior),{'etf:synthetic':{cutMark:{count:1,last:1,sold:20,lastQty:20},since:date,ticker:'111111',cutUnits:[]}});
   const below=doc(9900,null,prior);
   assert.equal(state(ctx,r,d,ctx.slimPrices(below)).rebuyPaused,true);
   assert.deepEqual(plain(ctx.buildRebuyStops(d,below,prior,nextDate)),plain(prior));
@@ -326,16 +326,16 @@ test('2차 B: 같은 마지막 슬롯에서 기억 수량 이하는 유지, 옛 
   r.currentPrice=9400;
   r.cuts[1]=ctx.rebuyCutRecord(r,1,'4');
   assert.equal(r.cuts[1].plannedShares,20);
-  assert.equal(ctx.nextRebuyStop(mark,ctx.rebuySummary(r).stopState,nextDate),mark);
+  assert.equal(ctx.nextRebuyStop(mark,ctx.rebuySummary(r,null,{index:0}).stopState,nextDate),mark);
   r.cuts[1]=null;
-  assert.equal(ctx.nextRebuyStop(mark,ctx.rebuySummary(r).stopState,nextDate),mark);
+  assert.equal(ctx.nextRebuyStop(mark,ctx.rebuySummary(r,null,{index:0}).stopState,nextDate),mark);
   r.cuts[1]={shares:20,price:9450};
-  assert.equal(ctx.nextRebuyStop(mark,ctx.rebuySummary(r).stopState,nextDate),mark);
+  assert.equal(ctx.nextRebuyStop(mark,ctx.rebuySummary(r,null,{index:0}).stopState,nextDate),mark);
   r.cuts[1]=ctx.rebuyCutRecord(r,1,'21',true);
-  assert.equal(ctx.nextRebuyStop(mark,ctx.rebuySummary(r).stopState,nextDate),null);
-  assert.equal(ctx.nextRebuyStop(legacy,ctx.rebuySummary(r).stopState,nextDate),legacy);
+  assert.equal(ctx.nextRebuyStop(mark,ctx.rebuySummary(r,null,{index:0}).stopState,nextDate),null);
+  assert.equal(ctx.nextRebuyStop(legacy,ctx.rebuySummary(r,null,{index:0}).stopState,nextDate),legacy);
   r.cuts[2]=ctx.rebuyCutRecord(r,2,'5',true);
-  assert.equal(ctx.nextRebuyStop(legacy,ctx.rebuySummary(r).stopState,nextDate),null);
+  assert.equal(ctx.nextRebuyStop(legacy,ctx.rebuySummary(r,null,{index:0}).stopState,nextDate),null);
 });
 test('2차 lastQty는 양수 정수이고 sold 이하여야 하며 검증된 필드만 형식 6 캐시에 남긴다',()=>{
   const ctx=load(),mark={count:2,last:2,sold:30,lastQty:10,unknown:true};
@@ -427,4 +427,76 @@ test('3차 태그가 없는 옛 백업·중지 맵은 호환하고 태그가 있
   }
   // 오래된 백업으로 돌아가도 새 세대의 시세 기억이 옛 계획에 붙지 않는다.
   assert.ok(buys(rules(ctx,JSON.parse(original),cache,true)).length>0);
+});
+
+test('4차: 액면분할은 중지를 풀지 않고, 병합 뒤 같은 슬롯 추가 손절은 새 단위로 비교한다',()=>{
+  const ctx=load(),r=etf({cuts:[{shares:20,price:10000,partial:true,plannedShares:30}]});
+  const initial=data(r),old=ctx.buildRebuyStops(initial,doc(10100),null,date);
+  const adjust=(original,from,to,id,excluded=false)=>{
+    const opt={ticker:'111111',from,to,exDate:date};
+    const shown=ctx.splitPreview(original,{},opt);
+    const a=ctx.applySplit(original,{},shown,excluded?{trades:{'cut:synthetic:0':false}}:{});
+    return ctx.appendSplitLog(a.plannerData,{...opt,id,appliedAt:date+'T03:00:00Z',planner:a.plannerChanged,assets:false,plannerTrades:a.plannerTrades});
+  };
+  const doubled=adjust(initial,1,2,'forward');
+  assert.equal(doubled.rebuy.items[0].cuts[0].shares,40);
+  for(const quiet of [false,true]){
+    assert.equal(buys(rules(ctx,doubled,doc(4700,null,old),quiet)).length,0);
+  }
+  assert.deepEqual(plain(ctx.buildRebuyStops(doubled,doc(4700),old,nextDate)),plain(old));
+  const halved=adjust(initial,2,1,'reverse'),q=halved.rebuy.items[0],low=doc(18800,null,old);
+  assert.equal(q.cuts[0].shares,10);
+  assert.equal(buys(rules(ctx,halved,low,false)).length,0);
+  q.cuts[0]=ctx.rebuyCutRecord(q,0,'15',true);
+  assert.equal(q.cuts[0].shares,15);
+  assert.deepEqual(plain(ctx.buildRebuyStops(halved,low,old,nextDate)),{});
+  for(const quiet of [false,true])assert.ok(buys(rules(ctx,halved,low,quiet)).length>0);
+  const staleMemory=plain(old);delete staleMemory['etf:synthetic'].cutUnits;
+  assert.equal(buys(rules(ctx,halved,doc(18800,null,staleMemory),true)).length,0,'옛 표지는 분할 이후 같은 슬롯의 단위를 추정하지 않는다');
+  const skipped=adjust(initial,1,2,'skipped',true);
+  assert.equal(skipped.rebuy.items[0].cuts[0].shares,20);
+  const mark=ctx.buildRebuyStops(skipped,doc(10100),null,date)['etf:synthetic'];
+  assert.deepEqual(plain(mark.cutUnits),[],'사용자가 제외한 슬롯은 환산하지 않는다');
+});
+
+test('4차: 소수 손절 주식에서 추가 체결 없는 후속 분할을 재손절로 오인하지 않는다',()=>{
+  const ctx=load(),original=data(etf({cuts:[{shares:10.5,price:10000}]}));
+  const memory=ctx.buildRebuyStops(original,doc(10100),null,date);
+  assert.equal(memory['etf:synthetic'].cutShares,10.5);
+  const opt={ticker:'111111',from:1,to:2,exDate:date};
+  const a=ctx.applySplit(original,{},ctx.splitPreview(original,{},opt));
+  const next=ctx.appendSplitLog(a.plannerData,{...opt,id:'fraction',appliedAt:date+'T03:00:00Z',planner:true,assets:false,plannerTrades:a.plannerTrades});
+  assert.equal(next.rebuy.items[0].cuts[0].shares,21);
+  assert.equal(buys(rules(ctx,next,doc(4700,null,memory),true)).length,0);
+  assert.deepEqual(plain(ctx.buildRebuyStops(next,doc(4700),memory,nextDate)),plain(memory));
+  const wrong=plain(memory);wrong['etf:synthetic'].cutShares=12.5;
+  assert.equal(ctx.slimPrices(doc(4700,null,wrong)).rebuyStops,undefined);
+});
+
+test('4차: 파일 갱신일만 최신인 옛 종가는 새 기억 근거가 아니고, 유효 기억은 보존한다',()=>{
+  const ctx=load(),all={...data(etf()),futures:fRecord()},high=doc(10100,1410);
+  const good=ctx.buildRebuyStops(all,high,null,date);
+  assert.equal(Object.keys(good).length,2);
+  const stale=plain(high);
+  stale.stocks['111111'].asOf=stale.futures['202612'].asOf='2026-10-10';
+  assert.deepEqual(plain(ctx.buildRebuyStops(all,stale,null,date)),{});
+  assert.deepEqual(plain(ctx.buildRebuyStops(all,stale,good,date)),plain(good));
+  const weekend=plain(high);weekend.updatedAt='2026-11-09T02:00:00Z';
+  weekend.stocks['111111'].asOf=weekend.futures['202612'].asOf='2026-11-06';
+  assert.equal(Object.keys(ctx.buildRebuyStops(all,weekend,null,'2026-11-09')).length,2);
+  const future=plain(high);future.stocks['111111'].asOf=future.futures['202612'].asOf=nextDate;
+  assert.deepEqual(plain(ctx.buildRebuyStops(all,future,null,date)),{});
+});
+
+test('4차: 1주 미만으로 남았던 마지막 손절 슬롯의 분할은 신규 슬롯으로 보지 않는다',()=>{
+  const ctx=load(),original=data(etf({cuts:[{shares:20,price:10000},{shares:0.5,price:10000}]}));
+  const memory=ctx.buildRebuyStops(original,doc(10100),null,date);
+  assert.equal(memory['etf:synthetic'].cutMark.last,2);
+  assert.equal(memory['etf:synthetic'].cutShares,0.5);
+  const opt={ticker:'111111',from:1,to:2,exDate:date};
+  const a=ctx.applySplit(original,{},ctx.splitPreview(original,{},opt));
+  const next=ctx.appendSplitLog(a.plannerData,{...opt,id:'under-one',appliedAt:date+'T03:00:00Z',planner:true,assets:false,plannerTrades:a.plannerTrades});
+  assert.equal(next.rebuy.items[0].cuts[1].shares,1);
+  assert.deepEqual(plain(ctx.buildRebuyStops(next,doc(4700),memory,nextDate)),plain(memory));
+  assert.equal(buys(rules(ctx,next,doc(4700,null,memory),true)).length,0);
 });

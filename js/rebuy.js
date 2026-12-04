@@ -401,14 +401,36 @@ const newRebuyStopEpoch = () => globalThis.crypto?.randomUUID?.()||
   `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
 const rebuyStopEpoch = r => r?.stopEpoch!==undefined&&rebuyStopEpochValid(r.stopEpoch)?r.stopEpoch:undefined;
 // 상태 표지는 원본 손절 슬롯만 센다. 선물의 이전 회차도 포함하며 재이탈 편집만으로 새 체결로 보지 않는다.
-function rebuyStopState(record,sellAvg,currentPrice,quantity="shares"){
+function rebuyStopState(record,sellAvg,currentPrice,quantity="shares",splitContext){
   const cur=Number(currentPrice),above=Number.isFinite(cur)&&cur>0&&Number.isFinite(sellAvg)&&sellAvg>0&&cur>sellAvg;
-  let count=0,last=0,sold=0,lastQty=0;
+  let count=0,last=0,sold=0,lastQty=0,lastShares;
   if(Array.isArray(record?.cuts))record.cuts.forEach((cut,i)=>{
-    const qty=Math.floor(Number(cut?.[quantity]));
-    if(Number.isSafeInteger(qty)&&qty>0){count++;last=i+1;sold+=qty;lastQty=qty;}
+    const raw=Number(cut?.[quantity]),floor=Math.floor(raw),qty=quantity==="shares"&&raw>0?Math.max(1,floor):floor;
+    if(Number.isSafeInteger(qty)&&qty>0){count++;last=i+1;sold+=qty;lastQty=qty;lastShares=raw===qty?undefined:raw;}
   });
-  return {above,cutMark:count?{count,last,sold,lastQty}:null,stopEpoch:rebuyStopEpoch(record)};
+  let units;
+  if(quantity==="shares"&&splitContext&&count){
+    const ticker=rebuyStopTicker(record),key=`cut:${record.id??`#${splitContext.index}`}:${last-1}`;
+    units=cleanRebuyCutUnits((Array.isArray(splitContext.log)?splitContext.log:[]).filter(x=>x?.ticker===ticker&&x.planner&&!x.dismissed&&
+      (!Array.isArray(x.plannerTrades)||x.plannerTrades.includes(key))).map(x=>[x.id,x.from,x.to,!Array.isArray(x.plannerTrades)]));
+  }
+  return {above,cutMark:count?{count,last,sold,lastQty}:null,stopEpoch:rebuyStopEpoch(record),units,lastShares:quantity==="shares"?lastShares:undefined};
+}
+// 같은 회차의 기억 수량을 현재 플래너 단위로 환산한다. 누락/역순/미확정 이력에서는 비교하지 않는다.
+// 기존 수량은 새 분할 순서대로 6자리 반올림한다(split-adjust의 기록 체결과 같은 단위).
+function rebuyStopComparableQty(previous,state){
+  let qty=previous.cutShares??previous.cutMark.lastQty;
+  if(!Number.isFinite(qty)||state.units===null)return null;
+  const old=previous.cutUnits,now=state.units;
+  if(now===undefined)return old===undefined?qty:null;
+  if(old===undefined)return now.length?null:qty;
+  if(old.length>now.length||old.some((step,i)=>JSON.stringify(step)!==JSON.stringify(now[i])))return null;
+  for(const [,from,to,uncertain] of now.slice(old.length)){
+    if(uncertain||!Number.isInteger(from)||!Number.isInteger(to)||from<1||to<1)return null;
+    qty=Number((qty*(to/from)).toFixed(6));
+    if(!Number.isFinite(qty)||qty>Number.MAX_SAFE_INTEGER)return null;
+  }
+  return qty;
 }
 // 다른 세대의 기억은 적용하지 않는다. 옛 표지와 옛 기록처럼 양쪽 다 세대가 없으면 같은 세대로 본다.
 // 같은 세대의 전부 취소는 무효. 기억보다 뒤의 손절 또는 같은 마지막 회차에서 당시 수량을 넘기면 해제한다.
@@ -416,13 +438,16 @@ function rebuyStopState(record,sellAvg,currentPrice,quantity="shares"){
 // 같은 마지막 회차를 당시보다 늘린 수량 정정은 실제 추가 체결과 구별되지 않는다. 남은 손절 체결이 막히지 않도록 같은 기준으로 해제한다.
 function rebuyStopHeld(previous,state){
   const now=state.cutMark,old=previous?.cutMark;
-  return !!(now&&old&&previous.stopEpoch===state.stopEpoch&&(now.last<old.last||now.last===old.last&&!(now.lastQty>old.lastQty)));
+  if(!now||!old||previous.stopEpoch!==state.stopEpoch||now.last>old.last)return false;
+  if(now.last<old.last)return true;
+  const baseline=rebuyStopComparableQty(previous,state);
+  return baseline===null||(state.lastShares??now.lastQty)<=baseline;
 }
 function nextRebuyStop(previous,state,since){
   if(!state.cutMark)return null;
   if(rebuyStopHeld(previous,state))return previous;
   const {last,sold}=state.cutMark;
-  return state.above&&last<=10000&&Number.isSafeInteger(sold)&&rebuyStopDateValid(since)?{cutMark:state.cutMark,since,...(state.stopEpoch?{stopEpoch:state.stopEpoch}:{})}:null;
+  return state.above&&state.units!==null&&last<=10000&&Number.isSafeInteger(sold)&&rebuyStopDateValid(since)?{cutMark:state.cutMark,since,...(state.stopEpoch?{stopEpoch:state.stopEpoch}:{}),...(state.units?{cutUnits:state.units,...(state.lastShares===undefined?{}:{cutShares:state.lastShares})}:{})}:null;
 }
 // 키는 알림의 ID·legacy 순번과 같은 원본을 쓰되 선물 고정 키와 분리한다. 중복 키는 기억을 연결하지 않는다.
 const rebuyAlertItemId=(r,i)=>String(r.id||`legacy-${i}`);
@@ -433,19 +458,22 @@ function rebuyStopHistory(data,prices){
   const keys=items.map(rebuyStopItemKey),counts=new Map();
   for(const key of keys)counts.set(key,(counts.get(key)||0)+1);
   return {future:memory?.futures??null,etf:(r,i)=>counts.get(keys[i])===1&&memory?.[keys[i]]?.ticker===rebuyStopTicker(r)?memory[keys[i]]:null,
-    etfKey:i=>counts.get(keys[i])===1&&rebuyStopKeyValid(keys[i])?keys[i]:null};
+    etfKey:i=>counts.get(keys[i])===1&&rebuyStopKeyValid(keys[i])?keys[i]:null,split:i=>({log:data?.splitLog,index:i})};
 }
 // 신규 기억은 이번 파일의 유효한 종가로만 만든다. 표시용으로 남은 Records의 이전 현재가·다른 종류·오래된 응답은 근거가 아니다.
 // 기존 기억 유지/새 손절·전부 취소 판단은 시세 누락과 무관하다. fillPrices의 기존 저장값/직접 입력 보호는 따로 유지한다.
-function rebuyStopPublishedPrice(record,quote,prices,kind,digits){
+function rebuyStopPublishedPrice(record,quote,prices,kind,digits,since){
   const at=Date.parse(prices?.updatedAt);
   if(quote?.kind!==kind||quote.stale||!rebuyStopDateValid(quote.asOf)||!Number.isFinite(quote.close)||
-    !Number.isFinite(at)||at<(Date.parse(record?.auto?.at)||0))return null;
+    !Number.isFinite(at)||at<(Date.parse(record?.auto?.at)||0)||!rebuyStopDateValid(since))return null;
+  // 기준일은 파일의 한국 날짜 및 수집 판단일보다 늦을 수 없고, 기존 시세 경고 범위를 넘으면 기록을 새로 만들지 않는다.
+  const day=Math.floor(Math.max(at+9*36e5,Date.parse(since))/864e5),age=day-Date.parse(quote.asOf)/864e5;
+  if(age<0||age>PRICE_STALE_DAYS)return null;
   return priceRound(quote.close,digits);
 }
 // 수집기 계약(DOM 없음): buildRebuyStops(records, 이번 원본 시세, 이전 시세의 rebuyStops, "YYYY-MM-DD").
 // 반환한 맵을 이번 etf-planner-prices.json 최상위 rebuyStops에 싣고 그 시세로 buildTradeAlertRules를 실행한다.
-// {futures | "etf:<기존 알림 ID>": {cutMark:{count,last,sold,lastQty},since[,stopEpoch][,ticker]}}. ticker는 ETF에만 기록(종목 교체·옛 순번 교차 방지).
+// {futures | "etf:<기존 알림 ID>": {cutMark:{count,last,sold,lastQty},since[,stopEpoch][,ticker,cutUnits[,cutShares]]}}. ETF의 ticker는 종목 교체·순번 교차를 막고, cutUnits는 마지막 손절 슬롯에만 해당하는 [이력 id, 전, 후, 범위 불명] 목록이다.
 // 이 함수와 알림 산출기 모두 입력을 수정하지 않는다. 현재가가 평균 위인 첫 순간에는 상승 회차만 중지하고, 게시한 기억을 읽는 회차는 방향과 무관하게 중지한다.
 function buildRebuyStops(data,priceDoc,previous,since){
   const copy=JSON.parse(JSON.stringify(data||{})),prices=priceDoc?(priceDoc.format===PRICE_FORMAT?priceDoc:slimPrices(priceDoc)):null;
@@ -453,21 +481,21 @@ function buildRebuyStops(data,priceDoc,previous,since){
   const history=rebuyStopHistory(copy,{rebuyStops:previous}),out=Object.create(null);
   const f=copy.futures;
   if(f?.rebuy){
-    const r=futureRebuyOf(f),close=rebuyStopPublishedPrice(r,futuresEntry(prices,f),prices,"달러선물",2);
+    const r=futureRebuyOf(f),close=rebuyStopPublishedPrice(r,futuresEntry(prices,f),prices,"달러선물",2,since);
     const rec=nextRebuyStop(history.future,rebuyStopState(r,futureRebuySummary(f).sellAvg,close,"contracts"),since);
     if(rec)out.futures=rec;
   }
   for(const [i,r] of rebuyItems(copy).entries()){
     const key=history.etfKey(i),ticker=rebuyStopTicker(r);if(!key||!rebuyStopTickerValid(ticker))continue;
-    const kind=usTicker(ticker)?"해외":"국내",close=rebuyStopPublishedPrice(r,stockEntry(prices,ticker),prices,kind,quoteDigits(ticker,kind==="해외"?"USD":"KRW"));
-    const rec=nextRebuyStop(history.etf(r,i),rebuyStopState(r,rebuySummary(r).sellAvg,close),since);
+    const kind=usTicker(ticker)?"해외":"국내",close=rebuyStopPublishedPrice(r,stockEntry(prices,ticker),prices,kind,quoteDigits(ticker,kind==="해외"?"USD":"KRW"),since);
+    const rec=nextRebuyStop(history.etf(r,i),rebuyStopState(r,rebuySummary(r).sellAvg,close,"shares",history.split(i)),since);
     if(rec)out[key]={...rec,ticker};
   }
   return cleanRebuyStops(out)??Object.create(null);
 }
 // 중지는 배분 이후에 표시·도달·알림만 막는다. 실제 입력이나 체결분, 가격 상한 제외는 건드리지 않는다.
-function rebuyApplyStop(summary,record,previous,direction,quantity){
-  const stopState=rebuyStopState(record,summary.sellAvg,record.currentPrice,quantity),remembered=rebuyStopHeld(previous,stopState);
+function rebuyApplyStop(summary,record,previous,direction,quantity,splitContext){
+  const stopState=rebuyStopState(record,summary.sellAvg,record.currentPrice,quantity,splitContext),remembered=rebuyStopHeld(previous,stopState);
   let stopped=false;
   for(const x of summary.tranches)if(!x.done&&x.amount>0&&(remembered||stopState.above&&direction(x)!=="down")){x.paused=true;stopped=true;}
   return {...summary,stopState,...(stopped?{rebuyPaused:true,...(remembered?{rebuyStopMemory:previous}:{})}:{})};
@@ -699,7 +727,7 @@ function setFutureBuyPrice(f,i,t,text){
 // ETF 배분·회차·조건은 etfRebuyPlan·etfTrancheLevels·weightEtfRebuyTranches. 재매수를 시작해도 남은 손절 회차는 유지한다(재이탈 — etfRebuyResume).
 // cycle: 재이탈 정보(없으면 null). fixPlan: 다음 재매수 체결 때 이번 재이탈 범위를 고정해야 함(applyRebuyBuy). skipped[].passed: 재이탈로 건너뛴 앞 회차.
 // cutBase: 재매수 뒤 남은 손절의 기준 보유(rebuyCutRun, 재매수 전이면 null).
-function rebuySummary(r,previousStop=null){
+function rebuySummary(r,previousStop=null,splitContext){
   const run=rebuyCutRun(r),cuts=cutPlan(r,run),done=cuts.filter(c=>c.done||c.recorded),cur=Number(r.currentPrice)||0;
   const sellAt=c=>c.execPrice||c.price, sold=done.reduce((a,c)=>a+c.qty,0), sellValue=done.reduce((a,c)=>a+sellAt(c)*c.qty,0), sellAvg=sold?sellValue/sold:null;
   const stages=etfRangeStages(r,stagesOf(r),sellAvg),fills=stages.map(x=>stageFills(x,"shares").map(f=>{const rec=x.done?x:x.buys[f.t];return rec.partial?{...f,partial:true,plannedQty:wholeShares(rec.plannedShares)}:f;})),all=fills.flat(),started=all.length>0;
@@ -720,7 +748,7 @@ function rebuySummary(r,previousStop=null){
   const skipped=stages.flatMap((st,i)=>stageTouched(st)||planned.some(([j])=>j===i)?etfStageCandidates(stages,est,i).filter(x=>!tranches.some(y=>y.i===i&&y.t===x.t)).map(x=>({i,...x,...(passed(i,x.t)?{passed:true}:{})})):[]);
   const planKeys=planned.map(([i,t])=>[stages[i].name,t]),fixPlan=!!cycle&&planKeys.length>0&&(!cycle.bought||(range?r.resumeEndLine!==planKeys.at(-1)[0]:!(storedPlan(r,stages)||[]).some(([i,t])=>etfResumeAfter(cycle,i,t))));
   const summary={cuts,stages,plan,est,tranches,skipped,planKeys,cycle,fixPlan,cutBase:run,sold,rebought,sellValue,buyTarget,buyValue,rest,above,sellAvg,buyAvg,started,doneCuts:cuts.filter(c=>c.done).length,filledCuts:done.length,doneTranches:tranches.filter(x=>x.done).length,held:Math.max(0,holdShares(r)-sold+rebought)};
-  return rebuyApplyStop(summary,r,previousStop,x=>etfRebuyCondition(stages[x.i]),"shares");
+  return rebuyApplyStop(summary,r,previousStop,x=>etfRebuyCondition(stages[x.i]),"shares",splitContext);
 }
 // 실제 누적 체결: 수량 입력은 정수 주만, 0이면 기록 삭제. 체크는 고정 잔량까지 완료한다.
 // 기존 완료 기록에는 partial을 만들지 않는다. 수량을 고친 회차만 예정량을 고정하며 조회·복원에서는 저장하지 않는다.
@@ -930,7 +958,7 @@ function rebuyStopAfterCut(state,cut){
   const mark=state.cutMark,rest=rebuyPauseCutRest(cut);
   if(!mark||!(rest>0))return state;
   const qty=cut.recorded?cut.qty:0;
-  return {...state,cutMark:{count:mark.count+Number(!qty),last:Math.max(cut.k,mark.last),
+  return {...state,lastShares:cut.k>=mark.last?undefined:state.lastShares,cutMark:{count:mark.count+Number(!qty),last:Math.max(cut.k,mark.last),
     sold:mark.sold+rest,lastQty:cut.k>=mark.last?qty+rest:mark.lastQty}};
 }
 function rebuyPauseText(s,cuts=s.cuts,round=c=>c.k){
@@ -1225,13 +1253,13 @@ function renderRebuy(){
     r=rebuyPick(); // 읽음 저장이 다른 탭 자료를 합쳤으면 현재 객체로 버튼을 연결한다.
   }
   const items=rebuyItems(state),stopHistory=rebuyStopHistory(state,typeof priceData==="undefined"?null:priceData);
-  $("rebuyList").innerHTML=items.length?items.map((x,i)=>{const s=rebuySummary(x,stopHistory.etf(x,i)), [,short]=rebuyStatus(x,s), name=String(x.name||"").trim()||"이름 없음", code=String(x.ticker||"").trim(), done=s.sellValue?Math.min(100,Math.round(s.buyValue/s.sellValue*100)):0;
+  $("rebuyList").innerHTML=items.length?items.map((x,i)=>{const s=rebuySummary(x,stopHistory.etf(x,i),stopHistory.split(i)), [,short]=rebuyStatus(x,s), name=String(x.name||"").trim()||"이름 없음", code=String(x.ticker||"").trim(), done=s.sellValue?Math.min(100,Math.round(s.buyValue/s.sellValue*100)):0;
     return `<button class="plan-item ${x===r?"active":""}" type="button" data-rebuy="${i}" title="${esc(name)}${code?` (${esc(code)})`:""} · ${esc(short)}"><span class="plan-row"><strong>${esc(name)}</strong><span class="plan-count">${esc(short)}</span></span><span class="plan-title">${esc(code)}</span><span class="plan-bar"><i style="width:${done}%"></i></span></button>`;}).join(""):"<div class='empty'>종목 없음</div>";
   $$("#rebuyList [data-rebuy]").forEach(b=>b.onclick=()=>{const x=items[Number(b.dataset.rebuy)];if(!rebuyItems(state).includes(x))return;if(typeof leaveAlertCard==="function")leaveAlertCard("rebuy");selectRebuyCard(x);save();renderRebuy();});
   if(typeof keepPlanListView==="function")keepPlanListView($("rebuyList"),r?.id||null); // PC 목록 스크롤 위치 유지(core.js)
   $("addRebuyBtn").onclick=()=>openRebuyDialog();
   if(!r){$("rebuyMain").innerHTML=`<div class='card empty'><h2>${items.length?"목록에서 재매수 종목을 선택하세요":"재매수 종목을 추가하세요"}</h2></div>`;return;}
-  const s=rebuySummary(r,stopHistory.etf(r,items.indexOf(r))), low=Number(r.lowPrice)||0, cur=Number(r.currentPrice)||0, shares=holdShares(r), amount=holdOf(r).amount, live=rebuyLiveHold(r);
+  const ri=items.indexOf(r),s=rebuySummary(r,stopHistory.etf(r,ri),stopHistory.split(ri)), low=Number(r.lowPrice)||0, cur=Number(r.currentPrice)||0, shares=holdShares(r), amount=holdOf(r).amount, live=rebuyLiveHold(r);
   const cuts=rebuyVisibleCuts(s);
   const step=Number(r.stepPct)>0?Number(r.stepPct):1, sellPct=Number(r.sellPct)||0, steps=Math.floor(Number(r.steps)||30), ready=low>0&&shares>0;
   const opt=v=>Number(v)>0?shown(v):"", fromLow=low>0&&cur>0?(cur/low-1)*100:null;
@@ -1405,8 +1433,9 @@ function renderRebuy(){
     renderRebuy();
   };
   const note=$("rNote");note.oninput=()=>$("rNoteCount").textContent=memoCount(note.value);
-  onEdit("#rNote",v=>{editRebuy().note=v;});
-  $("rSave").onclick=()=>{const x=editRebuy();if(note.value!==(x.note||""))x.note=note.value;save();renderRebuy();}; // 메모 저장(분할매도·분할매수와 같은 자리). editRebuy가 이탈 전 보유도 자산 배분에 맞춘다
+  const editNote=v=>{const x=rebuyPick();if(!x)return false;if(v!==(x.note||""))x.note=v;};
+  onEdit("#rNote",editNote);
+  $("rSave").onclick=()=>{if(editNote(note.value)!==false)save();renderRebuy();};
 }
 // 자산 페이지에서 보유 종목·수량·시세가 바뀌면 재매수 탭의 '자산 배분' 줄·보유 가져오기에도 바로 반영한다. 입력 중에는 다시 그리지 않는다.
 if(typeof assetStore==="object"&&typeof assetStore.subscribe==="function")assetStore.subscribe(type=>{

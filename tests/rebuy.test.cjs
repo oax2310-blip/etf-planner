@@ -12,6 +12,8 @@ const pricesSource = fs.readFileSync(require('node:path').join(__dirname, '../js
 const {maKey, hourKey, autoKey, usTicker} = vm.runInNewContext(['function maKey\\(', 'function hourKey\\(', 'const autoKey ', 'const isKospi200Ticker ', 'const usTicker ']
   .map(head => pricesSource.match(new RegExp(`^${head}.*$`, 'm'))[0]).join('\n') + '\n({maKey, hourKey, autoKey, usTicker})');
 
+const cleanRebuyCutUnits=vm.runInNewContext(pricesSource+"\ncleanRebuyCutUnits");
+
 const load = () => { const context = vm.createContext({...require('./helpers/money-input.cjs'),usTicker}); vm.runInContext(source, context); return context; };
 const plan = (ctx, extra) => ({...vm.runInContext('defaultRebuy()', ctx), lowPrice: 10000, amount: 1000, stages: vm.runInContext('defaultRebuy().stages.slice(0,14)',ctx), ...extra});
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -298,7 +300,7 @@ function ui(state = {}, env = {}) {
     document: {createElement: () => ({value:'',dataset:{},setAttribute(){},append(){},focus(){}})},
     esc: v => String(v ?? ''), money: v => `${v}원`, priceText: (v, currency) => currency === 'USD' ? `$${v}` : `${v}원`,
     usd: new Intl.NumberFormat('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}), won: new Intl.NumberFormat('ko-KR'), decimal: new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 1}),
-    shown: v => String(v), memoCount: () => '', stockEntry: () => null, priceData: null, priceStamp: () => '', priceWarning: () => '', maKey, hourKey, autoKey, usTicker, ...env,
+    shown: v => String(v), memoCount: () => '', stockEntry: () => null, priceData: null, priceStamp: () => '', priceWarning: () => '', maKey, hourKey, autoKey, usTicker, cleanRebuyCutUnits, ...env,
   });
   vm.runInContext(source, ctx);
   ctx.renderRebuy();

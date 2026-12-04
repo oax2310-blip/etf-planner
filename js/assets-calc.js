@@ -945,11 +945,37 @@ function mergeThreeWay(local, remote, base, preferLocal=true){
   const merge=(l,r,b,path)=>{
     if(same(l,r))return l;
     if(b!==undefined){if(same(l,b))return r;if(same(r,b))return l;}
+    // 옛 단일 카드는 입력 때 쓰는 동일한 ID로 대조한다. 둘을 별도 키로 합치면 화면이 한쪽을 무시한다.
+    if(path.length===1&&path[0]==="rebuy"&&plain(l)&&plain(r)){
+      const views=[l,r,b],single=x=>plain(x)&&!Array.isArray(x.items),list=x=>Array.isArray(x?.items);
+      if(views.some(single)&&views.some(list)){
+        const shape=x=>{
+          if(!single(x))return x;
+          const {items,...card}=x;
+          return {items:[{...card,id:card.id||"legacy-0"}]};
+        };
+        const [L,R,B]=views.map(shape);
+        const result=merge(L,R,B,path);
+        // 선택 결과가 단일 카드와 같으면 옛 필드 형식(또는 null)을 그대로 보존한다.
+        const original=views.find(x=>single(x)&&same(shape(x),result));
+        return original??result;
+      }
+    }
     // 새 재매수 세대와 다른 기기의 옛 체결을 섞지 않는다. 한쪽만 전체 기록을 바꿨으면 위에서 이미 그쪽을 택했다.
     const rebuyRecord=path.length===3&&path[0]==="rebuy"&&path[1]==="items"||
       path.length===2&&path[0]==="futures"&&path[1]==="rebuy"||
       path.length===1&&path[0]==="rebuy"&&!l?.items&&!r?.items;
     if(rebuyRecord&&plain(l)&&plain(r)&&l.stopEpoch!==r.stopEpoch){
+      if(plain(b)&&l.ticker===r.ticker){
+        const onlyNote=(x,y)=>{const {note:_x,...rest}=x,{note:_y,...baseRest}=y;return same(rest,baseRest);};
+        // 메모만 고친 옛 화면은 새 계획을 되돌릴 권한이 없다. 메모의 충돌은 일반 병합 규칙대로 다룬다.
+        const fresh=onlyNote(l,b)?r:onlyNote(r,b)?l:null;
+        if(fresh){
+          const note=merge(l.note,r.note,b.note,[...path,"note"]);
+          const out={...fresh};if(note===undefined)delete out.note;else out.note=note;
+          return out;
+        }
+      }
       conflicts.push(path);return preferLocal?l:r;
     }
     // 카드를 다시 켠 시각과 그때의 스위치 값을 다른 기기의 OFF와 섞지 않는다.

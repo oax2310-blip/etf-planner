@@ -124,7 +124,7 @@ const externalData = (()=>{
     records(f.levels,"futures.levels",(v,p)=>{trade(v,p);strings(v,["unit","label","name"],p);numbers(v,["days"],p,0,400,true);numbers(v,["contracts"],p,0,10000);records(v.tranches,`${p}.tranches`,trade);});
     records(f.rolls,"futures.rolls");child(f,"buyPlan","futures",(v,p)=>{numbers(v,["endPrice","manualEndPrice"],p);numbers(v,["contracts"],p,1,100,true);strings(v,["startLine","endLine"],p);list(v.units,`${p}.units`,(x,k)=>{if(typeof x!=="string")fail(k);});});
     child(f,"rebuy","futures",rebuy);child(data,"actions","플래너",(v,p)=>{records(v.buys,`${p}.buys`,trade);records(v.adobeSales,`${p}.adobeSales`,trade);});
-    child(data,"rebuy","플래너",(v,p)=>{if(v.items!==undefined)records(v.items,`${p}.items`,rebuy);else rebuy(v,p);});
+    child(data,"rebuy","플래너",(v,p)=>{if(absent(v.items))rebuy(v,p);else records(v.items,`${p}.items`,rebuy);});
     child(data,"alerts","플래너",(v,p)=>{
       records(v.rules,`${p}.rules`,(r,k)=>{strings(r,["id","ticker","unit"],k);numbers(r,["period"],k,1,400,true);numbers(r,["tolerancePct"],k,0,10);flags(r,["enabled"],k);});
       records(v.subscriptions,`${p}.subscriptions`,(s,k)=>{strings(s,["id"],k);child(s,"subscription",k,(x,q)=>{strings(x,["endpoint"],q);child(x,"keys",q,(keys,t)=>strings(keys,["auth","p256dh"],t));});});

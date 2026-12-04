@@ -81,6 +81,18 @@ function rebuyStopDateValid(s){
   const stamp=Date.parse(s);
   return Number.isFinite(stamp)&&new Date(stamp).toISOString().slice(0,10)===s;
 }
+// 분할 이력은 마지막 손절 슬롯의 단위를 대조할 때만 쓴다. 선물과 옛 표지에는 없다.
+function cleanRebuyCutUnits(units){
+  if(!Array.isArray(units)||units.length>200)return null;
+  const ids=new Set(),out=[];
+  for(const step of units){
+    if(!Array.isArray(step)||step.length!==4)return null;
+    const [id,from,to,uncertain]=step;
+    if(typeof id!=="string"||!id.trim()||id.length>128||ids.has(id)||![from,to].every(n=>Number.isInteger(n)&&n>=1&&n<=1000)||from===to||typeof uncertain!=="boolean")return null;
+    ids.add(id);out.push([id,from,to,uncertain]);
+  }
+  return out;
+}
 // 외부 시세의 중지 표지는 전부 검증하고 필요한 값만 복사한다. 형식 오류는 시세 자체를 버리지 않고 중지 기록만 무시한다.
 function cleanRebuyStops(raw){
   const record=x=>x&&typeof x==="object"&&!Array.isArray(x);
@@ -95,7 +107,10 @@ function cleanRebuyStops(raw){
       mark.count<1||mark.last<mark.count||mark.last>10000||mark.sold<mark.count||
       Object.hasOwn(mark,"lastQty")&&(!Number.isSafeInteger(mark.lastQty)||mark.lastQty<1||mark.lastQty>mark.sold)||
       (key==="futures"?Object.hasOwn(entry,"ticker"):!rebuyStopTickerValid(entry.ticker)))return null;
-    out[key]={cutMark:{count:mark.count,last:mark.last,sold:mark.sold,...(Object.hasOwn(mark,"lastQty")?{lastQty:mark.lastQty}:{})},since:entry.since,...(entry.stopEpoch?{stopEpoch:entry.stopEpoch}:{}),...(key==="futures"?{}:{ticker:entry.ticker})};
+    const units=Object.hasOwn(entry,"cutUnits")?key==="futures"?null:cleanRebuyCutUnits(entry.cutUnits):undefined;
+    const fractional=Object.hasOwn(entry,"cutShares");
+    if(units===null||fractional&&(!units||!Number.isFinite(entry.cutShares)||entry.cutShares<=0||Math.max(1,Math.floor(entry.cutShares))!==mark.lastQty||entry.cutShares===mark.lastQty))return null;
+    out[key]={...(units?{cutUnits:units}:{}),...(fractional?{cutShares:entry.cutShares}:{}),cutMark:{count:mark.count,last:mark.last,sold:mark.sold,...(Object.hasOwn(mark,"lastQty")?{lastQty:mark.lastQty}:{})},since:entry.since,...(entry.stopEpoch?{stopEpoch:entry.stopEpoch}:{}),...(key==="futures"?{}:{ticker:entry.ticker})};
   }
   return out;
 }
