@@ -605,25 +605,32 @@ test('6차: 옛 20주 기억은 분할만 유지하고 같은 회차 50주·15�
 });
 
 test('6차: 기억 이후 새 별칭 이력만 불확실하게 보고 기억 속 이력은 ID 이전으로 바꾸지 않는다',()=>{
-  const ctx=load(),r=r6card();delete r.id;
-  const doubled=r6split(ctx,{rebuy:r},1,2,'before-memory',date);
-  const before=ctx.buildRebuyStops(doubled,r6quote(2,undefined,5050),null,date);
-  assert.deepEqual(plain(before['etf:legacy-0'].cutUnits),[['before-memory',1,2,false]]);
-  ctx.state=doubled;ctx.editRebuyList();
-  const d=ctx.state,card=d.rebuy.items[0],raw=r6quote(2,before);
-  assert.equal(card.id,'legacy-0');
-  assert.equal(card.cuts[0].shares,40);
-  r6check(ctx,d,raw,before,true);
-  card.cuts[0]=ctx.rebuyCutRecord(card,0,'50',true);
-  r6check(ctx,d,raw,before,false);
-  // 기억에 없는 별칭은 같은 종목이어도 이 카드에 적용한 분할이라고 단정할 수 없다.
-  const prior=ctx.buildRebuyStops({rebuy:r},round2Doc(10100,1410),null,date);
-  assert.deepEqual(plain(prior['etf:legacy-0'].cutUnits),[]);
-  r6check(ctx,d,r6quote(2,prior),prior,true);
-  // 명시적 새 키의 후속 분할만 환산하고, 앞의 기억된 별칭 분할은 중복 적용하지 않는다.
-  const again=r6split(ctx,d,2,1,'after-migration');
-  assert.equal(again.rebuy.items[0].cuts[0].shares,25);
-  r6check(ctx,again,r6quote(1,before),before,false);
+  const ctx=load();
+  for(const id of [undefined,null,'']){
+    const r=r6card({id});
+    if(id===undefined)delete r.id;
+    const doubled=r6split(ctx,{rebuy:r},1,2,'before-memory',date);
+    const before=ctx.buildRebuyStops(doubled,r6quote(2,undefined,5050),null,date);
+    assert.deepEqual(plain(doubled.splitLog[0].plannerTrades),[id===''?'cut::0':'cut:#0:0']);
+    assert.deepEqual(plain(before['etf:legacy-0'].cutUnits),[['before-memory',1,2,false]]);
+    ctx.state=doubled;ctx.editRebuyList();
+    const d=ctx.state,card=d.rebuy.items[0],raw=r6quote(2,before);
+    assert.equal(card.id,'legacy-0');
+    assert.equal(card.cuts[0].shares,40);
+    const oldMemory={'etf:legacy-0':r6memory()['etf:synthetic']};
+    r6check(ctx,d,r6quote(2,oldMemory),oldMemory,true);
+    r6check(ctx,d,raw,before,true);
+    card.cuts[0]=ctx.rebuyCutRecord(card,0,'50',true);
+    r6check(ctx,d,raw,before,false);
+    // 기억에 없는 별칭은 같은 종목이어도 이 카드에 적용한 분할이라고 단정할 수 없다.
+    const prior=ctx.buildRebuyStops({rebuy:r},round2Doc(10100,1410),null,date);
+    assert.deepEqual(plain(prior['etf:legacy-0'].cutUnits),[]);
+    r6check(ctx,d,r6quote(2,prior),prior,true);
+    // 명시적 새 키의 후속 분할만 환산하고, 앞의 기억된 별칭 분할은 중복 적용하지 않는다.
+    const again=r6split(ctx,d,2,1,'after-migration');
+    assert.equal(again.rebuy.items[0].cuts[0].shares,25);
+    r6check(ctx,again,r6quote(1,before),before,false);
+  }
 });
 
 test('6차: 옛 기억의 날짜, 당일 접미사, 제외·불명 이력과 순차 소수 반올림으로 수량 범위를 확인한다',()=>{

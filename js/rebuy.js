@@ -417,13 +417,13 @@ function rebuyStopState(record,sellAvg,currentPrice,quantity="shares",splitConte
   return {above,cutMark:count?{count,last,sold,lastQty}:null,stopEpoch:rebuyStopEpoch(record),units,lastShares:shareCuts?lastShares:undefined,shareCuts,scope};
 }
 function rebuyCutUnitSteps(scope,slot){
-  const key=`cut:${scope?.id}:${slot-1}`,legacyKey=scope?.id==="legacy-0"?`cut:#0:${slot-1}`:null;
+  const key=`cut:${scope?.id}:${slot-1}`,legacyKeys=scope?.id==="legacy-0"?[`cut:#0:${slot-1}`,`cut::${slot-1}`]:[];
   const steps=[];
   for(const x of Array.isArray(scope?.log)?scope.log:[]){
     if(x?.ticker!==scope.ticker||!x.planner||x.dismissed)continue;
     if(!Array.isArray(x.plannerTrades)||x.plannerTrades.includes(key))steps.push(x);
-    // 옛 무명 단일 카드의 체결 키는 #0, 목록 이전 뒤에는 legacy-0이다. 같은 종목의 별칭 이력은 버리지 않되 소유가 확실하지 않아 새 환산 근거로 쓰지 않는다.
-    else if(legacyKey&&x.plannerTrades.includes(legacyKey))steps.push({...x,uncertainUnit:true});
+    // 옛 무명 단일 카드의 체결 키는 #0(누락/null) 또는 빈 ID, 목록 이전 뒤에는 legacy-0이다. 같은 종목의 별칭 이력은 버리지 않되 소유가 확실하지 않아 새 환산 근거로 쓰지 않는다.
+    else if(legacyKeys.some(alias=>x.plannerTrades.includes(alias)))steps.push({...x,uncertainUnit:true});
   }
   return steps;
 }
@@ -462,7 +462,7 @@ function rebuyLegacyStopHeld(previous,state){
   }
   return !Number.isSafeInteger(lastQty)||!rebuyLegacyCutExceeded(state,last,shares[last-1],lastQty+1,dayStart);
 }
-// 같은 회차의 기억 수량을 현재 플래너 단위로 환산한다. 기억에 이미 포함된 #0 이력은
+// 같은 회차의 기억 수량을 현재 플래너 단위로 환산한다. 기억에 이미 포함된 무명 카드 이력은
 // 동일 id·비율·순서로 남았을 때만 legacy-0 이전 뒤에도 같은 단위로 본다. 기억 이후의 불확실한 이력은 환산하지 않는다.
 function rebuyStopComparableQty(previous,state){
   let qty=previous.cutShares??previous.cutMark.lastQty;
