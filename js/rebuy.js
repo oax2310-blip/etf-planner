@@ -416,7 +416,7 @@ function rebuyStopState(record,sellAvg,currentPrice,quantity="shares",splitConte
   const units=scope&&count?rebuyCutUnits(scope,last):undefined;
   return {above,cutMark:count?{count,last,sold,lastQty}:null,stopEpoch:rebuyStopEpoch(record),units,lastShares:shareCuts?lastShares:undefined,shareCuts,scope};
 }
-function rebuyCutUnitSteps(scope,slot){
+function rebuyCutUnitSteps(scope,slot,includeUnlisted=false){
   const key=`cut:${scope?.id}:${slot-1}`,legacyKeys=scope?.id==="legacy-0"?[`cut:#0:${slot-1}`,`cut::${slot-1}`]:[];
   const steps=[];
   for(const x of Array.isArray(scope?.log)?scope.log:[]){
@@ -424,6 +424,7 @@ function rebuyCutUnitSteps(scope,slot){
     if(!Array.isArray(x.plannerTrades)||x.plannerTrades.includes(key))steps.push(x);
     // 옛 무명 단일 카드의 체결 키는 #0(누락/null) 또는 빈 ID, 목록 이전 뒤에는 legacy-0이다. 같은 종목의 별칭 이력은 버리지 않되 소유가 확실하지 않아 새 환산 근거로 쓰지 않는다.
     else if(legacyKeys.some(alias=>x.plannerTrades.includes(alias)))steps.push({...x,uncertainUnit:true});
+    else if(includeUnlisted)steps.push({...x,unlistedUnit:true});
   }
   return steps;
 }
@@ -463,7 +464,9 @@ function rebuyLegacyStopHeld(previous,state){
   return !Number.isSafeInteger(lastQty)||!rebuyLegacyCutExceeded(state,last,shares[last-1],lastQty+1,dayStart);
 }
 // 같은 회차의 기억 수량을 현재 플래너 단위로 환산한다. 기억에 이미 포함된 무명 카드 이력은
-// 동일 id·비율·순서로 남았을 때만 legacy-0 이전 뒤에도 같은 단위로 본다. 기억 이후의 불확실한 이력은 환산하지 않는다.
+// 동일 id·비율·순서로 남았을 때만 legacy-0 이전 뒤에도 같은 단위로 본다.
+// 후속 별칭·범위 불명, 또는 기억일 이후 같은 종목의 슬롯 키 누락은 적용/미적용 중 큰 수량만 비교한다.
+// 키가 없는 이력은 체크 제외와 삭제 슬롯을 구분할 수 없다. 새 형식만 이 보호를 적용하며 저장한 단위 목록은 바꾸지 않는다.
 function rebuyStopComparableQty(previous,state){
   let qty=previous.cutShares??previous.cutMark.lastQty;
   if(!Number.isFinite(qty)||state.units===null)return null;
@@ -478,10 +481,25 @@ function rebuyStopComparableQty(previous,state){
     aliases??=new Set(rebuyCutUnitSteps(state.scope,state.cutMark.last).filter(x=>x.uncertainUnit).map(x=>x.id));
     return uncertain||!aliases.has(id);
   }))return null;
-  for(const [,from,to,uncertain] of now.slice(old.length)){
-    if(uncertain)return null;
-    qty=rebuySplitShares(qty,from,to);
-    if(!Number.isFinite(qty)||qty>Number.MAX_SAFE_INTEGER)return null;
+  const steps=rebuyCutUnitSteps(state.scope,state.cutMark.last,true);
+  const ids=new Set(old.map(([id])=>id)),anchor=old.length?steps.findIndex(x=>x.id===old.at(-1)[0]):-1;
+  const dayStart=Date.parse(previous.since)-9*36e5;
+  const phase=at=>at<dayStart?0:at<dayStart+864e5?1:2;
+  let lastPhase=anchor<0?0:phase(Date.parse(steps[anchor].appliedAt));
+  for(const x of steps.slice(anchor+1)){
+    const {id,from,to,appliedAt,plannerTrades,uncertainUnit,unlistedUnit}=x,at=Date.parse(appliedAt);
+    if(Number.isFinite(at)){
+      const order=phase(at);
+      if(order<lastPhase)return null; // 기억일 경계를 거슬렀으면 이력 순서를 추정하지 않는다.
+      lastPhase=order;
+    }
+    if(unlistedUnit&&at<dayStart)continue; // 기억일 전의 키 누락은 새 분할의 근거가 아니다.
+    if(ids.has(id)||!cleanRebuyCutUnits([[id,from,to,false]]))return null;
+    ids.add(id);
+    const adjusted=rebuySplitShares(qty,from,to);
+    if(!Number.isFinite(adjusted)||adjusted>Number.MAX_SAFE_INTEGER)return null;
+    const uncertain=unlistedUnit||uncertainUnit||!Array.isArray(plannerTrades)||!(at>=dayStart);
+    qty=uncertain?Math.max(qty,adjusted):adjusted;
   }
   return qty;
 }
