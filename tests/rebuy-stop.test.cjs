@@ -500,3 +500,62 @@ test('4차: 1주 미만으로 남았던 마지막 손절 슬롯의 분할은 신
   assert.deepEqual(plain(ctx.buildRebuyStops(next,doc(4700),memory,nextDate)),plain(memory));
   assert.equal(buys(rules(ctx,next,doc(4700,null,memory),true)).length,0);
 });
+
+test('5차: 3차 실제 생성 기억을 읽어도 소수 주식은 신규 체결이 아니다',()=>{
+  const ctx=load(),low=9400,markKey='etf:synthetic';
+  // f0fd214의 buildRebuyStops에서 10,100원/평균 10,000원으로 생성한 형식 6 JSON을 고정한다.
+  for(const [initial,lastQty] of [[[10.5],10],[[20,0.5],20]]){
+    const r=etf({currentPrice:low,cuts:initial.map(shares=>({shares,price:10000})),stages:[{name:'25선',price:9300},{name:'60선',price:9600}]});
+    const d=data(r),memory={[markKey]:{cutMark:{count:1,last:1,sold:lastQty,lastQty},since:date,ticker:'111111'}};
+    const cached=ctx.slimPrices(round2Doc(low,1330,memory));
+    assert.deepEqual(plain(cached.rebuyStops),memory);
+    assert.ok(state(ctx,r,d,cached).rebuyPaused);
+    for(const quiet of [false,true])assert.equal(buys(rules(ctx,d,cached,quiet)).length,0);
+    assert.deepEqual(plain(ctx.buildRebuyStops(d,cached,memory,nextDate)),memory);
+    const recordBefore=plain(d);
+    assert.equal(state(ctx,r,d,cached).rebuyPaused,true);
+    assert.deepEqual(d,recordBefore);
+    r.cuts[0]=ctx.rebuyCutRecord(r,0,String(lastQty+1),true);
+    assert.ok(buys(rules(ctx,d,cached,true)).length>0,'같은 슬롯 실제 정수 체결은 재개한다');
+    r.cuts[0]={shares:initial[0],price:10000};
+    r.cuts[1]=ctx.rebuyCutRecord(r,1,'5',true);
+    assert.ok(buys(rules(ctx,d,cached,false)).length>0,'새 정수 슬롯은 재개한다');
+    assert.deepEqual(plain(ctx.buildRebuyStops(d,cached,memory,nextDate)),{});
+    const high=round2Doc(10100,1410);
+    const renewed=ctx.buildRebuyStops(d,high,memory,nextDate);
+    assert.ok(Array.isArray(renewed[markKey].cutUnits),'신선한 시세의 재중지는 새 형식을 기록한다');
+    r.cuts=plain(recordBefore.rebuy.items[0].cuts);r.stopEpoch='round-five-reset';
+    assert.ok(buys(rules(ctx,d,cached,true)).length>0,'명시적 새 계획에는 이전 기억을 적용하지 않는다');
+  }
+});
+
+test('5차: 옛 기억이 놓친 0.5주 슬롯의 순수 분할과 실제 새 손절을 구분한다',()=>{
+  const ctx=load(),r=etf({currentPrice:9400,cuts:[{shares:20,price:10000},{shares:0.5,price:10000}],
+    stages:[{name:'25선',price:9300},{name:'60선',price:9600}]}),original=data(r);
+  const memory={'etf:synthetic':{cutMark:{count:1,last:1,sold:20,lastQty:20},since:date,ticker:'111111'}};
+  const opt={ticker:'111111',from:1,to:2,exDate:nextDate},a=ctx.applySplit(original,{},ctx.splitPreview(original,{},opt));
+  const split=ctx.appendSplitLog(a.plannerData,{...opt,id:'legacy-forward',appliedAt:nextDate+'T03:00:00Z',planner:true,assets:false,plannerTrades:a.plannerTrades});
+  const quote=round2Doc(4700,1330,memory);quote.stocks['111111'].ma={'25선':4650,'60선':4800};
+  assert.equal(split.rebuy.items[0].cuts[1].shares,1);
+  for(const quiet of [false,true])assert.equal(buys(rules(ctx,split,quote,quiet)).length,0);
+  assert.deepEqual(plain(ctx.buildRebuyStops(split,quote,memory,nextDate)),memory);
+  const card=split.rebuy.items[0];card.currentPrice=4700;
+  card.cuts[1]=ctx.rebuyCutRecord(card,1,'5',true);
+  assert.ok(buys(rules(ctx,split,quote,true)).length>0);
+});
+
+test('5차: 단일 ETF가 목록으로 이전되어도 옛 무명 카드에 적용한 분할만으로 중지가 풀리지 않는다',()=>{
+  const ctx=load(),r=etf({stages:[{name:'25선',price:9300},{name:'60선',price:9600}]});
+  delete r.id;
+  const original={rebuy:r},memory=ctx.buildRebuyStops(original,round2Doc(10100,1410),null,date);
+  assert.equal(memory['etf:legacy-0'].cutMark.lastQty,20);
+  const opt={ticker:'111111',from:1,to:2,exDate:nextDate},applied=ctx.applySplit(original,{},ctx.splitPreview(original,{},opt));
+  assert.deepEqual(plain(applied.plannerTrades),['cut:#0:0']);
+  ctx.state=ctx.appendSplitLog(applied.plannerData,{...opt,id:'legacy-shape-split',appliedAt:nextDate+'T03:00:00Z',planner:true,assets:false,plannerTrades:applied.plannerTrades});
+  ctx.editRebuyList();
+  assert.equal(ctx.state.rebuy.items[0].id,'legacy-0');
+  assert.equal(ctx.state.rebuy.items[0].cuts[0].shares,40);
+  const low=round2Doc(4700,1330,memory);low.stocks['111111'].ma={'25선':4650,'60선':4800};
+  for(const quiet of [false,true])assert.equal(buys(rules(ctx,ctx.state,low,quiet)).length,0);
+  assert.deepEqual(plain(ctx.buildRebuyStops(ctx.state,low,memory,nextDate)),plain(memory));
+});

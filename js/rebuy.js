@@ -404,17 +404,47 @@ const rebuyStopEpoch = r => r?.stopEpoch!==undefined&&rebuyStopEpochValid(r.stop
 function rebuyStopState(record,sellAvg,currentPrice,quantity="shares",splitContext){
   const cur=Number(currentPrice),above=Number.isFinite(cur)&&cur>0&&Number.isFinite(sellAvg)&&sellAvg>0&&cur>sellAvg;
   let count=0,last=0,sold=0,lastQty=0,lastShares;
+  const shareCuts=quantity==="shares"?[]:undefined;
   if(Array.isArray(record?.cuts))record.cuts.forEach((cut,i)=>{
     const raw=Number(cut?.[quantity]),floor=Math.floor(raw),qty=quantity==="shares"&&raw>0?Math.max(1,floor):floor;
-    if(Number.isSafeInteger(qty)&&qty>0){count++;last=i+1;sold+=qty;lastQty=qty;lastShares=raw===qty?undefined:raw;}
+    if(Number.isSafeInteger(qty)&&qty>0){
+      count++;last=i+1;sold+=qty;lastQty=qty;lastShares=raw===qty?undefined:raw;
+      if(shareCuts)shareCuts[i]=raw;
+    }
   });
-  let units;
-  if(quantity==="shares"&&splitContext&&count){
-    const ticker=rebuyStopTicker(record),key=`cut:${record.id??`#${splitContext.index}`}:${last-1}`;
-    units=cleanRebuyCutUnits((Array.isArray(splitContext.log)?splitContext.log:[]).filter(x=>x?.ticker===ticker&&x.planner&&!x.dismissed&&
-      (!Array.isArray(x.plannerTrades)||x.plannerTrades.includes(key))).map(x=>[x.id,x.from,x.to,!Array.isArray(x.plannerTrades)]));
+  const scope=shareCuts&&splitContext?{ticker:rebuyStopTicker(record),id:record.id??`#${splitContext.index}`,log:splitContext.log}:undefined;
+  const units=scope&&count?cleanRebuyCutUnits(rebuyCutUnitSteps(scope,last).map(x=>[x.id,x.from,x.to,!!x.uncertainUnit||!Array.isArray(x.plannerTrades)])):undefined;
+  return {above,cutMark:count?{count,last,sold,lastQty}:null,stopEpoch:rebuyStopEpoch(record),units,lastShares:shareCuts?lastShares:undefined,shareCuts,scope};
+}
+function rebuyCutUnitSteps(scope,slot){
+  const key=`cut:${scope?.id}:${slot-1}`,legacyKey=scope?.id==="legacy-0"?`cut:#0:${slot-1}`:null;
+  const steps=[];
+  for(const x of Array.isArray(scope?.log)?scope.log:[]){
+    if(x?.ticker!==scope.ticker||!x.planner||x.dismissed)continue;
+    if(!Array.isArray(x.plannerTrades)||x.plannerTrades.includes(key))steps.push(x);
+    // 옛 무명 단일 카드의 체결 키는 #0, 목록 이전 뒤에는 legacy-0이다. 같은 종목의 별칭 이력은 버리지 않되 소유가 확실하지 않아 새 환산 근거로 쓰지 않는다.
+    else if(legacyKey&&x.plannerTrades.includes(legacyKey))steps.push({...x,uncertainUnit:true});
   }
-  return {above,cutMark:count?{count,last,sold,lastQty}:null,stopEpoch:rebuyStopEpoch(record),units,lastShares:quantity==="shares"?lastShares:undefined};
+  return steps;
+}
+// 단위 표지가 없던 ETF 기억은 정수 주만 비교했다. 이미 있던 소수점이나 1주 미만 슬롯을 새 체결로 세지 않는다.
+// 기억일 이후 슬롯에 분할이 있었을 수 있으면, 과거 1주 미만이 분할로 도달할 수 있는 범위를 넘겨야 새 체결이다.
+// 같은 날의 순서가 불명확할 때도 가능한 환산 범위를 보수적으로 적용한다. 기억 자체는 정정으로 갱신하지 않는다.
+function rebuyLegacyStopHeld(previous,state){
+  const {last,lastQty}=previous.cutMark,shares=state.shareCuts;
+  const dayStart=Date.parse(previous.since)-9*36e5;
+  const possiblyLater=slot=>rebuyCutUnitSteps(state.scope,slot).filter(step=>!(Date.parse(step.appliedAt)<dayStart));
+  for(let i=shares.length-1;i>=last;i--){
+    const qty=shares[i];
+    if(!(qty>=1))continue;
+    let upper=1,expands=false;
+    for(const {from,to} of possiblyLater(i+1)){
+      if(!Number.isInteger(from)||!Number.isInteger(to)||from<1||to<1){upper=Infinity;expands=true;break;}
+      if(to>from){upper=Number((upper*(to/from)).toFixed(6));expands=true;}
+    }
+    if(!expands||qty>upper)return false;
+  }
+  return !Number.isSafeInteger(lastQty)||possiblyLater(last).length>0||!(Math.floor(shares[last-1])>lastQty);
 }
 // 같은 회차의 기억 수량을 현재 플래너 단위로 환산한다. 누락/역순/미확정 이력에서는 비교하지 않는다.
 // 기존 수량은 새 분할 순서대로 6자리 반올림한다(split-adjust의 기록 체결과 같은 단위).
@@ -438,7 +468,9 @@ function rebuyStopComparableQty(previous,state){
 // 같은 마지막 회차를 당시보다 늘린 수량 정정은 실제 추가 체결과 구별되지 않는다. 남은 손절 체결이 막히지 않도록 같은 기준으로 해제한다.
 function rebuyStopHeld(previous,state){
   const now=state.cutMark,old=previous?.cutMark;
-  if(!now||!old||previous.stopEpoch!==state.stopEpoch||now.last>old.last)return false;
+  if(!now||!old||previous.stopEpoch!==state.stopEpoch)return false;
+  if(state.shareCuts&&previous.cutUnits===undefined)return rebuyLegacyStopHeld(previous,state);
+  if(now.last>old.last)return false;
   if(now.last<old.last)return true;
   const baseline=rebuyStopComparableQty(previous,state);
   return baseline===null||(state.lastShares??now.lastQty)<=baseline;
@@ -958,7 +990,8 @@ function rebuyStopAfterCut(state,cut){
   const mark=state.cutMark,rest=rebuyPauseCutRest(cut);
   if(!mark||!(rest>0))return state;
   const qty=cut.recorded?cut.qty:0;
-  return {...state,lastShares:cut.k>=mark.last?undefined:state.lastShares,cutMark:{count:mark.count+Number(!qty),last:Math.max(cut.k,mark.last),
+  const shareCuts=state.shareCuts?.slice();if(shareCuts)shareCuts[cut.k-1]=qty+rest;
+  return {...state,shareCuts,lastShares:cut.k>=mark.last?undefined:state.lastShares,cutMark:{count:mark.count+Number(!qty),last:Math.max(cut.k,mark.last),
     sold:mark.sold+rest,lastQty:cut.k>=mark.last?qty+rest:mark.lastQty}};
 }
 function rebuyPauseText(s,cuts=s.cuts,round=c=>c.k){
