@@ -58,6 +58,21 @@ test('진행 카드의 첫 매도가·환율은 쉼표를 숫자로 저장하고
   }
 });
 
+test('옛 카드에서 환율을 직접 고치면 동일 현물에서 유지되고 새 현물에서 자동 표시된다',()=>{
+  const prices=quote(520);prices.fx={USDKRW:{kind:'현물환율',asOf:today,close:1400,ma:{}}};
+  const r=load({prices}),p=pctPlan({fx:1481,auto:{at:prices.updatedAt,endPrice:400}});
+  r.ctx.state.plans=[p];r.ctx.state.selectedPlan=p.id;r.ctx.renderPlans();
+  const input=r.els.planFx;input.value='1510';
+  r.handlers['#planFx']('1510',input);
+  assert.equal(p.fx,1510);assert.equal(p.auto.fx,1400);assert.equal(p.auto.endPrice,400);
+  r.ctx.renderPlans();assert.doesNotMatch(r.els.planMain.innerHTML,/현물 USD\/KRW.*로 자동/);
+  assert.equal(r.ctx.fillPrices({plans:[p]},prices),false);
+  const fresh={...prices,fx:{USDKRW:{...prices.fx.USDKRW,close:1412.356}}};
+  assert.equal(r.ctx.fillPrices({plans:[p]},fresh),true);
+  r.ctx.priceData=fresh;r.ctx.renderPlans();
+  assert.equal(p.fx,1412.36);assert.match(r.els.planMain.innerHTML,/현물 USD\/KRW.*로 자동/);
+});
+
 test('종료 직접은 이름과 가격만 필수이며 시세·창을 열 때 가격으로 빈 칸을 복원하지 않는다',()=>{
   const {ctx,fields,els,input,submit}=load({prices:quote(520)});
   ctx.openPlanDialog();

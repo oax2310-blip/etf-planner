@@ -30,7 +30,7 @@ function load(){
     priceData:{updatedAt:'2026-10-02T12:00:00Z',stocks:{'BTC-USD':{kind:'코인',asOf:'2026-10-02',close:60000,ma:{'25개월선':50000}},
       BTC:{kind:'해외',asOf:'2026-10-02',close:30,ma:{}}}},
     id:()=> 'test-plan',priceText:v=>String(v),fxText:v=>String(v),esc:v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),FormData:class{constructor(f){this.fields=f.elements;}get(key){return this.fields[key]?.disabled?null:this.fields[key]?.value;}}});
-  for(const file of ['money-input.js','ma-ladder.js','prices.js','assets-calc.js','stock-names.js','item-search.js','plans.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../js',file),'utf8'),ctx);
+  for(const file of ['money-input.js','ma-ladder.js','prices.js','assets-calc.js','data-validation.js','stock-names.js','item-search.js','plans.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../js',file),'utf8'),ctx);
   // 미연결 테스트는 그대로 두고 체결 대역에는 실제 alloc-link.js의 표시 함수를 함께 넣는다.
   const link=vm.runInContext(`(()=>{${fs.readFileSync(path.join(__dirname,'../js/alloc-link.js'),'utf8')}\n;return allocLink;})()`,ctx);
   const api=vm.runInContext('({sharesAt,sharesLeft,hasPlanShares,planQuantity,planQuote,planLive,planSalePct,saleShares,stagePrice,stageWorth,planTrade,planLink,planStageProgress,recordPlanFill,planQuantityProgress,planSourceQuantityProgress,planSaleExecution,planSaleAccountView,recordPlanQuantity,planSaleRow,planLinkedSaleSchedule,movePlanSalePriority,recordPlanGroupFill,planAllocOptions,fillPlanAllocTicker,openPlanDialog,applyTrade,revertTrade,rescaleTrade})',ctx);
@@ -155,6 +155,51 @@ test('KRW 편집은 환율을 숨기고 검증을 빼며 저장된 양수 환율
   assert.equal(p.currency,'KRW');assert.equal(p.fx,1354.91);
   r.api.openPlanDialog(p);r.type('currency','USD');assert.equal(r.fields.fx.value,'1,400');
   r.submit();assert.equal(p.fx,1400);assert.equal(p.auto.fx,1400,'통화 전환 저장은 auto를 다시 표시한다');
+});
+
+test('기존 KRW 환율은 양수 숫자로 저장하고 무효한 값에만 현물 또는 기본값을 쓴다',()=>{
+  const cases=[[1350,1350],['1350',1350],[0,null],[-1,null],[null,null],[undefined,null]];
+  for(const spot of [undefined,1400])for(const [old,wanted] of cases){
+    const r=openPlanWithFx(spot);r.type('currency','KRW');r.submit();
+    const p=r.ctx.state.plans[0];assert.equal(p.fx,spot??1354.91,'신규');
+    if(old===undefined)delete p.fx;else p.fx=old;
+    assert.doesNotThrow(()=>vm.runInContext('externalData.planner(state)',r.ctx),'옛 기록의 읽기는 유지');
+    p.checked[0]=true;
+    r.api.openPlanDialog(p);r.submit();
+    const saved=JSON.parse(r.writes.at(-1)).plans[0];
+    assert.equal(saved.fx,wanted??spot??1354.91,`${spot}/${old}`);assert.equal(saved.checked[0],true);
+    r.api.openPlanDialog(p);assert.equal(r.fields.fx.value,new Intl.NumberFormat('en-US').format(saved.fx));
+  }
+});
+
+test('옛 USD 환율의 직접 수정은 동일 재수신·시세 누락·다른 기기에 보존되고 새 현물에만 갱신된다',()=>{
+  for(const existing of [undefined,{at:'2026-10-01T12:00:00Z',startPrice:107,endPrice:87}]){
+    const r=openPlanWithFx();r.type('fx','1481');r.submit();
+    const p=r.ctx.state.plans[0];p.checked[0]=true;p.fills={0:{qty:1,price:100}};p.endPrice=88;
+    if(existing)p.auto={...existing};
+    r.ctx.priceData.fx=planSpot(1400);
+    r.api.openPlanDialog(p);r.type('fx','1510');r.submit();
+    const raw=r.writes.at(-1);assert.equal(p.fx,1510);
+    assert.equal(p.auto?.fx,1400);assert.equal(p.auto?.at,r.ctx.priceData.updatedAt);
+    if(existing)assert.deepEqual([p.auto.startPrice,p.auto.endPrice],[107,87]);
+    r.api.openPlanDialog(p);assert.equal(r.fields.fx.value,'1,510');assert.equal(fxIsAuto(r),false);
+    const other=load();assert.equal(other.ctx.pricedSnapshot(raw,r.ctx.priceData),raw,'다른 기기의 동일 시세');
+    assert.equal(other.ctx.pricedSnapshot(raw,{...r.ctx.priceData,fx:{}}),raw,'누락');
+    const old={...r.ctx.priceData,updatedAt:'2026-10-02T11:59:59Z',fx:planSpot(1377)};
+    assert.equal(other.ctx.pricedSnapshot(raw,old),raw,'오래된 시세');
+    const fresh={...r.ctx.priceData,updatedAt:'2026-10-03T12:00:00Z',fx:planSpot(1412.356,'2026-10-03')};
+    const updated=JSON.parse(other.ctx.pricedSnapshot(raw,fresh)).plans[0];
+    assert.equal(updated.fx,1412.36);assert.equal(updated.auto.fx,1412.36);
+    assert.equal(updated.checked[0],true);assert.deepEqual(updated.fills,p.fills);
+  }
+});
+
+test('환율을 수정할 때 기준 시각보다 오래된 시세는 표식으로 저장하지 않는다',()=>{
+  const r=openPlanWithFx();r.type('fx','1481');r.submit();
+  const p=r.ctx.state.plans[0];p.endPrice=88;p.auto={at:'2026-10-03T12:00:00Z',endPrice:87};
+  r.ctx.priceData.fx=planSpot(1400);r.api.openPlanDialog(p);r.type('fx','1510');r.submit();
+  assert.equal(p.fx,1510);assert.deepEqual({...p.auto},{at:'2026-10-03T12:00:00Z',endPrice:87});
+  assert.equal(r.ctx.fillPrices({plans:[p]},r.ctx.priceData),false);
 });
 
 test('원화에서 비트코인 코드를 입력하면 통화가 USD로 고정되고 현물 환율을 채운다',()=>{

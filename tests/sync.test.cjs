@@ -1361,6 +1361,16 @@ test('다른 기기에서 저장한 USD 계획의 직접 환율은 현물값이 
   assert.equal(statePlan(h).auto.fx,1400);
   assert.equal(h.server.writes,0);
 
+  for(const [etag,doc] of [
+    ['"missing-fx"',{...prices,fx:{}}],
+    ['"restored-same-fx"',prices],
+    ['"older-fx"',{...prices,updatedAt:'2026-09-30T12:59:00+09:00',fx:{USDKRW:{...prices.fx.USDKRW,close:1370}}}],
+  ]){
+    h.server.prices={etag,text:JSON.stringify(doc)};await h.run();
+    assert.equal(statePlan(h).fx,1475,etag);assert.equal(statePlan(h).auto.fx,1400,etag);
+    assert.equal(h.server.writes,0,etag);
+  }
+
   const next={...prices,updatedAt:'2026-09-30T14:10:00+09:00',fx:{USDKRW:{...prices.fx.USDKRW,close:1412.356}}};
   h.server.prices={etag:'"p2"',text:JSON.stringify(next)};
   await h.run();
