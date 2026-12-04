@@ -380,6 +380,8 @@ const linkedRecords=(()=>{
       if(possible&&!possible(state,selection))return false;
       const p=paths?plannerPath(state):null,a=paths?assetsPath(state):null;
       const matched=check(p,a,state);
+      // 판정 예산 소진(undefined)은 불일치(false)와 다르다. 미완료를 그대로 올려 일부 후보로 이력 ID를 잠그지 않는다.
+      if(matched===undefined)return undefined;
       if(!matched)return false;
       const accepted=paths?accept(state,p,a):accept(state,plannerPath(state),assetsPath(state));
       return accepted||(!exhaustive&&stopIfNonExhaustive?undefined:false);
@@ -1096,8 +1098,14 @@ const linkedRecords=(()=>{
     if(conflict||found===undefined)return undefined;
     return result??null;
   }
+  // 체결 뒤 자산 쪽 누적 분할 단위의 분모가 1이 아니면 처음 정수였던 반영도 소수 격자로 옮겨졌다.
+  // 이 근거는 현재 반영량·보유량이 정수로 돌아와도 남으므로 소수점 정정 단위를 유지한다(플래너만 분할된 자산은 정수 계약 유지).
+  // 후보 경로가 여럿이면 모든 후보의 자산 단위가 소수 격자일 때만 근거로 쓴다.
+  const fractionalAssetUnit=path=>pathUnit(path)[1]!==1n;
   function tradeEditInAssets(pair,key,trade){
+    let fractional=null;
     const converted=editPaths(pair,key,(p,a,paths,original,record,plannerSteps)=>{
+      fractional=fractional!==false&&fractionalAssetUnit(a);
       const previousQty=plus(executionAmounts(original)?.qty),[previousPrice,appliedPrice]=tradePrices(original,record);
       const changedQty=plus(trade.qty)!==null&&trade.qty!==previousQty;
       const splitBasis=changedQty&&(p.next||a.next)?{qty:trade.qty,planner:plannerSteps.map(s=>s.id)}:record.splitBasis;
@@ -1107,11 +1115,14 @@ const linkedRecords=(()=>{
       if(plus(trade.qty)!==null&&qty===null||plus(trade.price)!==null&&price===null)return null;
       return {...trade,qty,price,splitBasis};
     });
-    return converted===undefined?trade:converted;
+    if(converted===undefined)return trade;
+    return converted&&fractional?{...converted,fractionalSplit:true}:converted;
   }
   function groupEditInAssets(pair,key,rows){
+    const fractional=new Map();
     const converted=editPaths(pair,key,(pSeq,aSeq,paths,original,record)=>{
       const pPath=groupPaths(pSeq,paths),aPath=groupPaths(aSeq,paths);
+      for(const row of rows)fractional.set(row.targetId,fractional.get(row.targetId)!==false&&fractionalAssetUnit(aPath(groupTicker(pair,row))));
       const execution=original.value[1].execution;
       const previous=new Map(execution.rows.map(row=>[row.targetId,row.qty]));
       const quantities=groupAssetQuantities(pair,execution,record,pPath,aPath,paths);
@@ -1128,7 +1139,8 @@ const linkedRecords=(()=>{
       }
       return out;
     },{extraRows:rows});
-    return converted===undefined?rows:converted;
+    if(converted===undefined)return rows;
+    return converted&&converted.map(row=>fractional.get(row.targetId)?{...row,fractionalSplit:true}:row);
   }
   // 입력 때 남긴 정정 근거 또는 확인 가능한 역상 부재를 후속 분할에 사용한다.
   // 증거가 모자란 옛 이력은 splitPreview에서 원래의 단계별 반올림을 적용한다.

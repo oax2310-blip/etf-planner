@@ -255,7 +255,7 @@ function recordPlanGroupFill(p,i,changes,complete=false,redraw=renderPlans){
     const available=row.unit==="shares"&&reflection&&found&&finite(found.it.shares)!==null&&(hasShareFraction(n)||hasShareFraction(old))?Math.max(0,finite(found.it.shares)):held;
     if(n===null||!found||linkTicker(assetTradeTicker(found.it))!==linkTicker(row.ticker)||!(row.price>0)||!(rate>0)||!preserve&&(available===null||n-old>available+1e-9))return redraw();
     const amount=row.qty*row.price*rate/1e4;value+=amount;assetQty+=n;
-    picks.push({id:row.targetId,unit:row.unit,n:row.unit==="shares"?n:amount,qty:n,preserve});
+    picks.push({id:row.targetId,unit:row.unit,n:row.unit==="shares"?n:amount,qty:n,preserve,...(assetRows[j].fractionalSplit?{fractionalSplit:true}:{})});
   }
   const source=planStageProgress(p,i),ratio=e.plannedQty>0?qty/e.plannedQty:1;
   const fill={price:e.sourcePrice,...(source.byValue?{plannedValue:source.target,value:source.target*ratio}:{plannedQty:source.target,qty:(source.target||0)*ratio}),execution:{group:true,sourcePrice:e.sourcePrice,plannedQty:e.plannedQty,qty,rows:rows.map(({held,...row})=>row)}};
