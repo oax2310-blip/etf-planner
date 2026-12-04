@@ -406,12 +406,12 @@ function rebuyStopState(record,sellAvg,currentPrice,quantity="shares"){
   });
   return {above,cutMark:count?{count,last,sold}:null};
 }
-// 전부 취소하면 무효. 기존 슬롯 수량/가격 정정이나 일부 삭제는 해제가 아니다.
-// 이전 표지를 그대로 유지해 삭제한 슬롯을 다시 채우는 것만으로는 중지를 풀지 않는다.
-// 새 양수 손절 슬롯 + 순증 수량이 있고 마지막 슬롯이 과거로 돌아가지 않을 때만 새 체결로 본다.
+// 전부 취소하면 무효. 중지 당시의 마지막 양수 손절 슬롯을 넘는 체결만 신규로 확정한다.
+// 정정·일부 취소로 누적량/회차 수가 줄어도 그 뒤 새 슬롯은 해제한다. 표지를 낮추지 않아 지웠던 슬롯을 복구해도 유지한다.
+// 기존 슬롯의 추가 체결·수량 정정, 또는 중지 당시 범위 안의 빈 슬롯 보충·복구는 기록 구조상 구별할 수 없어 유지한다.
 function rebuyStopHeld(previous,state){
   const now=state.cutMark,old=previous?.cutMark;
-  return !!(now&&old&&!(now.count>old.count&&now.last>=old.last&&now.sold>old.sold));
+  return !!(now&&old&&now.last<=old.last);
 }
 function nextRebuyStop(previous,state,since){
   if(!state.cutMark)return null;
@@ -430,6 +430,14 @@ function rebuyStopHistory(data,prices){
   return {future:memory?.futures??null,etf:(r,i)=>counts.get(keys[i])===1&&memory?.[keys[i]]?.ticker===rebuyStopTicker(r)?memory[keys[i]]:null,
     etfKey:i=>counts.get(keys[i])===1&&rebuyStopKeyValid(keys[i])?keys[i]:null};
 }
+// 신규 기억은 이번 파일의 유효한 종가로만 만든다. 표시용으로 남은 Records의 이전 현재가·다른 종류·오래된 응답은 근거가 아니다.
+// 기존 기억 유지/새 손절·전부 취소 판단은 시세 누락과 무관하다. fillPrices의 기존 저장값/직접 입력 보호는 따로 유지한다.
+function rebuyStopPublishedPrice(record,quote,prices,kind,digits){
+  const at=Date.parse(prices?.updatedAt);
+  if(quote?.kind!==kind||quote.stale||!rebuyStopDateValid(quote.asOf)||!Number.isFinite(quote.close)||
+    !Number.isFinite(at)||at<(Date.parse(record?.auto?.at)||0))return null;
+  return priceRound(quote.close,digits);
+}
 // 수집기 계약(DOM 없음): buildRebuyStops(records, 이번 원본 시세, 이전 시세의 rebuyStops, "YYYY-MM-DD").
 // 반환한 맵을 이번 etf-planner-prices.json 최상위 rebuyStops에 싣고 그 시세로 buildTradeAlertRules를 실행한다.
 // {futures | "etf:<기존 알림 ID>": {cutMark:{count,last,sold},since[,ticker]}}. ticker는 ETF에만 기록(종목 교체·옛 순번 교차 방지).
@@ -440,12 +448,14 @@ function buildRebuyStops(data,priceDoc,previous,since){
   const history=rebuyStopHistory(copy,{rebuyStops:previous}),out=Object.create(null);
   const f=copy.futures;
   if(f?.rebuy){
-    const rec=nextRebuyStop(history.future,futureRebuySummary(f).stopState,since);
+    const r=futureRebuyOf(f),close=rebuyStopPublishedPrice(r,futuresEntry(prices,f),prices,"달러선물",2);
+    const rec=nextRebuyStop(history.future,rebuyStopState(r,futureRebuySummary(f).sellAvg,close,"contracts"),since);
     if(rec)out.futures=rec;
   }
   for(const [i,r] of rebuyItems(copy).entries()){
     const key=history.etfKey(i),ticker=rebuyStopTicker(r);if(!key||!rebuyStopTickerValid(ticker))continue;
-    const rec=nextRebuyStop(history.etf(r,i),rebuySummary(r).stopState,since);
+    const kind=usTicker(ticker)?"해외":"국내",close=rebuyStopPublishedPrice(r,stockEntry(prices,ticker),prices,kind,quoteDigits(ticker,kind==="해외"?"USD":"KRW"));
+    const rec=nextRebuyStop(history.etf(r,i),rebuyStopState(r,rebuySummary(r).sellAvg,close),since);
     if(rec)out[key]={...rec,ticker};
   }
   return cleanRebuyStops(out)??Object.create(null);
@@ -1289,7 +1299,7 @@ function renderRebuy(){
     const state=x.done?"done":x.partial?"partial":due?"due":"";
     return `<div class="purchase-row${state?` ${state}`:""}${x.paused?" rebuy-paused":""}${x===lastDoneBuy?" last-done":""}"><label class="check" title="잔량까지 재매수 완료"><input type="checkbox" data-tranche-done="${i}:${x.t}" ${x.done?"checked":""}${x.partial?' aria-checked="mixed"':''}${blocked?" disabled":""} aria-label="${trText(x)} 재매수 완료"><span class="purchase-round"><b>${trName(x)}</b>${x.partial?`<small${x.paused?' class="rebuy-pause-label"':""}>남은 ${won.format(remaining)}주${x.paused?" · 중지":""}</small>`:x.paused?'<small class="rebuy-pause-label">중지</small>':due?"<small>도달</small>":""}</span></label>
       <div class="stage-price">${price}<span class="krw">${sub}</span></div><div class="purchase-qty">${planned?`${won.format(planned)}주`:"—"}</div><div class="purchase-fill"><input type="number" min="0" step="1" inputmode="numeric" data-tranche-qty="${i}:${x.t}" value="${filled?x.qty:""}" placeholder="0"${blocked?" disabled":""} aria-label="${trText(x)} 누적 재매수 수량"></div>
-      <div class="status${state?` ${state}`:due||nextUp?" due":""}">${x.done?"매수 완료":x.paused?"중지":x.partial?"부분 재매수":due?"재매수 시점":nextUp?"다음 신호":"대기"}</div>${filled?acctNote("buy",`rebuy:${r.id}:${st.name}:${x.t}`):""}</div>`;
+      <div class="status${x.paused?"":state?` ${state}`:due||nextUp?" due":""}">${x.done?"매수 완료":x.paused?"중지":x.partial?"부분 재매수":due?"재매수 시점":nextUp?"다음 신호":"대기"}</div>${filled?acctNote("buy",`rebuy:${r.id}:${st.name}:${x.t}`):""}</div>`;
   };
   const otherRow=g=>`<div class="purchase-row future-buy-dim"><label class="check"><input type="checkbox" disabled aria-label="${L(s.stages[g.i].name)} ${g.own.length?"진행 중":"배분 없음"}"><span class="purchase-round"><b><span class="tr-name">${L(s.stages[g.i].name)}</span></b></span></label><div class="stage-price">${baseInput(g.i)}</div><div class="purchase-qty">—</div><div class="purchase-fill"></div><div class="status">${g.own.length?"진행 중":"범위 밖"}</div></div>`;
   const buyRows=used.map(g=>g.rows.map((x,k)=>complete&&!fold.buys&&x!==lastDoneBuy?"":buyRow(g,x,k)).join("")).join("")||(complete&&!fold.buys?"":`<div class="empty">${s.sold?"재매수할 회차가 없습니다.":"손절하면 판 금액만큼 재매수 회차를 나눕니다."}</div>`);

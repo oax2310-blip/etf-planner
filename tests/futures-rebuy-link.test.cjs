@@ -1052,3 +1052,15 @@ test('손익을 계산할 수 없는 손절 기록은 같은 계약 수 입력·
   const h=futures();h.rebuy.cuts=[{contracts:1,price:1400,targetPrice:1400}];
   const linked=c.futureRebuyLinked(h);assert.ok(linked,'정상 미연동 손절은 반영');assert.equal(linked.baselinePnl,50000+(1400-1450)*10000);
 });
+
+test('중지된 선물 부분 체결의 PC 상태는 주황 partial 칩 없이 수량과 편집을 유지한다',()=>{
+  const f=futures({contracts:30,sellPct:100,currentPrice:1430,
+    cuts:[{contracts:8,price:1400,targetPrice:1400}],
+    stages:[{name:'25선',price:1330,buys:[{contracts:1,price:1330,partial:true,plannedQty:4}]},{name:'60선',price:1390}]});
+  const row=renderedRows(futureTableView(f),'frBuyTable','data-fbuy').find(x=>x.key==='0:0');
+  assert.ok(row?.classes.includes('partial')&&row.classes.includes('rebuy-paused'));
+  assert.match(row.html,/aria-checked="mixed"/);
+  assert.match(row.html,/<div class="status">중지<\/div>/);
+  assert.match(row.html,/data-fbuy-qty="0:0" value="1"/);
+  assert.doesNotMatch(row.html,/ disabled/);
+});

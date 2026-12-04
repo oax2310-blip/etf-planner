@@ -919,6 +919,7 @@ test('중지한 부분 재매수 행은 주황 배경 없이 체결 수량과 �
   assert.match(row,/<div class="purchase-row partial rebuy-paused">/);
   assert.match(row,/aria-checked="mixed"/);
   assert.match(row,/남은 3주 · 중지/);
+  assert.match(row,/<div class="status">중지<\/div>/);
   assert.match(row,/data-tranche-qty="0:0" value="1"/);
   assert.doesNotMatch(row,/ disabled/);
   assert.deepEqual(r,before);

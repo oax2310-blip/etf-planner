@@ -165,3 +165,96 @@ test('시세 중지 맵은 키·개수·날짜·수량·ETF 종목을 검증하�
   assert.equal(ctx.pricedSnapshot(snapshot,ctx.slimPrices(doc(null,null,mem))),snapshot);
   assert.deepEqual(plain(ctx.slimPrices(doc(null,null)).rebuyStops??null),null);
 });
+
+test('1차 ETF: 40→24주 정정은 유지, 실제 3회차 5주 손절 뒤 29주여도 재개·재중지',()=>{
+  const ctx=load(),r=etf({cuts:[{shares:20,price:10000},{shares:20,price:10000}]}),d=data(r);
+  r.stages[0].buys=[{shares:3,price:9400}];
+  const at=(close,previous)=>{const p=doc(close,null,previous);p.stocks['111111'].ma['200선']=9800;return p;};
+  const lock=ctx.buildRebuyStops(d,at(10100),null,date);
+  const mark=lock['etf:synthetic'].cutMark;
+  assert.deepEqual(plain(mark),{count:2,last:2,sold:40});
+  r.cuts[1].shares=4;r.currentPrice=9700;
+  assert.deepEqual(plain(ctx.rebuySummary(r).stopState.cutMark),{count:2,last:2,sold:24});
+  assert.deepEqual(plain(ctx.buildRebuyStops(d,at(9700),lock,nextDate)),plain(lock),'정정만으로는 유지');
+  r.cuts[1]=null;
+  assert.deepEqual(plain(ctx.buildRebuyStops(d,at(9700),lock,nextDate)),plain(lock),'일부 삭제 유지');
+  r.cuts[1]={shares:4,price:10000};
+  assert.deepEqual(plain(ctx.buildRebuyStops(d,at(9700),lock,nextDate)),plain(lock),'삭제했던 슬롯 복구도 유지');
+  r.cuts[2]=ctx.rebuyCutRecord(r,2,'5',true);
+  const priced=plain(r);
+  ctx.fillPrices(data(priced),ctx.slimPrices(at(9700,lock)));
+  const view=state(ctx,priced,d,ctx.slimPrices(at(9700,lock)));
+  assert.deepEqual(plain(view.stopState.cutMark),{count:3,last:3,sold:29});
+  assert.ok(Math.abs(view.sellAvg-9887.931)<.001);
+  assert.equal(view.cycle.start,2);
+  assert.equal(view.rebuyPaused,undefined);
+  assert.ok(view.tranches.some(x=>ctx.etfRebuyReached(x,9700,view.stages[x.i])));
+  for(const quiet of [false,true])assert.equal(buys(rules(ctx,d,at(9700,lock),quiet)).length,3);
+  assert.deepEqual(plain(ctx.buildRebuyStops(d,at(9700),lock,nextDate)),{});
+  assert.deepEqual(plain(ctx.buildRebuyStops(d,at(10100),lock,nextDate)['etf:synthetic'].cutMark),{count:3,last:3,sold:29});
+  for(const quiet of [false,true])assert.equal(buys(rules(ctx,d,at(10100,lock),quiet)).length,0);
+});
+
+test('1차 선물: 16→9계약 정정 뒤 cutRestart 신규 2계약으로 11계약이어도 이동평균·직접 분할 재개',()=>{
+  const ctx=load();
+  for(const condition of [null,'up','down']){
+    const f=fRecord({cuts:[{contracts:8,price:1400,targetPrice:1410,month:'202612'},{contracts:8,price:1400,targetPrice:1330,month:'202612'}]});
+    const planned=condition?ctx.futureRebuyWithDirect(f,{startPrice:condition==='down'?1370:1320,endPrice:condition==='down'?1320:1370,rounds:2,contracts:6,condition}):f;
+    const r=planned.rebuy,d={futures:planned},prior=ctx.buildRebuyStops(d,doc(null,1410),null,date);
+    assert.deepEqual(plain(prior.futures.cutMark),{count:2,last:2,sold:16});
+    r.cuts[1].contracts=1;r.cutRestart={at:2,rebought:0};
+    assert.deepEqual(plain(ctx.buildRebuyStops(d,doc(null,1300),prior,nextDate)),plain(prior));
+    assert.notEqual(ctx.setFutureCutQty(planned,2,'2'),false,'실제 누적 체결 입력으로 새 슬롯을 추가');
+    r.cuts[2].price=1300;
+    r.currentPrice=1300;
+    const view=ctx.futureRebuySummary(planned,prior.futures);
+    assert.deepEqual(plain(view.stopState.cutMark),{count:3,last:3,sold:11});
+    assert.ok(Math.abs(view.sellAvg-1381.818)<.001);
+    assert.equal(view.restart.at,2);
+    assert.equal(view.rebuyPaused,undefined);
+    for(const quiet of [false,true]){
+      assert.equal(buys(rules(ctx,d,doc(null,1300,prior),quiet)).length,condition?2:4);
+      const high=buys(rules(ctx,d,doc(null,1420,prior),quiet)).length;
+      assert.equal(high,condition==='down'?2:0);
+    }
+    assert.deepEqual(plain(ctx.buildRebuyStops(d,doc(null,1300),prior,nextDate)),{});
+    const again=ctx.buildRebuyStops(d,doc(null,1420),prior,nextDate);
+    assert.equal(again.futures.since,nextDate);
+    assert.deepEqual(plain(again.futures.cutMark),{count:3,last:3,sold:11});
+    for(const quiet of [false,true])assert.equal(buys(rules(ctx,d,doc(null,1420,again),quiet)).length,0);
+  }
+});
+
+test('1차 손절 표지: 삭제로 수량·회차 수가 줄어도 높은 신규 슬롯은 재개, 같은 슬롯 추가 체결·빈 슬롯 복원은 유지',()=>{
+  const ctx=load(),r=etf({currentPrice:10100,cuts:[{shares:20,price:10000},null,{shares:20,price:10000,partial:true,plannedShares:30}]});
+  const get=()=>ctx.rebuySummary(r).stopState,prior=ctx.nextRebuyStop(null,get(),date);
+  r.currentPrice=9900;
+  r.cuts[2]=ctx.rebuyCutRecord(r,2,'25',false);
+  assert.equal(r.cuts[2].shares,25,'실제 입력 경로도 같은 슬롯에 수량만 남긴다');
+  assert.equal(ctx.nextRebuyStop(prior,get(),nextDate),prior);
+  r.cuts[1]={shares:3,price:10000};
+  assert.equal(ctx.nextRebuyStop(prior,get(),nextDate),prior,'중지 당시 마지막 슬롯 이내의 기록은 신규인지 복원인지 알 수 없다');
+  r.cuts[1]=null;r.cuts[2]=null;
+  r.cuts[3]=ctx.rebuyCutRecord(r,3,'5',true);r.currentPrice=9750;
+  assert.deepEqual(plain(get().cutMark),{count:2,last:4,sold:25},'회차 수가 늘지 않더라도 더 뒤의 실제 신규 슬롯은 증거');
+  assert.equal(ctx.nextRebuyStop(prior,get(),nextDate),null);
+});
+
+test('1차 신규 기억은 이번 파일의 양수 시세만 근거로 삼고 누락·0·오래된 시세에서 기존 기억은 유지',()=>{
+  const ctx=load(),r=etf({currentPrice:10100}),f=fRecord({currentPrice:1410}),d={...data(r),futures:f};
+  const high=doc(10100,1410),saved=ctx.buildRebuyStops(d,high,null,date);
+  assert.ok(saved['etf:synthetic']&&saved.futures);
+  const stale=plain(high),wrong=plain(high),invalid=plain(high);
+  stale.stocks['111111'].stale=stale.futures['202612'].stale=true;
+  wrong.stocks['111111'].kind='해외';wrong.futures['202612'].kind='국내';
+  invalid.stocks['111111'].close=invalid.futures['202612'].close='14100';
+  assert.deepEqual(plain(ctx.buildRebuyStops(d,doc(9900,1370),null,date)),{});
+  for(const src of [null,doc(),doc(0,0),stale,wrong,invalid]){
+    assert.deepEqual(plain(ctx.buildRebuyStops(d,src,null,nextDate)),{});
+    assert.deepEqual(plain(ctx.buildRebuyStops(d,src,saved,nextDate)),plain(saved));
+  }
+  r.auto={at:'2026-11-12T02:00:00Z'};f.rebuy.auto={at:r.auto.at};
+  assert.deepEqual(plain(ctx.buildRebuyStops(d,high,null,nextDate)),{});
+  r.cuts.push({shares:4,price:9000});f.rebuy.cuts.push({contracts:1,price:1300,month:'202612'});
+  assert.deepEqual(plain(ctx.buildRebuyStops(d,doc(0,0),saved,nextDate)),{},'새 슬롯은 시세 누락과 무관하게 기존 기억 해제; 새 기억은 만들지 않는다');
+});
