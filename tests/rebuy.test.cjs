@@ -160,7 +160,7 @@ test('자동 회차는 다음 평균선 가격이 비면 추정 표시만 하고
 test('재매수 회차: 산 회차를 뺀 남은 금액을 고정한 계획의 안 산 회차에 똑같이 나누고, 계획을 다 사도 다음 단계 1회차는 만들지 않는다', () => {
   const ctx = load();
   const planned = [['25선', 0], ['25선', 1], ['25선', 2], ['32선', 0], ['32선', 1], ['32선', 2], ['42선', 0]];
-  const r = plan(ctx, {planned, currentPrice: 9950, cuts: [{shares: 10, price: 10000}, {shares: 10, price: 9800}]}); // 평균 9,900원
+  const r = plan(ctx, {planned, currentPrice: 9890, cuts: [{shares: 10, price: 10000}, {shares: 10, price: 9800}]}); // 평균 9,900원
   r.stages[0].price = 9700; r.stages[1].price = 9800; r.stages[2].price = 9850;
   r.stages[0].buys = [{shares: 10, price: 9700}];
   let s = ctx.rebuySummary(r);
@@ -498,7 +498,7 @@ test('화면은 평균 손절가를 표시하고 그보다 높은 회차는 사�
   assert.match(html,/0 \/ 6회<\/span>/);assert.match(html,/data-tranche-done="1:1" (?![^>]*disabled)[^>]*>/);
   assert.doesNotMatch(html,/data-tranche-done="1:2"/,'32선 3회차 9,917원은 평균 손절가 9,900원 위');
   stages[2].price=0;stages[0].buys=[{shares:2,price:9800}];
-  els=view({planned:[['25선',0],['25선',1],['25선',2],['32선',0]]});
+  els=view({currentPrice:9810,planned:[['25선',0],['25선',1],['25선',2],['32선',0]]});
   assert.match(els.rebuyMain.innerHTML,/다음 재매수.*2\.6만원/);
   assert.match(els.rebuyList.innerHTML,/plan-count">재매수 1\/4/);
 });
@@ -906,4 +906,20 @@ test('손절 기준 저장(setRebuyRules)은 바꾼 칸만 검사해 저장하�
   assert.equal(ctx.setRebuyRules({lowPrice:'',stepPct:'0.8',sellPct:'0.92',steps:'40.7'}),true);
   assert.deepEqual([r.lowPrice,r.stepPct,r.sellPct,r.steps],[0,0.8,0.92,40],'신저점을 비우면 0, 표시 회차는 정수로');
   assert.deepEqual(plain(r.cuts),plain(flowFixture().cuts),'기준을 바꿔도 손절 기록은 그대로');
+});
+
+test('중지한 부분 재매수 행은 주황 배경 없이 체결 수량과 편집을 유지한다',()=>{
+  const r={id:'paused-ui',name:'검증용 ETF',lowPrice:11000,shares:100,currentPrice:10100,stepPct:5,sellPct:20,steps:1,
+    cuts:[{shares:20,price:10000}],stages:[{name:'125선',price:9400,buys:[{shares:1,price:9400,partial:true,plannedShares:4}]},{name:'200선',price:9900}]};
+  const before=plain(r),html=ui({rebuy:{items:[r]}}).els.rebuyMain.innerHTML;
+  assert.match(html,/buy-track-chip muted">재매수 중지/);
+  assert.match(html,/남은 손절 회차가 없어 재개할 수 없음/);
+  const row=renderedRows(html,"rebuyBuyTable","data-tranche-done").find(x=>x.key==="0:0")?.html;
+  assert.ok(row);
+  assert.match(row,/<div class="purchase-row partial rebuy-paused">/);
+  assert.match(row,/aria-checked="mixed"/);
+  assert.match(row,/남은 3주 · 중지/);
+  assert.match(row,/data-tranche-qty="0:0" value="1"/);
+  assert.doesNotMatch(row,/ disabled/);
+  assert.deepEqual(r,before);
 });

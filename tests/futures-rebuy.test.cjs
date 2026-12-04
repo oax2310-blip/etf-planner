@@ -387,11 +387,11 @@ test('손절로 보유를 모두 팔아도 마지막 손절 월물로 시세·�
   const ctx=load(),f=futures({contracts:4,sellPct:100,steps:1,notify:{buys:true},cuts:[{contracts:4,price:1300,targetPrice:1300,month:'202611',settlementPrice:1450}],
     stages:vm.runInContext('MA_LINES',ctx).map(name=>({name,price:0,done:false,execPrice:null,shares:null}))});
   f.positions=[];
-  const doc=(at,month)=>({updatedAt:at,stocks:{},futures:{[month]:{kind:'달러선물',asOf:'2026-11-13',close:1320,ma:{'25선':1290}}}}); // 평균 손절 1,300원 이하
+  const doc=(at,month)=>({updatedAt:at,stocks:{},futures:{[month]:{kind:'달러선물',asOf:'2026-11-13',close:1300,ma:{'25선':1290}}}}); // 평균 손절 1,300원 이하
   // 11월물 최종거래일은 셋째 월요일 2026-11-16(KST). 그 전날까지는 손절한 11월물.
   let d=doc('2026-11-15T14:59:00Z','202611');
   assert.equal(ctx.priceMonth(f,d),'202611');
-  const data={futures:plain(f)};assert.equal(ctx.fillPrices(data,d),true);assert.equal(data.futures.rebuy.currentPrice,1320,'보유가 없어도 현재 환율을 채운다');
+  const data={futures:plain(f)};assert.equal(ctx.fillPrices(data,d),true);assert.equal(data.futures.rebuy.currentPrice,1300,'보유가 없어도 현재 환율을 채운다');
   let rules=plain(ctx.buildTradeAlertRules({futures:f},d));
   assert.ok(rules.length>0&&rules.every(x=>x.ticker==='202611'&&x.id.startsWith('trade:future-rebuy:buy:')),'보유가 없어도 재매수 알림이 나온다');
   d=doc('2026-11-15T15:00:00Z','202612');

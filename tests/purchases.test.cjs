@@ -1078,7 +1078,7 @@ test('실제 ETF를 매수하는 계획은 환율이 들어간 자산 평가로 
     delete allocation.total;
     allocation.groups[0].items.push({id:'foreign',ticker:'ANOTHER',shares:100});
     r.prices.stocks.ANOTHER={kind:'해외',asOf:'2026-01-02',close:50,ma:{}};
-    r.ctx.priceData={...r.prices,format:5,fx:{USDKRW:{close:1000,asOf:'2026-01-02',kind:'현물환율'}}};
+    r.ctx.priceData={...r.prices,format:6,fx:{USDKRW:{close:1000,asOf:'2026-01-02',kind:'현물환율'}}};
     const toggle=()=>r.input('[data-purchase-alert-all]');
     r.render();
     assert.ok(r.inputs('[data-purchase-buy]').some(input=>!input.disabled),ticker);
