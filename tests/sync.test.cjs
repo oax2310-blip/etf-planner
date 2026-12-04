@@ -1352,6 +1352,34 @@ test('다른 기기 기록을 가져올 때도 시세를 채우고, 채운 기�
   assert.deepEqual(h.remoteData().plans[0], statePlan(h));
 });
 
+test('다른 기기에서 저장한 USD 계획의 직접 환율은 현물값이 바뀔 때 갱신한다', async () => {
+  const remote=withPlan(plan({fx:1475,endPrice:90.1,auto:{at:AT,endPrice:90.1,fx:1400}}));
+  const prices={...PRICES,fx:{USDKRW:{kind:'현물환율',asOf:'2026-09-30',close:1400,ma:{}}}};
+  const h=harness({remote,hadStoredState:false,prices});
+  await h.restored();
+  assert.equal(statePlan(h).fx,1475);
+  assert.equal(statePlan(h).auto.fx,1400);
+  assert.equal(h.server.writes,0);
+
+  for(const [etag,doc] of [
+    ['"missing-fx"',{...prices,fx:{}}],
+    ['"restored-same-fx"',prices],
+    ['"older-fx"',{...prices,updatedAt:'2026-09-30T12:59:00+09:00',fx:{USDKRW:{...prices.fx.USDKRW,close:1370}}}],
+  ]){
+    h.server.prices={etag,text:JSON.stringify(doc)};await h.run();
+    assert.equal(statePlan(h).fx,1475,etag);assert.equal(statePlan(h).auto.fx,1400,etag);
+    assert.equal(h.server.writes,0,etag);
+  }
+
+  const next={...prices,updatedAt:'2026-09-30T14:10:00+09:00',fx:{USDKRW:{...prices.fx.USDKRW,close:1412.356}}};
+  h.server.prices={etag:'"p2"',text:JSON.stringify(next)};
+  await h.run();
+  assert.equal(statePlan(h).fx,1412.36);
+  assert.equal(statePlan(h).auto.fx,1412.36);
+  assert.equal(h.server.writes,1);
+  assert.deepEqual(h.remoteData().plans[0],statePlan(h));
+});
+
 test('직접 고친 기준가는 다음 시세 갱신까지 두고, 시세가 바뀌면 덮어쓴다(바뀌지 않은 시세는 304로 다시 받지 않음)', async () => {
   const local = withPlan(filledPlan({endPrice: 88}));
   const h = harness({local, remote: local, base: snap(local), prices: PRICES});

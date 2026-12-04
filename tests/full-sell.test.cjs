@@ -17,7 +17,7 @@ function load({prices=null,allocation=null}={}){
   const fields=Object.fromEntries(Object.entries(defaults).map(([k,v])=>[k,Object.assign(el('field:'+k),{name:k,value:v})]));
   const form=el('planForm');form.elements=fields;
   form.reportValidity=()=>Object.values(fields).every(f=>!f.validityMessage&&(!f.required||f.disabled||f.readOnly||String(f.value??'')!==''));
-  form.reset=()=>{for(const [k,v] of Object.entries(defaults))fields[k].value=v;};
+  form.reset=()=>{for(const [k,v] of Object.entries({...defaults,fx:''}))fields[k].value=v;};
   const ctx=vm.createContext({$:el,$$:()=>[],addEventListener(){},save(){},render(){},onEdit:(sel,set)=>{handlers[sel]=set;},alert(){},
     document:{addEventListener(){},querySelectorAll:()=>[],createRange:()=>({selectNodeContents(){},getBoundingClientRect:()=>({width:0})}),createElement:()=>({value:'',dataset:{},setAttribute(){},append(){},focus(){}})},
     state:{plans:[],futures:{positions:[]},selectedPlan:null},PENCIL:'',memoCount:()=>'',id:()=>'p1',
@@ -58,6 +58,39 @@ test('진행 카드의 첫 매도가·환율은 쉼표를 숫자로 저장하고
   }
 });
 
+test('옛 카드에서 환율을 직접 고치면 동일 현물에서 유지되고 새 현물에서 자동 표시된다',()=>{
+  const prices=quote(520);prices.fx={USDKRW:{kind:'현물환율',asOf:today,close:1400,ma:{}}};
+  const r=load({prices}),p=pctPlan({fx:1481,auto:{at:prices.updatedAt,endPrice:400}});
+  r.ctx.state.plans=[p];r.ctx.state.selectedPlan=p.id;r.ctx.renderPlans();
+  const input=r.els.planFx;input.value='1510';
+  r.handlers['#planFx']('1510',input);
+  assert.equal(p.fx,1510);assert.equal(p.auto.fx,1400);assert.equal(p.auto.endPrice,400);
+  r.ctx.renderPlans();assert.doesNotMatch(r.els.planMain.innerHTML,/현물 USD\/KRW.*로 자동/);
+  assert.equal(r.ctx.fillPrices({plans:[p]},prices),false);
+  const fresh={...prices,fx:{USDKRW:{...prices.fx.USDKRW,close:1412.356}}};
+  assert.equal(r.ctx.fillPrices({plans:[p]},fresh),true);
+  r.ctx.priceData=fresh;r.ctx.renderPlans();
+  assert.equal(p.fx,1412.36);assert.match(r.els.planMain.innerHTML,/현물 USD\/KRW.*로 자동/);
+});
+
+test('카드 환율은 숫자 안전 범위를 넘으면 저장하지 않고 경계값은 허용한다',()=>{
+  const p=pctPlan(),r=draw([p],null),input=r.els.planFx;
+  const edit=value=>{input.value=String(value);return r.handlers['#planFx'](input.value,input);};
+  const before=plain(p);
+  assert.equal(edit(Number.MAX_SAFE_INTEGER+1),false);
+  assert.deepEqual(p,before);
+  assert.notEqual(edit(Number.MAX_SAFE_INTEGER),false);
+  assert.equal(p.fx,Number.MAX_SAFE_INTEGER);
+});
+
+test('옛 카드의 숫자 문자열은 같은 환율로 다시 입력해도 직접 수정으로 표시하지 않는다',()=>{
+  const prices=quote(520);prices.fx={USDKRW:{kind:'현물환율',asOf:today,close:1400,ma:{}}};
+  const p=pctPlan({fx:'1481'}),r=draw([p],prices),input=r.els.planFx;
+  input.value='1481';assert.notEqual(r.handlers['#planFx'](input.value,input),false);
+  assert.equal(p.fx,1481);assert.equal(p.auto?.fx,undefined);
+  assert.equal(r.ctx.fillPrices({plans:[p]},prices),true);assert.equal(p.fx,1400);
+});
+
 test('종료 직접은 이름과 가격만 필수이며 시세·창을 열 때 가격으로 빈 칸을 복원하지 않는다',()=>{
   const {ctx,fields,els,input,submit}=load({prices:quote(520)});
   ctx.openPlanDialog();
@@ -76,7 +109,7 @@ test('종료 직접은 이름과 가격만 필수이며 시세·창을 열 때 �
 
 test('직접 종료 이름·가격만 저장하고 시세 갱신 뒤에도 유지하며 다시 열거나 월선으로 전환할 수 있다',()=>{
   const {ctx,fields,input,submit}=load({prices:quote(520)});
-  ctx.openPlanDialog();fields.ticker.value='AAA';fields.title.value='가상 ETF';fields.shares.value='10';fields.startPrice.value='500';
+  ctx.openPlanDialog();fields.ticker.value='AAA';fields.title.value='가상 ETF';fields.shares.value='10';fields.startPrice.value='500';fields.fx.value='1300';
   fields.endUnit.value='';input('endUnit');fields.endLabel.value=' 전고점 ';fields.endPrice.value='375.25';submit();
   const p=ctx.state.plans[0];assert.equal(p.endLabel,'전고점');assert.equal(p.endPrice,375.25);assert.equal('endPct' in p,false);
   assert.deepEqual(Object.keys(p).sort(),['id','ticker','title','currency','holdings','startLabel','endLabel','startPrice','endPrice','stages','checked','valueKrw','fx','note'].sort(),'직접 여부를 저장하는 새 필드가 없다');
@@ -91,7 +124,7 @@ test('직접 종료 이름·가격만 저장하고 시세 갱신 뒤에도 유�
 
 test('직접 종료 이름은 시세로 해석되는 이동평균 별칭을 막고 다른 모드에서 검증을 지운다',()=>{
   const {ctx,fields,input,submit}=load({prices:quote(520)});
-  ctx.openPlanDialog();fields.ticker.value='AAA';fields.title.value='가상 ETF';fields.startPrice.value='500';fields.endPrice.value='375';
+  ctx.openPlanDialog();fields.ticker.value='AAA';fields.title.value='가상 ETF';fields.startPrice.value='500';fields.endPrice.value='375';fields.fx.value='1300';
   fields.endUnit.value='';input('endUnit');
   for(const label of ['20일선','20주선','20월선','20개월선','20달선','20선','20시선','20분봉','20 일 선','전고점 (20일선)']){
     fields.endLabel.value=label;input('endLabel');
