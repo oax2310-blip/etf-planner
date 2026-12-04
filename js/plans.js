@@ -684,7 +684,8 @@ function planFxLive(fx,usd,typing){
   if(auto)dialogFxBase=spot;
   else if(usd&&(!valid||value!==dialogFxBase))dialogFxBase=null;
   fx.classList.toggle("auto-filled",auto);
-  $("planFxNote").textContent=auto?`현물 ${Number(entry.asOf.slice(5,7))}/${Number(entry.asOf.slice(8))} 자동`:usd&&!hasSpot?"현물 시세 대기 · 직접 입력":"";
+  $("planFxAuto").hidden=!auto;
+  $("planFxNote").textContent=usd&&!hasSpot?"현물 시세 대기 · 직접 입력":"";
   return value;
 }
 function planLive(fill=[],fxEvent=""){
