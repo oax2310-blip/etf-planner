@@ -924,3 +924,20 @@ test('중지한 부분 재매수 행은 주황 배경 없이 체결 수량과 �
   assert.doesNotMatch(row,/ disabled/);
   assert.deepEqual(r,before);
 });
+
+test('2차 B ETF 렌더: 2회 잔량이 기억 수량까지만 복원하면 카드와 표는 3회부터 재개를 안내한다',()=>{
+  const r={id:'r2-etf',ticker:'111111',name:'검증용 ETF',lowPrice:11000,shares:100,currentPrice:9400,stepPct:7,sellPct:20,steps:4,
+    cuts:[{shares:20,price:10000},{shares:20,price:9450}],stages:[{name:'25선',price:9300},{name:'60선',price:9600}]};
+  const ctx=load();
+  r.cuts[1]=ctx.rebuyCutRecord(r,1,'4');
+  assert.equal(r.cuts[1].plannedShares,20);
+  const priceData={rebuyStops:{'etf:r2-etf':{since:'2026-12-04',ticker:'111111',cutMark:{count:2,last:2,sold:40,lastQty:20}}}};
+  const cleanRebuyStops=vm.runInNewContext(pricesSource+'\ncleanRebuyStops');
+  const {els}=ui({rebuy:{items:[r]}},{priceData,cleanRebuyStops});
+  const html=els.rebuyMain.innerHTML;
+  assert.match(html,/손절 시점 · 2회 .*16주/);
+  assert.equal((html.match(/2회 잔량 체결로는 재개하지 않음 · 3회 손절 뒤 재개/g)||[]).length,2,'보유 카드와 표가 같은 안내를 써야 한다');
+  assert.doesNotMatch(html,/재손절 뒤 재개/);
+  const noLater=ui({rebuy:{items:[{...r,steps:2}]}},{priceData,cleanRebuyStops});
+  assert.match(noLater.els.rebuyMain.innerHTML,/남은 손절 회차를 채워도 재개할 수 없음/);
+});

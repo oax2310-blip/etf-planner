@@ -46,7 +46,7 @@ test('기억은 시세에만 남으며 ETF 재손절로 해제되고 다시 넘�
   const ctx=load(),r=etf();
   r.stages[0].buys=[{shares:3,price:9400}];
   const d=data(r),initial=plain(d),prior=ctx.buildRebuyStops(d,doc(10100),null,date);
-  assert.deepEqual(plain(prior),{'etf:synthetic':{cutMark:{count:1,last:1,sold:20},since:date,ticker:'111111'}});
+  assert.deepEqual(plain(prior),{'etf:synthetic':{cutMark:{count:1,last:1,sold:20,lastQty:20},since:date,ticker:'111111'}});
   const below=doc(9900,null,prior);
   assert.equal(state(ctx,r,d,ctx.slimPrices(below)).rebuyPaused,true);
   assert.deepEqual(plain(ctx.buildRebuyStops(d,below,prior,nextDate)),plain(prior));
@@ -79,7 +79,7 @@ test('중지 표지 전이: 원래 표지 유지, 정정·부분 삭제·복구�
   assert.equal(ctx.nextRebuyStop(mark,get(),nextDate),mark);
   r.cuts.pop();
   assert.equal(ctx.nextRebuyStop(mark,get(),nextDate),mark);
-  r.cuts.push({shares:11,price:10100});
+  r.cuts.push({shares:10,price:10100});
   assert.equal(ctx.nextRebuyStop(mark,get(),nextDate),mark);
   r.cuts.push({shares:12,price:10000});
   assert.equal(ctx.nextRebuyStop(mark,get(),nextDate),null);
@@ -172,9 +172,9 @@ test('1차 ETF: 40→24주 정정은 유지, 실제 3회차 5주 손절 뒤 29�
   const at=(close,previous)=>{const p=doc(close,null,previous);p.stocks['111111'].ma['200선']=9800;return p;};
   const lock=ctx.buildRebuyStops(d,at(10100),null,date);
   const mark=lock['etf:synthetic'].cutMark;
-  assert.deepEqual(plain(mark),{count:2,last:2,sold:40});
+  assert.deepEqual(plain(mark),{count:2,last:2,sold:40,lastQty:20});
   r.cuts[1].shares=4;r.currentPrice=9700;
-  assert.deepEqual(plain(ctx.rebuySummary(r).stopState.cutMark),{count:2,last:2,sold:24});
+  assert.deepEqual(plain(ctx.rebuySummary(r).stopState.cutMark),{count:2,last:2,sold:24,lastQty:4});
   assert.deepEqual(plain(ctx.buildRebuyStops(d,at(9700),lock,nextDate)),plain(lock),'정정만으로는 유지');
   r.cuts[1]=null;
   assert.deepEqual(plain(ctx.buildRebuyStops(d,at(9700),lock,nextDate)),plain(lock),'일부 삭제 유지');
@@ -184,14 +184,14 @@ test('1차 ETF: 40→24주 정정은 유지, 실제 3회차 5주 손절 뒤 29�
   const priced=plain(r);
   ctx.fillPrices(data(priced),ctx.slimPrices(at(9700,lock)));
   const view=state(ctx,priced,d,ctx.slimPrices(at(9700,lock)));
-  assert.deepEqual(plain(view.stopState.cutMark),{count:3,last:3,sold:29});
+  assert.deepEqual(plain(view.stopState.cutMark),{count:3,last:3,sold:29,lastQty:5});
   assert.ok(Math.abs(view.sellAvg-9887.931)<.001);
   assert.equal(view.cycle.start,2);
   assert.equal(view.rebuyPaused,undefined);
   assert.ok(view.tranches.some(x=>ctx.etfRebuyReached(x,9700,view.stages[x.i])));
   for(const quiet of [false,true])assert.equal(buys(rules(ctx,d,at(9700,lock),quiet)).length,3);
   assert.deepEqual(plain(ctx.buildRebuyStops(d,at(9700),lock,nextDate)),{});
-  assert.deepEqual(plain(ctx.buildRebuyStops(d,at(10100),lock,nextDate)['etf:synthetic'].cutMark),{count:3,last:3,sold:29});
+  assert.deepEqual(plain(ctx.buildRebuyStops(d,at(10100),lock,nextDate)['etf:synthetic'].cutMark),{count:3,last:3,sold:29,lastQty:5});
   for(const quiet of [false,true])assert.equal(buys(rules(ctx,d,at(10100,lock),quiet)).length,0);
 });
 
@@ -201,14 +201,14 @@ test('1차 선물: 16→9계약 정정 뒤 cutRestart 신규 2계약으로 11계
     const f=fRecord({cuts:[{contracts:8,price:1400,targetPrice:1410,month:'202612'},{contracts:8,price:1400,targetPrice:1330,month:'202612'}]});
     const planned=condition?ctx.futureRebuyWithDirect(f,{startPrice:condition==='down'?1370:1320,endPrice:condition==='down'?1320:1370,rounds:2,contracts:6,condition}):f;
     const r=planned.rebuy,d={futures:planned},prior=ctx.buildRebuyStops(d,doc(null,1410),null,date);
-    assert.deepEqual(plain(prior.futures.cutMark),{count:2,last:2,sold:16});
+    assert.deepEqual(plain(prior.futures.cutMark),{count:2,last:2,sold:16,lastQty:8});
     r.cuts[1].contracts=1;r.cutRestart={at:2,rebought:0};
     assert.deepEqual(plain(ctx.buildRebuyStops(d,doc(null,1300),prior,nextDate)),plain(prior));
     assert.notEqual(ctx.setFutureCutQty(planned,2,'2'),false,'실제 누적 체결 입력으로 새 슬롯을 추가');
     r.cuts[2].price=1300;
     r.currentPrice=1300;
     const view=ctx.futureRebuySummary(planned,prior.futures);
-    assert.deepEqual(plain(view.stopState.cutMark),{count:3,last:3,sold:11});
+    assert.deepEqual(plain(view.stopState.cutMark),{count:3,last:3,sold:11,lastQty:2});
     assert.ok(Math.abs(view.sellAvg-1381.818)<.001);
     assert.equal(view.restart.at,2);
     assert.equal(view.rebuyPaused,undefined);
@@ -220,23 +220,25 @@ test('1차 선물: 16→9계약 정정 뒤 cutRestart 신규 2계약으로 11계
     assert.deepEqual(plain(ctx.buildRebuyStops(d,doc(null,1300),prior,nextDate)),{});
     const again=ctx.buildRebuyStops(d,doc(null,1420),prior,nextDate);
     assert.equal(again.futures.since,nextDate);
-    assert.deepEqual(plain(again.futures.cutMark),{count:3,last:3,sold:11});
+    assert.deepEqual(plain(again.futures.cutMark),{count:3,last:3,sold:11,lastQty:2});
     for(const quiet of [false,true])assert.equal(buys(rules(ctx,d,doc(null,1420,again),quiet)).length,0);
   }
 });
 
-test('1차 손절 표지: 삭제로 수량·회차 수가 줄어도 높은 신규 슬롯은 재개, 같은 슬롯 추가 체결·빈 슬롯 복원은 유지',()=>{
+test('1차 손절 표지: 삭제로 수량·회차 수가 줄어도 높은 신규 슬롯은 재개, 앞 슬롯 추가 체결·빈 슬롯 복원은 유지',()=>{
   const ctx=load(),r=etf({currentPrice:10100,cuts:[{shares:20,price:10000},null,{shares:20,price:10000,partial:true,plannedShares:30}]});
   const get=()=>ctx.rebuySummary(r).stopState,prior=ctx.nextRebuyStop(null,get(),date);
   r.currentPrice=9900;
-  r.cuts[2]=ctx.rebuyCutRecord(r,2,'25',false);
-  assert.equal(r.cuts[2].shares,25,'실제 입력 경로도 같은 슬롯에 수량만 남긴다');
+  r.cuts[0]=ctx.rebuyCutRecord(r,0,'25',false);
+  assert.equal(r.cuts[0].shares,25,'마지막이 아닌 슬롯의 수량만 늘어난다');
+  assert.equal(ctx.nextRebuyStop(prior,get(),nextDate),prior);
+  r.cuts[0]=ctx.rebuyCutRecord(r,0,'20',true);
   assert.equal(ctx.nextRebuyStop(prior,get(),nextDate),prior);
   r.cuts[1]={shares:3,price:10000};
   assert.equal(ctx.nextRebuyStop(prior,get(),nextDate),prior,'중지 당시 마지막 슬롯 이내의 기록은 신규인지 복원인지 알 수 없다');
   r.cuts[1]=null;r.cuts[2]=null;
   r.cuts[3]=ctx.rebuyCutRecord(r,3,'5',true);r.currentPrice=9750;
-  assert.deepEqual(plain(get().cutMark),{count:2,last:4,sold:25},'회차 수가 늘지 않더라도 더 뒤의 실제 신규 슬롯은 증거');
+  assert.deepEqual(plain(get().cutMark),{count:2,last:4,sold:25,lastQty:5},'회차 수가 늘지 않더라도 더 뒤의 실제 신규 슬롯은 증거');
   assert.equal(ctx.nextRebuyStop(prior,get(),nextDate),null);
 });
 
@@ -257,4 +259,92 @@ test('1차 신규 기억은 이번 파일의 양수 시세만 근거로 삼고 �
   assert.deepEqual(plain(ctx.buildRebuyStops(d,high,null,nextDate)),{});
   r.cuts.push({shares:4,price:9000});f.rebuy.cuts.push({contracts:1,price:1300,month:'202612'});
   assert.deepEqual(plain(ctx.buildRebuyStops(d,doc(0,0),saved,nextDate)),{},'새 슬롯은 시세 누락과 무관하게 기존 기억 해제; 새 기억은 만들지 않는다');
+});
+
+const round2Doc=(stock=9400,future=1330,memory)=>({
+  updatedAt:date+'T02:00:00Z',
+  stocks:{'111111':{kind:'국내',asOf:date,close:stock,ma:{'25선':9300,'60선':9600}}},
+  futures:{'202612':{kind:'달러선물',asOf:date,close:future,ma:{'25선':1300,'60선':1350}}},
+  ...(memory?{rebuyStops:memory}:{})
+});
+test('2차 A ETF: 중지 당시 10주인 마지막 손절 잔량을 채우면 UI·일반/quiet 및 기억 해제가 같은 판정을 쓴다',()=>{
+  const ctx=load(),r=etf({currentPrice:10100,cuts:[{shares:20,price:10000},{shares:10,price:9450,partial:true,plannedShares:20}],
+    stages:[{name:'25선',price:9300},{name:'60선',price:9600}]}),d=data(r);
+  const memory=ctx.buildRebuyStops(d,round2Doc(10100,1410),null,date);
+  const old=memory['etf:synthetic'],low=ctx.slimPrices(round2Doc(9400,1330,memory));
+  assert.deepEqual(plain(old.cutMark),{count:2,last:2,sold:30,lastQty:10});
+  const oldSnapshot=plain(d);
+  r.currentPrice=9400;oldSnapshot.rebuy.items[0].currentPrice=9400;
+  const before=state(ctx,r,d,low);
+  assert.ok(before.rebuyPaused);
+  assert.match(ctx.rebuyPauseText(before),/재손절 뒤 재개/);
+  assert.equal(buys(rules(ctx,d,low,false)).length,0);
+  assert.deepEqual(d,oldSnapshot,'표시와 규칙 계산은 Records를 바꾸지 않는다');
+  r.cuts[1]=ctx.rebuyCutRecord(r,1,'20',true);
+  const after=state(ctx,r,d,low);
+  assert.equal(after.sellAvg,9725);
+  assert.equal(after.rebuyPaused,undefined);
+  assert.ok(after.tranches.some(x=>ctx.etfRebuyReached(x,9400,after.stages[x.i])));
+  for(const quiet of [false,true])assert.equal(buys(rules(ctx,d,low,quiet)).length,4);
+  assert.deepEqual(plain(ctx.buildRebuyStops(d,low,memory,nextDate)),{});
+  const newer=ctx.buildRebuyStops(d,round2Doc(10100,1410),memory,nextDate);
+  assert.equal(newer['etf:synthetic'].cutMark.lastQty,20);
+  assert.equal(newer['etf:synthetic'].since,nextDate);
+  for(const quiet of [false,true])assert.equal(buys(rules(ctx,d,round2Doc(10100,1410,newer),quiet)).length,0);
+});
+test('2차 A 선물: 마지막 손절 잔량을 실제 입력으로 채우면 이동평균·직접 상승/하락과 cutRestart에서 재개·재중지',()=>{
+  const ctx=load();
+  for(const mode of [null,'up','down']){
+    const original=fRecord({currentPrice:1410,cuts:[{contracts:8,price:1400,targetPrice:1410},{contracts:3,price:1330,targetPrice:1330,partial:true,plannedQty:8}],
+      stages:[{name:'25선',price:1300},{name:'60선',price:1350}],...(mode==='up'?{cutRestart:{at:1,rebought:0}}:{})});
+    const f=mode?ctx.futureRebuyWithDirect(original,{startPrice:mode==='down'?1350:1300,endPrice:mode==='down'?1290:1350,rounds:2,contracts:6,condition:mode}):original;
+    const r=f.rebuy,d={futures:f},memory=ctx.buildRebuyStops(d,round2Doc(10100,1410),null,date);
+    const p=ctx.slimPrices(round2Doc(9400,1330,memory));
+    assert.deepEqual(plain(memory.futures.cutMark),{count:2,last:2,sold:11,lastQty:3});
+    r.currentPrice=1330;
+    const before=ctx.futureRebuySummary(f,ctx.rebuyStopHistory(d,p).future);
+    assert.ok(before.rebuyPaused);
+    assert.match(ctx.rebuyPauseText(before),/재손절 뒤 재개/);
+    assert.notEqual(ctx.setFutureCutQty(f,1,'8'),false);
+    const after=ctx.futureRebuySummary(f,ctx.rebuyStopHistory(d,p).future);
+    assert.equal(after.sellAvg,1365);
+    assert.equal(after.rebuyPaused,undefined);
+    assert.equal(after.restart?.at,mode==='up'?1:undefined);
+    assert.ok(after.tranches.some(x=>ctx.futureRebuyReached(x,1330)));
+    for(const quiet of [false,true])assert.ok(buys(rules(ctx,d,p,quiet)).length>0);
+    assert.deepEqual(plain(ctx.buildRebuyStops(d,p,memory,nextDate)),{});
+    const again=ctx.buildRebuyStops(d,round2Doc(10100,1410),memory,nextDate);
+    assert.equal(again.futures.cutMark.lastQty,8);
+    assert.equal(again.futures.since,nextDate);
+    for(const quiet of [false,true])assert.equal(buys(rules(ctx,d,round2Doc(10100,1410,again),quiet)).length,0);
+  }
+});
+test('2차 B: 같은 마지막 슬롯에서 기억 수량 이하는 유지, 옛 기억은 다음 새 슬롯만 해제',()=>{
+  const ctx=load(),r=etf({currentPrice:10100,cuts:[{shares:20,price:10000},{shares:20,price:9450}]}),d=data(r);
+  const mark=ctx.buildRebuyStops(d,round2Doc(10100,1410),null,date)['etf:synthetic'];
+  const legacy={...mark,cutMark:{count:2,last:2,sold:40}};
+  r.currentPrice=9400;
+  r.cuts[1]=ctx.rebuyCutRecord(r,1,'4');
+  assert.equal(r.cuts[1].plannedShares,20);
+  assert.equal(ctx.nextRebuyStop(mark,ctx.rebuySummary(r).stopState,nextDate),mark);
+  r.cuts[1]=null;
+  assert.equal(ctx.nextRebuyStop(mark,ctx.rebuySummary(r).stopState,nextDate),mark);
+  r.cuts[1]={shares:20,price:9450};
+  assert.equal(ctx.nextRebuyStop(mark,ctx.rebuySummary(r).stopState,nextDate),mark);
+  r.cuts[1]=ctx.rebuyCutRecord(r,1,'21',true);
+  assert.equal(ctx.nextRebuyStop(mark,ctx.rebuySummary(r).stopState,nextDate),null);
+  assert.equal(ctx.nextRebuyStop(legacy,ctx.rebuySummary(r).stopState,nextDate),legacy);
+  r.cuts[2]=ctx.rebuyCutRecord(r,2,'5',true);
+  assert.equal(ctx.nextRebuyStop(legacy,ctx.rebuySummary(r).stopState,nextDate),null);
+});
+test('2차 lastQty는 양수 정수이고 sold 이하여야 하며 검증된 필드만 형식 6 캐시에 남긴다',()=>{
+  const ctx=load(),mark={count:2,last:2,sold:30,lastQty:10,unknown:true};
+  const e={cutMark:mark,since:date};
+  const raw=lastQty=>round2Doc(9400,1330,{futures:{...e,cutMark:{...mark,lastQty}},'etf:case':{...e,ticker:'111111'}});
+  for(const bad of ['10',0,-1,31,0.5,null])assert.equal(ctx.slimPrices(raw(bad)).rebuyStops,undefined);
+  const p=ctx.slimPrices(raw(10));
+  assert.equal(p.format,6);
+  assert.deepEqual(plain(p.rebuyStops.futures.cutMark),{count:2,last:2,sold:30,lastQty:10});
+  delete e.cutMark.lastQty;
+  assert.equal(ctx.slimPrices(round2Doc(9400,1330,{futures:e})).rebuyStops.futures.cutMark.lastQty,undefined);
 });

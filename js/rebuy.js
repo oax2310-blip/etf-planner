@@ -399,19 +399,19 @@ function futureRebuyStageIndices(r,stages){
 // 상태 표지는 원본 손절 슬롯만 센다. 선물의 이전 회차도 포함하며 재이탈 편집만으로 새 체결로 보지 않는다.
 function rebuyStopState(record,sellAvg,currentPrice,quantity="shares"){
   const cur=Number(currentPrice),above=Number.isFinite(cur)&&cur>0&&Number.isFinite(sellAvg)&&sellAvg>0&&cur>sellAvg;
-  let count=0,last=0,sold=0;
+  let count=0,last=0,sold=0,lastQty=0;
   if(Array.isArray(record?.cuts))record.cuts.forEach((cut,i)=>{
     const qty=Math.floor(Number(cut?.[quantity]));
-    if(Number.isSafeInteger(qty)&&qty>0){count++;last=i+1;sold+=qty;}
+    if(Number.isSafeInteger(qty)&&qty>0){count++;last=i+1;sold+=qty;lastQty=qty;}
   });
-  return {above,cutMark:count?{count,last,sold}:null};
+  return {above,cutMark:count?{count,last,sold,lastQty}:null};
 }
-// 전부 취소하면 무효. 중지 당시의 마지막 양수 손절 슬롯을 넘는 체결만 신규로 확정한다.
-// 정정·일부 취소로 누적량/회차 수가 줄어도 그 뒤 새 슬롯은 해제한다. 표지를 낮추지 않아 지웠던 슬롯을 복구해도 유지한다.
-// 기존 슬롯의 추가 체결·수량 정정, 또는 중지 당시 범위 안의 빈 슬롯 보충·복구는 기록 구조상 구별할 수 없어 유지한다.
+// 전부 취소하면 무효. 기억보다 뒤의 손절, 또는 같은 마지막 회차에서 당시 수량을 넘긴 기록만 해제한다.
+// 수량 표지 없는 옛 기억은 뒤 회차만 해제. 기억을 낮추지 않아 삭제 후 당시 수량까지 복구하거나 앞 회차를 고쳐도 유지한다.
+// 같은 마지막 회차를 당시보다 늘린 수량 정정은 실제 추가 체결과 구별되지 않는다. 남은 손절 체결이 막히지 않도록 같은 기준으로 해제한다.
 function rebuyStopHeld(previous,state){
   const now=state.cutMark,old=previous?.cutMark;
-  return !!(now&&old&&now.last<=old.last);
+  return !!(now&&old&&(now.last<old.last||now.last===old.last&&!(now.lastQty>old.lastQty)));
 }
 function nextRebuyStop(previous,state,since){
   if(!state.cutMark)return null;
@@ -440,7 +440,7 @@ function rebuyStopPublishedPrice(record,quote,prices,kind,digits){
 }
 // 수집기 계약(DOM 없음): buildRebuyStops(records, 이번 원본 시세, 이전 시세의 rebuyStops, "YYYY-MM-DD").
 // 반환한 맵을 이번 etf-planner-prices.json 최상위 rebuyStops에 싣고 그 시세로 buildTradeAlertRules를 실행한다.
-// {futures | "etf:<기존 알림 ID>": {cutMark:{count,last,sold},since[,ticker]}}. ticker는 ETF에만 기록(종목 교체·옛 순번 교차 방지).
+// {futures | "etf:<기존 알림 ID>": {cutMark:{count,last,sold,lastQty},since[,ticker]}}. ticker는 ETF에만 기록(종목 교체·옛 순번 교차 방지).
 // 이 함수와 알림 산출기 모두 입력을 수정하지 않는다. 현재가가 평균 위인 첫 순간에는 상승 회차만 중지하고, 게시한 기억을 읽는 회차는 방향과 무관하게 중지한다.
 function buildRebuyStops(data,priceDoc,previous,since){
   const copy=JSON.parse(JSON.stringify(data||{})),prices=priceDoc?(priceDoc.format===PRICE_FORMAT?priceDoc:slimPrices(priceDoc)):null;
@@ -465,7 +465,7 @@ function rebuyApplyStop(summary,record,previous,direction,quantity){
   const stopState=rebuyStopState(record,summary.sellAvg,record.currentPrice,quantity),remembered=rebuyStopHeld(previous,stopState);
   let stopped=false;
   for(const x of summary.tranches)if(!x.done&&x.amount>0&&(remembered||stopState.above&&direction(x)!=="down")){x.paused=true;stopped=true;}
-  return {...summary,stopState,...(stopped?{rebuyPaused:true}:{})};
+  return {...summary,stopState,...(stopped?{rebuyPaused:true,...(remembered?{rebuyStopMemory:previous}:{})}:{})};
 }
 // 판 계약(부분 체결 포함)만 복원. 평균 손절 환율은 실제 체결(없으면 회차 환율)의 계약 가중평균. doneCuts는 완료 회차, filledCuts는 체결 기록이 있는 회차 수.
 // 이어서 새 손절이면 sold·평균 손절 환율·rest는 지난 손절까지 포함하고, cutSold(손절 목표와 비교)·cutRebought·held(보유 칸)는 이번 계획부터 센다.
@@ -919,7 +919,26 @@ function applyRebuyBuy(i,t,rec){
   }
   return false;
 }
-const rebuyPauseText = canCut => canCut?"현재가가 평균 손절가 위였음 · 재손절 뒤 재개":"현재가가 평균 손절가 위였음 · 남은 손절 회차가 없어 재개할 수 없음";
+// 표시 전용: 실제 회차 계획 수량까지 채운 표지를 같은 기억 판정에 넣는다. 체결 입력이나 저장을 하지는 않는다.
+const rebuyPauseCutRest=c=>c.done?0:c.recorded?Math.max(0,c.plannedQty-c.qty):c.qty;
+function rebuyStopAfterCut(state,cut){
+  const mark=state.cutMark,rest=rebuyPauseCutRest(cut);
+  if(!mark||!(rest>0))return state;
+  const qty=cut.recorded?cut.qty:0;
+  return {...state,cutMark:{count:mark.count+Number(!qty),last:Math.max(cut.k,mark.last),
+    sold:mark.sold+rest,lastQty:cut.k>=mark.last?qty+rest:mark.lastQty}};
+}
+function rebuyPauseText(s,cuts=s.cuts,round=c=>c.k){
+  const reason="현재가가 평균 손절가 위였음";
+  const next=cuts.find(c=>rebuyPauseCutRest(c)>0);
+  if(!next)return `${reason} · 남은 손절 회차가 없어 재개할 수 없음`;
+  const previous=s.rebuyStopMemory;
+  const canResume=c=>!rebuyStopHeld(previous,rebuyStopAfterCut(s.stopState,c));
+  if(!previous||canResume(next))return `${reason} · 재손절 뒤 재개`;
+  const later=cuts.find(c=>c.k>next.k&&rebuyPauseCutRest(c)>0&&canResume(c));
+  return later?`${reason} · ${round(next)}회${next.recorded?" 잔량":""} 체결로는 재개하지 않음 · ${round(later)}회 손절 뒤 재개`
+    :`${reason} · 남은 손절 회차를 채워도 재개할 수 없음`;
+}
 // 상태 글자: [화면 '현재 상태', 목록 카드 오른쪽 짧은 글자]
 function rebuyStatus(r,s){
   const low=Number(r.lowPrice)||0, cur=Number(r.currentPrice)||0, fromLow=low>0&&cur>0?(cur/low-1)*100:null;
@@ -1241,7 +1260,7 @@ function renderRebuy(){
   // 재매수 뒤에도 남은 손절은 이어진다(재이탈). 재이탈 손절을 기록하면 이미 산 회차 다음(resumeName)부터 다시 배분한다.
   const cutTail=s.started&&nextCut?` · 다시 ${P(nextCut.price)} 이하면 손절 ${nextCut.k}회`:"", resumeName=etfResumeName(s), gapChip=p=>{if(!(cur>0&&p>0))return "";const g=(p/cur-1)*100;return ` <span class="fr-gap${p>cur?" up":""}">${g>0?"+":""}${new Intl.NumberFormat("ko-KR",{maximumFractionDigits:Math.abs(g)<1?2:1}).format(g)}%</span>`;};
   // 보유 주수 카드 안내 한 줄: 다음 손절은 말풍선에 있으므로 재매수 쪽(시작 조건·다음 회차·재이탈)과 완료 요약만 적는다.
-  const pauseNote=s.rebuyPaused?rebuyPauseText(!!nextCut):"";
+  const pauseNote=s.rebuyPaused?rebuyPauseText(s,cuts):"";
   const trackNote=pauseNote||(!ready?`신저점 가격을 넣고 자산 배분에 이 종목 보유가 있으면 손절 회차가 계산됩니다. ${holdHint}`
     :complete?`재매수 완료 · 손절 ${P(s.sellValue)} → 재매수 ${P(s.buyValue)} (${won.format(s.sold)}주 → ${won.format(s.rebought)}주)${s.rest>0?` · 잔액 ${P(s.rest)}`:""}${cutTail}`
     :!s.started?(s.sold?`재매수: ${nextTr?`${trName(nextTr)}${nextTr.price>0?` <b>${nextTr.est?"≈":""}${P(nextTr.price)}</b> ${buyIf(nextTr)}`:" 기준가 입력 대기"} 약 ${wonShort(nextTr.amount)}${gapChip(nextTr.price)}`:s.above?`평균 손절가 ${P(s.sellAvg)} 위 회차는 사지 않습니다`:"배분할 재매수 회차가 없습니다"}`:"손절하면 칸이 오른쪽부터 비고, 재매수하면 빈 칸이 다시 채워집니다.")

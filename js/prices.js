@@ -91,8 +91,9 @@ function cleanRebuyStops(raw){
     if(!rebuyStopKeyValid(key)||!record(entry)||!rebuyStopDateValid(entry.since)||!record(mark)||
       !Number.isSafeInteger(mark.count)||!Number.isSafeInteger(mark.last)||!Number.isSafeInteger(mark.sold)||
       mark.count<1||mark.last<mark.count||mark.last>10000||mark.sold<mark.count||
+      Object.hasOwn(mark,"lastQty")&&(!Number.isSafeInteger(mark.lastQty)||mark.lastQty<1||mark.lastQty>mark.sold)||
       (key==="futures"?Object.hasOwn(entry,"ticker"):!rebuyStopTickerValid(entry.ticker)))return null;
-    out[key]={cutMark:{count:mark.count,last:mark.last,sold:mark.sold},since:entry.since,...(key==="futures"?{}:{ticker:entry.ticker})};
+    out[key]={cutMark:{count:mark.count,last:mark.last,sold:mark.sold,...(Object.hasOwn(mark,"lastQty")?{lastQty:mark.lastQty}:{})},since:entry.since,...(key==="futures"?{}:{ticker:entry.ticker})};
   }
   return out;
 }
