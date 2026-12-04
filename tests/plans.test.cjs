@@ -65,6 +65,11 @@ test('자동 평균선·보유 평가액도 쉼표를 표시하며 평가액은 
 
 const planSpot=(close,asOf='2026-10-02')=>({USDKRW:{kind:'현물환율',close,asOf,ma:{}}});
 const fxIsAuto=r=>r.fields.fx.classList.contains('auto-filled');
+function assertFxDisplay(r,auto,note=''){
+  assert.equal(fxIsAuto(r),auto);
+  assert.equal(r.node('planFxAuto').hidden,!auto);
+  assert.equal(r.node('planFxNote').textContent,note);
+}
 function enterNewPlanDetails(r){
   r.type('ticker','AAA');r.type('title','가상 ETF');r.type('startPrice','100');
 }
@@ -76,12 +81,17 @@ function openPlanWithFx(close){
   return r;
 }
 
+test('현물 자동 표시는 환율 칸 이름 안의 숨겨진 공용 태그로 시작한다',()=>{
+  const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8');
+  assert.match(html,/<span id="planFxLabel">달러\/원 환율<small class="auto-tag" id="planFxAuto" hidden>\(자동\)<\/small><\/span>/);
+});
+
 test('새 USD 계획의 현물 환율은 수정 가능한 회색 값으로 열리고 숫자와 기존 auto 표시로 저장된다',()=>{
   const r=load();r.ctx.priceData.fx=planSpot(1402.456);r.api.openPlanDialog();
   assert.equal(r.fields.fx.value,'1,402.46');
   assert.equal(r.fields.fx.readOnly,false);assert.equal(r.fields.fx.required,false);assert.equal(r.fields.fx.disabled,false);
   assert.equal(r.node('planFxField').hidden,false);
-  assert.equal(fxIsAuto(r),true);assert.equal(r.node('planFxNote').textContent,'현물 10/2 자동');
+  assertFxDisplay(r,true);
   enterNewPlanDetails(r);r.submit();
   const p=r.ctx.state.plans[0],saved=JSON.parse(r.writes[0]).plans[0];
   assert.equal(saved.fx,1402.46);assert.equal(saved.auto.fx,1402.46);
@@ -92,7 +102,7 @@ test('환율 칸을 비우면 포커스를 벗어날 때 현물이 돌아오고,
   const r=openPlanWithFx(1402.46);
   r.type('fx','');assert.equal(r.fields.fx.value,'','비운 뒤 새 숫자를 입력할 수 있다');
   r.node('planForm').events.focusout({target:r.fields.fx});
-  assert.equal(r.fields.fx.value,'1,402.46');assert.equal(fxIsAuto(r),true);assert.equal(r.node('planFxNote').textContent,'현물 10/2 자동');
+  assert.equal(r.fields.fx.value,'1,402.46');assertFxDisplay(r,true);
   r.type('fx','');r.submit();
   assert.equal(r.ctx.state.plans[0]?.fx,1402.46);
   assert.equal(r.ctx.state.plans[0]?.auto.fx,1402.46);
@@ -100,8 +110,8 @@ test('환율 칸을 비우면 포커스를 벗어날 때 현물이 돌아오고,
 
 test('환율을 직접 바꾸면 바로 회색과 안내가 사라지고 현물값으로 돌리면 돌아온다',()=>{
   const r=openPlanWithFx(1402.46);
-  r.type('fx','1510.25');assert.equal(fxIsAuto(r),false);assert.equal(r.node('planFxNote').textContent,'');
-  r.type('fx','1402.460');assert.equal(fxIsAuto(r),true);assert.equal(r.node('planFxNote').textContent,'현물 10/2 자동');
+  r.type('fx','1510.25');assertFxDisplay(r,false);
+  r.type('fx','1402.460');assertFxDisplay(r,true);
   r.type('fx','1510.25');r.ctx.priceData.fx=planSpot(1450.82);
   r.type('ticker','BBB');r.type('currency','KRW');r.type('currency','USD');
   assert.equal(r.fields.fx.value,'1,510.25');assert.equal(fxIsAuto(r),false);
@@ -112,15 +122,15 @@ test('환율을 직접 바꾸면 바로 회색과 안내가 사라지고 현물�
 test('종목 코드·통화 변경은 직접 고치지 않은 환율을 최신 현물로 갱신한다',()=>{
   const r=openPlanWithFx(1402.46);
   r.ctx.priceData.fx=planSpot(1450.82,'2026-10-03');r.type('ticker','BBB');
-  assert.equal(r.fields.fx.value,'1,450.82');assert.equal(r.node('planFxNote').textContent,'현물 10/3 자동');
+  assert.equal(r.fields.fx.value,'1,450.82');assertFxDisplay(r,true);
   r.type('currency','KRW');r.ctx.priceData.fx=planSpot(1460.2,'2026-10-04');r.type('currency','USD');
-  assert.equal(r.fields.fx.value,'1,460.2');assert.equal(fxIsAuto(r),true);
+  assert.equal(r.fields.fx.value,'1,460.2');assertFxDisplay(r,true);
 });
 
 test('현물 없는 새 USD 계획은 빈 환율이나 0을 거부하고 양수 환율을 입력하면 저장한다',()=>{
   const r=openPlanWithFx();
   assert.equal(r.fields.fx.value,'');assert.equal(r.fields.fx.required,true);assert.equal(fxIsAuto(r),false);
-  assert.equal(r.node('planFxNote').textContent,'현물 시세 대기 · 직접 입력');
+  assertFxDisplay(r,false,'현물 시세 대기 · 직접 입력');
   r.submit();assert.equal(r.writes.length,0);
   for(const invalid of ['0','-10',' ']){
     r.type('fx',invalid);r.submit();assert.equal(r.writes.length,0,invalid);
@@ -138,9 +148,9 @@ test('옛 USD 계획과 체결 잠금 계획은 저장된 환율로 열리고 �
   assert.equal(r.fields.ticker.readOnly,true);assert.equal(r.fields.fx.readOnly,false);
   assert.equal(JSON.stringify(p),before);
   r.ctx.priceData.fx=planSpot(1400);r.api.openPlanDialog(p);
-  assert.equal(r.fields.fx.value,'1,481');assert.equal(fxIsAuto(r),false);assert.equal(r.node('planFxNote').textContent,'');
+  assert.equal(r.fields.fx.value,'1,481');assertFxDisplay(r,false);
   r.ctx.priceData.fx=planSpot(1481);r.api.openPlanDialog(p);
-  assert.equal(r.fields.fx.value,'1,481');assert.equal(fxIsAuto(r),true);r.submit();
+  assert.equal(r.fields.fx.value,'1,481');assertFxDisplay(r,true);r.submit();
   assert.equal(p.fx,1481);assert.equal(p.checked[0],true);assert.equal(p.auto,undefined);
 });
 
@@ -149,7 +159,7 @@ test('KRW 편집은 환율을 숨기고 검증을 빼며 저장된 양수 환율
   r.type('fx','실패');assert.ok(r.fields.fx.validityMessage);
   r.type('currency','KRW');
   assert.equal(r.node('planFxField').hidden,true);assert.equal(r.fields.fx.required,false);assert.equal(r.fields.fx.disabled,true);
-  assert.equal(r.node('planFxNote').textContent,'');assert.equal(fxIsAuto(r),false);
+  assertFxDisplay(r,false);
   r.submit();const p=r.ctx.state.plans[0];assert.equal(p.fx,1354.91);
   r.ctx.priceData.fx=planSpot(1400);r.api.openPlanDialog(p);r.fields.fx.value='';r.submit();
   assert.equal(p.currency,'KRW');assert.equal(p.fx,1354.91);
@@ -409,10 +419,9 @@ test('자산 배분에서 달러 종목을 고르면 현물 환율을 채우고 
   assert.equal(r.fields.fx.value,'','자산 배분의 환율로 현물 시세를 대신하지 않는다');
   assert.equal(r.fields.fx.required,true);assert.equal(fxIsAuto(r),false);
   r.ctx.priceData.fx=planSpot(1501.25);r.api.fillPlanAllocTicker('AAA');
-  assert.equal(r.fields.fx.value,'1,501.25');assert.equal(fxIsAuto(r),true);
-  assert.equal(r.node('planFxNote').textContent,'현물 10/2 자동');
+  assert.equal(r.fields.fx.value,'1,501.25');assertFxDisplay(r,true);
   r.type('fx','1550');r.api.fillPlanAllocTicker('123456');r.api.fillPlanAllocTicker('AAA');
-  assert.equal(r.fields.fx.value,'1,550');assert.equal(fxIsAuto(r),false);
+  assert.equal(r.fields.fx.value,'1,550');assertFxDisplay(r,false);
 });
 
 test('연결 비트코인은 소수 수량과 USD 고정을 유지하고 다른 종목을 고르면 통화를 다시 선택할 수 있다',()=>{
