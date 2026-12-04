@@ -7,11 +7,11 @@ const vm=require('node:vm');
 // 가짜 시세·수량만 사용한다. 실제 분할매도 파일의 실시간 입력과 저장 핸들러도 실행한다.
 function load(){
   const inputListeners=[],writes=[],nodes=new Map(),node=name=>{
-    if(!nodes.has(name))nodes.set(name,{value:'',attrs:{},dataset:{},style:{},readOnly:false,textContent:'',events:{},validityMessage:'',
+    if(!nodes.has(name)){const classes=new Set();nodes.set(name,{value:'',attrs:{},dataset:{},style:{},readOnly:false,textContent:'',events:{},validityMessage:'',
       addEventListener(kind,handler){this.events[kind]=handler;},getAttribute(key){return this.attrs[key]??null;},setCustomValidity(message){this.validityMessage=message;},
       matches(selector){return selector==='input[data-money]'&&Object.hasOwn(this.attrs,'data-money');},setSelectionRange(){},
       reportValidity(){this.reported=true;return !this.validityMessage;},
-      querySelectorAll:()=>[],querySelector:()=>node('close'),classList:{toggle(){}},close(){},showModal(){},focus(){},append(){}});
+      querySelectorAll:()=>[],querySelector:()=>node('close'),classList:{toggle(name,on){if(on)classes.add(name);else classes.delete(name);},contains:name=>classes.has(name)},close(){},showModal(){},focus(){},append(){}});}
     return nodes.get(name);
   };
   const fields=Object.fromEntries(Object.entries({ticker:'비트코인',title:'테스트 계획',cardName:'',currency:'USD',shares:'0.01234567',
@@ -23,8 +23,8 @@ function load(){
     fields[name].attrs=Object.fromEntries([...tag.matchAll(/([\w-]+)(?:="([^"]*)")?/g)].map(([,key,value])=>[key,value??'']));
     fields[name].defaultValue=fields[name].attrs.value??'';
   }
-  const form=node('planForm');form.elements=fields;form.reportValidity=()=>Object.values(fields).every(f=>!f.validityMessage&&(!f.required||f.disabled||f.readOnly||String(f.value??'')!==''));
-  form.reset=()=>{for(const [key,value] of Object.entries({ticker:'',title:'',cardName:'',currency:'USD',shares:'',fx:'1354.91',startUnit:'',startN:'60',startLabel:'60일선',startPrice:'',endLabel:'',endN:'25',endUnit:'개월선',endPrice:'',stages:'30',salePct:'100',valueKrw:''}))fields[key].value=value;};
+  const form=node('planForm');form.elements=fields;form.reportValidity=()=>Object.values(fields).every(f=>f.disabled||f.readOnly||!f.validityMessage&&(!f.required||String(f.value??'')!==''));
+  form.reset=()=>{for(const [key,value] of Object.entries({ticker:'',title:'',cardName:'',currency:'USD',shares:'',fx:fields.fx.defaultValue,startUnit:'',startN:'60',startLabel:'60일선',startPrice:'',endLabel:'',endN:'25',endUnit:'개월선',endPrice:'',stages:'30',salePct:'100',valueKrw:''}))fields[key].value=value;};
   const ctx=vm.createContext({$:node,$$:()=>[],addEventListener(){},document:{body:{append(){}},addEventListener(type,fn){if(type==='input')inputListeners.push(fn);},querySelectorAll:selector=>selector==='input[data-money]'?Object.values(fields).filter(x=>x.matches(selector)):[],createElement(){const e={value:'',dataset:{},classList:{add(){},remove(){}},setAttribute(){},append(){},focus(){}};let id='';Object.defineProperty(e,'id',{get:()=>id,set(v){id=v;nodes.set(v,e);}});return e;}},state:{plans:[],futures:{positions:[]}},save(){writes.push(JSON.stringify(ctx.state));},render(){},setTimeout(){},clearTimeout(){},
     won:new Intl.NumberFormat('ko-KR',{maximumFractionDigits:0}),decimal:new Intl.NumberFormat('ko-KR',{maximumFractionDigits:1}),
     priceData:{updatedAt:'2026-10-02T12:00:00Z',stocks:{'BTC-USD':{kind:'코인',asOf:'2026-10-02',close:60000,ma:{'25개월선':50000}},
@@ -55,13 +55,114 @@ test('매도 창의 환율·시작가·종료가·평가액은 쉼표로 입력�
   }
 });
 
-test('자동 평균선·환율·보유 평가액도 쉼표를 표시하며 평가액은 숫자로 계산한다',()=>{
+test('자동 평균선·보유 평가액도 쉼표를 표시하며 평가액은 숫자로 계산한다',()=>{
   const r=load();r.fields.ticker.value='111111';r.fields.currency.value='KRW';r.fields.shares.value='1000';r.fields.startUnit.value='일선';
   r.ctx.priceData.stocks['111111']={kind:'국내',asOf:'2026-10-02',close:123450,ma:{'60일선':12345,'25개월선':11000}};
   r.api.planLive(['start','end']);
   assert.equal(r.fields.startPrice.value,'12,345');assert.equal(r.fields.endPrice.value,'11,000');assert.equal(r.fields.valueKrw.value,'12,345');
   r.fields.shares.value='';r.api.planLive();assert.equal(r.fields.valueKrw.value,'','자동 평가액으로 직접 입력을 덮어쓰지 않는다');
-  r.ctx.priceData=null;r.api.openPlanDialog();assert.equal(r.fields.fx.value,'1,354.91','시세 없는 새 창의 기본 환율도 쉼표');
+});
+
+const planSpot=(close,asOf='2026-10-02')=>({USDKRW:{kind:'현물환율',close,asOf,ma:{}}});
+const fxIsAuto=r=>r.fields.fx.classList.contains('auto-filled');
+function enterNewPlanDetails(r){
+  r.type('ticker','AAA');r.type('title','가상 ETF');r.type('startPrice','100');
+}
+function openPlanWithFx(close){
+  const r=load();
+  if(close!==undefined)r.ctx.priceData.fx=planSpot(close);
+  r.api.openPlanDialog();
+  enterNewPlanDetails(r);
+  return r;
+}
+
+test('새 USD 계획의 현물 환율은 수정 가능한 회색 값으로 열리고 숫자와 기존 auto 표시로 저장된다',()=>{
+  const r=load();r.ctx.priceData.fx=planSpot(1402.456);r.api.openPlanDialog();
+  assert.equal(r.fields.fx.value,'1,402.46');
+  assert.equal(r.fields.fx.readOnly,false);assert.equal(r.fields.fx.required,false);assert.equal(r.fields.fx.disabled,false);
+  assert.equal(r.node('planFxField').hidden,false);
+  assert.equal(fxIsAuto(r),true);assert.equal(r.node('planFxNote').textContent,'현물 10/2 자동');
+  enterNewPlanDetails(r);r.submit();
+  const p=r.ctx.state.plans[0],saved=JSON.parse(r.writes[0]).plans[0];
+  assert.equal(saved.fx,1402.46);assert.equal(saved.auto.fx,1402.46);
+  assert.equal(r.ctx.fillPrices({plans:[p]},r.ctx.priceData),false);
+});
+
+test('환율 칸을 비우면 포커스를 벗어날 때 현물이 돌아오고, 빈 칸에서 바로 저장해도 현물로 저장한다',()=>{
+  const r=openPlanWithFx(1402.46);
+  r.type('fx','');assert.equal(r.fields.fx.value,'','비운 뒤 새 숫자를 입력할 수 있다');
+  r.node('planForm').events.focusout({target:r.fields.fx});
+  assert.equal(r.fields.fx.value,'1,402.46');assert.equal(fxIsAuto(r),true);assert.equal(r.node('planFxNote').textContent,'현물 10/2 자동');
+  r.type('fx','');r.submit();
+  assert.equal(r.ctx.state.plans[0]?.fx,1402.46);
+  assert.equal(r.ctx.state.plans[0]?.auto.fx,1402.46);
+});
+
+test('환율을 직접 바꾸면 바로 회색과 안내가 사라지고 현물값으로 돌리면 돌아온다',()=>{
+  const r=openPlanWithFx(1402.46);
+  r.type('fx','1510.25');assert.equal(fxIsAuto(r),false);assert.equal(r.node('planFxNote').textContent,'');
+  r.type('fx','1402.460');assert.equal(fxIsAuto(r),true);assert.equal(r.node('planFxNote').textContent,'현물 10/2 자동');
+  r.type('fx','1510.25');r.ctx.priceData.fx=planSpot(1450.82);
+  r.type('ticker','BBB');r.type('currency','KRW');r.type('currency','USD');
+  assert.equal(r.fields.fx.value,'1,510.25');assert.equal(fxIsAuto(r),false);
+  r.submit();
+  const p=r.ctx.state.plans[0];assert.equal(p.fx,1510.25);assert.equal(p.auto.fx,1450.82);
+});
+
+test('종목 코드·통화 변경은 직접 고치지 않은 환율을 최신 현물로 갱신한다',()=>{
+  const r=openPlanWithFx(1402.46);
+  r.ctx.priceData.fx=planSpot(1450.82,'2026-10-03');r.type('ticker','BBB');
+  assert.equal(r.fields.fx.value,'1,450.82');assert.equal(r.node('planFxNote').textContent,'현물 10/3 자동');
+  r.type('currency','KRW');r.ctx.priceData.fx=planSpot(1460.2,'2026-10-04');r.type('currency','USD');
+  assert.equal(r.fields.fx.value,'1,460.2');assert.equal(fxIsAuto(r),true);
+});
+
+test('현물 없는 새 USD 계획은 빈 환율이나 0을 거부하고 양수 환율을 입력하면 저장한다',()=>{
+  const r=openPlanWithFx();
+  assert.equal(r.fields.fx.value,'');assert.equal(r.fields.fx.required,true);assert.equal(fxIsAuto(r),false);
+  assert.equal(r.node('planFxNote').textContent,'현물 시세 대기 · 직접 입력');
+  r.submit();assert.equal(r.writes.length,0);
+  for(const invalid of ['0','-10',' ']){
+    r.type('fx',invalid);r.submit();assert.equal(r.writes.length,0,invalid);
+  }
+  r.type('fx','1490');r.submit();
+  const p=r.ctx.state.plans[0];assert.equal(p.fx,1490);assert.equal(p.auto,undefined);
+});
+
+test('옛 USD 계획과 체결 잠금 계획은 저장된 환율로 열리고 현물과 같을 때만 회색이다',()=>{
+  const r=openPlanWithFx();r.type('fx','1481');r.submit();
+  const p=r.ctx.state.plans[0];p.checked[0]=true;
+  const before=JSON.stringify(p);
+  r.api.openPlanDialog(p);
+  assert.equal(r.fields.fx.value,'1,481');assert.equal(fxIsAuto(r),false);
+  assert.equal(r.fields.ticker.readOnly,true);assert.equal(r.fields.fx.readOnly,false);
+  assert.equal(JSON.stringify(p),before);
+  r.ctx.priceData.fx=planSpot(1400);r.api.openPlanDialog(p);
+  assert.equal(r.fields.fx.value,'1,481');assert.equal(fxIsAuto(r),false);assert.equal(r.node('planFxNote').textContent,'');
+  r.ctx.priceData.fx=planSpot(1481);r.api.openPlanDialog(p);
+  assert.equal(r.fields.fx.value,'1,481');assert.equal(fxIsAuto(r),true);r.submit();
+  assert.equal(p.fx,1481);assert.equal(p.checked[0],true);assert.equal(p.auto,undefined);
+});
+
+test('KRW 편집은 환율을 숨기고 검증을 빼며 저장된 양수 환율을 보존한다',()=>{
+  const r=openPlanWithFx();
+  r.type('fx','실패');assert.ok(r.fields.fx.validityMessage);
+  r.type('currency','KRW');
+  assert.equal(r.node('planFxField').hidden,true);assert.equal(r.fields.fx.required,false);assert.equal(r.fields.fx.disabled,true);
+  assert.equal(r.node('planFxNote').textContent,'');assert.equal(fxIsAuto(r),false);
+  r.submit();const p=r.ctx.state.plans[0];assert.equal(p.fx,1354.91);
+  r.ctx.priceData.fx=planSpot(1400);r.api.openPlanDialog(p);r.fields.fx.value='';r.submit();
+  assert.equal(p.currency,'KRW');assert.equal(p.fx,1354.91);
+  r.api.openPlanDialog(p);r.type('currency','USD');assert.equal(r.fields.fx.value,'1,400');
+  r.submit();assert.equal(p.fx,1400);assert.equal(p.auto.fx,1400,'통화 전환 저장은 auto를 다시 표시한다');
+});
+
+test('원화에서 비트코인 코드를 입력하면 통화가 USD로 고정되고 현물 환율을 채운다',()=>{
+  const r=openPlanWithFx();r.type('currency','KRW');r.ctx.priceData.fx=planSpot(1400);
+  r.type('ticker','비트코인');
+  assert.equal(r.fields.currency.value,'USD');assert.equal(r.fields.currency.disabled,true);
+  assert.equal(r.fields.fx.value,'1,400');assert.equal(fxIsAuto(r),true);assert.equal(r.node('planFxField').hidden,false);
+  r.submit();assert.equal(r.ctx.state.plans[0].currency,'USD');assert.equal(r.ctx.state.plans[0].fx,1400);
 });
 
 test('자동 기준가는 시세 없이 저장·수정하고 두 기준가를 채운 뒤에만 체결할 수 있다',()=>{
@@ -154,7 +255,8 @@ test('검색해서 고르면 국내 코드·통화·여러 계좌 수량·기준
   assert.equal(r.fields.ticker.value,'123456');assert.equal(r.fields.title.value,'가상 국내 ETF');
   assert.equal(r.fields.currency.value,'KRW');assert.equal(r.fields.currency.disabled,false);
   assert.equal(Number(r.fields.shares.value),15);assert.equal(r.ctx.moneyInputNumber(r.fields.valueKrw.value),15);
-  assert.equal(r.ctx.moneyInputNumber(r.fields.fx.value),1500);assert.equal(r.ctx.moneyInputNumber(r.fields.endPrice.value),8000);
+  assert.equal(r.node('planFxField').hidden,true);assert.equal(r.fields.fx.required,false);
+  assert.equal(r.ctx.moneyInputNumber(r.fields.endPrice.value),8000);
   assert.equal(r.fields.startPrice.value,'','직접 시작 기준가는 새로 만들지 않는다');
   assert.equal(r.node('planPicked').hidden,false);assert.equal(r.node('planSearchBox').hidden,true);
   assert.match(r.node('planPicked').innerHTML,/가상 국내 ETF/);assert.match(r.node('planPicked').innerHTML,/data-repick/);
@@ -165,6 +267,7 @@ test('검색해서 고르면 국내 코드·통화·여러 계좌 수량·기준
   assert.equal(JSON.stringify([r.ctx.state,r.allocation]),before);
   r.fields.startPrice.value='11000';r.submit();assert.equal(r.ctx.state.plans.length,1);
   const p=r.ctx.state.plans[0];assert.equal(p.ticker,'123456');assert.equal(p.currency,'KRW');assert.equal(p.holdings[0].shares,15);
+  assert.equal(p.fx,1500,'새 원화 계획에는 현물 환율을 저장한다');
   assert.equal(p.valueKrw,null);assert.equal(JSON.stringify(r.allocation),assetsBefore,'계획 저장은 자산 보유량을 바꾸지 않는다');
 });
 
@@ -182,6 +285,18 @@ test('추종 ETF와 직접 보유를 함께 불러올 때 기준 종목과 달�
   assert.equal(r.fields.valueKrw.readOnly,false);assert.equal(r.ctx.moneyInputNumber(r.fields.valueKrw.value),64,'추종 ETF 8만원+20만원과 직접 보유 36만원');
   assert.equal(r.ctx.moneyInputNumber(r.fields.endPrice.value),80);r.fields.startPrice.value='110';r.submit();
   const p=r.ctx.state.plans[0];assert.equal(p.ticker,'AAA');assert.equal(p.holdings.length,0);assert.equal(p.valueKrw,64);assert.equal(p.valueBase,100);
+});
+
+test('자산 배분에서 달러 종목을 고르면 현물 환율을 채우고 다시 고를 때 직접 수정값을 유지한다',()=>{
+  const r=linkedPlanDialog();delete r.ctx.priceData.fx;r.api.openPlanDialog();
+  r.api.fillPlanAllocTicker('AAA');
+  assert.equal(r.fields.fx.value,'','자산 배분의 환율로 현물 시세를 대신하지 않는다');
+  assert.equal(r.fields.fx.required,true);assert.equal(fxIsAuto(r),false);
+  r.ctx.priceData.fx=planSpot(1501.25);r.api.fillPlanAllocTicker('AAA');
+  assert.equal(r.fields.fx.value,'1,501.25');assert.equal(fxIsAuto(r),true);
+  assert.equal(r.node('planFxNote').textContent,'현물 10/2 자동');
+  r.type('fx','1550');r.api.fillPlanAllocTicker('123456');r.api.fillPlanAllocTicker('AAA');
+  assert.equal(r.fields.fx.value,'1,550');assert.equal(fxIsAuto(r),false);
 });
 
 test('연결 비트코인은 소수 수량과 USD 고정을 유지하고 다른 종목을 고르면 통화를 다시 선택할 수 있다',()=>{

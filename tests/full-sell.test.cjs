@@ -17,7 +17,7 @@ function load({prices=null,allocation=null}={}){
   const fields=Object.fromEntries(Object.entries(defaults).map(([k,v])=>[k,Object.assign(el('field:'+k),{name:k,value:v})]));
   const form=el('planForm');form.elements=fields;
   form.reportValidity=()=>Object.values(fields).every(f=>!f.validityMessage&&(!f.required||f.disabled||f.readOnly||String(f.value??'')!==''));
-  form.reset=()=>{for(const [k,v] of Object.entries(defaults))fields[k].value=v;};
+  form.reset=()=>{for(const [k,v] of Object.entries({...defaults,fx:''}))fields[k].value=v;};
   const ctx=vm.createContext({$:el,$$:()=>[],addEventListener(){},save(){},render(){},onEdit:(sel,set)=>{handlers[sel]=set;},alert(){},
     document:{addEventListener(){},querySelectorAll:()=>[],createRange:()=>({selectNodeContents(){},getBoundingClientRect:()=>({width:0})}),createElement:()=>({value:'',dataset:{},setAttribute(){},append(){},focus(){}})},
     state:{plans:[],futures:{positions:[]},selectedPlan:null},PENCIL:'',memoCount:()=>'',id:()=>'p1',
@@ -76,7 +76,7 @@ test('종료 직접은 이름과 가격만 필수이며 시세·창을 열 때 �
 
 test('직접 종료 이름·가격만 저장하고 시세 갱신 뒤에도 유지하며 다시 열거나 월선으로 전환할 수 있다',()=>{
   const {ctx,fields,input,submit}=load({prices:quote(520)});
-  ctx.openPlanDialog();fields.ticker.value='AAA';fields.title.value='가상 ETF';fields.shares.value='10';fields.startPrice.value='500';
+  ctx.openPlanDialog();fields.ticker.value='AAA';fields.title.value='가상 ETF';fields.shares.value='10';fields.startPrice.value='500';fields.fx.value='1300';
   fields.endUnit.value='';input('endUnit');fields.endLabel.value=' 전고점 ';fields.endPrice.value='375.25';submit();
   const p=ctx.state.plans[0];assert.equal(p.endLabel,'전고점');assert.equal(p.endPrice,375.25);assert.equal('endPct' in p,false);
   assert.deepEqual(Object.keys(p).sort(),['id','ticker','title','currency','holdings','startLabel','endLabel','startPrice','endPrice','stages','checked','valueKrw','fx','note'].sort(),'직접 여부를 저장하는 새 필드가 없다');
@@ -91,7 +91,7 @@ test('직접 종료 이름·가격만 저장하고 시세 갱신 뒤에도 유�
 
 test('직접 종료 이름은 시세로 해석되는 이동평균 별칭을 막고 다른 모드에서 검증을 지운다',()=>{
   const {ctx,fields,input,submit}=load({prices:quote(520)});
-  ctx.openPlanDialog();fields.ticker.value='AAA';fields.title.value='가상 ETF';fields.startPrice.value='500';fields.endPrice.value='375';
+  ctx.openPlanDialog();fields.ticker.value='AAA';fields.title.value='가상 ETF';fields.startPrice.value='500';fields.endPrice.value='375';fields.fx.value='1300';
   fields.endUnit.value='';input('endUnit');
   for(const label of ['20일선','20주선','20월선','20개월선','20달선','20선','20시선','20분봉','20 일 선','전고점 (20일선)']){
     fields.endLabel.value=label;input('endLabel');
