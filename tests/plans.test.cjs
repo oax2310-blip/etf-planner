@@ -86,6 +86,14 @@ test('현물 자동 표시는 환율 칸 이름 안의 숨겨진 공용 태그�
   assert.match(html,/<span id="planFxLabel">달러\/원 환율<small class="auto-tag" id="planFxAuto" hidden>\(자동\)<\/small><\/span>/);
 });
 
+test('분할매도 자동 환율만 별도 배경과 불투명한 글자색으로 표시한다',()=>{
+  const css=fs.readFileSync(path.join(__dirname,'../css/app.css'),'utf8');
+  const rule=css.match(/#planFxField\s+input\.auto-filled\s*\{([^}]+)\}/)?.[1]??'';
+  assert.match(rule,/\bcolor:\s*color-mix\(in srgb,\s*var\(--text-3\) 45%,\s*var\(--text-2\)\)/);
+  assert.match(rule,/\bopacity:\s*1\s*(?:;|$)/);
+  assert.match(rule,/\bbackground-color:\s*var\(--surface-2\)/);
+});
+
 test('새 USD 계획의 현물 환율은 수정 가능한 회색 값으로 열리고 숫자와 기존 auto 표시로 저장된다',()=>{
   const r=load();r.ctx.priceData.fx=planSpot(1402.456);r.api.openPlanDialog();
   assert.equal(r.fields.fx.value,'1,402.46');
