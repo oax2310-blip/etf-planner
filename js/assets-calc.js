@@ -945,6 +945,13 @@ function mergeThreeWay(local, remote, base, preferLocal=true){
   const merge=(l,r,b,path)=>{
     if(same(l,r))return l;
     if(b!==undefined){if(same(l,b))return r;if(same(r,b))return l;}
+    // 새 재매수 세대와 다른 기기의 옛 체결을 섞지 않는다. 한쪽만 전체 기록을 바꿨으면 위에서 이미 그쪽을 택했다.
+    const rebuyRecord=path.length===3&&path[0]==="rebuy"&&path[1]==="items"||
+      path.length===2&&path[0]==="futures"&&path[1]==="rebuy"||
+      path.length===1&&path[0]==="rebuy"&&!l?.items&&!r?.items;
+    if(rebuyRecord&&plain(l)&&plain(r)&&l.stopEpoch!==r.stopEpoch){
+      conflicts.push(path);return preferLocal?l:r;
+    }
     // 카드를 다시 켠 시각과 그때의 스위치 값을 다른 기기의 OFF와 섞지 않는다.
     if(path.at(-1)==="notify"&&plain(l)&&plain(r)&&l.onAt!==r.onAt&&(l.onAt!==b?.onAt||r.onAt!==b?.onAt)){
       conflicts.push(path);return preferLocal?l:r;

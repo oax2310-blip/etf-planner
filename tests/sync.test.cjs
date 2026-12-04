@@ -1983,3 +1983,23 @@ test('중지 기록이 없는 형식 5는 ETag 없이 다시 받고, 중지 맵�
   assert.equal(JSON.stringify(h.context.state),body);
   assert.equal(h.server.writes,0);
 });
+
+test('3차 재매수 초기화 표지가 원격 기록으로 동기화되고 다시 읽혀도 이전 체결과 섞이지 않는다',async()=>{
+  const before={...empty(),rebuy:{items:[{id:'r3-sync-etf',ticker:'111111',cuts:[{shares:20,price:10000},{shares:20,price:10000}]}]}};
+  before.futures.rebuy={cuts:[{contracts:8,price:1400},{contracts:8,price:1400}]};
+  const reset=structuredClone(before);
+  Object.assign(reset.rebuy.items[0],{stopEpoch:'sync-etf-01',cuts:[{shares:20,price:10450}]});
+  Object.assign(reset.futures.rebuy,{stopEpoch:'sync-fut-02',cuts:[{contracts:8,price:1410}]});
+  const h=harness({local:reset,remote:before,base:JSON.stringify(before)});
+  await h.restored();
+  const check=d=>{
+    assert.deepEqual(d.rebuy.items[0],reset.rebuy.items[0]);
+    assert.deepEqual(d.futures.rebuy,reset.futures.rebuy);
+  };
+  check(h.remoteData());
+  const next=harness({local:before,remote:reset,base:JSON.stringify(before)});
+  await next.restored();
+  check(JSON.parse(JSON.stringify(next.context.state)));
+  assert.equal(h.server.writes,1);
+  assert.equal(next.server.writes,0);
+});

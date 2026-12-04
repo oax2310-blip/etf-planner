@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
-const source=['ma-ladder','prices','rebuy','trade-alerts','assets-calc'].map(f=>fs.readFileSync(path.join(__dirname,'../js',f+'.js'),'utf8')).join('\n;\n');
+const source=['ma-ladder','prices','rebuy','trade-alerts','assets-calc','futures-rebuy','data-validation'].map(f=>fs.readFileSync(path.join(__dirname,'../js',f+'.js'),'utf8')).join('\n;\n');
 const load=()=>{const ctx=vm.createContext({});vm.runInContext(source,ctx);Object.assign(ctx,vm.runInContext('({etfRebuyReached,futureRebuyReached})',ctx));return ctx;};
 const plain=x=>JSON.parse(JSON.stringify(x)),date='2026-11-10',nextDate='2026-11-11';
 const etf=(extra={})=>({id:'synthetic',ticker:'111111',name:'검증용 ETF',lowPrice:11000,shares:100,currentPrice:9900,stepPct:5,sellPct:20,steps:4,
@@ -347,4 +347,84 @@ test('2차 lastQty는 양수 정수이고 sold 이하여야 하며 검증된 필
   assert.deepEqual(plain(p.rebuyStops.futures.cutMark),{count:2,last:2,sold:30,lastQty:10});
   delete e.cutMark.lastQty;
   assert.equal(ctx.slimPrices(round2Doc(9400,1330,{futures:e})).rebuyStops.futures.cutMark.lastQty,undefined);
+});
+
+test('3차 선물 새 계획의 첫 8계약은 수집기가 빈 기록을 보지 못해도 이전 16계약 기억을 무효로 본다',()=>{
+  const ctx=load(),original=fRecord({currentPrice:1410,cuts:[{contracts:8,price:1400,targetPrice:1410},{contracts:8,price:1400,targetPrice:1330}]});
+  const before={futures:original},hi=round2Doc(10100,1410),lo=round2Doc(9400,1330);
+  const old=ctx.buildRebuyStops(before,hi,null,date);
+  assert.equal(old.futures.cutMark.sold,16);
+  const fresh=ctx.futureNewStopBase(original),d={futures:fresh};
+  Object.assign(fresh.rebuy,{lowPrice:1410,floorPrice:1250,contracts:30,sellPct:90,steps:3,currentPrice:1330,
+    stages:[{name:'25선',price:1300},{name:'60선',price:1350}],notify:{buys:true,cuts:true}});
+  const empty=ctx.buildRebuyStops(d,lo,old,nextDate);
+  assert.deepEqual(plain(empty),{});
+  assert.notEqual(ctx.setFutureCutQty(fresh,0,'8'),false);
+  assert.equal(ctx.futureRebuySummary(fresh).sellAvg,1410);
+  for(const quiet of [false,true]){
+    assert.equal(buys(rules(ctx,d,{...lo,rebuyStops:old},quiet)).length,4);
+    assert.deepEqual(rules(ctx,d,{...lo,rebuyStops:old},quiet),rules(ctx,d,{...lo,rebuyStops:empty},quiet));
+  }
+  assert.deepEqual(plain(ctx.buildRebuyStops(d,lo,old,nextDate)),{});
+  const epoch=fresh.rebuy.stopEpoch;
+  assert.match(epoch,/^[a-z0-9-]{8,64}$/);
+  assert.equal(original.rebuy.stopEpoch,undefined);
+  assert.equal(ctx.futureNewStopBase(fresh,false).rebuy.stopEpoch,undefined,'preview does not issue a token');
+  assert.notEqual(ctx.futureNewStopBase(fresh).rebuy.stopEpoch,epoch);
+  const above=round2Doc(10100,1430);
+  const newest=ctx.buildRebuyStops(d,above,old,nextDate);
+  assert.equal(newest.futures.stopEpoch,epoch);
+  assert.equal(newest.futures.cutMark.sold,8);
+  assert.equal(newest.futures.since,nextDate);
+  assert.deepEqual(plain(ctx.buildRebuyStops(d,lo,newest,nextDate)),plain(newest));
+  for(const quiet of [false,true]){
+    assert.equal(buys(rules(ctx,d,{...lo,rebuyStops:newest},quiet)).length,0);
+    const tagged=buys(rules(ctx,d,lo,quiet)),untagged=buys(rules(ctx,{futures:{...fresh,rebuy:{...fresh.rebuy,stopEpoch:undefined}}},lo,quiet));
+    assert.deepEqual(tagged.map(x=>x.id),untagged.map(x=>x.id));
+    assert.ok(tagged.every((x,i)=>x.revision!==untagged[i].revision&&JSON.parse(x.revision).at(-1)===epoch));
+  }
+});
+
+test('3차 동기화: 초기화한 세대와 다른 탭의 옛 수정은 레코드 단위로 충돌 처리한다',()=>{
+  const ctx=load(),legacy=etf(),oldFuture=fRecord();
+  const b={plans:[],futures:oldFuture,rebuy:{items:[legacy]}},l=plain(b),r=plain(b);
+  const left=l.rebuy.items[0],right=r.rebuy.items[0];
+  Object.assign(left,{stopEpoch:'fresh-etf-01',cuts:[{shares:20,price:10450}]});
+  l.futures.rebuy=ctx.futureNewStopBase(oldFuture).rebuy;
+  right.cuts[0].price=9950;right.note='다른 기기 메모';
+  r.futures.rebuy.cuts[0].price=1395;r.futures.rebuy.lowPrice=1415;
+  for(const prefer of [true,false]){
+    const merged=plain(ctx.mergeThreeWay(l,r,b,prefer));
+    assert.deepEqual(merged.conflicts,[['futures','rebuy'],['rebuy','items','synthetic']]);
+    assert.deepEqual(merged.value,plain(prefer?l:r),'세대와 cuts·stages는 섞지 않는다');
+  }
+  const a=plain(b),c=plain(b);
+  a.rebuy.items[0].note='같은 세대 메모';c.rebuy.items[0].currentPrice=9700;
+  const good=ctx.mergeThreeWay(a,c,b);
+  assert.deepEqual(plain(good.conflicts),[]);
+  assert.equal(good.value.rebuy.items[0].note,'같은 세대 메모');
+  assert.equal(good.value.rebuy.items[0].currentPrice,9700);
+});
+
+test('3차 태그가 없는 옛 백업·중지 맵은 호환하고 태그가 있는 백업과 시세는 검증·보존한다',()=>{
+  const ctx=load(),p={plans:[],futures:fRecord(),rebuy:{items:[etf()]}},validate=vm.runInContext('externalData.planner',ctx);
+  const hi=round2Doc(10100,1410),lo=round2Doc(9400,1330);
+  const memory=ctx.buildRebuyStops(p,hi,null,date),original=JSON.stringify(p);
+  assert.equal(validate(p),p);
+  assert.equal(JSON.stringify(p),original,'옛 백업을 읽어도 필드를 만들지 않는다');
+  assert.equal(buys(rules(ctx,p,{...lo,rebuyStops:memory},true)).length,0);
+  p.rebuy.items[0].stopEpoch='fresh-etf-01';p.futures.rebuy.stopEpoch='fresh-future-02';
+  const backup=JSON.stringify(p),restored=validate(JSON.parse(backup)),next=JSON.parse(ctx.pricedSnapshot(backup,ctx.slimPrices(lo)));
+  assert.equal(next.rebuy.items[0].stopEpoch,restored.rebuy.items[0].stopEpoch);
+  assert.equal(next.futures.rebuy.stopEpoch,restored.futures.rebuy.stopEpoch);
+  const newMap=ctx.buildRebuyStops(restored,hi,memory,nextDate),cache=ctx.slimPrices({...lo,rebuyStops:newMap});
+  assert.deepEqual(plain(cache.rebuyStops),plain(newMap));
+  for(const stopEpoch of [null,5,'short','a b c d e','x'.repeat(65)]){
+    const wrong=plain(p);wrong.rebuy.items[0].stopEpoch=stopEpoch;
+    assert.throws(()=>validate(wrong),/stopEpoch/);
+    const raw={...lo,rebuyStops:{...newMap,futures:{...newMap.futures,stopEpoch}}};
+    assert.equal(ctx.slimPrices(raw).rebuyStops,undefined);
+  }
+  // 오래된 백업으로 돌아가도 새 세대의 시세 기억이 옛 계획에 붙지 않는다.
+  assert.ok(buys(rules(ctx,JSON.parse(original),cache,true)).length>0);
 });

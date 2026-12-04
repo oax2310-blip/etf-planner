@@ -396,6 +396,10 @@ function futureRebuyStageIndices(r,stages){
   return stages.map((x,i)=>({i,name:movingLineName(x.name)})).filter(x=>x.name&&rank(x.name)>=rank(start)&&(!last||rank(x.name)<=rank(last)))
     .sort((a,b)=>rank(a.name)-rank(b.name)||a.i-b.i).map(x=>x.i);
 }
+// 전체 체크 초기화나 명시적 새 선물 계획을 저장할 때만 새 세대 표지를 둔다. 개별 정정·취소·복원·이어서 손절은 같은 세대다.
+const newRebuyStopEpoch = () => globalThis.crypto?.randomUUID?.()||
+  `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+const rebuyStopEpoch = r => r?.stopEpoch!==undefined&&rebuyStopEpochValid(r.stopEpoch)?r.stopEpoch:undefined;
 // 상태 표지는 원본 손절 슬롯만 센다. 선물의 이전 회차도 포함하며 재이탈 편집만으로 새 체결로 보지 않는다.
 function rebuyStopState(record,sellAvg,currentPrice,quantity="shares"){
   const cur=Number(currentPrice),above=Number.isFinite(cur)&&cur>0&&Number.isFinite(sellAvg)&&sellAvg>0&&cur>sellAvg;
@@ -404,20 +408,21 @@ function rebuyStopState(record,sellAvg,currentPrice,quantity="shares"){
     const qty=Math.floor(Number(cut?.[quantity]));
     if(Number.isSafeInteger(qty)&&qty>0){count++;last=i+1;sold+=qty;lastQty=qty;}
   });
-  return {above,cutMark:count?{count,last,sold,lastQty}:null};
+  return {above,cutMark:count?{count,last,sold,lastQty}:null,stopEpoch:rebuyStopEpoch(record)};
 }
-// 전부 취소하면 무효. 기억보다 뒤의 손절, 또는 같은 마지막 회차에서 당시 수량을 넘긴 기록만 해제한다.
+// 다른 세대의 기억은 적용하지 않는다. 옛 표지와 옛 기록처럼 양쪽 다 세대가 없으면 같은 세대로 본다.
+// 같은 세대의 전부 취소는 무효. 기억보다 뒤의 손절 또는 같은 마지막 회차에서 당시 수량을 넘기면 해제한다.
 // 수량 표지 없는 옛 기억은 뒤 회차만 해제. 기억을 낮추지 않아 삭제 후 당시 수량까지 복구하거나 앞 회차를 고쳐도 유지한다.
 // 같은 마지막 회차를 당시보다 늘린 수량 정정은 실제 추가 체결과 구별되지 않는다. 남은 손절 체결이 막히지 않도록 같은 기준으로 해제한다.
 function rebuyStopHeld(previous,state){
   const now=state.cutMark,old=previous?.cutMark;
-  return !!(now&&old&&(now.last<old.last||now.last===old.last&&!(now.lastQty>old.lastQty)));
+  return !!(now&&old&&previous.stopEpoch===state.stopEpoch&&(now.last<old.last||now.last===old.last&&!(now.lastQty>old.lastQty)));
 }
 function nextRebuyStop(previous,state,since){
   if(!state.cutMark)return null;
   if(rebuyStopHeld(previous,state))return previous;
   const {last,sold}=state.cutMark;
-  return state.above&&last<=10000&&Number.isSafeInteger(sold)&&rebuyStopDateValid(since)?{cutMark:state.cutMark,since}:null;
+  return state.above&&last<=10000&&Number.isSafeInteger(sold)&&rebuyStopDateValid(since)?{cutMark:state.cutMark,since,...(state.stopEpoch?{stopEpoch:state.stopEpoch}:{})}:null;
 }
 // 키는 알림의 ID·legacy 순번과 같은 원본을 쓰되 선물 고정 키와 분리한다. 중복 키는 기억을 연결하지 않는다.
 const rebuyAlertItemId=(r,i)=>String(r.id||`legacy-${i}`);
@@ -440,7 +445,7 @@ function rebuyStopPublishedPrice(record,quote,prices,kind,digits){
 }
 // 수집기 계약(DOM 없음): buildRebuyStops(records, 이번 원본 시세, 이전 시세의 rebuyStops, "YYYY-MM-DD").
 // 반환한 맵을 이번 etf-planner-prices.json 최상위 rebuyStops에 싣고 그 시세로 buildTradeAlertRules를 실행한다.
-// {futures | "etf:<기존 알림 ID>": {cutMark:{count,last,sold,lastQty},since[,ticker]}}. ticker는 ETF에만 기록(종목 교체·옛 순번 교차 방지).
+// {futures | "etf:<기존 알림 ID>": {cutMark:{count,last,sold,lastQty},since[,stopEpoch][,ticker]}}. ticker는 ETF에만 기록(종목 교체·옛 순번 교차 방지).
 // 이 함수와 알림 산출기 모두 입력을 수정하지 않는다. 현재가가 평균 위인 첫 순간에는 상승 회차만 중지하고, 게시한 기억을 읽는 회차는 방향과 무관하게 중지한다.
 function buildRebuyStops(data,priceDoc,previous,since){
   const copy=JSON.parse(JSON.stringify(data||{})),prices=priceDoc?(priceDoc.format===PRICE_FORMAT?priceDoc:slimPrices(priceDoc)):null;
@@ -1392,7 +1397,7 @@ function renderRebuy(){
     const commit=()=>{
       if(!liveRebuyTrade(src,snapshot))return false;
       const r=editRebuy();
-      r.cuts=[];r.stages.forEach(x=>{Object.assign(x,{done:false,shares:null,execPrice:null});delete x.buys;delete x.partial;delete x.plannedShares;});
+      r.stopEpoch=newRebuyStopEpoch();r.cuts=[];r.stages.forEach(x=>{Object.assign(x,{done:false,shares:null,execPrice:null});delete x.buys;delete x.partial;delete x.plannedShares;});
       delete r.planned;delete r.plannedEndLine;delete r.resumeEndLine;save();return true;
     };
     if(typeof allocLink==="object"&&allocLink.prepareTrade)rebuyLink("forget",keys,`${title} 손절·재매수`,commit);

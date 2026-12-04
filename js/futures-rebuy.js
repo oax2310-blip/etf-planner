@@ -298,9 +298,9 @@ function futureRestartOnBuy(f,next){
   const r=futureRebuyOf(f);if(!f?.rebuy||Object.hasOwn(r,"contracts")||!futureCutRecords(r).some(Boolean))return;
   f.rebuy=futureRestartCuts(f,true,next).rebuy;
 }
-function futureNewStopBase(f){
+function futureNewStopBase(f,renewEpoch=true){
   const currentPrice=futureRebuyOf(f).currentPrice;
-  return {...f,rebuy:Number(currentPrice)>0?{currentPrice}:{}};
+  return {...f,rebuy:{...(Number(currentPrice)>0?{currentPrice}:{}),...(renewEpoch?{stopEpoch:newRebuyStopEpoch()}:{})}};
 }
 // 손절 하단 칸: 숫자 + 단위(원 = 직접 가격, 일선·주선·월선 = 그 기간의 하단선). 선을 고르면 숫자는 기간(1~400)이고 아래 작은 글씨에 그 선의 지금 시세를 보인다.
 // 하단선은 setFutureRebuyField('floorLine')로 저장하며, 직접 가격 칸은 선을 고른 동안 비활성이라 바꾼 칸에 들어가지 않는다.
@@ -308,7 +308,7 @@ function openFutureRebuyDialog(startNew=false){
   const previous=state.futures,old=futureRebuySummary(previous),unlinked=startNew?futureRebuyUnlinked(previous):null;
   const previousJson=startNew?JSON.stringify({futures:previous}):null;
   let archivedSnapshot=null;
-  const f=startNew?futureNewStopBase(previous):previous,r=futureRebuyOf(f),s=startNew?futureRebuySummary(f):old,fe=futuresEntry(priceData,f),locked=futureRebuyLocked(f),dialog=$("futureRebuyDialog"),opt=v=>Number(v)>0?futureShown(v):"";
+  const f=startNew?futureNewStopBase(previous,false):previous,r=futureRebuyOf(f),s=startNew?futureRebuySummary(f):old,fe=futuresEntry(priceData,f),locked=futureRebuyLocked(f),dialog=$("futureRebuyDialog"),opt=v=>Number(v)>0?futureShown(v):"";
   const field=(key,label,value,attrs,off=false)=>`<label class="field"><span>${label}</span><input data-fr-field="${key}" ${key.endsWith("Price")?'type="text" inputmode="decimal" autocomplete="off" data-money':'type="number"'} ${attrs} value="${key.endsWith("Price")?moneyInputText(value):value}"${off?" disabled":""}></label>`;
   const floorLine=futureFloorLine(r.floorLine),floorUnits=[["","원"],["일선","일선"],["주선","주선"],["개월선","월선"]];
   const floorField=`<div class="field future-floor"><span>손절 하단</span><div class="hold-input"><input data-fr-field="floorPrice" type="text" inputmode="decimal" autocomplete="off" data-money data-money-min="0" data-money-step="any" value="${opt(r.floorPrice)}" aria-label="손절 하단 (원)"${floorLine?" hidden disabled":""}><input id="frFloorPeriod" type="number" min="1" max="400" step="1" inputmode="numeric" value="${parseInt(floorLine)||60}" required aria-label="손절 하단 이동평균 기간"${floorLine?"":" hidden disabled"}><select id="frFloorUnit" aria-label="손절 하단 단위">${floorUnits.map(([v,label])=>`<option value="${v}"${movingLineUnit(floorLine)===v?" selected":""}>${label}</option>`).join("")}</select></div><small id="frFloorPrice"></small></div>`;

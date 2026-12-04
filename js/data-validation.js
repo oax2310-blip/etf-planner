@@ -58,6 +58,8 @@ const externalData = (()=>{
   });}
   function rebuy(v,path){
     record(v,path);strings(v,["id","name","ticker","note","currency","startLine","endLine","floorLine","plannedEndLine","resumeEndLine"],path);
+    // 명시적 재매수 초기화·새 선물 계획의 세대. 옛 기록에는 없으며 검증·읽기에서는 만들지 않는다.
+    if(Object.hasOwn(v,"stopEpoch")&&(typeof v.stopEpoch!=="string"||!/^[a-z0-9][a-z0-9-]{7,63}$/.test(v.stopEpoch)))fail(`${path}.stopEpoch`);
     numbers(v,["lowPrice","floorPrice","currentPrice","finalPrice","amount","shares","contracts","stepPct","sellPct","targetPct"],path);
     numbers(v,["steps"],path,1,10000,true);
     numbers(v,["endPrice"],path,0);

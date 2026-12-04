@@ -941,3 +941,41 @@ test('2차 B ETF 렌더: 2회 잔량이 기억 수량까지만 복원하면 카�
   const noLater=ui({rebuy:{items:[{...r,steps:2}]}},{priceData,cleanRebuyStops});
   assert.match(noLater.els.rebuyMain.innerHTML,/남은 손절 회차를 채워도 재개할 수 없음/);
 });
+
+test('3차 ETF 초기화 버튼 뒤 첫 손절은 수집기가 빈 기록을 보지 않아도 이전 중지 기억과 분리된다',()=>{
+  const r={id:'r3-etf',ticker:'111111',name:'검증용 ETF',lowPrice:11000,shares:100,currentPrice:10100,stepPct:5,sellPct:20,steps:4,
+    cuts:[{shares:20,price:10000},{shares:20,price:10000}],stages:[{name:'25선',price:9300},{name:'60선',price:9600}],notify:{buys:true,cuts:true}};
+  const d={rebuy:{items:[r]}},read=f=>fs.readFileSync(require('node:path').join(__dirname,'../js',f+'.js'),'utf8');
+  const worker=vm.createContext({});
+  vm.runInContext(['ma-ladder','prices','rebuy','trade-alerts'].map(read).join('\n;\n')+'\nObject.assign(globalThis,{cleanRebuyStops,rebuyStopEpochValid});',worker);
+  const raw=close=>({updatedAt:'2026-12-04T02:00:00Z',stocks:{'111111':{kind:'국내',asOf:'2026-12-04',close,ma:{'25선':9300,'60선':9600}}}});
+  const old=worker.buildRebuyStops(d,raw(10100),null,'2026-12-04');
+  assert.equal(old['etf:r3-etf'].cutMark.sold,40);
+  const priceData=worker.slimPrices({...raw(9400),rebuyStops:old});r.currentPrice=9400;
+  const h=ui(d,{priceData,cleanRebuyStops:worker.cleanRebuyStops,rebuyStopEpochValid:worker.rebuyStopEpochValid});
+  assert.match(h.els.rebuyMain.innerHTML,/재매수 중지/);
+  h.els.rReset.onclick();
+  assert.equal(r.cuts.length,0);
+  const empty=worker.buildRebuyStops(d,priceData,old,'2026-12-04');
+  assert.deepEqual(plain(empty),{});
+  h.ctx.applyRebuyCut(0,h.ctx.rebuyCutRecord(r,0,'20',true));
+  assert.equal(worker.rebuySummary(r).sellAvg,10450);
+  for(const quiet of [false,true]){
+    const rules=memory=>plain(worker.buildTradeAlertRules(d,{...priceData,rebuyStops:memory},quiet));
+    assert.equal(rules(old).filter(x=>x.id.includes(':buy:')).length,4);
+    assert.deepEqual(rules(old),rules(empty));
+  }
+  const epoch=r.stopEpoch;
+  assert.equal(r.id,'r3-etf','기존 체결 키에 쓰는 ID는 그대로');
+  assert.match(epoch,/^[a-z0-9-]{8,64}$/);
+  const renewed=worker.buildRebuyStops(d,raw(10500),old,'2026-12-05');
+  assert.equal(renewed['etf:r3-etf'].stopEpoch,epoch);
+  assert.equal(renewed['etf:r3-etf'].cutMark.sold,20);
+  assert.equal(renewed['etf:r3-etf'].since,'2026-12-05');
+  assert.match(h.els.rebuyMain.innerHTML,/재매수 시점/);
+  assert.equal(worker.buildTradeAlertRules(d,{...priceData,rebuyStops:renewed},true).filter(x=>x.id.includes(':buy:')).length,0);
+  h.els.rReset.onclick();
+  assert.notEqual(r.stopEpoch,epoch);
+  h.ctx.applyRebuyCut(0,h.ctx.rebuyCutRecord(r,0,'20',true));
+  for(const quiet of [false,true])assert.equal(worker.buildTradeAlertRules(d,{...priceData,rebuyStops:renewed},quiet).filter(x=>x.id.includes(':buy:')).length,4);
+});

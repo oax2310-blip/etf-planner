@@ -73,6 +73,7 @@ function fxMonthCloses(e, cols){
   return out.length?{M:out}:null;
 }
 const REBUY_STOP_LIMIT = 1024;
+const rebuyStopEpochValid = v => typeof v==="string"&&/^[a-z0-9][a-z0-9-]{7,63}$/.test(v);
 const rebuyStopKeyValid = key => key==="futures"||/^etf:(?=\S)[^\u0000-\u001f\u007f]{1,256}$/u.test(key);
 const rebuyStopTickerValid = ticker => typeof ticker==="string"&&/^(?:[A-Z0-9][A-Z0-9./-]{0,11})?$/.test(ticker);
 function rebuyStopDateValid(s){
@@ -89,11 +90,12 @@ function cleanRebuyStops(raw){
   for(const key of keys){
     const entry=raw[key],mark=entry?.cutMark;
     if(!rebuyStopKeyValid(key)||!record(entry)||!rebuyStopDateValid(entry.since)||!record(mark)||
+      Object.hasOwn(entry,"stopEpoch")&&!rebuyStopEpochValid(entry.stopEpoch)||
       !Number.isSafeInteger(mark.count)||!Number.isSafeInteger(mark.last)||!Number.isSafeInteger(mark.sold)||
       mark.count<1||mark.last<mark.count||mark.last>10000||mark.sold<mark.count||
       Object.hasOwn(mark,"lastQty")&&(!Number.isSafeInteger(mark.lastQty)||mark.lastQty<1||mark.lastQty>mark.sold)||
       (key==="futures"?Object.hasOwn(entry,"ticker"):!rebuyStopTickerValid(entry.ticker)))return null;
-    out[key]={cutMark:{count:mark.count,last:mark.last,sold:mark.sold,...(Object.hasOwn(mark,"lastQty")?{lastQty:mark.lastQty}:{})},since:entry.since,...(key==="futures"?{}:{ticker:entry.ticker})};
+    out[key]={cutMark:{count:mark.count,last:mark.last,sold:mark.sold,...(Object.hasOwn(mark,"lastQty")?{lastQty:mark.lastQty}:{})},since:entry.since,...(entry.stopEpoch?{stopEpoch:entry.stopEpoch}:{}),...(key==="futures"?{}:{ticker:entry.ticker})};
   }
   return out;
 }
