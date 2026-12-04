@@ -10,6 +10,7 @@ const futureTableState={cuts:{open:null,due:""},buys:{open:null,due:""}};
 let futureCutsOpen=false,futureBuysOpen=false,futureBuyStagesOpen=false; // 손절 완료·재매수 완료 회차와 '다른 단계' 펼침(화면 상태, 저장·동기화 안 함)
 // 화면의 손절 회차 번호: 이어서 새 손절이면 이번 계획의 회차(round), 아니면 k. k − 1은 언제나 cuts 위치(체크·알림 키)다.
 const futureCutNo = c => c.round??c.k;
+const futureRebuyPauseText = s => rebuyPauseText(s,s.ready?s.cuts:[],futureCutNo);
 // 손절 표에 보일 회차: 기준이 갖춰지면(ready) 기록 없는 0계약 회차는 뺀다(ETF rebuyVisibleCuts와 같은 방식). 계산·알림(rebuy.js futureCutPlan,
 // trade-alerts.js)은 회차를 그대로 두며, 0계약 회차는 이미 남은 손절(futureCutRest)이 0이라 도달·알림·다음 회차에서 빠진다.
 // k는 cuts 위치라 남은 회차의 번호는 그대로이고 기록한 회차는 체결 0계약이어도 보인다. 'N분할'·'1회 계획' 안내는 빼기 전 회차 수(s.cuts.length)다.
@@ -17,7 +18,8 @@ function futureCutsShown(cuts,ready){return ready?cuts.filter(c=>c.recorded||c.q
 const FUTURE_CUT_AUTO_STEPS = 60; // 손절 분할 횟수 '자동'의 저장 값(최대 분할 횟수). rebuy.js futureCutPlan이 손절 목표 계약 수로 줄인다.
 // 손절 시점인 다음 손절 회차(현재 환율 ≤ 회차 환율). 재매수 뒤에도 이어 가며 기준 미입력·현재 환율 없음이면 null.
 function futureCutDue(s,cur){const c=s.ready?s.cuts.find(x=>futureCutRest(x)>0):null;return c&&cur>0&&cur<=c.price?c:null;}
-// 재매수 시점인 첫 재매수 회차(현재 환율 ≥ 회차 환율, 표의 '재매수 시점'과 같은 조건). 손절 전·현재 환율 없음이면 null.
+const futureRebuyPriceStop=()=>rebuyStopHistory(null,typeof priceData==="undefined"?null:priceData).future;
+// 재매수 시점인 첫 재매수 회차(직접 분할의 방향·중지 판정을 포함).
 function futureBuyDue(s,cur){return s.tranches.find(y=>futureRebuyReached(y,cur))||null;}
 // 섹션을 지금 펼칠지(keys: 지금의 매매 시점 회차·경고 키). 앞 화면에 없던 키가 생기면 접어 둔 상태보다 우선해 펼친다.
 function futureRebuyOpenNow(keys){if(keys.some(k=>!futureRebuySeen.includes(k)))futureRebuyExpanded=true;futureRebuySeen=keys;return futureRebuyExpanded;}
@@ -296,9 +298,9 @@ function futureRestartOnBuy(f,next){
   const r=futureRebuyOf(f);if(!f?.rebuy||Object.hasOwn(r,"contracts")||!futureCutRecords(r).some(Boolean))return;
   f.rebuy=futureRestartCuts(f,true,next).rebuy;
 }
-function futureNewStopBase(f){
+function futureNewStopBase(f,renewEpoch=true){
   const currentPrice=futureRebuyOf(f).currentPrice;
-  return {...f,rebuy:Number(currentPrice)>0?{currentPrice}:{}};
+  return {...f,rebuy:{...(Number(currentPrice)>0?{currentPrice}:{}),...(renewEpoch?{stopEpoch:newRebuyStopEpoch()}:{})}};
 }
 // 손절 하단 칸: 숫자 + 단위(원 = 직접 가격, 일선·주선·월선 = 그 기간의 하단선). 선을 고르면 숫자는 기간(1~400)이고 아래 작은 글씨에 그 선의 지금 시세를 보인다.
 // 하단선은 setFutureRebuyField('floorLine')로 저장하며, 직접 가격 칸은 선을 고른 동안 비활성이라 바꾼 칸에 들어가지 않는다.
@@ -306,7 +308,7 @@ function openFutureRebuyDialog(startNew=false){
   const previous=state.futures,old=futureRebuySummary(previous),unlinked=startNew?futureRebuyUnlinked(previous):null;
   const previousJson=startNew?JSON.stringify({futures:previous}):null;
   let archivedSnapshot=null;
-  const f=startNew?futureNewStopBase(previous):previous,r=futureRebuyOf(f),s=startNew?futureRebuySummary(f):old,fe=futuresEntry(priceData,f),locked=futureRebuyLocked(f),dialog=$("futureRebuyDialog"),opt=v=>Number(v)>0?futureShown(v):"";
+  const f=startNew?futureNewStopBase(previous,false):previous,r=futureRebuyOf(f),s=startNew?futureRebuySummary(f):old,fe=futuresEntry(priceData,f),locked=futureRebuyLocked(f),dialog=$("futureRebuyDialog"),opt=v=>Number(v)>0?futureShown(v):"";
   const field=(key,label,value,attrs,off=false)=>`<label class="field"><span>${label}</span><input data-fr-field="${key}" ${key.endsWith("Price")?'type="text" inputmode="decimal" autocomplete="off" data-money':'type="number"'} ${attrs} value="${key.endsWith("Price")?moneyInputText(value):value}"${off?" disabled":""}></label>`;
   const floorLine=futureFloorLine(r.floorLine),floorUnits=[["","원"],["일선","일선"],["주선","주선"],["개월선","월선"]];
   const floorField=`<div class="field future-floor"><span>손절 하단</span><div class="hold-input"><input data-fr-field="floorPrice" type="text" inputmode="decimal" autocomplete="off" data-money data-money-min="0" data-money-step="any" value="${opt(r.floorPrice)}" aria-label="손절 하단 (원)"${floorLine?" hidden disabled":""}><input id="frFloorPeriod" type="number" min="1" max="400" step="1" inputmode="numeric" value="${parseInt(floorLine)||60}" required aria-label="손절 하단 이동평균 기간"${floorLine?"":" hidden disabled"}><select id="frFloorUnit" aria-label="손절 하단 단위">${floorUnits.map(([v,label])=>`<option value="${v}"${movingLineUnit(floorLine)===v?" selected":""}>${label}</option>`).join("")}</select></div><small id="frFloorPrice"></small></div>`;
@@ -513,7 +515,7 @@ function openFutureDirectRebuyDialog(){
   const update=()=>{
     error.textContent="";const valid=inputs.slice(0,2).map(el=>moneyInputValidate(el)).every(Boolean),latest=futureRebuySummary(state.futures),v=values(),g=valid&&futureRebuyWithDirect(state.futures,v);$("futureDirectSave").disabled=!g;
     if(!g){$("futureRebuyStartPreview").innerHTML=`<p class="hint">${!latest.rest?"손절 후 남은 미복원 계약이 있어야 설정할 수 있습니다.":Number(v.contracts)>latest.rest?`이번 복원 계약 수는 미복원 ${latest.rest}계약 이하여야 합니다.`:Number(v.rounds)>Number(v.contracts)?"분할 횟수는 이번 복원 계약 수 이하여야 합니다.":Number(v.startPrice)>0&&Number(v.endPrice)>0&&Number(v.rounds)>=1&&Number(v.rounds)<=60&&(v.condition==="down"?Number(v.startPrice)>=Number(v.endPrice):Number(v.startPrice)<=Number(v.endPrice))?"기존 체결을 포함한 재매수 단계는 80개까지입니다. 분할 횟수를 줄여 주세요.":v.condition==="down"?"시작·종료 환율을 입력하세요. 내려오면 매수는 종료 환율을 시작 환율 이하로 정하세요.":"시작·종료 환율을 입력하세요. 올라오면 매수는 종료 환율을 시작 환율 이상으로 정하세요."}</p>`;return;}
-    const view=futureRebuySummary(g),rows=view.tranches.filter(x=>!x.done&&x.amount>0),now=Number(futureRebuyOf(state.futures).currentPrice)||0,due=rows.filter(x=>futureRebuyReached(x,now)).length;
+    const view=futureRebuySummary(g,futureRebuyPriceStop()),rows=view.tranches.filter(x=>!x.done&&x.amount>0),now=Number(futureRebuyOf(state.futures).currentPrice)||0,due=rows.filter(x=>futureRebuyReached(x,now)).length;
     $("futureRebuyStartPreview").innerHTML=`<div class="future-auto-preview-head"><strong>직접 ${rows.length}회 · 이번 ${v.contracts}계약</strong><span>대기 ${view.unplannedRest}계약</span></div>${view.above?`<p class="hint">손절 평균 ${fmtPrice(view.sellAvg)}원 위 ${view.tranches.filter(x=>x.above).length}회 · ${view.above}계약은 제외합니다.</p>`:""}${due?`<p class="hint future-direct-due">현재 환율에서 이미 ${due}개 회차가 도달 상태입니다. 시작 환율과 매수 조건을 확인하세요.</p>`:""}<div class="future-auto-preview-table"><div class="future-auto-preview-row head"><span>회차</span><span>재매수 환율</span><span>계약 수</span></div>${rows.map(x=>`<div class="future-auto-preview-row"><span>${esc(futureRebuyStageText(view.stages[x.i]))}</span><span>${fmtPrice(x.price)}원 ${v.condition==="down"?"이하":"이상"}</span><strong>${x.amount}계약</strong></div>`).join("")}</div>`;
   };
   inputs.forEach(el=>{el.oninput=update;el.onchange=update;});
@@ -536,7 +538,7 @@ function futureRebuyTrack(r,s,cur,toggle,trText,fe=null){
   const hold=s.cells,sold=Math.min(s.cutSold,hold),back=Math.min(s.cutRebought,sold),green=hold-sold,filled=green+back,keep=Math.max(0,hold-s.goal),low=Number(r.lowPrice)||0; // 칸 수 = cells(rebuy.js futureRebuySummary)
   const cutPx=v=>`${decimal.format(v)}원`,px2=v=>`${fmtPrice(v)}원`;
   const pct=p=>{const g=(p/cur-1)*100;return `${g>0?"+":""}${new Intl.NumberFormat("ko-KR",{maximumFractionDigits:Math.abs(g)<1?2:1}).format(g)}%`;},gap=p=>cur>0&&p>0?pct(p):"";
-  const nextCut=s.ready?s.cuts.find(c=>futureCutRest(c)>0):null,nextTr=s.tranches.find(x=>!x.done&&x.amount>0);
+  const nextCut=s.ready?s.cuts.find(c=>futureCutRest(c)>0):null,nextTr=s.tranches.find(x=>!x.paused&&!x.done&&x.amount>0);
   const cutDue=futureCutDue(s,cur),buyDue=futureBuyDue(s,cur),showCut=cutDue||(!buyDue&&(!s.started||!nextTr)?nextCut:null),cutQty=showCut?futureCutRest(showCut):0;
   const buyIf=x=>futureRebuyCondition(x)==="down"?"이하":"이상",trPx=x=>Number(x.price)>0?`${x.est?"≈":""}${px2(Number(x.price))}`:"기준가 없음";
   let from=-1,to=-1,bub="",due=false,buy=false;
@@ -545,7 +547,7 @@ function futureRebuyTrack(r,s,cur,toggle,trText,fe=null){
   // 빈 칸이 없는데 재매수가 남았으면(이어서 새 손절 전의 미복원 계약) 칸 묶음 없이 말풍선만 마지막 칸에 둔다.
   else if(nextTr){buy=true;if(filled<hold){from=filled;to=Math.min(hold,filled+nextTr.amount);}const p=Number(nextTr.price)||0;due=futureRebuyReached(nextTr,cur);
     bub=`${due?"재매수 시점":"다음 재매수"} ${trText(nextTr)} <b>${trPx(nextTr)}</b>${s.direct?` ${buyIf(nextTr)}`:""} ${due?`${nextTr.amount}계약`:gap(p)}`;}
-  const [chipCls,chipText]=!s.ready?["muted","기준 확인 필요"]:cutDue||buyDue?["warn",cutDue?"손절 시점":"재매수 시점"]:s.started&&!s.rest?[nextCut?"muted":"done",nextCut?"손절 대기":"재매수 완료"]
+  const [chipCls,chipText]=!s.ready?["muted",s.rebuyPaused?"재매수 중지":"기준 확인 필요"]:cutDue||buyDue?["warn",cutDue?"손절 시점":"재매수 시점"]:s.rebuyPaused?["muted","재매수 중지"]:s.started&&!s.rest?[nextCut?"muted":"done",nextCut?"손절 대기":"재매수 완료"]
     :s.above&&!nextTr&&(s.started||!nextCut)?["muted","재매수 제외"]:s.direct&&!s.directRest?["muted","이번 계획 완료"]:s.started?["","재매수 진행 중"]:s.sold?nextCut?["","손절 진행 중"]:["","재매수 대기"]:cur>0&&cur<low?["warn","신저점 이탈"]:["muted",cur>0?"신저점 위 대기":"손절 대기"];
   const cell=i=>`<i class="${i<green?i<keep?"h keep":"h":i<filled?"r":"s"}${!buy&&due&&i>=from&&i<to?" due":""}"></i>`,cells=Array.from({length:hold},(_,i)=>i);
   // 다음 회차 칸은 한 묶음(.fr-next)으로 감싸 테두리(손절)·점선(재매수)을 한 번만 그린다(계약이 많아 칸이 좁아도 겹치지 않음).
@@ -555,7 +557,7 @@ function futureRebuyTrack(r,s,cur,toggle,trText,fe=null){
   const bought=s.tranches.filter(t=>t.done&&t.qty>0&&t.execPrice>0),bq=bought.reduce((n,t)=>n+t.qty,0),buyAvg=bq?bought.reduce((n,t)=>n+t.qty*t.execPrice,0)/bq:0,sellAvg=s.sellAvg?px2(s.sellAvg):"";
   const floorWait=s.goal>0?futureFloorWait(r,fe):null;
   const cutTail=s.started&&nextCut?` · 다시 ${cutPx(nextCut.price)} 이하면 손절 ${futureCutNo(nextCut)}회`:"",aboveText=s.above?`평균 손절 위 ${s.above}계약 제외`:"";
-  const note=(!s.ready?floorWait?floorWait.long:"신저점 환율·손절 하단·이탈 전 계약 수·손절 비중을 제목 옆 연필에서 확인하세요."
+  const note=s.rebuyPaused?futureRebuyPauseText(s):(!s.ready?floorWait?floorWait.long:"신저점 환율·손절 하단·이탈 전 계약 수·손절 비중을 제목 옆 연필에서 확인하세요."
     :s.direct?`직접 분할 ${r.directPlan.contracts}계약 중 ${s.directBought}계약 체결 · ${aboveText?`${aboveText}${s.unplannedRest?` · 계획 밖 대기 ${s.unplannedRest}계약`:""}`:`계획 밖 대기 ${s.unplannedRest}계약`}`
     :s.started&&!s.rest?`손절 ${s.sold}계약 → 재매수 ${s.rebought}계약${sellAvg?` · 평균 손절 ${sellAvg}`:""}${buyAvg?` → 재매수 ${px2(buyAvg)}`:""}`
     :s.started||s.sold&&!nextCut?`손절 ${s.sold}계약${nextCut?"":" 완료"}${sellAvg?` · 평균 ${sellAvg}`:""}${aboveText?` · ${aboveText}`:""}`
@@ -595,10 +597,10 @@ function futureFloorStale(f,r){
 function futureRebuyFoldLine(r,s,cur,locked,cutDue,buyDue,fe=null){
   const px=v=>Number(v)>0?`${fmtPrice(v)}원`:"—",cutAt=c=>`${decimal.format(c.price)}원 이하`;
   const trAt=x=>Number(x.price)>0?`${x.est?"≈":""}${fmtPrice(x.price)}원 ${futureRebuyCondition(x)==="down"?"이하":"이상"}`:"기준가 없음";
-  const low=Number(r.lowPrice)||0,broken=!locked&&s.ready&&cur>0&&cur<low,nextCut=s.ready?s.cuts.find(c=>futureCutRest(c)>0):null,nextTr=s.tranches.find(x=>!x.done&&x.amount>0);
+  const low=Number(r.lowPrice)||0,broken=!locked&&s.ready&&cur>0&&cur<low,nextCut=s.ready?s.cuts.find(c=>futureCutRest(c)>0):null,nextTr=s.tranches.find(x=>!x.paused&&!x.done&&x.amount>0);
   const held=locked&&s.cells?` · 보유 ${s.held}/${s.cells}`:"",floorLine=futureFloorLine(r.floorLine),floorWait=s.goal>0?futureFloorWait(r,fe):null;
   const line=cutDue?`<b>손절 시점</b> · ${cutAt(cutDue)}`:buyDue?`<b>재매수 시점</b> · ${trAt(buyDue)}`
-    :!s.goal&&s.hold>0?"손절 목표 0계약 · 펼쳐서 비중을 확인하세요":!s.ready?floorWait?`${floorWait.short} · 펼쳐서 확인하세요`:"기준 미입력 · 펼쳐서 기준을 넣으세요"
+    :s.rebuyPaused?`<b>재매수 중지</b> · ${futureRebuyPauseText(s)}`:!s.goal&&s.hold>0?"손절 목표 0계약 · 펼쳐서 비중을 확인하세요":!s.ready?floorWait?`${floorWait.short} · 펼쳐서 확인하세요`:"기준 미입력 · 펼쳐서 기준을 넣으세요"
     :broken?`<b>신저점 이탈</b> · 다음 손절 ${nextCut?cutAt(nextCut):"없음"}`
     :!locked?`실행 전 · ${px(low)} → ${floorLine?movingLineText(floorLine):px(r.floorPrice)} · 최대 ${s.goal}계약`
     :s.started&&!s.rest?nextCut?`손절 대기 · ${cutAt(nextCut)}`:"재매수 완료"
@@ -610,9 +612,9 @@ function futureRebuyFoldLine(r,s,cur,locked,cutDue,buyDue,fe=null){
 }
 function renderFutureRebuy(f){
   const fe=futuresEntry(typeof priceData==="object"?priceData:null,f); // 하단선 봉 부족 안내(futureFloorShort)
-  const r=futureRebuyOf(f),s=futureRebuySummary(f),locked=futureRebuyLocked(f),cur=Number(r.currentPrice)||0,pctText=shown(s.sellPct),opt=v=>Number(v)>0?futureShown(v):"",px=v=>Number(v)>0?`${fmtPrice(v)}원`:"—";
+  const r=futureRebuyOf(f),s=futureRebuySummary(f,futureRebuyPriceStop()),locked=futureRebuyLocked(f),cur=Number(r.currentPrice)||0,pctText=shown(s.sellPct),opt=v=>Number(v)>0?futureShown(v):"",px=v=>Number(v)>0?`${fmtPrice(v)}원`:"—";
   const cutPx=v=>Number(v)>0?`${decimal.format(v)}원`:"—";
-  const nextTr=s.tranches.find(x=>!x.done&&x.amount>0);
+  const nextTr=s.tranches.find(x=>!x.paused&&!x.done&&x.amount>0);
   const trName=x=>`<span class="tr-name">${esc(futureRebuyStageText(s.stages[x.i]))}${s.stages[x.i].done||s.stages[x.i].rebuyEnd||s.stages[x.i].directRebuy?"":`<span class="tr-no">${x.t+1}</span>`}</span>`,trText=x=>`${esc(futureRebuyStageText(s.stages[x.i]))}${s.stages[x.i].done||s.stages[x.i].rebuyEnd||s.stages[x.i].directRebuy?"":` ${x.t+1}회차`}`;
   const cutDue=futureCutDue(s,cur),buyDue=futureBuyDue(s,cur),cutKey=cutDue?String(cutDue.k):"",buyKey=buyDue?`${buyDue.i}:${buyDue.t}`:"";
   const un=futureRebuyUnlinked(f),unText=[un.cuts?`손절 ${un.cuts}계약`:"",un.buys?`재매수 ${un.buys}계약`:""].filter(Boolean).join("·");
@@ -661,9 +663,9 @@ function renderFutureRebuy(f){
     const price=bought?`${tapPrice(px(y.execPrice||y.price),`data-fbuy-exec="${i}:${y.t}"`,opt(y.execPrice),`${trText(y)} 재매수 체결 환율`)}${warn?`<span class="krw future-row-warn">${warn}</span>`:""}`
       :s.stages[i].directRebuy?`<span class="price">${px(y.price)}</span><span class="krw">${futureRebuyCondition(y)==="down"?"이하":"이상"}</span>`:k===0?baseInput(i):`<span class="price">${y.price>0?`${y.est?"≈":""}${px(y.price)}`:"—"}</span>`;
     const why=y.above?"평균 손절 환율 위":y.skip?y.est?"추정 환율이라 제외":s.endPrice&&y.price>=s.endPrice?"종료가격 범위 밖":!s.endPrice&&s.sellAvg&&y.price>s.sellAvg?"평균 손절 환율 위":"계획 밖":"";
-    return `<div class="purchase-row${state?` ${state}`:""}${y===lastDoneBuy?" last-done":""}${dim?" future-buy-dim":""}"${why?` title="${why}"`:""}><label class="check" title="재매수 완료"><input type="checkbox" data-fbuy="${i}:${y.t}"${y.done?" checked":""}${y.partial?' data-fbuy-partial="true" aria-checked="mixed"':""}${dim?" disabled":""} aria-label="${trText(y)} 재매수 완료"><span class="purchase-round"><b>${trName(y)}</b>${skip?'<small class="future-buy-skip">제외</small>':y.partial?`<small>남은 ${y.amount}</small>`:due?"<small>도달</small>":""}</span></label>
+    return `<div class="purchase-row${state?` ${state}`:""}${y.paused?" rebuy-paused":""}${y===lastDoneBuy?" last-done":""}${dim?" future-buy-dim":""}"${why?` title="${why}"`:""}><label class="check" title="재매수 완료"><input type="checkbox" data-fbuy="${i}:${y.t}"${y.done?" checked":""}${y.partial?' data-fbuy-partial="true" aria-checked="mixed"':""}${dim?" disabled":""} aria-label="${trText(y)} 재매수 완료"><span class="purchase-round"><b>${trName(y)}</b>${skip?'<small class="future-buy-skip">제외</small>':y.partial?`<small${y.paused?' class="rebuy-pause-label"':""}>남은 ${y.amount}${y.paused?" · 중지":""}</small>`:y.paused?'<small class="rebuy-pause-label">중지</small>':due?"<small>도달</small>":""}</span></label>
       <div class="stage-price">${price}</div><div class="purchase-qty">${dim?"—":`${y.done?y.qty:y.partial?y.qty+y.amount:y.amount}계약`}</div><div class="purchase-fill">${bought?`<input type="number" min="1" step="1" inputmode="numeric" data-fbuy-qty="${i}:${y.t}" value="${y.qty}" aria-label="${trText(y)} 재매수 계약 수">`:""}</div>
-      <div class="status${state?` ${state}`:due||nextUp?" due":""}">${y.done?"재매수 완료":y.partial?"부분 체결":due?"재매수 시점":nextUp?"다음 신호":skip?"안 삼":dim?"배분 없음":"대기"}</div></div>`;
+      <div class="status${y.paused?"":state?` ${state}`:due||nextUp?" due":""}">${y.done?"재매수 완료":y.paused?"중지":y.partial?"부분 체결":due?"재매수 시점":nextUp?"다음 신호":skip?"안 삼":dim?"배분 없음":"대기"}</div></div>`;
   };
   const otherRow=g=>`<div class="purchase-row future-buy-dim"><label class="check"><input type="checkbox" disabled aria-label="${stageName(g.i)} 배분 없음"><span class="purchase-round"><b><span class="tr-name">${stageName(g.i)}</span></b></span></label><div class="stage-price">${baseInput(g.i)}</div><div class="purchase-qty">—</div><div class="purchase-fill"></div><div class="status">${used.includes(g)?"진행 중":"배분 없음"}</div></div>`;
   const buyRows=used.map(g=>g.rows.map((y,k)=>buyRow(g,y,k)).join("")).join("")||`<div class="empty">${s.sold?"재매수할 회차가 없습니다.":"손절하면 판 계약만큼 재매수 회차를 나눕니다."}</div>`;
@@ -679,7 +681,7 @@ function renderFutureRebuy(f){
     ${futureRebuyTrack(r,s,cur,"",trText,fe)}
     ${s.rangeError?`<div class="warning">${esc(s.rangeError)}</div>`:""}${s.overSold||s.overBought?'<div class="warning">체결 기록이 손절 목표 또는 판 계약 수를 넘습니다. 실제 체결 수량을 확인하세요.</div>':""}${unText?`<div class="warning">${unText}이 보유 월물·누적 정산손익에 반영되지 않았습니다(연동 전 체크 또는 반영할 보유 월물이 없던 체크). 계좌 기준으로 이미 직접 고쳤다면 '직접 반영함'을 누르세요. <button class="btn mini" type="button" id="frLink">보유 월물에 반영</button> <button class="btn mini" type="button" id="frManual">직접 반영함</button></div>`:""}
     <details class="future-rebuy-details" id="frCuts"${futureTableOpen("cuts",cutKey)?" open":""}><summary><h2>1. 분할 손절</h2><span>${s.doneCuts} / ${cutsShown.length}회 완료</span></summary><section class="card table-card purchase-table sale-table future-cut-table${futureCutsOpen?"":" hide-completed"} no-alert" id="frCutTable"><div class="purchase-table-head"><span>회차</span><span>손절 환율</span><span>계약</span><span>체결</span><span>상태</span></div>${s.restart&&s.sold>s.cutSold?`<div class="stop-note">이전 손절 ${s.sold-s.cutSold}계약은 평균 손절가·재매수에 포함됩니다.</div>`:""}${cutDone.length?`<button class="completed-fold-bar" id="toggleFutureCuts" type="button" aria-expanded="${futureCutsOpen}" aria-controls="frCutRows"><span>손절 완료 <b>${cutDone.length}회 · ${cutDone.reduce((n,c)=>n+c.qty,0)}계약</b>${cutMonths.length?` · ${cutMonths.map(esc).join("·")} 반영`:""}</span><span class="completed-fold-action" data-completed-action>${futureCutsOpen?"접기":"펼치기"}</span></button>`:""}<div id="frCutRows">${cutRows}</div>${cutDone.length&&cutDone.length===cutsShown.length?'<div class="completed-fold-empty">모든 회차의 손절이 완료되었습니다.</div>':""}${s.started&&s.cuts.some(c=>futureCutRest(c)>0)?'<div class="stop-note">재매수 후에도 회차 환율 이하로 다시 내려오면 남은 손절을 이어갑니다.</div>':""}</section></details>
-    <details class="future-rebuy-details" id="frBuys"${futureTableOpen("buys",buyKey)?" open":""}><summary><h2>2. 반등 단계별 재매수</h2><button class="btn icon-btn" id="frBuyEdit" type="button" aria-label="재매수 기준 수정" title="재매수 기준 수정">${PENCIL}</button><span>잔여 ${s.rest}계약 · ${s.doneTranches} / ${s.tranches.length}회</span></summary><section class="card table-card purchase-table sale-table future-rebuy-table${futureBuysOpen?"":" hide-completed"} no-alert" id="frBuyTable">${buyPlanHeader}<div class="purchase-table-head"><span>회차</span><span>재매수 환율</span><span>계약</span><span>체결</span><span>상태</span></div>${buyDone.length?`<button class="completed-fold-bar" id="toggleFutureBuys" type="button" aria-expanded="${futureBuysOpen}" aria-controls="frBuyRows"><span>재매수 완료 <b>${buyDone.length}회 · ${buyDone.reduce((n,x)=>n+x.qty,0)}계약</b>${buyMonths.length?` · ${buyMonths.map(esc).join("·")} 반영`:""}</span><span class="completed-fold-action" data-completed-action>${futureBuysOpen?"접기":"펼치기"}</span></button>`:""}<div id="frBuyRows">${buyRows}</div>${s.direct&&!s.directRest&&s.rest&&!s.above?`<div class="completed-fold-empty">이번 계획을 완료했습니다. 대기 ${s.unplannedRest}계약은 재매수 기준에서 새 계획을 정하세요.</div>`:""}${buyDone.length&&!s.rest&&s.tranches.every(x=>x.done||!x.amount)?'<div class="completed-fold-empty">판 계약을 모두 재매수했습니다.</div>':""}${s.above?`<div class="stop-note">평균 손절 환율 ${px(s.sellAvg)} 위 회차는 사지 않고 알림도 보내지 않습니다. 환율별 총손익의 손익분기도 재매수 없이 분할매수만 반영합니다.</div>`:""}${others.length?`<button class="completed-fold-bar future-stage-bar" id="toggleFutureStages" type="button" aria-expanded="${futureBuyStagesOpen}" aria-controls="frStageRows"><span>다른 단계 <b>${others.length}개</b> · 기준 환율</span><span class="completed-fold-action" data-completed-action>${futureBuyStagesOpen?"접기":"펼치기"}</span></button><div id="frStageRows"${futureBuyStagesOpen?"":" hidden"}>${others.map(otherRow).join("")}</div>`:""}<div class="future-rebuy-foot"><button class="btn mini ghost" id="frTimeframes" type="button">＋ 시·일·주·월선 추가</button></div></section></details></section>`;
+    <details class="future-rebuy-details" id="frBuys"${futureTableOpen("buys",buyKey)?" open":""}><summary><h2>2. 반등 단계별 재매수</h2><button class="btn icon-btn" id="frBuyEdit" type="button" aria-label="재매수 기준 수정" title="재매수 기준 수정">${PENCIL}</button><span>잔여 ${s.rest}계약 · ${s.doneTranches} / ${s.tranches.length}회</span></summary><section class="card table-card purchase-table sale-table future-rebuy-table${futureBuysOpen?"":" hide-completed"} no-alert" id="frBuyTable">${buyPlanHeader}${s.rebuyPaused?`<div class="stop-note">재매수 중지 · ${futureRebuyPauseText(s)}</div>`:""}<div class="purchase-table-head"><span>회차</span><span>재매수 환율</span><span>계약</span><span>체결</span><span>상태</span></div>${buyDone.length?`<button class="completed-fold-bar" id="toggleFutureBuys" type="button" aria-expanded="${futureBuysOpen}" aria-controls="frBuyRows"><span>재매수 완료 <b>${buyDone.length}회 · ${buyDone.reduce((n,x)=>n+x.qty,0)}계약</b>${buyMonths.length?` · ${buyMonths.map(esc).join("·")} 반영`:""}</span><span class="completed-fold-action" data-completed-action>${futureBuysOpen?"접기":"펼치기"}</span></button>`:""}<div id="frBuyRows">${buyRows}</div>${s.direct&&!s.directRest&&s.rest&&!s.above?`<div class="completed-fold-empty">이번 계획을 완료했습니다. 대기 ${s.unplannedRest}계약은 재매수 기준에서 새 계획을 정하세요.</div>`:""}${buyDone.length&&!s.rest&&s.tranches.every(x=>x.done||!x.amount)?'<div class="completed-fold-empty">판 계약을 모두 재매수했습니다.</div>':""}${s.above?`<div class="stop-note">평균 손절 환율 ${px(s.sellAvg)} 위 회차는 사지 않고 알림도 보내지 않습니다. 환율별 총손익의 손익분기도 재매수 없이 분할매수만 반영합니다.</div>`:""}${others.length?`<button class="completed-fold-bar future-stage-bar" id="toggleFutureStages" type="button" aria-expanded="${futureBuyStagesOpen}" aria-controls="frStageRows"><span>다른 단계 <b>${others.length}개</b> · 기준 환율</span><span class="completed-fold-action" data-completed-action>${futureBuyStagesOpen?"접기":"펼치기"}</span></button><div id="frStageRows"${futureBuyStagesOpen?"":" hidden"}>${others.map(otherRow).join("")}</div>`:""}<div class="future-rebuy-foot"><button class="btn mini ghost" id="frTimeframes" type="button">＋ 시·일·주·월선 추가</button></div></section></details></section>`;
   if(typeof bindTradeCardSwitch==="function")bindTradeCardSwitch("future-rebuy",priceMonth(f,priceData),renderFutures);
   if(typeof visitAlertCard==="function")visitAlertCard("future-rebuy",priceMonth(f,priceData));
   $("frTimeframes").onclick=()=>{const r=editFutureRebuy(f),stages=completeMovingStages(r.stages);if(stages.length>80){alert("재매수 단계는 80개까지 설정할 수 있습니다.");return;}r.stages=stages;if(priceData)fillPrices({futures:f},priceData);save();renderFutures();};

@@ -1405,7 +1405,7 @@ test('이 기기에 둔 시세가 옛 형식(종가 없음)이면 ETag 없이 �
   await h.restored();
   assert.deepEqual(h.server.priceAsks, [null]);
   const cached = JSON.parse(h.items.get('etf-planner-prices'));
-  assert.deepEqual([cached.format, cached.stocks.AAA.closes.D], [5, [130.5]]);
+  assert.deepEqual([cached.format, cached.stocks.AAA.closes.D], [6, [130.5]]);
   await h.run();
   assert.deepEqual(h.server.priceAsks, [null, '"p1"'], '새 형식이면 다시 ETag로 묻는다');
   assert.equal(h.server.writes, 0);
@@ -1426,7 +1426,7 @@ test('현물 환율 도입으로 옛 시세 캐시를 다시 받고, 다른 기�
   assert.equal(statePlan(h).note, '이 기기 메모');
   assert.equal(h.server.writes, 1);
   const cached = JSON.parse(h.items.get('etf-planner-prices'));
-  assert.deepEqual([cached.format, cached.fx.USDKRW], [5, spot]);
+  assert.deepEqual([cached.format, cached.fx.USDKRW], [6, spot]);
   assert.match(h.elements.get('priceStatus').textContent, /현물 환율 1388.46원/);
   await h.run();
   assert.deepEqual(h.server.priceAsks, [null, '"p1"']);
@@ -1964,4 +1964,59 @@ test('카드 onAt은 기록 동기화와 JSON 복원을 거쳐 그대로 보존�
   assert.equal(h.remoteData().futures.notify.onAt,onAt);
   assert.equal(h.remoteData().futures.rebuy.notify.onAt,onAt);
   assert.equal(h.remoteData().rebuy.items[0].notify.onAt,onAt);
+});
+
+test('중지 기록이 없는 형식 5는 ETag 없이 다시 받고, 중지 맵만 바뀌어도 기록 쓰기 없이 갱신한다',async()=>{
+  const local=empty(),old={format:5,etag:'"p1"',stocks:{},futures:{},fx:{},updatedAt:AT};
+  const remembered={futures:{cutMark:{count:1,last:1,sold:3},since:'2026-09-30'}};
+  const raw={updatedAt:AT,stocks:{},futures:{},fx:{},rebuyStops:remembered};
+  const h=harness({local,remote:local,base:snap(local),prices:raw,stored:{'etf-planner-prices':JSON.stringify(old)}});
+  await h.restored();
+  assert.equal(h.server.priceAsks[0],null);
+  const cached=()=>JSON.parse(h.items.get('etf-planner-prices'));
+  assert.equal(cached().format,6);
+  assert.deepEqual(cached().rebuyStops,remembered);
+  const body=JSON.stringify(h.context.state);
+  h.server.prices={etag:'"p2"',text:JSON.stringify({...raw,rebuyStops:{}})};await h.run();
+  assert.equal(h.server.priceAsks.at(-1),'"p1"');
+  assert.deepEqual(cached().rebuyStops,{});
+  assert.equal(JSON.stringify(h.context.state),body);
+  assert.equal(h.server.writes,0);
+});
+
+test('3차 재매수 초기화 표지가 원격 기록으로 동기화되고 다시 읽혀도 이전 체결과 섞이지 않는다',async()=>{
+  const before={...empty(),rebuy:{items:[{id:'r3-sync-etf',ticker:'111111',cuts:[{shares:20,price:10000},{shares:20,price:10000}]}]}};
+  before.futures.rebuy={cuts:[{contracts:8,price:1400},{contracts:8,price:1400}]};
+  const reset=structuredClone(before);
+  Object.assign(reset.rebuy.items[0],{stopEpoch:'sync-etf-01',cuts:[{shares:20,price:10450}]});
+  Object.assign(reset.futures.rebuy,{stopEpoch:'sync-fut-02',cuts:[{contracts:8,price:1410}]});
+  const h=harness({local:reset,remote:before,base:JSON.stringify(before)});
+  await h.restored();
+  const check=d=>{
+    assert.deepEqual(d.rebuy.items[0],reset.rebuy.items[0]);
+    assert.deepEqual(d.futures.rebuy,reset.futures.rebuy);
+  };
+  check(h.remoteData());
+  const next=harness({local:before,remote:reset,base:JSON.stringify(before)});
+  await next.restored();
+  check(JSON.parse(JSON.stringify(next.context.state)));
+  assert.equal(h.server.writes,1);
+  assert.equal(next.server.writes,0);
+});
+
+test('4차: 실제 JSON 복원에서 items 생략·null인 옛 ETF는 stopEpoch를 모두 확인한다',async()=>{
+  const h=harness({connect:false});await h.restored();
+  h.context.confirm=()=>true;const messages=[];h.context.alert=text=>messages.push(text);
+  const restore=h.elements.get('importInput').onchange;
+  for(const items of [undefined,null]){
+    const source={...empty(),rebuy:{id:'legacy-test',ticker:'111111',items,cuts:[]}};
+    await restore({target:{files:[{text:async()=>JSON.stringify(source)}]}});
+    assert.equal(h.context.state.rebuy.id,'legacy-test');
+    assert.equal(h.context.state.rebuy.stopEpoch,undefined);
+    const raw=h.items.get('test-state');
+    source.rebuy.stopEpoch=7;
+    await restore({target:{files:[{text:async()=>JSON.stringify(source)}]}});
+    assert.match(messages.at(-1),/stopEpoch/);
+    assert.equal(h.items.get('test-state'),raw);
+  }
 });

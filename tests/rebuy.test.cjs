@@ -12,6 +12,8 @@ const pricesSource = fs.readFileSync(require('node:path').join(__dirname, '../js
 const {maKey, hourKey, autoKey, usTicker} = vm.runInNewContext(['function maKey\\(', 'function hourKey\\(', 'const autoKey ', 'const isKospi200Ticker ', 'const usTicker ']
   .map(head => pricesSource.match(new RegExp(`^${head}.*$`, 'm'))[0]).join('\n') + '\n({maKey, hourKey, autoKey, usTicker})');
 
+const cleanRebuyCutUnits=vm.runInNewContext(pricesSource+"\ncleanRebuyCutUnits");
+
 const load = () => { const context = vm.createContext({...require('./helpers/money-input.cjs'),usTicker}); vm.runInContext(source, context); return context; };
 const plan = (ctx, extra) => ({...vm.runInContext('defaultRebuy()', ctx), lowPrice: 10000, amount: 1000, stages: vm.runInContext('defaultRebuy().stages.slice(0,14)',ctx), ...extra});
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -160,7 +162,7 @@ test('자동 회차는 다음 평균선 가격이 비면 추정 표시만 하고
 test('재매수 회차: 산 회차를 뺀 남은 금액을 고정한 계획의 안 산 회차에 똑같이 나누고, 계획을 다 사도 다음 단계 1회차는 만들지 않는다', () => {
   const ctx = load();
   const planned = [['25선', 0], ['25선', 1], ['25선', 2], ['32선', 0], ['32선', 1], ['32선', 2], ['42선', 0]];
-  const r = plan(ctx, {planned, currentPrice: 9950, cuts: [{shares: 10, price: 10000}, {shares: 10, price: 9800}]}); // 평균 9,900원
+  const r = plan(ctx, {planned, currentPrice: 9890, cuts: [{shares: 10, price: 10000}, {shares: 10, price: 9800}]}); // 평균 9,900원
   r.stages[0].price = 9700; r.stages[1].price = 9800; r.stages[2].price = 9850;
   r.stages[0].buys = [{shares: 10, price: 9700}];
   let s = ctx.rebuySummary(r);
@@ -298,7 +300,7 @@ function ui(state = {}, env = {}) {
     document: {createElement: () => ({value:'',dataset:{},setAttribute(){},append(){},focus(){}})},
     esc: v => String(v ?? ''), money: v => `${v}원`, priceText: (v, currency) => currency === 'USD' ? `$${v}` : `${v}원`,
     usd: new Intl.NumberFormat('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}), won: new Intl.NumberFormat('ko-KR'), decimal: new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 1}),
-    shown: v => String(v), memoCount: () => '', stockEntry: () => null, priceData: null, priceStamp: () => '', priceWarning: () => '', maKey, hourKey, autoKey, usTicker, ...env,
+    shown: v => String(v), memoCount: () => '', stockEntry: () => null, priceData: null, priceStamp: () => '', priceWarning: () => '', maKey, hourKey, autoKey, usTicker, cleanRebuyCutUnits, ...env,
   });
   vm.runInContext(source, ctx);
   ctx.renderRebuy();
@@ -498,7 +500,7 @@ test('화면은 평균 손절가를 표시하고 그보다 높은 회차는 사�
   assert.match(html,/0 \/ 6회<\/span>/);assert.match(html,/data-tranche-done="1:1" (?![^>]*disabled)[^>]*>/);
   assert.doesNotMatch(html,/data-tranche-done="1:2"/,'32선 3회차 9,917원은 평균 손절가 9,900원 위');
   stages[2].price=0;stages[0].buys=[{shares:2,price:9800}];
-  els=view({planned:[['25선',0],['25선',1],['25선',2],['32선',0]]});
+  els=view({currentPrice:9810,planned:[['25선',0],['25선',1],['25선',2],['32선',0]]});
   assert.match(els.rebuyMain.innerHTML,/다음 재매수.*2\.6만원/);
   assert.match(els.rebuyList.innerHTML,/plan-count">재매수 1\/4/);
 });
@@ -906,4 +908,76 @@ test('손절 기준 저장(setRebuyRules)은 바꾼 칸만 검사해 저장하�
   assert.equal(ctx.setRebuyRules({lowPrice:'',stepPct:'0.8',sellPct:'0.92',steps:'40.7'}),true);
   assert.deepEqual([r.lowPrice,r.stepPct,r.sellPct,r.steps],[0,0.8,0.92,40],'신저점을 비우면 0, 표시 회차는 정수로');
   assert.deepEqual(plain(r.cuts),plain(flowFixture().cuts),'기준을 바꿔도 손절 기록은 그대로');
+});
+
+test('중지한 부분 재매수 행은 주황 배경 없이 체결 수량과 편집을 유지한다',()=>{
+  const r={id:'paused-ui',name:'검증용 ETF',lowPrice:11000,shares:100,currentPrice:10100,stepPct:5,sellPct:20,steps:1,
+    cuts:[{shares:20,price:10000}],stages:[{name:'125선',price:9400,buys:[{shares:1,price:9400,partial:true,plannedShares:4}]},{name:'200선',price:9900}]};
+  const before=plain(r),html=ui({rebuy:{items:[r]}}).els.rebuyMain.innerHTML;
+  assert.match(html,/buy-track-chip muted">재매수 중지/);
+  assert.match(html,/남은 손절 회차가 없어 재개할 수 없음/);
+  const row=renderedRows(html,"rebuyBuyTable","data-tranche-done").find(x=>x.key==="0:0")?.html;
+  assert.ok(row);
+  assert.match(row,/<div class="purchase-row partial rebuy-paused">/);
+  assert.match(row,/aria-checked="mixed"/);
+  assert.match(row,/남은 3주 · 중지/);
+  assert.match(row,/<div class="status">중지<\/div>/);
+  assert.match(row,/data-tranche-qty="0:0" value="1"/);
+  assert.doesNotMatch(row,/ disabled/);
+  assert.deepEqual(r,before);
+});
+
+test('2차 B ETF 렌더: 2회 잔량이 기억 수량까지만 복원하면 카드와 표는 3회부터 재개를 안내한다',()=>{
+  const r={id:'r2-etf',ticker:'111111',name:'검증용 ETF',lowPrice:11000,shares:100,currentPrice:9400,stepPct:7,sellPct:20,steps:4,
+    cuts:[{shares:20,price:10000},{shares:20,price:9450}],stages:[{name:'25선',price:9300},{name:'60선',price:9600}]};
+  const ctx=load();
+  r.cuts[1]=ctx.rebuyCutRecord(r,1,'4');
+  assert.equal(r.cuts[1].plannedShares,20);
+  const priceData={rebuyStops:{'etf:r2-etf':{since:'2026-12-04',ticker:'111111',cutMark:{count:2,last:2,sold:40,lastQty:20}}}};
+  const cleanRebuyStops=vm.runInNewContext(pricesSource+'\ncleanRebuyStops');
+  const {els}=ui({rebuy:{items:[r]}},{priceData,cleanRebuyStops});
+  const html=els.rebuyMain.innerHTML;
+  assert.match(html,/손절 시점 · 2회 .*16주/);
+  assert.equal((html.match(/2회 잔량 체결로는 재개하지 않음 · 3회 손절 뒤 재개/g)||[]).length,2,'보유 카드와 표가 같은 안내를 써야 한다');
+  assert.doesNotMatch(html,/재손절 뒤 재개/);
+  const noLater=ui({rebuy:{items:[{...r,steps:2}]}},{priceData,cleanRebuyStops});
+  assert.match(noLater.els.rebuyMain.innerHTML,/남은 손절 회차를 채워도 재개할 수 없음/);
+});
+
+test('3차 ETF 초기화 버튼 뒤 첫 손절은 수집기가 빈 기록을 보지 않아도 이전 중지 기억과 분리된다',()=>{
+  const r={id:'r3-etf',ticker:'111111',name:'검증용 ETF',lowPrice:11000,shares:100,currentPrice:10100,stepPct:5,sellPct:20,steps:4,
+    cuts:[{shares:20,price:10000},{shares:20,price:10000}],stages:[{name:'25선',price:9300},{name:'60선',price:9600}],notify:{buys:true,cuts:true}};
+  const d={rebuy:{items:[r]}},read=f=>fs.readFileSync(require('node:path').join(__dirname,'../js',f+'.js'),'utf8');
+  const worker=vm.createContext({});
+  vm.runInContext(['ma-ladder','prices','rebuy','trade-alerts'].map(read).join('\n;\n')+'\nObject.assign(globalThis,{cleanRebuyStops,rebuyStopEpochValid});',worker);
+  const raw=close=>({updatedAt:'2026-12-04T02:00:00Z',stocks:{'111111':{kind:'국내',asOf:'2026-12-04',close,ma:{'25선':9300,'60선':9600}}}});
+  const old=worker.buildRebuyStops(d,raw(10100),null,'2026-12-04');
+  assert.equal(old['etf:r3-etf'].cutMark.sold,40);
+  const priceData=worker.slimPrices({...raw(9400),rebuyStops:old});r.currentPrice=9400;
+  const h=ui(d,{priceData,cleanRebuyStops:worker.cleanRebuyStops,rebuyStopEpochValid:worker.rebuyStopEpochValid});
+  assert.match(h.els.rebuyMain.innerHTML,/재매수 중지/);
+  h.els.rReset.onclick();
+  assert.equal(r.cuts.length,0);
+  const empty=worker.buildRebuyStops(d,priceData,old,'2026-12-04');
+  assert.deepEqual(plain(empty),{});
+  h.ctx.applyRebuyCut(0,h.ctx.rebuyCutRecord(r,0,'20',true));
+  assert.equal(worker.rebuySummary(r).sellAvg,10450);
+  for(const quiet of [false,true]){
+    const rules=memory=>plain(worker.buildTradeAlertRules(d,{...priceData,rebuyStops:memory},quiet));
+    assert.equal(rules(old).filter(x=>x.id.includes(':buy:')).length,4);
+    assert.deepEqual(rules(old),rules(empty));
+  }
+  const epoch=r.stopEpoch;
+  assert.equal(r.id,'r3-etf','기존 체결 키에 쓰는 ID는 그대로');
+  assert.match(epoch,/^[a-z0-9-]{8,64}$/);
+  const renewed=worker.buildRebuyStops(d,raw(10500),old,'2026-12-05');
+  assert.equal(renewed['etf:r3-etf'].stopEpoch,epoch);
+  assert.equal(renewed['etf:r3-etf'].cutMark.sold,20);
+  assert.equal(renewed['etf:r3-etf'].since,'2026-12-05');
+  assert.match(h.els.rebuyMain.innerHTML,/재매수 시점/);
+  assert.equal(worker.buildTradeAlertRules(d,{...priceData,rebuyStops:renewed},true).filter(x=>x.id.includes(':buy:')).length,0);
+  h.els.rReset.onclick();
+  assert.notEqual(r.stopEpoch,epoch);
+  h.ctx.applyRebuyCut(0,h.ctx.rebuyCutRecord(r,0,'20',true));
+  for(const quiet of [false,true])assert.equal(worker.buildTradeAlertRules(d,{...priceData,rebuyStops:renewed},quiet).filter(x=>x.id.includes(':buy:')).length,4);
 });

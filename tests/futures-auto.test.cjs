@@ -259,7 +259,7 @@ test('보유 근월물 봉보다 긴 종료선은 계산할 수 있는 가장 �
 test('보유 근월물 월봉이 모자란 종료 N월선은 현물 환율 월봉으로 계산하고 현물로 표시한다',()=>{
   const ctx=load();
   const entry={kind:'달러선물',asOf:'2026-10-20',close:1340,ma:{'32일선':1320,'150개월선':null},closes:{D:Array(200).fill(1371),M:Array(12).fill(1373)}};
-  const prices={format:5,updatedAt:'2026-10-20T06:00:00Z',stocks:{},futures:{'202612':entry},fx:{USDKRW:{kind:'현물환율',asOf:'2026-10-20',close:1430,ma:{},closes:{M:Array(125).fill(1430)}}}};
+  const prices={format:6,updatedAt:'2026-10-20T06:00:00Z',stocks:{},futures:{'202612':entry},fx:{USDKRW:{kind:'현물환율',asOf:'2026-10-20',close:1430,ma:{},closes:{M:Array(125).fill(1430)}}}};
   const f=futures(),before=JSON.stringify(f),source=ctx.futureAutoSource(f,config({endLine:'25개월선'}),entry,prices.updatedAt,prices),plan=ctx.futureAutoBuyPlan(source);
   assert.equal(source.buyPlan.endPrice,1430);assert.equal(plan.error,undefined);assert.equal(plan.rows.at(-1).price,1430);
   assert.equal(ctx.futureEndSpot(prices,entry,source.buyPlan),true);assert.equal(ctx.futureEndLineShort(entry,source.buyPlan,prices),null);

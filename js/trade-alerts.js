@@ -125,8 +125,10 @@ function tradeEtfTrancheBasis(r,s,x){
   const basis=tradeTrancheBasis(r,s,x,s.stages[etfNextStage(s.stages,x.i)]),st=s.stages[x.i];
   return st.buyCondition||x.manual?[...basis,etfRebuyCondition(st),x.manual?x.price:null]:basis;
 }
+// 명시적 초기화 뒤에는 같은 ID·가격의 규칙도 새 세대다. 표지 없는 옛 기록의 알림 서명은 그대로 둔다.
+const rebuyTradeEpochBasis=(r,basis)=>{const epoch=rebuyStopEpoch(r);return epoch?[...basis,"stopEpoch",epoch]:basis;};
 // 알림을 보낼 회차: 안 샀고 배분이 있고 가격이 실제 기준가에서 나온 것(추정치 제외).
-const tradeTranchesToSend = s => s.tranches.filter(x=>!x.done&&x.amount>0&&x.price>0&&!x.est);
+const tradeTranchesToSend = s => s.tranches.filter(x=>!x.paused&&!x.done&&x.amount>0&&x.price>0&&!x.est);
 // 비공개 수집 작업도 이 함수와 prices.js·rebuy.js를 실행해 화면과 같은 기준가·배분을 사용한다. 원본 기록은 바꾸지 않는다.
 // 완료 회차·단계와 배분 없는 회차는 제외한다. 시세·기준가가 있어야 발송되며 표시용 추정가는 쓰지 않는다.
 // quiet=true(수집 작업만)면 알림을 끈 미완료 매매 회차도 notify:false 규칙으로 더한다. 수집 작업은 그 회차에 도달 알림 없이 미체결 재알림만 보낸다.
@@ -136,6 +138,7 @@ const tradeTranchesToSend = s => s.tranches.filter(x=>!x.done&&x.amount>0&&x.pri
 function buildTradeAlertRules(data,priceDoc,quiet=false){
   const d=JSON.parse(JSON.stringify(data||{})),prices=priceDoc?(priceDoc.format===PRICE_FORMAT?priceDoc:slimPrices(priceDoc)):null;
   if(prices)fillPrices(d,prices);
+  const stopHistory=rebuyStopHistory(d,prices);
   const rules=[],add=(key,ticker,label,price,condition,basis,group="stocks",kind="국내",on=true,notify)=>{
     price=Number(price);if(!on&&!quiet||!Number.isFinite(price)||price<=0||!ticker)return;
     rules.push({id:key,kind:"trade",ticker:String(ticker).trim().toUpperCase(),label,targetPrice:price,condition,quoteGroup:group,quoteKey:String(ticker).trim().toUpperCase(),quoteKind:kind,enabled:true,revision:JSON.stringify(basis),...(on?typeof notify?.onAt==="string"&&notify.onAt.length<=40?{onAt:notify.onAt}:{}:{notify:false})});
@@ -190,7 +193,7 @@ function buildTradeAlertRules(data,priceDoc,quiet=false){
     }
   }
   if(f?.rebuy&&month){
-    const r=futureRebuyOf(f),s=futureRebuySummary(f),addF=(key,label,price,condition,basis,on=true)=>add(`trade:future-rebuy:${key}`,month,label,price,condition,basis,"futures","달러선물",on,r.notify);
+    const r=futureRebuyOf(f),s=futureRebuySummary(f,stopHistory.future),addF=(key,label,price,condition,basis,on=true)=>add(`trade:future-rebuy:${key}`,month,label,price,condition,rebuyTradeEpochBasis(r,basis),"futures","달러선물",on,r.notify);
     // 손절 회차 기준: 신저점·하단·회차 수·회차. 하단선(floorLine)은 선 이름이라 시세로 하단만 움직이면 같은 알림 이력이다.
     if(s.ready){
       if(!s.started&&futureRebuyAlertEnabled(f,"breakdown"))addF("breakdown","달러선물 신저점 손절 시작",r.lowPrice,"down",[r.lowPrice]);
@@ -204,8 +207,8 @@ function buildTradeAlertRules(data,priceDoc,quiet=false){
   for(const [ri,r] of rebuyItems(d).entries()){
     const ticker=String(r.ticker||"").trim().toUpperCase(),q=stockEntry(prices,ticker),kind=usTicker(ticker)?"해외":"국내"; // 미국 종목은 달러 시세로
     if(!ticker||q&&q.kind!==kind)continue;
-    const key=String(r.id||`legacy-${ri}`),s=rebuySummary(r),ready=Number(r.lowPrice)>0&&holdShares(r)>0;
-    const addR=(suffix,label,price,condition,basis,on=true)=>add(`trade:rebuy:${key}:${suffix}`,ticker,label,price,condition,basis,"stocks",kind,on,r.notify);
+    const key=rebuyAlertItemId(r,ri),s=rebuySummary(r,stopHistory.etf(r,ri),stopHistory.split(ri)),ready=Number(r.lowPrice)>0&&holdShares(r)>0;
+    const addR=(suffix,label,price,condition,basis,on=true)=>add(`trade:rebuy:${key}:${suffix}`,ticker,label,price,condition,rebuyTradeEpochBasis(r,basis),"stocks",kind,on,r.notify);
     // 신저점 이탈은 재매수 전까지만, 남은 손절 회차는 재매수를 시작한 뒤에도(재이탈) 알린다.
     if(ready){
       if(!s.started&&tradeRebuyEnabled(r,"breakdown"))addR("breakdown","재매수 신저점 이탈",r.lowPrice,"below",[Number(r.lowPrice)]);

@@ -1251,12 +1251,16 @@ test('체결한 손절 회차가 있어도 자동으로 바꾸면 체결 기록�
 
 test('새 손절 계획 창도 분할 횟수 자동을 미리보기와 저장에 반영한다',()=>{
   const f=future();Object.assign(f.rebuy,{contracts:16,cuts:[{contracts:1,price:1399,targetPrice:1400,month:'202612',settlementPrice:1450}]});
-  const r=setup(f);r.c.backupRecord=()=>{};r.c.absorbPlanner=()=>{};r.c.dataSnapshot=()=>'snapshot';r.c.pricedSnapshot=()=>'';r.c.openFutureRebuyDialog(true);
+  const r=setup(f);let backedUp;r.c.backupRecord=x=>{backedUp=JSON.parse(x);};r.c.absorbPlanner=()=>{};r.c.dataSnapshot=()=>JSON.stringify({futures:f});r.c.pricedSnapshot=()=>'';r.c.openFutureRebuyDialog(true);
+  assert.equal(f.rebuy.stopEpoch,undefined,'미리보기에서 원본은 바뀌지 않는다');
   r.type('[data-fr-field="lowPrice"]','1400');r.type('[data-fr-field="floorPrice"]','1300');r.type('[data-fr-field="contracts"]','12');
   assert.match(r.el('frNewGoal').textContent,/손절 목표 6계약 · 6회/,'직접 10회도 목표 6계약으로 줄어든다');
   r.change('#frStepsMode','auto');assert.match(r.el('frNewGoal').textContent,/손절 목표 6계약 · 6회/);
   r.submit('futureRebuyForm');assert.equal(r.el('futureRebuyError').textContent,'');
   const saved=r.saved().futures.rebuy;assert.equal(saved.steps,60);assert.deepEqual(plain(shownCuts(r,r.saved().futures).map(c=>c.qty)),[1,1,1,1,1,1]);
+  assert.equal(backedUp.futures.rebuy.stopEpoch,undefined);
+  assert.equal(backedUp.futures.rebuy.cuts.length,1);
+  assert.match(saved.stopEpoch,/^[a-z0-9-]{8,64}$/);
 });
 
 test('앞 회차에 2계약 이상 체결해도 자동은 남은 계약을 회차마다 1계약씩 나눈다',()=>{

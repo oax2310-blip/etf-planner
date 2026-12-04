@@ -21,10 +21,10 @@ const linkedRecords=(()=>{
     if(new Set(found.map(item=>item.id)).size!==found.length)throw Error("같은 ID의 체결 기록이 있어 계좌 반영을 동기화하지 않았습니다.");
     if(kind!=="rebuy"){
       const item=found[0];
-      return item?{item,index,kind,ticker:item.ticker,value:kind==="sell"?sale(item,index):cut(item,index)}:null;
+      return item?{item,owner:item,index,kind,ticker:item.ticker,value:kind==="sell"?sale(item,index):cut(item,index)}:null;
     }
     const matches=found.flatMap(item=>(item.stages||[]).filter(stage=>item.id+":"+stage.name===ref)
-      .map(stage=>({item:stage,index,kind,ticker:item.ticker,value:buy(stage,index)})));
+      .map(stage=>({item:stage,owner:item,index,kind,ticker:item.ticker,value:buy(stage,index)})));
     if(matches.length>1)throw Error("재매수 체결 단계를 하나로 확인할 수 없어 계좌 반영을 동기화하지 않았습니다.");
     return matches[0]??null;
   }
@@ -1304,6 +1304,23 @@ const linkedRecords=(()=>{
           if(recordsSync.same(l.value,r.value)&&recordsSync.same(l.value,b.value))continue;
           const selected=conflict?(side==="local"?l:r):recordsSync.same(l.value,b.value)?r:l;
           const dest=target(planner,key);
+          if(!key.startsWith("sell:")){
+            const ref=dest?.owner??l.original?.owner??r.original?.owner??b.original?.owner;
+            const findOwner=doc=>{
+              if(!ref)return null;
+              const matches=owners(doc,"rebuy").filter(x=>(x.id||(!Array.isArray(doc?.rebuy?.items)?"legacy-0":undefined))===ref.id&&x.ticker===ref.ticker);
+              return matches.length===1?matches[0]:null;
+            };
+            const dst=dest?.owner??findOwner(planner);
+            const localOwner=l.original?.owner??findOwner(local?.planner),remoteOwner=r.original?.owner??findOwner(remote?.planner);
+            // 같은 키여도 다른 계획의 손절·재매수 반영을 되살리지 않는다. 선택한 계획에서 빠진 옛 단계도 같이 제외한다.
+            if(dst&&localOwner&&remoteOwner&&localOwner.stopEpoch!==remoteOwner.stopEpoch){
+              const winner=dst.stopEpoch===localOwner.stopEpoch?l:dst.stopEpoch===remoteOwner.stopEpoch?r:null;
+              if(!winner)throw Error("재매수 계획과 계좌 반영의 세대를 함께 확인할 수 없어 동기화를 보류했습니다.");
+              if(winner.record&&(!dest||!winner.original||dest.ticker!==winner.original.ticker))throw Error("재매수 계획의 계좌 반영 대상을 찾을 수 없어 동기화를 보류했습니다.");
+              choices.set(key,winner.record);continue;
+            }
+          }
           if(selected.record&&(!selected.original||!dest||selected.original.ticker!==dest.ticker))throw Error("체결 원본과 계좌 반영을 함께 선택할 수 없어 동기화를 보류했습니다.");
           apply(dest,selected.original);choices.set(key,selected.record);
         }

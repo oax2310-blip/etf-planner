@@ -2,7 +2,7 @@
 // 대상/기준선 변경은 데이터 저장소 scripts/kis_prices.py도 수정(plans[].ticker·rebuy.items[].ticker/옛 rebuy.ticker·보유 월물 수집).
 // 화면 없는 계산/테스트에서도 읽으므로 함수 밖에서 DOM을 건드리지 않는다.
 const PRICE_STALE_DAYS = 3; // 시세 기준일이 이보다 오래되면 경고
-const PRICE_FORMAT = 5; // slimPrices 형식을 바꾸면 증가; 옛 캐시는 ETag 없이 다시 받는다(sync.js readPrices). 5: 현물 환율 월봉 종가(fx closes.M)
+const PRICE_FORMAT = 6; // slimPrices 형식을 바꾸면 증가; 옛 캐시는 ETag 없이 다시 받는다(sync.js readPrices). 6: 재매수 중지 기록(rebuyStops)
 // 기준선 이름 → 시세 파일 ma 이름. 데이터 저장소 scripts/kis_prices.py의 LABEL_RE·ma_name과 같게("60 일선"→"60일선", "12달선"→"12개월선")
 function maKey(label){ const m=/(\d{1,3})\s*(일|주|개월|월|달)\s*선/.exec(String(label||"")); return m&&Number(m[1])>=1?`${Number(m[1])}${{일:"일선",주:"주선",개월:"개월선",월:"개월선",달:"개월선"}[m[2]]}`:""; }
 // 60분봉 종가 N개 평균('N선', 옛 'N분봉') → ma['N선']; scripts/kis_prices.py HOUR_RE와 같은 이름.
@@ -72,12 +72,55 @@ function fxMonthCloses(e, cols){
   if(out.length&&Number(e.close)>0)out[out.length-1]=Number(e.close);
   return out.length?{M:out}:null;
 }
+const REBUY_STOP_LIMIT = 1024;
+const rebuyStopEpochValid = v => typeof v==="string"&&/^[a-z0-9][a-z0-9-]{7,63}$/.test(v);
+const rebuyStopKeyValid = key => key==="futures"||/^etf:(?=\S)[^\u0000-\u001f\u007f]{1,256}$/u.test(key);
+const rebuyStopTickerValid = ticker => typeof ticker==="string"&&/^(?:[A-Z0-9][A-Z0-9./-]{0,11})?$/.test(ticker);
+function rebuyStopDateValid(s){
+  if(typeof s!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(s))return false;
+  const stamp=Date.parse(s);
+  return Number.isFinite(stamp)&&new Date(stamp).toISOString().slice(0,10)===s;
+}
+// 분할 이력은 마지막 손절 슬롯의 단위를 대조할 때만 쓴다. 선물과 옛 표지에는 없다.
+function cleanRebuyCutUnits(units){
+  if(!Array.isArray(units)||units.length>200)return null;
+  const ids=new Set(),out=[];
+  for(const step of units){
+    if(!Array.isArray(step)||step.length!==4)return null;
+    const [id,from,to,uncertain]=step;
+    if(typeof id!=="string"||!id.trim()||id.length>128||ids.has(id)||![from,to].every(n=>Number.isInteger(n)&&n>=1&&n<=1000)||from===to||typeof uncertain!=="boolean")return null;
+    ids.add(id);out.push([id,from,to,uncertain]);
+  }
+  return out;
+}
+// 외부 시세의 중지 표지는 전부 검증하고 필요한 값만 복사한다. 형식 오류는 시세 자체를 버리지 않고 중지 기록만 무시한다.
+function cleanRebuyStops(raw){
+  const record=x=>x&&typeof x==="object"&&!Array.isArray(x);
+  if(!record(raw))return null;
+  const keys=Object.keys(raw),out=Object.create(null);
+  if(keys.length>REBUY_STOP_LIMIT)return null;
+  for(const key of keys){
+    const entry=raw[key],mark=entry?.cutMark;
+    if(!rebuyStopKeyValid(key)||!record(entry)||!rebuyStopDateValid(entry.since)||!record(mark)||
+      Object.hasOwn(entry,"stopEpoch")&&!rebuyStopEpochValid(entry.stopEpoch)||
+      !Number.isSafeInteger(mark.count)||!Number.isSafeInteger(mark.last)||!Number.isSafeInteger(mark.sold)||
+      mark.count<1||mark.last<mark.count||mark.last>10000||mark.sold<mark.count||
+      Object.hasOwn(mark,"lastQty")&&(!Number.isSafeInteger(mark.lastQty)||mark.lastQty<1||mark.lastQty>mark.sold)||
+      (key==="futures"?Object.hasOwn(entry,"ticker"):!rebuyStopTickerValid(entry.ticker)))return null;
+    const units=Object.hasOwn(entry,"cutUnits")?key==="futures"?null:cleanRebuyCutUnits(entry.cutUnits):undefined;
+    const fractional=Object.hasOwn(entry,"cutShares");
+    if(units===null||fractional&&(!units||!Number.isFinite(entry.cutShares)||entry.cutShares<=0||Math.max(1,Math.floor(entry.cutShares))!==mark.lastQty||entry.cutShares===mark.lastQty))return null;
+    out[key]={...(units?{cutUnits:units}:{}),...(fractional?{cutShares:entry.cutShares}:{}),cutMark:{count:mark.count,last:mark.last,sold:mark.sold,...(Object.hasOwn(mark,"lastQty")?{lastQty:mark.lastQty}:{})},since:entry.since,...(entry.stopEpoch?{stopEpoch:entry.stopEpoch}:{}),...(key==="futures"?{}:{ticker:entry.ticker})};
+  }
+  return out;
+}
 // 채우기·표시 값만 남김(종목/선물 D·W·M 종가와 현물 환율 월봉 종가는 closes, 원본 봉은 버림). 형식이 다르면 오류.
 function slimPrices(doc){
   if(!doc||typeof doc!=="object"||!doc.stocks||typeof doc.stocks!=="object")throw Error("시세 파일 형식을 확인할 수 없습니다.");
   const pick=(group,bars)=>Object.fromEntries(Object.entries(group&&typeof group==="object"?group:{}).filter(([,e])=>e&&typeof e==="object")
     .map(([k,e])=>{const closes=bars&&bars(e,doc.columns);return [k,{kind:e.kind,asOf:e.asOf,close:e.close,ma:e.ma,...(closes?{closes}:{}),...(e.stale?{stale:true}:{})}];}));
-  return {format:PRICE_FORMAT,updatedAt:String(doc.updatedAt||""),stocks:pick(doc.stocks,barCloses),futures:pick(doc.futures,barCloses),fx:pick(doc.fx,fxMonthCloses)};
+  const rebuyStops=cleanRebuyStops(doc.rebuyStops);
+  return {format:PRICE_FORMAT,updatedAt:String(doc.updatedAt||""),stocks:pick(doc.stocks,barCloses),futures:pick(doc.futures,barCloses),fx:pick(doc.fx,fxMonthCloses),...(rebuyStops?{rebuyStops}:{})};
 }
 // N일·N주·N개월선: ma 우선, 없으면 closes 단순평균(진행 중 주·월 봉 포함, 스크립트처럼 소수 넷째 자리). 봉 부족은 null.
 // N선(60분봉)은 시세 파일 ma 값만(이 기기에는 60분봉을 두지 않음).

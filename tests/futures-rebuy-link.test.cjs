@@ -11,11 +11,11 @@ const futures=(extra={})=>({targetPrice:1480,baselinePnl:50000,positions:[{month
 const held=f=>f.positions.reduce((n,p)=>n+p.contracts,0);
 const plain=x=>JSON.parse(JSON.stringify(x));
 
-function futureTableView(f){
+function futureTableView(f,priceData=null,expanded=true){
   const ctx=load(),els={};
   const el=id=>els[id]||(els[id]={id,innerHTML:'',open:true,classList:{toggle(){}},setAttribute(){},querySelector:()=>({textContent:'',addEventListener(){}}),addEventListener(){}});
-  Object.assign(ctx,{$:el,$$:()=>[],onEdit(){},esc:v=>String(v),money:v=>`${Math.round(v)}원`,shown:v=>String(v),PENCIL:'',priceData:null,decimal:new Intl.NumberFormat('ko-KR',{maximumFractionDigits:1}),save(){},renderFutures(){}});
-  vm.runInContext('futureRebuyExpanded=true',ctx);
+  Object.assign(ctx,{$:el,$$:()=>[],onEdit(){},esc:v=>String(v),money:v=>`${Math.round(v)}원`,shown:v=>String(v),PENCIL:'',priceData,decimal:new Intl.NumberFormat('ko-KR',{maximumFractionDigits:1}),save(){},renderFutures(){}});
+  vm.runInContext('futureRebuyExpanded='+expanded,ctx);
   const before=JSON.stringify(f);ctx.renderFutureRebuy(f);assert.equal(JSON.stringify(f),before,'손절·재매수 표를 그려도 기록 JSON은 같다');
   return els.futureRebuyPanel.innerHTML;
 }
@@ -1051,4 +1051,32 @@ test('손익을 계산할 수 없는 손절 기록은 같은 계약 수 입력·
   assert.equal(c.futureRebuyLinked(g),null);assert.equal(JSON.stringify(g),before);
   const h=futures();h.rebuy.cuts=[{contracts:1,price:1400,targetPrice:1400}];
   const linked=c.futureRebuyLinked(h);assert.ok(linked,'정상 미연동 손절은 반영');assert.equal(linked.baselinePnl,50000+(1400-1450)*10000);
+});
+
+test('중지된 선물 부분 체결의 PC 상태는 주황 partial 칩 없이 수량과 편집을 유지한다',()=>{
+  const f=futures({contracts:30,sellPct:100,currentPrice:1430,
+    cuts:[{contracts:8,price:1400,targetPrice:1400}],
+    stages:[{name:'25선',price:1330,buys:[{contracts:1,price:1330,partial:true,plannedQty:4}]},{name:'60선',price:1390}]});
+  const row=renderedRows(futureTableView(f),'frBuyTable','data-fbuy').find(x=>x.key==='0:0');
+  assert.ok(row?.classes.includes('partial')&&row.classes.includes('rebuy-paused'));
+  assert.match(row.html,/aria-checked="mixed"/);
+  assert.match(row.html,/<div class="status">중지<\/div>/);
+  assert.match(row.html,/data-fbuy-qty="0:0" value="1"/);
+  assert.doesNotMatch(row.html,/ disabled/);
+});
+
+test('2차 B 선물 렌더: 2회 잔량을 채워도 중지 유지라 카드·접힌 줄·표 모두 3회부터 안내',()=>{
+  const ctx=load(),f=futures({contracts:30,sellPct:90,lowPrice:1410,floorPrice:1250,steps:3,currentPrice:1340,
+    cuts:[{contracts:8,price:1400,targetPrice:1410,manual:true},{contracts:8,price:1330,targetPrice:1330,manual:true}],
+    stages:[{name:'25선',price:1300},{name:'60선',price:1350}]});
+  assert.notEqual(ctx.setFutureCutQty(f,1,'1'),false);
+  assert.equal(f.rebuy.cuts[1].plannedQty,8);
+  const priceData={rebuyStops:{futures:{since:'2026-12-04',cutMark:{count:2,last:2,sold:16,lastQty:8}}}};
+  const message=/2회 잔량 체결로는 재개하지 않음 · 3회 손절 뒤 재개/g;
+  const shown=futureTableView(f,priceData);
+  assert.equal((shown.match(message)||[]).length,2);
+  assert.doesNotMatch(shown,/재손절 뒤 재개/);
+  const folded=futureTableView(f,priceData,false);
+  assert.match(folded,/future-rebuy folded/);
+  assert.equal((folded.match(message)||[]).length,2,'접힌 줄 본문과 title이 같은 안내');
 });
