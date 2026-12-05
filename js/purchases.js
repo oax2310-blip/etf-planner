@@ -1013,9 +1013,10 @@ function renderPurchases(){
     const id=x.dataset.purchaseExec,found=activeFound(id),plan=found?.it.buyPlan,b=x.dataset.key!==undefined?purchaseBuys(plan)[x.dataset.key]:plan?.stages?.[Number(x.dataset.stage)];
     if(!b||x.dataset.key===undefined&&!purchaseStageRecorded(b)){purchaseEditRejected=true;return false;}
     const key=`buy:${id}:${x.dataset.key??b.id??`#${x.dataset.stage}`}`;
-    if(!preparePurchaseTrade(found.it,key,[],"price")){purchaseEditRejected=true;return false;}
-    if(n===null||n===finite(execBase(b)))delete b.execPrice;else b.execPrice=n;
-    allocLink.reprice(key,buyTrade(found.it,plan,b));return false;
+    const execPrice=n===null||n===finite(execBase(b))?undefined:n,trade=buyTrade(found.it,plan,{...b,execPrice});
+    if(!preparePurchaseTrade(found.it,key,[],{price:trade})){purchaseEditRejected=true;return false;}
+    if(execPrice===undefined)delete b.execPrice;else b.execPrice=execPrice;
+    allocLink.reprice(key,trade);return false;
   });
   all("[data-purchase-alert-all]").forEach(button=>button.onclick=()=>{
     const item=selected&&button.dataset.purchaseAlertAll===String(selected.it.id??"")?findItemByRef(selected.it)?.it:uniqueItem(button.dataset.purchaseAlertAll)?.it;

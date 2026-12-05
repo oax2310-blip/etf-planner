@@ -18,7 +18,7 @@ function prepareTrade(key,ids=[],averageEdit=false){
   assetStore.absorbLocal?.();
   if(typeof tradeStorage==="object"&&tradeStorage.pending()){toast(tradeStorage.message);return false;}
   const keys=Array.isArray(key)?key:[key],a=allocOf();
-  if(tradeAccountsSafe(a,keys,ids))return !averageEdit||allowAverageEpochEdit(a,keys,ids,null,averageEdit==="remove",averageEdit==="price",averageEdit?.shift);
+  if(tradeAccountsSafe(a,keys,ids))return !averageEdit||allowAverageEpochEdit(a,keys,ids,null,averageEdit==="remove",averageEdit?.price,averageEdit?.shift);
   toast("기존 체결 또는 자산 계좌를 구분할 수 없습니다. 기록을 확인해 주세요.");
   return false;
 }
@@ -185,11 +185,12 @@ function buyAverageBefore(a,key){
 // 0주에 남은 평균가는 손익 표시·합산에 쓰지 않고 다음 체결은 체결가로 시작하므로 취소 전 평균가를 별도 저장하지 않는다.
 // 수량 미입력 계좌의 기존 평균가는 0주의 잔여값과 다르므로 재매수가 덮어쓰지 않는다.
 // 양의 유한수만 유효숫자 12자리로 저장하고, 남은 반영 entry에 p1·avgFresh를 유지한다. 직접 수정한 평균가도 그때의 A0로 쓴다.
-function matchBuyAverage(a,key,before,trade){
-  if(!before)return false;
+// 가격 정정·계좌 이동의 사전 점검도 실제 평단 반영과 같은 변경 항목을 읽는다.
+function buyAverageChanges(a,key,before,trade){
+  if(!before)return [];
   const items=Array.isArray(a.trades?.[key]?.items)?a.trades[key].items:[],after=new Map(),prices=assetStore.prices,fx=assetFx(prices,a),price=plus(trade?.execPrice??trade?.price);
   for(const e of items){if(!e||e.converted||finite(e.shares)===null)continue;const list=after.get(e.id)||[];list.push(e);after.set(e.id,list);}
-  let changed=false;
+  const changes=[];
   for(const [id,r] of before){
     const entries=after.get(id)||[],q1=Math.max(0,entries.reduce((n,e)=>n+finite(e.shares),0)),it=allocItemById(a,id);
     if(!it||r.untracked||!(r.qty>0||q1>0)||itemProfit(it,prices,fx).currency!==trade?.currency||q1>0&&price===null||
@@ -203,14 +204,25 @@ function matchBuyAverage(a,key,before,trade){
       if(sb>0&&average===null)continue;
       average=sb>0?(sb*average+q1*price)/(sb+q1):price;
       if(!Number.isFinite(average)||!(average>0))continue;
-    }else if(sb===0&&r.fresh){if(Object.hasOwn(it,"averagePrice")){delete it.averagePrice;changed=true;}continue;}
-    if(average!==null&&Number.isFinite(average)&&average>0){const value=Number(average.toPrecision(12));if(it.averagePrice!==value){it.averagePrice=value;changed=true;}}
-    if(q1>0)for(const e of entries){
-      if(e.execPrice!==price){e.execPrice=price;changed=true;}
-      if((r.fresh||r.average===null&&sb===0)&&e.avgFresh!==true){e.avgFresh=true;changed=true;}
+    }else if(sb===0&&r.fresh){
+      if(Object.hasOwn(it,"averagePrice"))changes.push({id,it,clear:true,entries:[]});
+      continue;
     }
+    const value=average!==null&&Number.isFinite(average)&&average>0?Number(average.toPrecision(12)):null;
+    const startFresh=q1>0&&(r.fresh||r.average===null&&sb===0);
+    const changedEntries=q1>0?entries.filter(e=>e.execPrice!==price||startFresh&&e.avgFresh!==true):[];
+    if(value!==null&&it.averagePrice!==value||changedEntries.length)changes.push({id,it,value,entries:changedEntries,price,startFresh});
   }
-  return changed;
+  return changes;
+}
+function matchBuyAverage(a,key,before,trade){
+  const changes=buyAverageChanges(a,key,before,trade);
+  for(const {it,value,clear,entries,price,startFresh} of changes){
+    if(clear)delete it.averagePrice;
+    else if(value!==null&&it.averagePrice!==value)it.averagePrice=value;
+    for(const e of entries){e.execPrice=price;if(startFresh)e.avgFresh=true;}
+  }
+  return !!changes.length;
 }
 const saveTrade=(paired,change)=>paired&&typeof saveLinkedTrade==="function"?saveLinkedTrade(change):change();
 const tradeToast=message=>typeof afterLinkedTrade==="function"?afterLinkedTrade(()=>toast(message)):toast(message);
@@ -394,33 +406,16 @@ function isAccountAverageOrigin(key,row,includeBoundaryOnly=false){
   return (key.startsWith("buy:")||key.startsWith("rebuy:"))&&row?.avgFresh===true&&!row.converted&&
     plus(row.execPrice)!==null&&(qty>0||includeBoundaryOnly&&qty!==null);
 }
-// 분할매수의 차이만 이동하면 기존 행 수량은 그대로이고, 체결가를 다시 적용하는 계좌만 추가로 검사한다.
-function shiftRebuyBoundaryIds(a,key,rec,ids,trade){
-  const affected=new Set(ids),price=plus(trade?.execPrice??trade?.price);
-  const before=price===null?null:buyAverageBefore(a,key);
-  if(!before)return affected;
-  const qtyById=new Map(),prices=assetStore.prices,fx=assetFx(prices,a);
-  for(const row of Array.isArray(rec.items)?rec.items:[]){
-    if(!row||row.converted||finite(row.shares)===null||affected.has(row.id))continue;
-    qtyById.set(row.id,(qtyById.get(row.id)||0)+finite(row.shares));
-  }
-  for(const [id,qty] of qtyById){
-    const original=before.get(id),it=uniqueAllocItem(a,id),cost=qty*price;
-    if(qty>0&&original&&it&&itemProfit(it,prices,fx).currency===trade.currency&&
-      (original.qty!==qty||Math.abs(original.cost-cost)>Number.EPSILON*Math.max(Math.abs(original.cost),Math.abs(cost))*8))affected.add(id);
-  }
-  return affected;
-}
 // 이전 체결은 원가 표식이 없더라도 이미 자산에 반영한 보유 수량을 바꿀 수 있다.
-function allowAverageEpochEdit(a,keys,extraIds=[],kept=null,removeOrigin=false,priceOnly=false,shiftTrade=null){
+function allowAverageEpochEdit(a,keys,extraIds=[],kept=null,removeOrigin=false,priceTrade=null,shiftTrade=null){
   const byId=new Map(),removedById=new Map(),rebuyAfter=new Map(),selected=new Set(keys);
   for(const key of selected){
     const rec=a?.trades?.[key];
     if(!rec)continue;
-    const changesAverage=!priceOnly||Array.isArray(rec.items)&&rec.items.some(row=>plus(row?.execPrice)!==null);
-    if(!changesAverage)continue;
+    const proposed=priceTrade||shiftTrade;
+    const affected=proposed?new Set(buyAverageChanges(a,key,buyAverageBefore(a,key),proposed).map(x=>x.id)):null;
+    if(shiftTrade)for(const id of extraIds)affected.add(id);
     const ids=new Set(extraIds),at=Date.parse(rec.at);
-    const shifted=shiftTrade?shiftRebuyBoundaryIds(a,key,rec,extraIds,shiftTrade):null;
     for(const row of Array.isArray(rec.items)?rec.items:[]){
       const qty=finite(row?.shares);
       if(qty!==null&&!kept?.has(row.id)&&(qty!==0||plus(row.exact)!==null))ids.add(row.id);
@@ -430,7 +425,7 @@ function allowAverageEpochEdit(a,keys,extraIds=[],kept=null,removeOrigin=false,p
       }
     }
     for(const id of ids){
-      if(shifted&&!shifted.has(id))continue;
+      if(affected&&!affected.has(id))continue;
       const prior=byId.get(id)||[];
       prior.push({key,at,crossesRebuySale:key.startsWith("buy:")});byId.set(id,prior);
     }
@@ -449,9 +444,9 @@ function allowAverageEpochEdit(a,keys,extraIds=[],kept=null,removeOrigin=false,p
       }
       const prior=byId.get(row?.id);
       if(!prior)continue;
-      // 잔여 평균가가 있는 0주에서 재매수하면 새 평단을 써도 avgFresh가 붙지 않는다.
-      // 그 전에 매도를 거친 옛 분할매수의 원가·수량을 지금 보유에 다시 적용하지 않는다.
-      if(editsPurchase&&key.startsWith("rebuy:")&&!row?.converted&&shares>0&&plus(row.execPrice)!==null&&Number.isFinite(at)){
+      // 뒤 재매수는 원가 표식과 관계없이 실제 반영한 계좌 수량으로 판단한다.
+      // 환산 매수와 평단 공란도 보유를 쌓는다. 원가를 실제로 고칠지는 위의 같은 계산으로 판정한다.
+      if(editsPurchase&&key.startsWith("rebuy:")&&shares>0&&Number.isFinite(at)){
         rebuyAfter.set(row.id,Math.max(rebuyAfter.get(row.id)??-Infinity,at));
       }
       if(!isAccountAverageOrigin(key,row,true))continue;
@@ -830,7 +825,7 @@ function rescale(key,trade,saveSource=false,commit,previousQty){
 }
 // 체결가만 고칠 때는 자산 수량을 재반영하지 않는다. 호출부가 바꾼 회차 execPrice도 평균가·표식과 같은 저장에 담는다.
 function reprice(key,trade){
-  const a=allocOf();if(!tradeAccountsSafe(a,[key])||!allowAverageEpochEdit(a,[key],[],null,false,true))return false;
+  const a=allocOf();if(!tradeAccountsSafe(a,[key])||!allowAverageEpochEdit(a,[key],[],null,false,trade))return false;
   const average=a&&matchBuyAverage(a,key,buyAverageBefore(a,key),trade);
   return savedAllocation(average?()=>toast("자산 배분도 맞춤 · 평균매수가 맞춤"):null);
 }
@@ -842,7 +837,7 @@ function shift(o){
   const a=allocOf(),rec=a?.trades?.[o.key];
   const remove=!plus(o.total?.qty)&&!plus(o.total?.value);
   if(!tradeAccountsSafe(a,[o.key],rec?[o.targetId]:[])||
-    !allowAverageEpochEdit(a,[o.key],[o.targetId],null,remove,false,remove?null:o.trade))return false;
+    !allowAverageEpochEdit(a,[o.key],[o.targetId],null,remove,null,remove?null:o.trade))return false;
   if(!rec)return !o.saveSource||savedAllocation();
   const before=buyAverageBefore(a,o.key);
   const it=uniqueAllocItem(a,o.targetId), row=it&&(plus(o.trade?.qty)||plus(o.trade?.value))?tradeRows(a,assetStore.prices,o.ticker,o.trade,o.targetId).find(r=>r.it.id===it.id):null;
