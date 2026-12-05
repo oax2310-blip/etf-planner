@@ -533,14 +533,48 @@ test('재매수 뒤 전량 손절하고 일반 분할매수로 새 평단을 만
 });
 
 test('전량 손절·재매수 뒤 수동으로 수량만 늘려도 옛 평단이 입증되지는 않는다',()=>{
-  const h=averageRebuy(4,12000);h.card.cuts=[];
-  h.ctx.applyRebuyCut(0,{shares:4,price:10000});
-  h.alloc.trades['cut:example-rebuy:0'].at='2026-12-04T10:00:00Z';
-  h.fill(1);
-  assert.deepEqual([h.item.shares,h.item.averagePrice],[1,9000]);
-  h.item.shares=2;
+  for(const change of ['qty','price','another-buy']){
+    const h=averageRebuy(4,12000);h.card.cuts=[];
+    h.ctx.applyRebuyCut(0,{shares:4,price:10000});
+    assert.equal(h.card.shares,4,'첫 실제 손절 때 이탈 전 보유량이 계획에 고정된다');
+    h.alloc.trades['cut:example-rebuy:0'].at='2026-12-04T10:00:00Z';
+    h.fill(1);
+    assert.deepEqual([h.item.shares,h.item.averagePrice],[1,9000]);
+    h.item.shares=2;
+    if(change==='price')h.item.averagePrice=9500;
+    if(change==='another-buy')h.ctx.applyRebuyBuy(0,1,{shares:1,price:7000});
+    const snapshot=JSON.stringify([h.ctx.state,h.alloc]),writes=h.writes.length;
+    h.ctx.applyRebuyCut(0,null);h.els.rReset.onclick();
+    assert.equal(JSON.stringify([h.ctx.state,h.alloc]),snapshot,change);
+    assert.equal(h.writes.length,writes,change);
+    if(change==='another-buy'){
+      h.fill(0);
+      assert.equal(h.item.shares,2,"다른 재매수 표식이 남는 안전한 일부 취소는 가능");
+      const latest=JSON.stringify([h.ctx.state,h.alloc]),saved=h.writes.length;
+      h.ctx.applyRebuyBuy(0,1,null);
+      assert.equal(JSON.stringify([h.ctx.state,h.alloc]),latest,"마지막 표식은 지우지 않음");
+      assert.equal(h.writes.length,saved);
+    }else{
+      h.fill(0);
+      assert.equal(JSON.stringify([h.ctx.state,h.alloc]),snapshot,change);
+      assert.equal(h.writes.length,writes,change);
+    }
+  }
+});
+
+test('카드의 여러 계좌 중 한 계좌만 전량 손절했다면 수동 보유 불일치에 한해 복원을 보류한다',()=>{
+  const h=averageRebuy(4,12000),other={id:'asset-other',name:'가상 계좌 B',ticker:h.item.ticker,shares:5,averagePrice:12000};
+  h.alloc.groups[0].items.push(other);h.card.shares=9;
+  const cut='cut:example-rebuy:0';
+  h.api.check({key:cut,ticker:h.item.ticker,picks:[{id:h.item.id,unit:'shares',n:4}],
+    trade:{sign:-1,qty:4,price:10000,currency:'KRW'},commit:()=>{h.card.cuts=[{shares:4,price:10000}];return cut;}});
+  h.alloc.trades[cut].at='2026-12-04T10:00:00Z';
+  h.api.check({key:h.key,ticker:h.item.ticker,picks:[{id:h.item.id,unit:'shares',n:1}],
+    trade:{sign:1,qty:1,price:9000,currency:'KRW',ticker:h.item.ticker},
+    commit:()=>{h.card.stages[0].buys=[{shares:1,price:9000}];return h.key;}});
+  Object.assign(h.item,{shares:2,averagePrice:9500});
   const snapshot=JSON.stringify([h.ctx.state,h.alloc]),writes=h.writes.length;
-  h.ctx.applyRebuyCut(0,null);h.els.rReset.onclick();
+  h.els.rReset.onclick();h.fill(0);
   assert.equal(JSON.stringify([h.ctx.state,h.alloc]),snapshot);
   assert.equal(h.writes.length,writes);
 });
