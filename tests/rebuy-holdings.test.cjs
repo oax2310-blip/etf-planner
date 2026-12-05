@@ -429,6 +429,55 @@ test('전량 손절 뒤 재매수: 평단을 알 수 없는 취소·손절 정�
   }
 });
 
+test('부분 손절 뒤 재매수: 앞선 손절만 취소·정정하지 않고 정상 순서 취소를 허용한다',()=>{
+  for(const action of ['undo','edit']){
+    const h=averageRebuy(4,12000);h.card.cuts=[];
+    h.ctx.applyRebuyCut(0,{shares:2,price:10000});
+    const cut='cut:example-rebuy:0';
+    h.alloc.trades[cut].at='2026-12-04T10:00:00Z';
+    h.fill(1);
+    assert.deepEqual([h.item.shares,h.item.averagePrice],[3,11000]);
+    const snapshot=JSON.stringify([h.ctx.state,h.alloc]),writes=h.writes.length;
+    h.ctx.applyRebuyCut(0,action==='undo'?null:{shares:1,price:10000});
+    assert.equal(JSON.stringify([h.ctx.state,h.alloc]),snapshot,action);
+    assert.equal(h.writes.length,writes);
+    h.fill(0);h.ctx.applyRebuyCut(0,null);
+    assert.deepEqual([h.item.shares,h.item.averagePrice],[4,12000]);
+  }
+});
+
+test('전량 손절 뒤 두 번 재매수했으면 새 평단 증거를 남기는 일부 매수 취소는 가능하다',()=>{
+  const h=averageRebuy(4,12000);h.card.cuts=[];
+  h.ctx.applyRebuyCut(0,{shares:4,price:10000});
+  h.alloc.trades['cut:example-rebuy:0'].at='2026-12-04T10:00:00Z';
+  h.fill(1);
+  const later='rebuy:example-rebuy:25선:1';
+  h.ctx.applyRebuyBuy(0,1,{shares:1,price:8000});
+  assert.deepEqual([h.item.shares,h.item.averagePrice],[2,8500]);
+  assert.ok(h.alloc.trades[later]);
+  h.ctx.applyRebuyBuy(0,1,null);
+  assert.equal(h.alloc.trades[later],undefined);
+  assert.deepEqual([h.item.shares,h.item.averagePrice],[1,9000]);
+  const snapshot=JSON.stringify([h.ctx.state,h.alloc]);
+  h.fill(0);h.ctx.applyRebuyCut(0,null);
+  assert.equal(JSON.stringify([h.ctx.state,h.alloc]),snapshot,'마지막 증거를 지우거나 옛 수량을 복원하는 동작은 계속 차단');
+});
+
+test('전량 손절 기준을 볼 때 같은 계좌에 나중에 더한 분할매수도 포함한다',()=>{
+  const h=averageRebuy(4,12000);h.card.cuts=[];
+  h.ctx.applyRebuyCut(0,{shares:4,price:10000});
+  h.alloc.trades['cut:example-rebuy:0'].at='2026-12-04T10:00:00Z';
+  h.fill(1);
+  const key='buy:asset-example:end';
+  h.api.check({ticker:h.item.ticker,key,label:'가상 분할매수',
+    trade:{sign:1,qty:1,price:7000,currency:'KRW'},commit:()=>key});
+  assert.deepEqual([h.item.shares,h.item.averagePrice],[2,8000]);
+  const snapshot=JSON.stringify([h.ctx.state,h.alloc]),writes=h.writes.length;
+  h.fill(0);h.ctx.applyRebuyCut(0,null);h.els.rReset.onclick();
+  assert.equal(JSON.stringify([h.ctx.state,h.alloc]),snapshot);
+  assert.equal(h.writes.length,writes);
+});
+
 test('재매수 뒤 부분 매도 기록이 남으면 매수 취소·정정으로 남은 계좌 평단을 역산하지 않는다',()=>{
   const h=averageRebuy(4,12000);h.fill(2);
   h.alloc.trades[h.key].at='2026-12-04T10:00:00Z';
@@ -444,6 +493,20 @@ test('재매수 뒤 부분 매도 기록이 남으면 매수 취소·정정으�
   assert.equal(h.item.shares,6,'뒤의 매도를 먼저 되돌리는 건 안전하다');
   h.fill(0);
   assert.deepEqual([h.item.shares,h.item.averagePrice],[4,12000]);
+});
+
+test('저장된 보유량이나 평단으로 이전 재매수 원가를 역산할 수 없으면 양쪽 변경을 막는다',()=>{
+  for(const edit of ['low-average','unset-average','zero-shares','unset-shares']){
+    const h=averageRebuy(2,12000);h.fill(1);
+    if(edit==='low-average')h.item.averagePrice=2000;
+    if(edit==='unset-average')delete h.item.averagePrice;
+    if(edit==='zero-shares')h.item.shares=0;
+    if(edit==='unset-shares')delete h.item.shares;
+    const snapshot=JSON.stringify([h.ctx.state,h.alloc]),writes=h.writes.length;
+    h.price(8000);h.fill(2);h.fill(0);h.els.rReset.onclick();
+    assert.equal(JSON.stringify([h.ctx.state,h.alloc]),snapshot,edit);
+    assert.equal(h.writes.length,writes,edit);
+  }
 });
 
 test('초기화 시 보유가 모자라 평단을 역산할 수 없으면 양쪽 기록을 보존한다',()=>{

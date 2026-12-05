@@ -2119,6 +2119,22 @@ test('저장된 0주에서 수량을 늘리면 옛 평균가를 비우고 0이�
   assert.deepEqual(h.writes,['allocation']);
 });
 
+test('0주에서 자동으로 비운 뒤 같은 표시값을 직접 입력하면 실제로 다시 입력한 값이 저장된다',()=>{
+  for(const sync of [false,true]){
+    const data=fixture(),item=data.allocation.groups[0].items[0];
+    Object.assign(item,{shares:0,averagePrice:50.1234});
+    const h=page(data);h.open('a');assert.equal(h.input.value,'50.1');
+    h.field('shares','1');assert.equal(h.input.value,'');
+    h.edit('50.1');
+    const next=sync?structuredClone(data):data;
+    if(sync){next.allocation.groups[0].items[0].averagePrice=60;h.replaceDoc(next);}
+    h.submit();
+    const saved=next.allocation.groups[0].items[0];
+    assert.equal(saved.shares,1);assert.equal(saved.averagePrice,50.1);
+    assert.deepEqual(h.writes,['allocation']);
+  }
+});
+
 test('수량이 0이 아니거나 평균가를 직접 만졌으면 옛 평균가 자동 비우기를 건너뛴다',()=>{
   for(const shares of [null,2,0]){
     const data=fixture(),item=data.allocation.groups[0].items[0];

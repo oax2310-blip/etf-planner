@@ -367,11 +367,30 @@ function rebuyAverageSplitUncertain(it,rec){
 function allowRebuyAverageEdit(a,keys,trade,{undo=false,restore=false}={}){
   if(!a?.trades)return true;
   const selected=new Set(keys), trades=Object.entries(a.trades);
-  const markedByAccount=new Map();
-  for(const [key,rec] of trades){
+  const markedByAccount=new Map(),addsByAccount=new Map();
+  for(const key of selected){
     if(!key.startsWith("rebuy:"))continue;
+    const snapshot=buyAverageBefore(a,key);
+    if(!snapshot)continue;
+    const prices=assetStore.prices,fx=assetFx(prices,a);
+    for(const [id,row] of snapshot){
+      const it=uniqueAllocItem(a,id);
+      if(!it||!(row.qty>0)||trade?.ticker&&linkTicker(assetTradeTicker(it))!==linkTicker(trade.ticker)||
+          trade?.currency&&itemProfit(it,prices,fx).currency!==trade.currency)continue;
+      const net=row.shares-row.qty,cost=row.shares*row.average-row.cost;
+      const eps=Number.EPSILON*Math.max(1,row.shares,row.qty)*8;
+      if(row.shares!==null&&net>=-eps&&(net<=eps||row.average!==null&&Number.isFinite(cost)&&cost>0))continue;
+      toast("현재 보유 수량과 평균매수가로 이전 체결을 안전하게 되돌릴 수 없어 자동 변경을 중지했어요.");
+      return false;
+    }
+  }
+  for(const [key,rec] of trades){
     for(const row of Array.isArray(rec?.items)?rec.items:[]){
-      if(row?.converted||!(finite(row?.shares)>0)||plus(row.execPrice)===null)continue;
+      const shares=finite(row?.shares);
+      if(!(shares>0))continue;
+      const fill={key,when:Date.parse(rec.at),shares},adds=addsByAccount.get(row.id)||[];
+      adds.push(fill);addsByAccount.set(row.id,adds);
+      if(!key.startsWith("rebuy:")||row.converted||plus(row.execPrice)===null)continue;
       const it=uniqueAllocItem(a,row.id);
       if(!it)continue;
       if(selected.has(key)&&(!trade?.ticker||linkTicker(assetTradeTicker(it))===linkTicker(trade.ticker))&&
@@ -380,7 +399,7 @@ function allowRebuyAverageEdit(a,keys,trade,{undo=false,restore=false}={}){
         return false;
       }
       const rows=markedByAccount.get(row.id)||[];
-      rows.push({key,when:Date.parse(rec.at),shares:row.shares});
+      rows.push(fill);
       markedByAccount.set(row.id,rows);
     }
   }
@@ -397,8 +416,16 @@ function allowRebuyAverageEdit(a,keys,trade,{undo=false,restore=false}={}){
       if(!undo&&!restore)continue;
       const later=fills.filter(fill=>!(fill.when<saleAt));
       if(!later.length||!selected.has(key)&&!later.some(fill=>selected.has(fill.key)))continue;
-      if((finite(it.shares)||0)<=later.reduce((sum,fill)=>sum+fill.shares,0)){
+      const laterAdds=(addsByAccount.get(row.id)||[]).filter(fill=>!(fill.when<saleAt));
+      const held=finite(it.shares)||0,remove=laterAdds.reduce((sum,fill)=>sum+(selected.has(fill.key)?fill.shares:0),0);
+      // 같은 계좌에 새 평단의 근거가 남는다면 그 근거를 지우지 않는 매수 취소는 허용한다.
+      if(!selected.has(key)&&held>remove&&later.some(fill=>!selected.has(fill.key)))continue;
+      if(held<=laterAdds.reduce((sum,fill)=>sum+fill.shares,0)){
         toast("전량 매도 전 평균매수가를 복원할 수 없어 자동 되돌림을 중지했어요. 기록을 초기화할 때 보유량을 그대로 두는 선택은 가능합니다.");
+        return false;
+      }
+      if(selected.has(key)&&laterAdds.some(fill=>!selected.has(fill.key))){
+        toast("이 매도 뒤에 매수한 기록이 남아 평균매수가를 안전하게 복원할 수 없어요. 먼저 뒤의 매수를 되돌려 주세요.");
         return false;
       }
     }

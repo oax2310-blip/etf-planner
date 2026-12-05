@@ -480,11 +480,11 @@ function openItem(id, groupId){
   currencyInput.value=it.averageCurrency==="KRW"?"KRW":"";
   const initial=Object.fromEntries(keys.map(k=>[k,f.elements[k].value])), initialDone=f.done.checked, initialGroup=f.group.value;
   const initialShares=it.shares, initialAverage=it.averagePrice, initialAverageCurrency=it.averageCurrency;
-  let averageTouched=false, averageCleared=false;
+  let averageTouched=false, averageCleared=false, clearedForNewHolding=false;
   const updateEmptyHoldingAverage=()=>{
     if(initialShares!==0||average===null||averageTouched)return;
     const shares=numIn(f.shares.value);
-    if(shares>0){input.value="";averageCleared=true;}
+    if(shares>0){input.value="";averageCleared=clearedForNewHolding=true;}
     else if(averageCleared&&(shares===0||f.shares.value.trim()==="")){
       input.value=initial.averagePrice;averageCleared=false;
     }
@@ -492,7 +492,7 @@ function openItem(id, groupId){
   // 창을 연 뒤 동기화·체결이 갱신한 값은 보존하고 실제로 고친 입력만 최신 종목에 반영한다. 미리보기는 저장하지 않는다.
   const draftItem=current=>{
     const draft={...current};
-    for(const key of keys)if(!found||f.elements[key].value!==initial[key]){
+    for(const key of keys)if(!found||f.elements[key].value!==initial[key]||key==="averagePrice"&&clearedForNewHolding&&averageTouched){
       const value=f.elements[key].value;
       if(["shares","target","averagePrice"].includes(key))setNum(draft,key,value);
       else if(key==="name")draft.name=value.trim()||"이름 없음";
