@@ -509,6 +509,40 @@ test('저장된 보유량이나 평단으로 이전 재매수 원가를 역산�
   }
 });
 
+test('같은 명목 주수라도 환산 손절가가 실제 계좌 수량을 바꾸면 늦은 정정을 막는다',()=>{
+  const h=averageRebuy(4,12000),cut='cut:example-rebuy:0';
+  h.item.ticker='222222';h.item.tradeTicker='111111';
+  h.api.check({ticker:'222222',key:cut,label:'가상 환산 손절',
+    picks:[{id:h.item.id,unit:'shares',n:2}],
+    trade:{sign:-1,qty:2,price:10000,currency:'KRW'},commit:()=>{h.card.cuts=[{shares:2,price:10000}];return cut;}});
+  assert.equal(h.alloc.trades[cut].items[0].converted,true);
+  h.alloc.trades[cut].at='2026-12-04T10:00:00Z';
+  h.fill(1);
+  assert.deepEqual([h.item.shares,h.item.averagePrice],[3,11000]);
+  const price=value=>h.handlers["[data-cut-price]"](value,{value,dataset:{cutPrice:"0"},setCustomValidity(){},getAttribute:()=>null});
+  price("10100");
+  assert.equal(h.card.cuts[0].price,10100,"반올림 뒤 실제 매도 수량이 같으면 가격 정정을 허용");
+  assert.deepEqual([h.item.shares,h.item.averagePrice],[3,11000]);
+  assert.equal(h.alloc.trades[cut].items[0].shares,-2);
+  const snapshot=JSON.stringify([h.ctx.state,h.alloc]),writes=h.writes.length;
+  price("15000");
+  assert.equal(JSON.stringify([h.ctx.state,h.alloc]),snapshot);
+  assert.equal(h.writes.length,writes);
+});
+
+test('재매수 앞뒤에 손절이 있어도 뒤 손절 복원을 포함하면 가능한 일괄 초기화를 허용한다',()=>{
+  const h=averageRebuy(8,12000);h.card.cuts=[];
+  h.ctx.applyRebuyCut(0,{shares:2,price:10000});
+  h.alloc.trades['cut:example-rebuy:0'].at='2026-12-04T10:00:00Z';
+  h.fill(2);
+  h.alloc.trades[h.key].at='2026-12-04T11:00:00Z';
+  h.ctx.applyRebuyCut(1,{shares:7,price:10000});
+  assert.deepEqual([h.item.shares,h.item.averagePrice],[1,11250]);
+  h.els.rReset.onclick();
+  assert.equal(h.alloc.trades,undefined);
+  assert.deepEqual([h.item.shares,h.item.averagePrice],[8,12000]);
+});
+
 test('초기화는 뒤의 손절을 먼저 풀면 원가가 복원되는 정상 사례를 막지 않는다',()=>{
   const h=averageRebuy(4,12000);
   h.fill(2);

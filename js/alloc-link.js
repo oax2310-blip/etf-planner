@@ -385,15 +385,23 @@ function rebuyAverageRecoverable(a,key,snapshot,trade){
 function allowRebuyAverageEdit(a,keys,trade,{undo=false,resizeSale=false,batch=false}={}){
   if(!a?.trades)return true;
   const selected=new Set(keys), trades=Object.entries(a.trades);
-  const markedByAccount=new Map(),addsByAccount=new Map();
+  const markedByAccount=new Map(),addsByAccount=new Map(),sellsByAccount=new Map();
   if(!batch)for(const key of selected){
     if(!rebuyAverageRecoverable(a,key,buyAverageBefore(a,key),trade))return false;
   }
   for(const [key,rec] of trades){
     for(const row of Array.isArray(rec?.items)?rec.items:[]){
       const shares=finite(row?.shares);
-      if(!(shares>0))continue;
-      const fill={key,when:Date.parse(rec.at),shares},adds=addsByAccount.get(row.id)||[];
+      if(!shares)continue;
+      const fill={key,when:Date.parse(rec.at),shares};
+      if(shares<0){
+        if(batch&&selected.has(key)){
+          const rows=sellsByAccount.get(row.id)||[];
+          rows.push(fill);sellsByAccount.set(row.id,rows);
+        }
+        continue;
+      }
+      const adds=addsByAccount.get(row.id)||[];
       adds.push(fill);addsByAccount.set(row.id,adds);
       if(!key.startsWith("rebuy:")||row.converted||plus(row.execPrice)===null)continue;
       const it=uniqueAllocItem(a,row.id);
@@ -422,7 +430,10 @@ function allowRebuyAverageEdit(a,keys,trade,{undo=false,resizeSale=false,batch=f
       const later=fills.filter(fill=>!(fill.when<saleAt));
       if(!later.length||!selected.has(key)&&!later.some(fill=>selected.has(fill.key)))continue;
       const laterAdds=(addsByAccount.get(row.id)||[]).filter(fill=>!(fill.when<saleAt));
-      const held=finite(it.shares)||0,remove=laterAdds.reduce((sum,fill)=>sum+(selected.has(fill.key)?fill.shares:0),0);
+      // 함께 되돌리는 뒤의 매도는 이 앞선 매도에 도달하기 전에 보유에 복원된다.
+      const held=(finite(it.shares)||0)-(sellsByAccount.get(row.id)||[]).reduce((sum,fill)=>
+        sum+(fill.when>saleAt?fill.shares:0),0);
+      const remove=laterAdds.reduce((sum,fill)=>sum+(selected.has(fill.key)?fill.shares:0),0);
       // 같은 계좌에 새 평단의 근거가 남는다면 그 근거를 지우지 않는 매수 취소는 허용한다.
       if(!selected.has(key)&&held>remove&&later.some(fill=>!selected.has(fill.key)))continue;
       if(held<=laterAdds.reduce((sum,fill)=>sum+fill.shares,0)){
@@ -495,6 +506,23 @@ function forget(keys,label,commit=()=>true,trade){
     return !hit.length||savedAllocation(revert?()=>tradeToast(`자산 배분 되돌림 · ${hit.length}건`):null);
   });
 }
+// 명목 수량이 같아도 추종 ETF 환산 매도는 가격·금액 정정으로 실제 계좌 수량이 달라질 수 있다.
+function rescaleSaleChangesHoldings(a,key,record,trade,previousQty){
+  const rows=Array.isArray(record?.items)?record.items:[],ids=new Set(rows.filter(row=>finite(row?.shares)<0).map(row=>row.id));
+  if(!ids.size)return false;
+  const affected=new Set(rows.map(row=>row?.id)),itemCopies=new Map();
+  const groups=(a.groups||[]).map(g=>({...g,items:(g.items||[]).map(it=>{
+    if(!affected.has(it.id))return it;
+    const copy={...it};
+    if(ids.has(it.id))itemCopies.set(it.id,{before:it.shares,copy});
+    return copy;
+  })}));
+  const entry={...record,items:record.items.map(row=>({...row}))};
+  if(entry.qty==null&&previousQty>0)entry.qty=previousQty;
+  const draft={...a,groups,trades:{...a.trades,[key]:entry}};
+  rescaleTrade(draft,key,trade);
+  return [...itemCopies.values()].some(({before,copy})=>before!==copy.shares);
+}
 // 수량·가격·금액 정정은 이미 반영한 양을 같은 비율로 맞춘다.
 function rescale(key,trade,saveSource=false,commit,previousQty){
   if(!tradeAccountsSafe(allocOf(),[key]))return false;
@@ -503,9 +531,7 @@ function rescale(key,trade,saveSource=false,commit,previousQty){
     const adjusted=existing&&(commit||saveSource&&key.startsWith("buy:"))&&typeof linkedRecords==="object"&&typeof state==="object"
       ?linkedRecords.tradeEditInAssets({planner:state,assets:{allocation:a}},key,trade):trade;
     if(!adjusted){toast("기존 체결의 분할 단위를 확인할 수 없습니다.");return false;}
-    const previous=plus(existing?.qty)??plus(previousQty),next=plus(adjusted?.qty);
-    const resizeSale=Array.isArray(existing?.items)&&existing.items.some(row=>finite(row?.shares)<0)&&
-      (previous===null||next===null||next!==previous);
+    const resizeSale=existing&&rescaleSaleChangesHoldings(a,key,existing,adjusted,previousQty);
     if(!allowRebuyAverageEdit(a,[key],adjusted,{resizeSale}))return false;
     if(commit&&!commit())return false;
     if(!existing)return !saveSource||savedAllocation();
