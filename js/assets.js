@@ -513,7 +513,7 @@ function openItem(id, groupId){
     const currency=p.currency==="USD"?"달러 (USD)":p.currency==="KRW"?"원 (KRW)":"종목 통화";
     currencyInput.hidden=!coin;
     el("averagePriceLabel").textContent=`평균매수가 (${currency} · 1${unit} 기준)`;
-    el("averagePriceHint").textContent=averageCleared?"0주 때 남은 평균매수가를 비웠습니다. 새 평균매수가를 입력하세요.":coin?"선택한 통화의 1 BTC 평균매수가를 입력하세요. 비우고 저장하면 삭제됩니다.":"실제 보유 종목의 통화로 입력하세요. 비우고 저장하면 삭제됩니다.";
+    el("averagePriceHint").textContent=p.shares===0&&(initialShares!==0&&f.shares.value!==initial.shares||averageTouched)?"보유 0주로 저장하면 평균매수가는 남기지 않습니다.":averageCleared?"0주 때 남은 평균매수가를 비웠습니다. 새 평균매수가를 입력하세요.":coin?"선택한 통화의 1 BTC 평균매수가를 입력하세요. 비우고 저장하면 삭제됩니다.":"실제 보유 종목의 통화로 입력하세요. 비우고 저장하면 삭제됩니다.";
     const converted=p.currentPriceKRW!==undefined?` · ${p.currentPriceKRW===null?p.fx===null?"환율 대기":"원화 환산 대기":`원화 환산 ${wonA(p.currentPriceKRW)}`}`:"";
     el("averagePriceHolding").innerHTML=`<span>보유 수량 <b>${p.shares===null?"미입력":`${nfShares.format(p.shares)}${unit}`}</b></span><span>현재가 <b>${p.q?quoteText(p.q):"시세 대기"}${converted}</b></span>`;
     el("averagePricePreview").innerHTML=invalid?`<p class="hint">${invalidMessage}</p>`:p.shares===0?zeroHoldingA(unit):
@@ -560,10 +560,12 @@ function openItem(id, groupId){
     if(id&&!current){alert("이 보유 항목이 삭제되어 저장하지 않았습니다.");dlg("itemDialog").close();return;}
     if(!a?.groups.length){alert("먼저 그룹을 추가하세요.");return;}
     // 빈 수량으로 저장하는 것은 0주를 유지하는 것과 다르다. 표시 복원은 하되, 수량 미입력으로 돌아가며
-    // 0주에만 남아 있던 값을 다음 양수 입력에 넘기지는 않는다. 직접 입력한 평균가는 예외다.
-    const discardZeroAverage=averageCleared||initialShares===0&&average!==null&&!averageTouched&&f.shares.value.trim()==="";
-    const sharesEdited=f.shares.value!==initial.shares;
-    const addingShares=sharesEdited&&numIn(f.shares.value)>0;
+    // 0주에만 남아 있던 값을 다음 양수 입력에 넘기지는 않는다. 실제로 보유를 수동 정리한 경우
+    // 다음 체결이 새 평단으로 시작할 수 있도록 이전 평균가를 지운다(자동 매도·취소의 잔여값은 변경하지 않는다).
+    const sharesEdited=f.shares.value!==initial.shares, submittedShares=numIn(f.shares.value);
+    const manualZero=submittedShares===0&&(averageTouched||sharesEdited&&initialShares!==0);
+    const discardZeroAverage=manualZero||averageCleared||initialShares===0&&average!==null&&!averageTouched&&f.shares.value.trim()==="";
+    const addingShares=sharesEdited&&submittedShares>0;
     const becameEmpty=current?.it.shares===0&&initialShares!==0&&!averageTouched&&addingShares;
     const basisChanged=current&&(current.it.shares!==initialShares||current.it.averagePrice!==initialAverage||
       current.it.averageCurrency!==initialAverageCurrency);

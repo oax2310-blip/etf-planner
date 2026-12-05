@@ -3752,3 +3752,92 @@ test('저장된 계획 검색: 계획을 고르면 검색어를 지워 다시 �
   const s=r.element('purchasePlanSearch');s.value='배당';s.oninput();r.render();assert.match(r.html(),/id="purchasePlanSearch" value="배당"/);
   r.inputs('[data-purchase-select]').find(x=>x.dataset.purchaseSelect==='k').onclick();assert.match(r.html(),/id="purchasePlanSearch" value=""/,'고르면 검색어 지움');
 });
+
+test('새 평단 뒤 옛 분할매수는 가격·수량·취소 입력에서 자산과 원본을 함께 보존한다',()=>{
+  for(const manual of [false,true])for(const newer of ['buy','rebuy'])for(const action of ['price','qty','zero','uncheck']){
+    const r=setup({manual,price:100,budget:0.1,manualShares:8,manualAmount:0.08});
+    const shares=manual?'[data-purchase-shares]':'[data-purchase-buy-shares]';
+    const done=manual?'[data-purchase-done]':'[data-purchase-buy]';
+    const key=manual?'buy:a:s':'buy:a:end',next=newer==='buy'?'buy:a:current':'rebuy:example:25선:0';
+    r.item.shares=0;delete r.item.averagePrice;r.render();
+    r.change(shares,2);
+    r.doc.allocation.trades[key].at='2026-12-04T09:00:00Z';
+    assert.equal(r.doc.allocation.trades[key].items[0].avgFresh,true);
+    r.item.shares=0;delete r.item.averagePrice;
+    r.link.check({key:next,ticker:r.item.ticker,trade:{sign:1,qty:1,price:100,currency:'KRW'},commit:()=>next});
+    r.doc.allocation.trades[next].at='2026-12-04T10:00:00Z';
+    assert.deepEqual([r.item.shares,r.item.averagePrice,r.doc.allocation.trades[next].items[0].avgFresh],[1,100,true]);
+    r.item.shares=3;r.render();const before=JSON.stringify(r.doc),writes=[];
+    r.store.saveSection=s=>writes.push(s);
+    if(action==='price')r.change('[data-purchase-exec]',80);
+    if(action==='qty')r.change(shares,3);
+    if(action==='zero')r.change(shares,0);
+    if(action==='uncheck')r.change(done,false);
+    assert.equal(JSON.stringify(r.doc),before,JSON.stringify({manual,newer,action}));
+    assert.deepEqual(writes,[]);
+  }
+});
+
+test('반영 계좌를 옮긴 옛 회차의 수량 입력은 새 평단 있는 다음 반영 계좌로 섞이지 않는다',()=>{
+  const r=averageFixture({budget:0.12}),{other,move}=linkedAccounts(r,{tradeTicker:'111111',price:100});
+  delete other.tradeTicker;other.shares=0;r.render();
+  r.fill(4);r.doc.allocation.trades['buy:a:end'].at='2026-12-04T09:00:00Z';
+  const next='rebuy:example:25선:0';
+  r.link.check({key:next,ticker:other.ticker,targetId:other.id,trade:{sign:1,qty:1,price:100,currency:'KRW'},commit:()=>next});
+  r.doc.allocation.trades[next].at='2026-12-04T10:00:00Z';
+  assert.deepEqual([other.shares,other.averagePrice,r.doc.allocation.trades[next].items[0].avgFresh],[1,100,true]);
+  move('b',-1);
+  const before=JSON.stringify(r.doc),writes=r.writes.length;
+  r.fill(6);r.cancel();
+  assert.equal(JSON.stringify(r.doc),before);
+  assert.equal(r.writes.length,writes);
+  r.change('[data-purchase-exec]',110);
+  nearAverage(r.item.averagePrice,890/9);
+  assert.deepEqual([other.shares,other.averagePrice],[1,100],'직접 변경된 원래 계좌만 정정');
+});
+
+test('직접 호출된 체결가·이동 연동도 새 시작점이 있는 현재 원장을 바꾸지 않는다',()=>{
+  const r=averageFixture({budget:0.12,shares:0,average:null});
+  r.fill(2);
+  const key='buy:a:end',next='rebuy:example:25선:0';
+  r.doc.allocation.trades[key].at='2026-12-04T09:00:00Z';
+  r.item.shares=0;delete r.item.averagePrice;
+  r.link.check({key:next,ticker:r.item.ticker,targetId:r.item.id,trade:{sign:1,qty:1,price:100,currency:'KRW'},commit:()=>next});
+  r.doc.allocation.trades[next].at='2026-12-04T10:00:00Z';
+  r.item.shares=3;
+  const before=JSON.stringify(r.doc),writes=r.writes.length;
+  const updated={sign:1,qty:2,price:100,execPrice:80,currency:'KRW',value:0.02};
+  assert.equal(r.link.reprice(key,updated),false);
+  assert.equal(r.link.shift({key,ticker:r.item.ticker,targetId:r.item.id,trade:updated,total:{qty:4,value:0.04}}),false);
+  assert.equal(JSON.stringify(r.doc),before);
+  assert.equal(r.writes.length,writes);
+});
+
+test('분할매수 일부 수량을 줄여도 0주·음수 배정이 된 계좌의 최초 평단 경계를 보존한다',()=>{
+  for(const qty of [2,1]){
+    const r=averageFixture({budget:10.8,price:9000,shares:2,average:12000}),
+      {other,move}=linkedAccounts(r,{tradeTicker:'111111',price:9000});
+    delete other.tradeTicker;
+    const old='rebuy:old:25선:0',key='buy:a:end',next='buy:separate:next';
+    r.link.check({key:old,ticker:r.item.ticker,targetId:r.item.id,trade:{sign:1,qty:2,price:9000,currency:'KRW'},commit:()=>old});
+    r.doc.allocation.trades[old].at='2026-12-04T09:00:00Z';
+    assert.deepEqual([r.item.shares,r.item.averagePrice],[4,10500]);
+    r.item.shares=0;delete r.item.averagePrice;r.render();
+    r.fill(1);r.doc.allocation.trades[key].at='2026-12-04T10:00:00Z';
+    assert.equal(r.record().items[0].avgFresh,true);
+    move(other.id,-1);r.fill(3);
+    r.link.check({key:next,ticker:r.item.ticker,targetId:r.item.id,trade:{sign:1,qty:2,price:9000,currency:'KRW'},commit:()=>next});
+    r.doc.allocation.trades[next].at='2026-12-04T11:00:00Z';
+    const holdings=other.shares;
+    move(r.item.id,-1);r.fill(qty);
+    assert.deepEqual([r.item.shares,r.item.averagePrice,other.shares],[qty,9000,holdings]);
+    const a=r.record().items.find(row=>row.id===r.item.id);
+    assert.deepEqual([a?.shares,a?.execPrice,a?.avgFresh],[qty-2,9000,true]);
+    assert.equal(vm.runInContext('externalData.assets',r.ctx)(r.doc).allocation.trades[key].items[0].avgFresh,true);
+    const before=JSON.stringify(r.doc),writes=r.writes.length;
+    assert.equal(r.link.rescale(old,{sign:1,qty:2,price:8000,currency:'KRW',ticker:r.item.ticker}),false);
+    r.cancel();
+    assert.equal(JSON.stringify(r.doc),before);
+    assert.equal(r.writes.length,writes);
+  }
+});
