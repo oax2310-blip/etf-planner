@@ -419,8 +419,9 @@ function allowAverageEpochEdit(a,keys,extraIds=[],kept=null,removeOrigin=false,p
     const affected=proposed?new Set(buyAverageChanges(a,key,buyAverageBefore(a,key),proposed).map(x=>x.id)):null;
     if(shiftTrade)for(const id of extraIds)affected.add(id);
     const ids=new Set(extraIds),at=Date.parse(rec.at),rows=Array.isArray(rec.items)?rec.items:[];
-    // 통합 매도의 새 계좌는 이전 반영 행이 없어 매도 되돌림 검사만으로는 잡히지 않는다.
-    const newSaleIds=removeOrigin&&key.startsWith("sell:")?new Set(extraIds.filter(id=>
+    // 통합 매도의 새 배정과 0주 환산 행은 기존 차감 없이 새 수량만 생기는 정정이다.
+    // 호출부는 사본에서 수량이 실제 바뀌는 계좌 또는 통합 매도에서 새로 반영할 계좌만 넘긴다.
+    const newSaleIds=extraIds.length&&(key.startsWith("sell:")||key.startsWith("cut:"))?new Set(extraIds.filter(id=>
       !rows.some(row=>row?.id===id&&finite(row.shares)<0))):null;
     for(const row of rows){
       const qty=finite(row?.shares);
@@ -653,12 +654,14 @@ function allowRebuyAverageEdit(a,keys,trade,{undo=false,resizeSale=false,batch=f
         average!==null&&adds.every(fill=>fill.when>saleAt&&fill.price!==null)&&
         Math.abs(average-adds.reduce((sum,fill)=>sum+fill.shares*fill.price,0)/bought)<=Math.max(1,average)*1e-10;
   };
+  const resizedSales=resizeSale?new Set(extraIds):null;
   for(const [key,rec] of trades){
+    const selectedSale=selected.has(key);
     for(const row of Array.isArray(rec?.items)?rec.items:[]){
-      if(!(finite(row?.shares)<0)||selected.has(key)&&kept?.has(row.id))continue;
+      // 이전에 0주였어도 사본에서 새 차감이 생기면 매도 구간을 확인한다.
+      if(!(finite(row?.shares)<0||selectedSale&&resizedSales?.has(row?.id))||selectedSale&&kept?.has(row.id))continue;
       const saleAt=Date.parse(rec.at), it=uniqueAllocItem(a,row.id);
       if(!it)continue;
-      const selectedSale=selected.has(key);
       const evidence=new Set([...(markedByAccount.get(row.id)||[]),...(quantityEditsByAccount.get(row.id)||[])]);
       if(selectedSale&&(undo||resizeSale)){
         const subsequent=afterSale(row.id,saleAt).filter(fill=>reflectedBuyIncrease(fill.key,fill.shares)&&!evidence.has(fill));
@@ -680,7 +683,7 @@ function allowRebuyAverageEdit(a,keys,trade,{undo=false,resizeSale=false,batch=f
       if(!selectedSale&&retainedOrigin(row.id,fills)>saleAt)continue;
       // 새 avgFresh가 없어도 가장 가까운 매도가 실제 전량 매도이고 확인된 후속 매수만 정정한다면,
       // 앞선 매도까지 다시 복원할 필요는 없다. 취소·초기화에는 적용하지 않는다.
-      const {at:latest,count}=latestSaleByAccount.get(row.id);
+      const {at:latest,count}=latestSaleByAccount.get(row.id)||{at:saleAt,count:0};
       const currentlyPositive=fills.every(fill=>!selected.has(fill.key)||fill.shares>0);
       const keepsPositive=retainedBuyAllocations?.has(row.id)&&currentlyPositive;
       if(amend&&keepsPositive&&!selectedSale&&saleAt<latest&&fills.every(fill=>!selected.has(fill.key)||fill.when>latest&&

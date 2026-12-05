@@ -1253,28 +1253,40 @@ test('전량 매도 뒤 현재 보유가 최신 체결로 입증되면 더 오�
 });
 
 test('환산으로 0주인 옛 손절은 새 평단 뒤 실제 매도량이 생기는 가격 정정만 막는다',()=>{
-  const h=averageRebuy(4,12000),cut='cut:example-rebuy:0',fresh='buy:current:new';
-  h.item.ticker='222222';h.item.tradeTicker='111111';
-  h.api.check({ticker:'222222',key:cut,label:'가상 환산 손절',
-    picks:[{id:h.item.id,unit:'shares',n:1}],
-    trade:{sign:-1,qty:1,price:10000,currency:'KRW'},commit:()=>{h.card.cuts=[{shares:1,price:10000}];return cut;}});
-  h.alloc.trades[cut].at='2026-12-04T09:00:00Z';
-  const price=value=>h.handlers["[data-cut-price]"](value,{value,dataset:{cutPrice:"0"},setCustomValidity(){},getAttribute:()=>null});
-  price("5000");
-  assert.deepEqual([h.alloc.trades[cut].items[0].shares,h.alloc.trades[cut].items[0].exact],[0,-0.5]);
-  h.item.shares=0;delete h.item.averagePrice;
-  h.api.check({key:fresh,ticker:'111111',trade:{sign:1,qty:1,price:9000,currency:'KRW'},commit:()=>fresh});
-  h.alloc.trades[fresh].at='2026-12-04T10:00:00Z';
-  assert.deepEqual([h.item.shares,h.item.averagePrice,h.alloc.trades[fresh].items[0].avgFresh],[1,9000,true]);
-  price("6000");
-  assert.deepEqual([h.alloc.trades[cut].items[0].shares,h.alloc.trades[cut].items[0].exact,h.card.cuts[0].price],[0,-0.6,6000]);
-  const before=JSON.stringify([h.ctx.state,h.alloc]),writes=h.writes.length;
-  price("15000");
-  assert.equal(JSON.stringify([h.ctx.state,h.alloc]),before);
-  assert.equal(h.writes.length,writes);
-  h.ctx.applyRebuyCut(0,null);
-  assert.equal(h.alloc.trades[cut],undefined);
-  assert.deepEqual([h.item.shares,h.item.averagePrice],[1,9000],"수량 영향 없는 0주 반영 취소는 정상");
+  for(const mode of ['fresh','ordinary','rebuy','no-intervening-record','new-no-price']){
+    const h=averageRebuy(4,12000),cut='cut:example-rebuy:0';
+    const fresh=mode==='ordinary'?'buy:current:new':mode==='rebuy'?'rebuy:current:25선:0':'buy:current:new';
+    h.item.ticker='222222';h.item.tradeTicker='111111';
+    h.api.check({ticker:'222222',key:cut,label:'가상 환산 손절',
+      picks:[{id:h.item.id,unit:'shares',n:1}],
+      trade:{sign:-1,qty:1,price:10000,currency:'KRW'},commit:()=>{h.card.cuts=[{shares:1,price:10000}];return cut;}});
+    h.alloc.trades[cut].at='2026-12-04T09:00:00Z';
+    const price=value=>h.handlers["[data-cut-price]"](value,{value,dataset:{cutPrice:"0"},setCustomValidity(){},getAttribute:()=>null});
+    price("5000");
+    assert.deepEqual([h.alloc.trades[cut].items[0].shares,h.alloc.trades[cut].items[0].exact],[0,-0.5]);
+    if(mode==='fresh'){h.item.shares=0;delete h.item.averagePrice;}
+    else if(mode==='no-intervening-record')h.item.shares=0; // 기존 평균가가 남은 수동 보유 초기화.
+    else{
+      const sale='sell:separate:0';
+      h.api.check({key:sale,ticker:'111111',trade:{sign:-1,qty:4,price:10000,currency:'KRW'},commit:()=>sale});
+      h.alloc.trades[sale].at='2026-12-04T09:30:00Z';
+      assert.deepEqual([h.item.shares,h.item.averagePrice],[0,12000],mode);
+    }
+    if(mode==='new-no-price'){h.item.shares=1;delete h.item.averagePrice;}
+    const quantity=mode==='new-no-price'?2:1,average=mode==='new-no-price'?undefined:9000;
+    h.api.check({key:fresh,ticker:'111111',trade:{sign:1,qty:1,price:9000,currency:'KRW'},commit:()=>fresh});
+    h.alloc.trades[fresh].at='2026-12-04T10:00:00Z';
+    assert.deepEqual([h.item.shares,h.item.averagePrice,h.alloc.trades[fresh].items[0].avgFresh],[quantity,average,mode==='fresh'?true:undefined],mode);
+    price("6000");
+    assert.deepEqual([h.alloc.trades[cut].items[0].shares,h.alloc.trades[cut].items[0].exact,h.card.cuts[0].price],[0,-0.6,6000]);
+    const before=JSON.stringify([h.ctx.state,h.alloc]),writes=h.writes.length;
+    price("15000");
+    assert.equal(JSON.stringify([h.ctx.state,h.alloc]),before,mode);
+    assert.equal(h.writes.length,writes);
+    h.ctx.applyRebuyCut(0,null);
+    assert.equal(h.alloc.trades[cut],undefined);
+    assert.deepEqual([h.item.shares,h.item.averagePrice],[quantity,average],"수량 영향 없는 0주 반영 취소는 정상");
+  }
 });
 
 test('표식 없이 최신 매도 뒤 매수만 입증된 다계좌는 0주가 되는 예외를 열지 않는다',()=>{
