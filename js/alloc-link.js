@@ -382,7 +382,7 @@ function rebuyAverageRecoverable(a,key,snapshot,trade){
   return true;
 }
 // 0주에서 새 평균가를 만들었다는 기존 분할매수 표식은 해당 계좌의 시작점이다.
-function accountSaleBasisProven(a,id,key,saleAt,trades){
+function accountSaleBasisProof(a,id,key,saleAt,trades){
   let anchor=-Infinity;
   const it=uniqueAllocItem(a,id),ticker=linkTicker(assetTradeTicker(it));
   for(const [name,entry] of trades){
@@ -390,7 +390,8 @@ function accountSaleBasisProven(a,id,key,saleAt,trades){
     if(name.startsWith("buy:")&&at<saleAt&&at>anchor&&Array.isArray(entry?.items)&&entry.items.some(row=>
         row?.id===id&&!row.converted&&row.avgFresh===true&&finite(row.shares)>0&&plus(row.execPrice)!==null))anchor=at;
   }
-  if(!it||!Number.isFinite(anchor)||!ticker||rebuyAverageSplitUncertain(it,{at:new Date(anchor).toISOString()}))return false;
+  if(!it||!Number.isFinite(anchor)||!ticker)return null;
+  if(rebuyAverageSplitUncertain(it,{at:new Date(anchor).toISOString()}))return false;
   const timeline=[];
   for(const [name,entry] of trades){
     const at=Date.parse(entry?.at);
@@ -399,23 +400,32 @@ function accountSaleBasisProven(a,id,key,saleAt,trades){
       if(row?.id!==id)continue;
       const qty=finite(row.shares);
       if(qty===null||!Number.isFinite(at))return false;
-      if(qty)timeline.push({name,at,qty});
+      if(qty)timeline.push({name,at,qty,price:row.converted?null:plus(row.execPrice)});
     }
   }
   timeline.sort((x,y)=>x.at-y.at);
-  let held=0,seen=false,previous=-Infinity;
-  for(const {name,at,qty} of timeline){
+  let held=0,average=0,seen=false,previous=-Infinity;
+  for(const {name,at,qty,price} of timeline){
     if(at===previous)return false;
-    previous=at;held+=qty;
+    previous=at;
+    const next=held+qty;
+    if(next<=1e-6)return false; // 중간에 0주면 표식의 원가가 그 이후 보유에 이어졌는지 입증할 수 없다.
+    if(qty>0){
+      if(price===null)return false;
+      average=Number(((held*average+qty*price)/next).toPrecision(12));
+      if(!Number.isFinite(average)||average<=0)return false;
+    }
+    held=next;
     if(name===key)seen=true;
-    if(held<=1e-6)return false; // 중간에 0주면 표식의 원가가 그 이후 보유에 이어졌는지 입증할 수 없다.
   }
-  const actual=finite(it.shares);
-  return seen&&actual!==null&&Math.abs(actual-held)<=1e-6;
+  const actual=finite(it.shares),actualAverage=plus(it.averagePrice);
+  return seen&&actual!==null&&Math.abs(actual-held)<=1e-6&&actualAverage!==null&&
+    Math.abs(actualAverage-average)<=Math.max(1,average)*1e-10;
 }
 // 카드의 이탈 전 보유와 계좌별 증감이 맞지 않으면, 뒤의 수동 수량을 손절 전 잔여 물량으로 간주하지 않는다.
 function saleBasisUncertain(a,accountId,key,saleAt,trades){
-  if(accountSaleBasisProven(a,accountId,key,saleAt,trades))return false;
+  const accountProof=accountSaleBasisProof(a,accountId,key,saleAt,trades);
+  if(accountProof!==null)return !accountProof; // 알려진 계좌 원가가 상충하면 카드의 합계 수량으로 우회하지 않는다.
   const match=/^cut:(.+):(\d+)$/.exec(key);
   if(!match||!Number.isFinite(saleAt)||typeof state!=="object")return true;
   const [,owner,slot]=match,rebuy=state.rebuy,list=Array.isArray(rebuy?.items)?rebuy.items:rebuy?[rebuy]:[];

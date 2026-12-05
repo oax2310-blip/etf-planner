@@ -581,6 +581,30 @@ test('여러 계좌라도 기존 최초 평단 표식과 계좌 수량으로 증
   assert.deepEqual([h.item.shares,h.item.averagePrice,other.shares,other.averagePrice],[4,12000,5,15000]);
 });
 
+test('첫 평단 표식 뒤 수동 0주를 거쳐 수량 장부만 일치하면 원가 불일치로 복원을 막는다',()=>{
+  for(const multiple of [false,true]){
+    const h=averageRebuy(0,null),other={id:'asset-other',name:'가상 계좌 B',ticker:h.item.ticker,shares:5,averagePrice:15000};
+    if(multiple)h.alloc.groups[0].items.push(other);
+    h.card.shares=multiple?9:4;
+    const initial='buy:asset-example:start',cut='cut:example-rebuy:0';
+    const pick=(key,sign,qty,price,commit)=>h.api.check({key,ticker:h.item.ticker,label:'가상 회차',
+      picks:[{id:h.item.id,unit:'shares',n:qty}],trade:{sign,qty,price,currency:'KRW',ticker:h.item.ticker},commit});
+    pick(initial,1,4,12000,()=>initial);
+    assert.equal(h.alloc.trades[initial].items[0].avgFresh,true);
+    h.alloc.trades[initial].at='2026-12-04T09:00:00Z';
+    pick(cut,-1,2,10000,()=>{h.card.cuts=[{shares:2,price:10000}];return cut;});
+    h.alloc.trades[cut].at='2026-12-04T10:00:00Z';
+    h.item.shares=0;
+    pick(h.key,1,1,9000,()=>{h.card.stages[0].buys=[{shares:1,price:9000}];return h.key;});
+    assert.deepEqual([h.item.shares,h.item.averagePrice],[1,9000]);
+    h.item.shares=3; // 장부상 4-2+1과 같아도 장부로 계산한 평단(11,000원)은 아니다.
+    const before=JSON.stringify([h.ctx.state,h.alloc]),writes=h.writes.length;
+    h.els.rReset.onclick();
+    assert.equal(JSON.stringify([h.ctx.state,h.alloc]),before,multiple?'다계좌':'단일 계좌 fallback도 금지');
+    assert.equal(h.writes.length,writes);
+  }
+});
+
 test('전량 손절·재매수 뒤 수동으로 수량만 늘려도 옛 평단이 입증되지는 않는다',()=>{
   for(const change of ['qty','price','another-buy']){
     const h=averageRebuy(4,12000);h.card.cuts=[];
