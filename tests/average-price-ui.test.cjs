@@ -2154,3 +2154,25 @@ test('수정 중 다른 탭이 바꾼 평균가를 자동 비우기가 지우지
   assert.deepEqual(h.writes,[]);
   assert.equal(h.node('itemDialog').open,true);
 });
+
+test('0주에서 수량 빈칸을 저장하면 이전 평균가가 다음 수정 창의 양수 보유에 되살아나지 않는다',()=>{
+  const data=fixture(),item=data.allocation.groups[0].items[0];
+  Object.assign(item,{shares:0,averagePrice:50.1234});
+  const h=page(data);
+  h.open('a');h.field('shares','1');assert.equal(h.input.value,'');
+  h.field('shares','');assert.equal(h.input.value,'50.1','저장 전에는 값 복원');
+  h.submit();assert.equal(Object.hasOwn(item,'shares'),false);assert.equal(Object.hasOwn(item,'averagePrice'),false);
+  h.open('a');h.field('shares','1');h.submit();
+  assert.equal(item.shares,1);assert.equal(Object.hasOwn(item,'averagePrice'),false);
+});
+
+test('양수 보유를 수정하는 중 다른 탭에서 0주가 되면 옛 평균가를 붙여 저장하지 않는다',()=>{
+  const data=fixture(),item=data.allocation.groups[0].items[0];
+  Object.assign(item,{shares:1,averagePrice:50});
+  const h=page(data);h.open('a');h.field('shares','2');
+  const next=structuredClone(data);next.allocation.groups[0].items[0].shares=0;
+  h.replaceDoc(next);h.submit();
+  assert.equal(next.allocation.groups[0].items[0].shares,0);
+  assert.deepEqual(h.writes,[]);
+  assert.match(h.alerts[0],/수정 창을 다시 열어/);
+});

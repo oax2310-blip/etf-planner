@@ -558,7 +558,12 @@ function openItem(id, groupId){
     const current=id?findItem(id):null;
     if(id&&!current){alert("이 보유 항목이 삭제되어 저장하지 않았습니다.");dlg("itemDialog").close();return;}
     if(!a?.groups.length){alert("먼저 그룹을 추가하세요.");return;}
-    if(averageCleared&&current&&(current.it.shares!==initialShares||current.it.averagePrice!==initialAverage||
+    // 빈 수량으로 저장하는 것은 0주를 유지하는 것과 다르다. 표시 복원은 하되, 수량 미입력으로 돌아가며
+    // 0주에만 남아 있던 값을 다음 양수 입력에 넘기지는 않는다. 직접 입력한 평균가는 예외다.
+    const discardZeroAverage=averageCleared||initialShares===0&&average!==null&&!averageTouched&&f.shares.value.trim()==="";
+    const becameEmpty=current?.it.shares===0&&initialShares!==0&&!averageTouched&&
+      f.shares.value!==initial.shares&&numIn(f.shares.value)>0;
+    if(becameEmpty||discardZeroAverage&&current&&(current.it.shares!==initialShares||current.it.averagePrice!==initialAverage||
       current.it.averageCurrency!==initialAverageCurrency)){
       alert("보유 수량 또는 평균매수가가 바뀌었습니다. 수정 창을 다시 열어 주세요.");return;
     }
@@ -569,7 +574,8 @@ function openItem(id, groupId){
     // 체결된 분할매수의 기준 티커를 바꿔도 옛 회차 기준가는 변환하지 않는다.
     const tickerMessage=typeof goldEstimate==="object"?goldEstimate.tickerChangeMessage(target,draft):"";
     if(tickerMessage&&!confirm(tickerMessage))return;
-    if(draft.averageCurrency!=="KRW"||(!averageCleared&&!plus(draft.averagePrice))||purchaseQuoteKind(assetTradeTicker(draft))!=="코인")delete draft.averageCurrency;
+    if(discardZeroAverage)delete draft.averagePrice;
+    if(draft.averageCurrency!=="KRW"||(!discardZeroAverage&&!plus(draft.averagePrice))||purchaseQuoteKind(assetTradeTicker(draft))!=="코인")delete draft.averageCurrency;
     // 금액·기존 수동 시세는 입력란 제거와 관계없이 유지한다. 평가 기준가는 보유량·코드를 실제 수정할 때만 갱신한다.
     const marketFields=x=>JSON.stringify([x.amount,x.ticker,x.tradeTicker,x.shares]);
     if(!current||marketFields(target)!==marketFields(draft))resetBase(draft,prices,a);
