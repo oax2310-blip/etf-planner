@@ -1451,3 +1451,60 @@ test('최초 평단 표식 없는 옛 매도가 둘이면 후속 매수 합계�
     }
   }
 });
+
+test('평단 표식 없이 반영한 재매수도 두 부분 매도 뒤 수량이 바뀌면 양쪽을 보존한다',()=>{
+  for(const mode of ['qty','cancel','reset','reset-linked','both','other-only','price','keep','no-sale','no-average','no-average-cancel']){
+    const h=averageRebuy(4,null);
+    const multi=mode==='both'||mode==='other-only';
+    const b={id:'asset-b',name:'가상 계좌 B',ticker:h.item.ticker,shares:8,averagePrice:12000};
+    if(multi)h.alloc.groups[0].items.push(b);
+    for(const i of mode==='no-sale'?[]:[0,1]){
+      const linked=mode==='reset-linked',key=(linked?'cut:example-rebuy:':'sell:example:')+i;
+      if(linked){
+        if(!i)h.card.cuts=[];
+        h.ctx.applyRebuyCut(i,{shares:1,price:10000});
+      }else h.api.check({key,ticker:h.item.ticker,trade:{sign:-1,qty:1,price:10000,currency:'KRW'},
+        picks:[{id:h.item.id,unit:'shares',n:1}],commit:()=>key});
+      h.alloc.trades[key].at='2026-12-04T0'+(8+i)+':00:00Z';
+    }
+    if(multi){
+      h.api.check({key:h.key,ticker:h.item.ticker,trade:{sign:1,qty:3,price:9000,currency:'KRW'},
+        picks:[{id:h.item.id,unit:'shares',n:1},{id:b.id,unit:'shares',n:2}],
+        commit:()=>{h.card.stages[0].buys=[{shares:3,price:9000}];return h.key;}});
+    }else h.fill(1);
+    h.alloc.trades[h.key].at='2026-12-04T10:00:00Z';
+    assert.equal(h.entry().execPrice,undefined,mode);
+    assert.equal(h.item.shares,mode==='no-sale'?5:3,mode);
+    if(multi)assert.equal(h.alloc.trades[h.key].items[1].execPrice,9000,mode);
+    if(!mode.startsWith("no-average"))Object.assign(h.item,{shares:1,averagePrice:9000});
+    const before=JSON.stringify([h.ctx.state,h.alloc]),writes=h.writes.length;
+    if(mode==='qty'||mode==='no-sale'||mode==='no-average')h.fill(3);
+    if(mode==='cancel'||mode==='no-average-cancel')h.fill(0);
+    if(mode==='reset'||mode==='reset-linked')h.els.rReset.onclick();
+    if(mode==='both')h.fill(6);
+    if(mode==='other-only')h.fill(4);
+    if(mode==='price')h.price(8000);
+    if(mode==='keep'){
+      const choice=[true,false];h.ctx.confirm=()=>choice.shift();
+      h.els.rReset.onclick();
+    }
+    if(['qty','cancel','reset','reset-linked','both'].includes(mode)){
+      assert.deepEqual([h.item.shares,h.item.averagePrice],[1,9000],mode);
+      assert.equal(JSON.stringify([h.ctx.state,h.alloc]),before,mode);
+      assert.equal(h.writes.length,writes,mode);
+    }else if(mode==='other-only'){
+      assert.deepEqual([h.item.shares,h.item.averagePrice,b.shares,h.card.stages[0].buys[0].shares],[1,9000,11,4],mode);
+    }else if(mode==='keep'){
+      assert.equal(h.alloc.trades[h.key],undefined,mode);
+      assert.deepEqual([h.item.shares,h.item.averagePrice],[1,9000],mode);
+    }else if(mode==='no-average'){
+      assert.deepEqual([h.item.shares,h.item.averagePrice,h.card.stages[0].buys[0].shares],[5,undefined,3],mode);
+    }else if(mode==='no-average-cancel'){
+      assert.deepEqual([h.item.shares,h.item.averagePrice,h.alloc.trades[h.key]],[2,undefined,undefined],mode);
+    }else if(mode==='no-sale'){
+      assert.deepEqual([h.item.shares,h.item.averagePrice,h.card.stages[0].buys[0].shares],[3,9000,3],mode);
+    }else{
+      assert.deepEqual([h.item.shares,h.item.averagePrice,h.card.stages[0].buys[0].price],[1,9000,8000],mode);
+    }
+  }
+});

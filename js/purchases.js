@@ -937,10 +937,10 @@ function renderPurchases(){
   }
   function writeFill(id,r,b,lead=null){
     const found=activeFound(id),plan=found?.it.buyPlan;if(!plan)return render();
-    const ids=lead?[lead.id]:[];
-    if(!preparePurchaseTrade(found.it,r.key,ids,r.recorded))return rejectPurchaseEdit();
+    const ids=lead?[lead.id]:[],averageEdit=r.recorded&&(lead?{shift:buyTrade(found.it,plan,b)}:true);
+    if(!preparePurchaseTrade(found.it,r.key,ids,averageEdit))return rejectPurchaseEdit();
     const snapshot=JSON.stringify(plan);
-    const commit=()=>{if(!preparePurchaseTrade(found.it,r.key,ids,r.recorded)||found.it.buyPlan!==plan||JSON.stringify(plan)!==snapshot)return false;
+    const commit=()=>{if(!preparePurchaseTrade(found.it,r.key,ids,averageEdit)||found.it.buyPlan!==plan||JSON.stringify(plan)!==snapshot)return false;
       if(r.recorded&&(r.line||finite(b.plannedShares)!==null))keepShares(r.key,oldBuy(plan,r));
       if(!r.recorded)dropTrades(k=>k===r.key); // 체결 기록이 없는 회차의 반영 기록은 지운 계획의 것(dropTrades 주석)
       if(r.line)plan.buys={...purchaseBuys(plan),[r.line.key]:b};
@@ -1013,7 +1013,7 @@ function renderPurchases(){
     const id=x.dataset.purchaseExec,found=activeFound(id),plan=found?.it.buyPlan,b=x.dataset.key!==undefined?purchaseBuys(plan)[x.dataset.key]:plan?.stages?.[Number(x.dataset.stage)];
     if(!b||x.dataset.key===undefined&&!purchaseStageRecorded(b)){purchaseEditRejected=true;return false;}
     const key=`buy:${id}:${x.dataset.key??b.id??`#${x.dataset.stage}`}`;
-    if(!preparePurchaseTrade(found.it,key,[],true)){purchaseEditRejected=true;return false;}
+    if(!preparePurchaseTrade(found.it,key,[],"price")){purchaseEditRejected=true;return false;}
     if(n===null||n===finite(execBase(b)))delete b.execPrice;else b.execPrice=n;
     allocLink.reprice(key,buyTrade(found.it,plan,b));return false;
   });
