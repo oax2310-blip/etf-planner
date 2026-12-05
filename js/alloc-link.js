@@ -381,14 +381,47 @@ function rebuyAverageRecoverable(a,key,snapshot,trade){
   }
   return true;
 }
+// 0주에서 새 평균가를 만들었다는 기존 분할매수 표식은 해당 계좌의 시작점이다.
+function accountSaleBasisProven(a,id,key,saleAt,trades){
+  let anchor=-Infinity;
+  const it=uniqueAllocItem(a,id),ticker=linkTicker(assetTradeTicker(it));
+  for(const [name,entry] of trades){
+    const at=Date.parse(entry?.at);
+    if(name.startsWith("buy:")&&at<saleAt&&at>anchor&&Array.isArray(entry?.items)&&entry.items.some(row=>
+        row?.id===id&&!row.converted&&row.avgFresh===true&&finite(row.shares)>0&&plus(row.execPrice)!==null))anchor=at;
+  }
+  if(!it||!Number.isFinite(anchor)||!ticker||rebuyAverageSplitUncertain(it,{at:new Date(anchor).toISOString()}))return false;
+  const timeline=[];
+  for(const [name,entry] of trades){
+    const at=Date.parse(entry?.at);
+    if(at<anchor)continue;
+    for(const row of Array.isArray(entry?.items)?entry.items:[]){
+      if(row?.id!==id)continue;
+      const qty=finite(row.shares);
+      if(qty===null||!Number.isFinite(at))return false;
+      if(qty)timeline.push({name,at,qty});
+    }
+  }
+  timeline.sort((x,y)=>x.at-y.at);
+  let held=0,seen=false,previous=-Infinity;
+  for(const {name,at,qty} of timeline){
+    if(at===previous)return false;
+    previous=at;held+=qty;
+    if(name===key)seen=true;
+    if(held<=1e-6)return false; // 중간에 0주면 표식의 원가가 그 이후 보유에 이어졌는지 입증할 수 없다.
+  }
+  const actual=finite(it.shares);
+  return seen&&actual!==null&&Math.abs(actual-held)<=1e-6;
+}
 // 카드의 이탈 전 보유와 계좌별 증감이 맞지 않으면, 뒤의 수동 수량을 손절 전 잔여 물량으로 간주하지 않는다.
-function rebuySaleBasisUncertain(a,key,saleAt,trades){
+function saleBasisUncertain(a,accountId,key,saleAt,trades){
+  if(accountSaleBasisProven(a,accountId,key,saleAt,trades))return false;
   const match=/^cut:(.+):(\d+)$/.exec(key);
-  if(!match||!Number.isFinite(saleAt)||typeof state!=="object")return false;
+  if(!match||!Number.isFinite(saleAt)||typeof state!=="object")return true;
   const [,owner,slot]=match,rebuy=state.rebuy,list=Array.isArray(rebuy?.items)?rebuy.items:rebuy?[rebuy]:[];
   const cards=list.filter(r=>r&&(r.id===owner||!Array.isArray(rebuy?.items)&&!r.id&&owner==="legacy-0"));
   const card=cards.length===1?cards[0]:null,original=plus(card?.shares);
-  if(original===null||!Array.isArray(card?.cuts))return false;
+  if(original===null||!Array.isArray(card?.cuts))return true;
   const sold=card.cuts.slice(0,Number(slot)+1).reduce((sum,cut)=>sum+(plus(cut?.shares)??0),0);
   let earlierBuys=0,firstSale=saleAt;
   const prefix=`rebuy:${owner}:`,otherPrefixes=list.filter(r=>r&&typeof r.id==="string"&&r.id!==owner&&r.id.startsWith(owner+":"))
@@ -406,7 +439,7 @@ function rebuySaleBasisUncertain(a,key,saleAt,trades){
   if((state.splitLog||[]).some(split=>!split?.dismissed&&linkTicker(split?.ticker)===ticker&&
       !(Date.parse(split.appliedAt)<firstSale)))return true;
   const {id}=accounts[0];
-  if(!uniqueAllocItem(a,id))return true;
+  if(id!==accountId||!uniqueAllocItem(a,id))return true;
   let from=accounts[0].shares;
   for(const [,entry] of trades){
     const at=Date.parse(entry?.at);
@@ -434,7 +467,7 @@ function allowRebuyAverageEdit(a,keys,trade,{undo=false,resizeSale=false,batch=f
       const mark=key.startsWith("rebuy:")&&!row?.converted&&plus(row?.execPrice)!==null&&
         (shares>0||shares===0&&plus(row?.exact)!==null); // 계좌별 반올림 0주에도 기존 평단 변경의 근거는 남는다.
       if(!shares&&!mark)continue;
-      const fill={key,when:Date.parse(rec.at),shares,price:row?.converted?null:plus(row?.execPrice)};
+      const fill={key,when:Date.parse(rec.at),shares};
       if(shares<0){
         if(batch&&selected.has(key)){
           const rows=sellsByAccount.get(row.id)||[];
@@ -483,14 +516,10 @@ function allowRebuyAverageEdit(a,keys,trade,{undo=false,resizeSale=false,batch=f
       const remove=laterAdds.reduce((sum,fill)=>sum+(selected.has(fill.key)?fill.shares:0),0);
       // 같은 계좌에 새 평단의 근거가 남는다면 그 근거를 지우지 않는 매수 취소는 허용한다.
       if(!selectedSale&&held>remove&&later.some(fill=>fill.shares>0&&!selected.has(fill.key)))continue;
-      const bought=laterAdds.reduce((sum,fill)=>sum+fill.shares,0),average=plus(it.averagePrice);
-      // 저장되지 않은 수동 수량 증가 자체는 매도 전 물량이 남아 있었다는 증거가 아니다.
-      // 현재 평균이 확인 가능한 후속 매수만의 평균과 같으면, 원가가 0주에서 다시 시작됐을 가능성을 배제할 수 없다.
-      const restartCost=bought>0&&laterAdds.every(fill=>fill.price!==null)
-        ?laterAdds.reduce((sum,fill)=>sum+fill.shares*fill.price,0)/bought:null;
-      const maybeRestarted=average!==null&&restartCost!==null&&Math.abs(average-restartCost)<=Math.max(1,average)*1e-10;
-      if(held<=bought||maybeRestarted||!bought&&roundedEvidence||
-          laterAdds.length&&rebuySaleBasisUncertain(a,key,saleAt,trades)){
+      const bought=laterAdds.reduce((sum,fill)=>sum+fill.shares,0);
+      // 가격이 같거나 다르다는 사실이 아니라, 양쪽 기록에서 보유를 이어 왔음을 확인한다.
+      if(held<=bought||!bought&&roundedEvidence||
+          laterAdds.length&&saleBasisUncertain(a,row.id,key,saleAt,trades)){
         toast("전량 매도 전 평균매수가를 복원할 수 없어 자동 되돌림을 중지했어요. 기록을 초기화할 때 보유량을 그대로 두는 선택은 가능합니다.");
         return false;
       }

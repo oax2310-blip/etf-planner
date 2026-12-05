@@ -532,6 +532,55 @@ test('재매수 뒤 전량 손절하고 일반 분할매수로 새 평단을 만
   }
 });
 
+test('일반 분할매도로 전량 매도한 뒤에는 옛 평단을 잃은 마지막 재매수 취소부터 막는다',()=>{
+  const h=averageRebuy(4,12000),get=h.ctx.$;
+  h.ctx.$=key=>{const el=get(key);el.addEventListener??=()=>{};el.querySelector??=sel=>sel.includes("close")?{addEventListener(){}}:null;return el;};
+  h.ctx.addEventListener=()=>{};
+  vm.runInContext(read('plans.js'),h.ctx);
+  const p={id:'external-example',title:'가상 일반 분할매도',ticker:h.item.ticker,currency:'KRW',holdings:[{shares:4}],
+    stages:1,startPrice:10000,endPrice:10000,checked:[false]};
+  h.ctx.state.plans=[p];
+  h.ctx.recordPlanFill(p,0,4,()=>{});
+  const sale='sell:external-example:0';
+  h.alloc.trades[sale].at='2026-12-04T10:00:00Z';
+  assert.deepEqual([h.item.shares,h.item.averagePrice],[0,12000]);
+  h.fill(1);
+  Object.assign(h.item,{shares:2,averagePrice:9500});
+  const before=JSON.stringify([h.ctx.state,h.alloc]),writes=h.writes.length;
+  h.fill(0);h.ctx.recordPlanFill(p,0,0,()=>{});
+  assert.equal(JSON.stringify([h.ctx.state,h.alloc]),before);
+  assert.equal(h.writes.length,writes);
+});
+
+test('후속 매수와 평단이 같아도 같은 수량 단위의 입증된 부분 손절은 복원한다',()=>{
+  const h=averageRebuy(4,12000);h.card.cuts=[];
+  h.ctx.applyRebuyCut(0,{shares:2,price:13000});
+  h.alloc.trades['cut:example-rebuy:0'].at='2026-12-04T10:00:00Z';
+  h.fill(1);h.price(12000);
+  assert.deepEqual([h.item.shares,h.item.averagePrice],[3,12000]);
+  h.els.rReset.onclick();
+  assert.equal(h.alloc.trades,undefined);
+  assert.deepEqual([h.item.shares,h.item.averagePrice],[4,12000]);
+});
+
+test('여러 계좌라도 기존 최초 평단 표식과 계좌 수량으로 증명 가능한 부분 손절은 복원한다',()=>{
+  const h=averageRebuy(0,null),other={id:'asset-other',name:'가상 계좌 B',ticker:h.item.ticker,shares:5,averagePrice:15000};
+  h.alloc.groups[0].items.push(other);h.card.shares=9;
+  const initial='buy:asset-example:start',cut='cut:example-rebuy:0';
+  const pick=(key,sign,qty,price,commit)=>h.api.check({key,ticker:h.item.ticker,label:'가상 회차',
+    picks:[{id:h.item.id,unit:'shares',n:qty}],trade:{sign,qty,price,currency:'KRW',ticker:h.item.ticker},commit});
+  pick(initial,1,4,12000,()=>initial);
+  assert.equal(h.alloc.trades[initial].items[0].avgFresh,true);
+  h.alloc.trades[initial].at='2026-12-04T09:00:00Z';
+  pick(cut,-1,2,10000,()=>{h.card.cuts=[{shares:2,price:10000}];return cut;});
+  h.alloc.trades[cut].at='2026-12-04T10:00:00Z';
+  pick(h.key,1,1,9000,()=>{h.card.stages[0].buys=[{shares:1,price:9000}];return h.key;});
+  assert.deepEqual([h.item.shares,h.item.averagePrice],[3,11000]);
+  h.els.rReset.onclick();
+  assert.deepEqual(Object.keys(h.alloc.trades),[initial]);
+  assert.deepEqual([h.item.shares,h.item.averagePrice,other.shares,other.averagePrice],[4,12000,5,15000]);
+});
+
 test('전량 손절·재매수 뒤 수동으로 수량만 늘려도 옛 평단이 입증되지는 않는다',()=>{
   for(const change of ['qty','price','another-buy']){
     const h=averageRebuy(4,12000);h.card.cuts=[];
