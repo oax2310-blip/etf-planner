@@ -162,11 +162,14 @@ function describe(rec){
 // 이미 반영됐는데 items[].execPrice가 하나도 없는 옛 회차는 건드리지 않는다. 조회·불러오기에서는 호출하지 않는다.
 function buyAverageBefore(a,key){
   if(!a||typeof key!=="string"||!key.startsWith("buy:")&&!key.startsWith("rebuy:"))return null;
-  const rec=a.trades?.[key],items=Array.isArray(rec?.items)?rec.items:[];
+  const rec=a.trades?.[key],items=Array.isArray(rec?.items)?rec.items:[],rebuy=key.startsWith("rebuy:");
   if(rec&&!items.some(e=>plus(e?.execPrice)!==null))return null;
   const rows=new Map((a.groups||[]).flatMap(g=>(g.items||[]).map(it=>[it.id,{shares:finite(it.shares),average:plus(it.averagePrice),qty:0,cost:0,fresh:false}])));
   for(const e of items){
-    const r=rows.get(e?.id),n=finite(e?.shares),p=plus(e?.execPrice);if(!r||e.converted||n===null||p===null)continue;
+    const r=rows.get(e?.id),n=finite(e?.shares),p=plus(e?.execPrice);
+    if(!r)continue;
+    if(rebuy&&(e.converted||n===null||p===null))r.untracked=true; // 같은 회차라도 최초 합산하지 않은 계좌는 새로 합산하지 않는다.
+    if(e.converted||n===null||p===null)continue;
     r.qty+=n;r.cost+=n*p;r.fresh||=e.avgFresh===true;
   }
   return rows;
@@ -188,7 +191,7 @@ function matchBuyAverage(a,key,before,trade){
   let changed=false;
   for(const [id,r] of before){
     const entries=after.get(id)||[],q1=Math.max(0,entries.reduce((n,e)=>n+finite(e.shares),0)),it=allocItemById(a,id);
-    if(!it||!(r.qty>0||q1>0)||itemProfit(it,prices,fx).currency!==trade?.currency||q1>0&&price===null||
+    if(!it||r.untracked||!(r.qty>0||q1>0)||itemProfit(it,prices,fx).currency!==trade?.currency||q1>0&&price===null||
       key.startsWith("rebuy:")&&(r.shares===null&&r.average!==null||
         trade?.ticker&&linkTicker(assetTradeTicker(it))!==linkTicker(trade.ticker)))continue;
     const cost=q1*price;
@@ -363,26 +366,28 @@ function rebuyAverageSplitUncertain(it,rec){
   return ticker&&typeof state==="object"&&Array.isArray(state.splitLog)&&state.splitLog.some(split=>
     split?.assets&&!split.dismissed&&linkTicker(split.ticker)===ticker&&!(Date.parse(split.appliedAt)<at));
 }
+function rebuyAverageRecoverable(a,key,snapshot,trade){
+  if(!key.startsWith("rebuy:")||!snapshot)return true;
+  const prices=assetStore.prices,fx=assetFx(prices,a);
+  for(const [id,row] of snapshot){
+    const it=uniqueAllocItem(a,id);
+    if(!it||row.untracked||!(row.qty>0)||trade?.ticker&&linkTicker(assetTradeTicker(it))!==linkTicker(trade.ticker)||
+        trade?.currency&&itemProfit(it,prices,fx).currency!==trade.currency)continue;
+    const net=row.shares-row.qty,cost=row.shares*row.average-row.cost;
+    const eps=Number.EPSILON*Math.max(1,row.shares,row.qty)*8;
+    if(row.shares!==null&&net>=-eps&&(net<=eps||row.average!==null&&Number.isFinite(cost)&&cost>0))continue;
+    toast("현재 보유 수량과 평균매수가로 이전 체결을 안전하게 되돌릴 수 없어 자동 변경을 중지했어요.");
+    return false;
+  }
+  return true;
+}
 // 전량 매도 뒤 새 평단이 생기면 옛 보유의 평단은 기록만으로 복구할 수 없다.
-function allowRebuyAverageEdit(a,keys,trade,{undo=false,restore=false}={}){
+function allowRebuyAverageEdit(a,keys,trade,{undo=false,resizeSale=false,batch=false}={}){
   if(!a?.trades)return true;
   const selected=new Set(keys), trades=Object.entries(a.trades);
   const markedByAccount=new Map(),addsByAccount=new Map();
-  for(const key of selected){
-    if(!key.startsWith("rebuy:"))continue;
-    const snapshot=buyAverageBefore(a,key);
-    if(!snapshot)continue;
-    const prices=assetStore.prices,fx=assetFx(prices,a);
-    for(const [id,row] of snapshot){
-      const it=uniqueAllocItem(a,id);
-      if(!it||!(row.qty>0)||trade?.ticker&&linkTicker(assetTradeTicker(it))!==linkTicker(trade.ticker)||
-          trade?.currency&&itemProfit(it,prices,fx).currency!==trade.currency)continue;
-      const net=row.shares-row.qty,cost=row.shares*row.average-row.cost;
-      const eps=Number.EPSILON*Math.max(1,row.shares,row.qty)*8;
-      if(row.shares!==null&&net>=-eps&&(net<=eps||row.average!==null&&Number.isFinite(cost)&&cost>0))continue;
-      toast("현재 보유 수량과 평균매수가로 이전 체결을 안전하게 되돌릴 수 없어 자동 변경을 중지했어요.");
-      return false;
-    }
+  if(!batch)for(const key of selected){
+    if(!rebuyAverageRecoverable(a,key,buyAverageBefore(a,key),trade))return false;
   }
   for(const [key,rec] of trades){
     for(const row of Array.isArray(rec?.items)?rec.items:[]){
@@ -413,7 +418,7 @@ function allowRebuyAverageEdit(a,keys,trade,{undo=false,restore=false}={}){
         toast("재매수 뒤에 매도한 수량이 있어 이전 평균매수가를 안전하게 맞출 수 없어 자동 변경을 중지했어요.");
         return false;
       }
-      if(!undo&&!restore)continue;
+      if(!undo&&!resizeSale)continue;
       const later=fills.filter(fill=>!(fill.when<saleAt));
       if(!later.length||!selected.has(key)&&!later.some(fill=>selected.has(fill.key)))continue;
       const laterAdds=(addsByAccount.get(row.id)||[]).filter(fill=>!(fill.when<saleAt));
@@ -457,6 +462,7 @@ function reverseRebuyAverage(a,keys,trade){
   const draft={...a,groups:rows,trades:{...a.trades}};
   for(const k of order){
     const before=buyAverageBefore(draft,k);
+    if(!rebuyAverageRecoverable(draft,k,before,trade))return false;
     revertTrade(draft,k);
     matchBuyAverage(draft,k,before,trade);
   }
@@ -473,10 +479,11 @@ function forget(keys,label,commit=()=>true,trade){
   if(!prepareTrade(keys)||allocOf()!==a)return false;
   return saveTrade(true,()=>{
     const current=allocOf();
-    if(revert&&!allowRebuyAverageEdit(current,hit,trade,{undo:true}))return false;
+    if(revert&&!allowRebuyAverageEdit(current,hit,trade,{undo:true,batch:true}))return false;
+    const averageOnly=revert&&trade?reverseRebuyAverage(current,hit,trade):null;
+    if(averageOnly===false)return false;
     if(!commit())return false;
     if(revert){
-      const averageOnly=trade&&reverseRebuyAverage(current,hit,trade);
       hit.forEach(k=>revertTrade(current,k));
       if(averageOnly)for(const [id,row] of averageOnly){
         const it=uniqueAllocItem(current,id);
@@ -497,7 +504,9 @@ function rescale(key,trade,saveSource=false,commit,previousQty){
       ?linkedRecords.tradeEditInAssets({planner:state,assets:{allocation:a}},key,trade):trade;
     if(!adjusted){toast("기존 체결의 분할 단위를 확인할 수 없습니다.");return false;}
     const previous=plus(existing?.qty)??plus(previousQty),next=plus(adjusted?.qty);
-    if(!allowRebuyAverageEdit(a,[key],adjusted,{restore:previous!==null&&next!==null&&next<previous}))return false;
+    const resizeSale=Array.isArray(existing?.items)&&existing.items.some(row=>finite(row?.shares)<0)&&
+      (previous===null||next===null||next!==previous);
+    if(!allowRebuyAverageEdit(a,[key],adjusted,{resizeSale}))return false;
     if(commit&&!commit())return false;
     if(!existing)return !saveSource||savedAllocation();
     const snapshot=buyAverageBefore(a,key),before=JSON.stringify(existing);

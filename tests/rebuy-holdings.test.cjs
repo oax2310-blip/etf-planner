@@ -430,7 +430,7 @@ test('전량 손절 뒤 재매수: 평단을 알 수 없는 취소·손절 정�
 });
 
 test('부분 손절 뒤 재매수: 앞선 손절만 취소·정정하지 않고 정상 순서 취소를 허용한다',()=>{
-  for(const action of ['undo','edit']){
+  for(const action of ['undo','decrease','increase']){
     const h=averageRebuy(4,12000);h.card.cuts=[];
     h.ctx.applyRebuyCut(0,{shares:2,price:10000});
     const cut='cut:example-rebuy:0';
@@ -438,7 +438,7 @@ test('부분 손절 뒤 재매수: 앞선 손절만 취소·정정하지 않고 
     h.fill(1);
     assert.deepEqual([h.item.shares,h.item.averagePrice],[3,11000]);
     const snapshot=JSON.stringify([h.ctx.state,h.alloc]),writes=h.writes.length;
-    h.ctx.applyRebuyCut(0,action==='undo'?null:{shares:1,price:10000});
+    h.ctx.applyRebuyCut(0,action==='undo'?null:{shares:action==='increase'?3:1,price:10000});
     assert.equal(JSON.stringify([h.ctx.state,h.alloc]),snapshot,action);
     assert.equal(h.writes.length,writes);
     h.fill(0);h.ctx.applyRebuyCut(0,null);
@@ -506,6 +506,42 @@ test('저장된 보유량이나 평단으로 이전 재매수 원가를 역산�
     h.price(8000);h.fill(2);h.fill(0);h.els.rReset.onclick();
     assert.equal(JSON.stringify([h.ctx.state,h.alloc]),snapshot,edit);
     assert.equal(h.writes.length,writes,edit);
+  }
+});
+
+test('초기화는 뒤의 손절을 먼저 풀면 원가가 복원되는 정상 사례를 막지 않는다',()=>{
+  const h=averageRebuy(4,12000);
+  h.fill(2);
+  h.alloc.trades[h.key].at='2026-12-04T10:00:00Z';
+  h.ctx.applyRebuyCut(1,{shares:5,price:10000});
+  assert.deepEqual([h.item.shares,h.item.averagePrice],[1,11000]);
+  h.els.rReset.onclick();
+  assert.equal(h.alloc.trades,undefined);
+  assert.deepEqual([h.item.shares,h.item.averagePrice],[4,12000]);
+});
+
+test('재매수 한 회차를 여러 계좌에 반영해도 최초 평균가를 맞추지 않은 계좌는 뒤늦게 맞추지 않는다',()=>{
+  for(const existing of ['unmeasured','later-manual']){
+    const h=averageRebuy(2,12000),other={id:'asset-other',name:'가상 계좌 B',ticker:h.item.ticker};
+    if(existing==='unmeasured')other.averagePrice=15000;
+    else other.shares=3;
+    h.alloc.groups[0].items.push(other);
+    h.api.check({ticker:h.item.ticker,key:h.key,label:'가상 재매수',
+      picks:[{id:h.item.id,unit:'shares',n:1},{id:other.id,unit:'shares',n:1}],
+      trade:{sign:1,qty:2,price:9000,currency:'KRW',ticker:h.item.ticker},
+      commit:()=>{h.card.stages[0].buys=[{shares:2,price:9000}];return h.key;}});
+    assert.equal(h.item.averagePrice,11000);
+    const row=()=>h.alloc.trades[h.key].items.find(e=>e.id===other.id);
+    assert.equal(Object.hasOwn(row(),'execPrice'),false);
+    assert.equal(other.averagePrice,existing==='unmeasured'?15000:undefined);
+    if(existing==='later-manual')other.averagePrice=15000;
+    h.price(8000);
+    assert.equal(h.item.averagePrice,10666.6666667);
+    assert.equal(other.averagePrice,15000);
+    assert.equal(Object.hasOwn(row(),'execPrice'),false);
+    h.fill(0);
+    assert.ok(Math.abs(h.item.averagePrice-12000)<1e-6);
+    assert.equal(other.averagePrice,15000);
   }
 });
 

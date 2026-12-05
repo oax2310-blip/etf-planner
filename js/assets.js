@@ -480,6 +480,7 @@ function openItem(id, groupId){
   currencyInput.value=it.averageCurrency==="KRW"?"KRW":"";
   const initial=Object.fromEntries(keys.map(k=>[k,f.elements[k].value])), initialDone=f.done.checked, initialGroup=f.group.value;
   const initialShares=it.shares, initialAverage=it.averagePrice, initialAverageCurrency=it.averageCurrency;
+  const initialTradeTicker=linkTicker(assetTradeTicker(it));
   let averageTouched=false, averageCleared=false, clearedForNewHolding=false;
   const updateEmptyHoldingAverage=()=>{
     if(initialShares!==0||average===null||averageTouched)return;
@@ -561,10 +562,16 @@ function openItem(id, groupId){
     // 빈 수량으로 저장하는 것은 0주를 유지하는 것과 다르다. 표시 복원은 하되, 수량 미입력으로 돌아가며
     // 0주에만 남아 있던 값을 다음 양수 입력에 넘기지는 않는다. 직접 입력한 평균가는 예외다.
     const discardZeroAverage=averageCleared||initialShares===0&&average!==null&&!averageTouched&&f.shares.value.trim()==="";
-    const becameEmpty=current?.it.shares===0&&initialShares!==0&&!averageTouched&&
-      f.shares.value!==initial.shares&&numIn(f.shares.value)>0;
-    if(becameEmpty||discardZeroAverage&&current&&(current.it.shares!==initialShares||current.it.averagePrice!==initialAverage||
-      current.it.averageCurrency!==initialAverageCurrency)){
+    const sharesEdited=f.shares.value!==initial.shares;
+    const addingShares=sharesEdited&&numIn(f.shares.value)>0;
+    const becameEmpty=current?.it.shares===0&&initialShares!==0&&!averageTouched&&addingShares;
+    const basisChanged=current&&(current.it.shares!==initialShares||current.it.averagePrice!==initialAverage||
+      current.it.averageCurrency!==initialAverageCurrency);
+    if(current&&(averageTouched||sharesEdited)&&(linkTicker(assetTradeTicker(current.it))!==initialTradeTicker||
+      itemProfit(current.it,prices,assetFx(prices,a)).currency!==averageCurrency)){
+      alert("실제 거래 종목 또는 평균매수가 통화가 바뀌었습니다. 수정 창을 다시 열어 주세요.");return;
+    }
+    if(becameEmpty||(discardZeroAverage||initialShares===0&&!averageTouched&&addingShares)&&basisChanged){
       alert("보유 수량 또는 평균매수가가 바뀌었습니다. 수정 창을 다시 열어 주세요.");return;
     }
     const target=current?.it||{id:newId(),amount:0}, draft=draftItem(target), tradeTicker=draft.tradeTicker||"", sourceKind=purchaseQuoteKind(draft.ticker),tradeKind=purchaseQuoteKind(tradeTicker);

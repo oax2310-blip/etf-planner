@@ -2171,6 +2171,44 @@ test('수정 중 다른 탭이 바꾼 평균가를 자동 비우기가 지우지
   assert.equal(h.node('itemDialog').open,true);
 });
 
+test('평균가 없는 0주에서 양수 입력 중 다른 탭이 붙인 평단을 새 보유량에 쓰지 않는다',()=>{
+  const data=fixture(),item=data.allocation.groups[0].items[0];
+  item.shares=0;delete item.averagePrice;
+  const h=page(data);h.open('a');h.field('shares','1');
+  const next=structuredClone(data), latest=next.allocation.groups[0].items[0];
+  latest.averagePrice=30;
+  h.replaceDoc(next);h.submit();
+  assert.deepEqual([latest.shares,latest.averagePrice],[0,30]);
+  assert.deepEqual(h.writes,[]);
+  assert.equal(h.node('itemDialog').open,true);
+});
+
+test('수정 중 다른 탭이 실제 거래 종목을 바꾸면 이전 종목용 평단은 저장하지 않는다',()=>{
+  for(const ticker of ['MSFT','900001']){
+    const data=fixture(),item=data.allocation.groups[0].items[0];
+    Object.assign(item,{shares:0,averagePrice:50});
+    const h=page(data);h.open('a');h.field('shares','1');h.edit('50.1');
+    const next=structuredClone(data), latest=next.allocation.groups[0].items[0];
+    Object.assign(latest,{ticker,averagePrice:13000});
+    h.replaceDoc(next);h.submit();
+    assert.deepEqual([latest.ticker,latest.shares,latest.averagePrice],[ticker,0,13000]);
+    assert.deepEqual(h.writes,[]);
+    assert.equal(h.node('itemDialog').open,true);
+  }
+});
+
+test('수정 중 다른 탭이 같은 비트코인 계좌의 평균가 통화를 바꿔도 이전 입력을 저장하지 않는다',()=>{
+  const {data,quotes,item}=btcFixture('USD');
+  item.shares=0;
+  const h=page(data,quotes);h.open(item.id);h.field('shares','0.1');h.edit('50.1');
+  const next=structuredClone(data), latest=next.allocation.groups[0].items[0];
+  Object.assign(latest,{averageCurrency:'KRW',averagePrice:13000});
+  h.replaceDoc(next);h.submit();
+  assert.deepEqual([latest.averageCurrency,latest.shares,latest.averagePrice],['KRW',0,13000]);
+  assert.deepEqual(h.writes,[]);
+  assert.equal(h.node('itemDialog').open,true);
+});
+
 test('0주에서 수량 빈칸을 저장하면 이전 평균가가 다음 수정 창의 양수 보유에 되살아나지 않는다',()=>{
   const data=fixture(),item=data.allocation.groups[0].items[0];
   Object.assign(item,{shares:0,averagePrice:50.1234});
