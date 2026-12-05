@@ -3841,3 +3841,61 @@ test('분할매수 일부 수량을 줄여도 0주·음수 배정이 된 계좌�
     assert.equal(r.writes.length,writes);
   }
 });
+
+test('옛 재매수의 0주 배정에 다시 반영할 몫이 있으면 새 최초 분할매수 취소 전 양쪽을 보호한다',()=>{
+  for(const exact of [null,0.333333333333]){
+    const r=averageFixture({budget:0.12,shares:0,average:null}),old='rebuy:example:25선:0',next='buy:separate:1',key='buy:a:end';
+    const b={id:'other-exact',ticker:r.item.ticker,name:'가상 B',shares:8,averagePrice:120};
+    r.doc.allocation.groups[0].items.push(b);
+    r.link.check({key:old,ticker:r.item.ticker,trade:{sign:1,qty:3,price:90,currency:'KRW',ticker:r.item.ticker},
+      picks:[{id:r.item.id,unit:'shares',n:1},{id:b.id,unit:'shares',n:2}],commit:()=>old});
+    r.doc.allocation.trades[old].at='2026-12-04T08:00:00Z';
+    const t={sign:1,qty:1,price:90,currency:'KRW',ticker:r.item.ticker};
+    assert.equal(r.link.rescale(old,t),true);
+    const row=r.doc.allocation.trades[old].items[0];
+    assert.equal(row.shares,0);assert.ok(row.exact>0);
+    if(exact===null)delete row.exact;
+    delete row.avgFresh; // 이전 버전에서 평단 시작점 없이 반올림된 반영 행.
+    r.render();r.fill(1);
+    r.doc.allocation.trades[key].at='2026-12-04T09:00:00Z';
+    assert.equal(r.doc.allocation.trades[key].items[0].avgFresh,true);
+    r.link.check({key:next,ticker:r.item.ticker,targetId:r.item.id,trade:{sign:1,qty:1,price:110,currency:'KRW'},commit:()=>next});
+    r.doc.allocation.trades[next].at='2026-12-04T10:00:00Z';
+    assert.deepEqual([r.item.shares,r.item.averagePrice],[2,105]);
+    const before=JSON.stringify(r.doc),writes=r.writes.length;
+    r.cancel();
+    if(exact===null){
+      assert.equal(r.doc.allocation.trades[key],undefined);
+      assert.deepEqual([r.item.shares,r.item.averagePrice],[1,110]);
+    }else{
+      assert.equal(JSON.stringify(r.doc),before);
+      assert.equal(r.writes.length,writes);
+    }
+  }
+});
+
+test('exact가 없는 옛 분할매수 0주 평단 표식도 다시 반영할 수 있어 새 경계 취소를 막는다',()=>{
+  for(const manual of [false,true]){
+    const r=averageFixture({manual,manualShares:8,manualAmount:7.2,budget:10.8,price:9000,shares:0,average:null});
+    const {other,move}=linkedAccounts(r,{tradeTicker:'111111',price:9000});
+    delete other.tradeTicker;r.render();
+    const old=manual?'buy:a:s':'buy:a:end';
+    r.fill(1);r.doc.allocation.trades[old].at='2026-12-04T09:00:00Z';
+    move(other.id,-1);r.fill(3);
+    move(r.item.id,-1);r.fill(2);
+    const row=r.doc.allocation.trades[old].items.find(x=>x.id===r.item.id);
+    assert.deepEqual([row.shares,row.avgFresh,row.execPrice,Object.hasOwn(row,'exact')],[0,true,9000,false]);
+    const next='rebuy:newer:25선:0',later='buy:separate:1';
+    for(const [key,qty,hour] of [[next,1,'10'],[later,2,'11']]){
+      r.link.check({key,ticker:r.item.ticker,targetId:r.item.id,trade:{sign:1,qty,price:8000,currency:'KRW'},commit:()=>key});
+      r.doc.allocation.trades[key].at=`2026-12-04T${hour}:00:00Z`;
+    }
+    assert.deepEqual([r.item.shares,r.item.averagePrice,r.doc.allocation.trades[next].items[0].avgFresh],[3,8000,true]);
+    const before=JSON.stringify(r.doc),writes=r.writes.length;let commits=0;
+    assert.equal(r.link.uncheck(next,{ticker:r.item.ticker,currency:'KRW'},false,()=>{commits++;return next;}),false);
+    r.fill(3);
+    assert.equal(commits,0);
+    assert.equal(JSON.stringify(r.doc),before);
+    assert.equal(r.writes.length,writes);
+  }
+});

@@ -419,7 +419,9 @@ function allowAverageEpochEdit(a,keys,extraIds=[],kept=null,removeOrigin=false){
     const at=Date.parse(rec?.at);
     for(const row of Array.isArray(rec?.items)?rec.items:[]){
       const removed=removedById.get(row?.id);
-      if(removed&&!selected.has(key)&&finite(row?.shares))for(const origin of removed){
+      const shares=finite(row?.shares);
+      // 기존 입고 행의 0주는 정확 수량이 남아 있거나 첫 평단 표식으로 보존됐다면 다시 증감될 수 있다.
+      if(removed&&!selected.has(key)&&(shares||shares===0&&(finite(row?.exact)||isAccountAverageOrigin(key,row,true))))for(const origin of removed){
         if(at>origin.at)origin.later=true;
         else origin.earlier=true;
       }
@@ -446,6 +448,41 @@ function accountAverageAnchor(id,key,when,trades,includeTarget=false){
         Array.isArray(entry?.items)&&entry.items.some(row=>row?.id===id&&isAccountAverageOrigin(name,row)))anchor={at,key:name};
   }
   return anchor;
+}
+// 뒤 매수만으로 현재 수량·평단이 맞아도 부분 매도를 전량으로 볼 수 없다. 최초 보유부터 매도 직전까지만 수량을 재생한다.
+function accountSaleClosedHolding(it,id,saleAt,trades){
+  const origin=accountAverageAnchor(id,null,saleAt,trades);
+  if(!origin||!it)return null; // 최초 원장 없이 저장된 옛 기록.
+  if(rebuyAverageSplitUncertain(it,{at:new Date(origin.at).toISOString()}))return false;
+  const timeline=[];
+  for(const [key,rec] of trades){
+    const at=Date.parse(rec?.at);
+    if(at<origin.at||at>saleAt)continue;
+    for(const row of Array.isArray(rec?.items)?rec.items:[]){
+      if(row?.id!==id)continue;
+      const qty=finite(row.shares);
+      if(!Number.isFinite(at)||qty===null||key!==origin.key&&isAccountAverageOrigin(key,row,true))return false;
+      if(qty)timeline.push({at,qty});
+    }
+  }
+  timeline.sort((a,b)=>a.at-b.at);
+  let held=0;
+  for(let i=0;i<timeline.length;){
+    const {at,qty}=timeline[i++];
+    let sum=qty,allBuys=qty>0,count=1;
+    while(timeline[i]?.at===at){
+      const part=timeline[i++].qty;
+      sum+=part;allBuys&&=part>0;count++;
+    }
+    // 시작·종료 지점의 동률 또는 매도가 섞인 동률은 순서가 필요하다. 그 밖의 양수 묶음은 순서와 무관하다.
+    if(count>1&&(!allBuys||at===origin.at||at===saleAt))return false;
+    const next=held+sum;
+    const rounding=Number.EPSILON*8*Math.max(1,Math.abs(held),Math.abs(sum));
+    if(at===saleAt)return sum<0&&held>0&&Math.abs(next)<=rounding;
+    if(next< -rounding)return false;
+    held=Math.abs(next)<=rounding?0:next;
+  }
+  return false;
 }
 function accountSaleBasisProof(a,id,key,trades,origin){
   const it=uniqueAllocItem(a,id),ticker=linkTicker(assetTradeTicker(it));
@@ -555,6 +592,11 @@ function allowRebuyAverageEdit(a,keys,trade,{undo=false,resizeSale=false,batch=f
     }
     return retainedOrigins.get(id);
   };
+  const lastSaleClosed=new Map();
+  const closedAtLatest=(it,id,at)=>{
+    if(!lastSaleClosed.has(id))lastSaleClosed.set(id,accountSaleClosedHolding(it,id,at,trades));
+    return lastSaleClosed.get(id);
+  };
   const afterSale=(id,saleAt)=>(addsByAccount.get(id)||[]).filter(fill=>!(fill.when<saleAt));
   const matchesNewHolding=(it,saleAt,adds)=>{
     const bought=adds.reduce((sum,fill)=>sum+fill.shares,0),average=plus(it.averagePrice);
@@ -577,18 +619,18 @@ function allowRebuyAverageEdit(a,keys,trade,{undo=false,resizeSale=false,batch=f
       if(!undo&&!resizeSale&&!amend)continue;
       if(!fills.length||!selectedSale&&!later.some(fill=>selected.has(fill.key)))continue;
       if(!selectedSale&&retainedOrigin(row.id,fills)>saleAt)continue;
-      // 0주에 남아 있던 값 때문에 새 avgFresh가 없더라도, 가장 가까운 매도 뒤의 확인된 매수만
-      // 정정하는 경우에 앞선 매도까지 다시 복원할 필요는 없다. 취소·초기화에는 적용하지 않는다.
+      // 새 avgFresh가 없어도 가장 가까운 매도가 실제 전량 매도이고 확인된 후속 매수만 정정한다면,
+      // 앞선 매도까지 다시 복원할 필요는 없다. 취소·초기화에는 적용하지 않는다.
       const latest=latestSaleByAccount.get(row.id);
       const currentlyPositive=fills.every(fill=>!selected.has(fill.key)||fill.shares>0);
       const keepsPositive=retainedBuyAllocations?.has(row.id)&&currentlyPositive;
       if(amend&&keepsPositive&&!selectedSale&&saleAt<latest&&fills.every(fill=>!selected.has(fill.key)||fill.when>latest&&
           (accountAverageAnchor(row.id,fill.key,fill.when,trades,true)?.at??-Infinity)<=latest)&&
-          matchesNewHolding(it,latest,afterSale(row.id,latest)))continue;
+          matchesNewHolding(it,latest,afterSale(row.id,latest))&&closedAtLatest(it,row.id,latest)===true)continue;
       const proof=accountSaleBasisProof(a,row.id,key,trades,accountAverageAnchor(row.id,key,saleAt,trades));
       const laterAdds=afterSale(row.id,saleAt),bought=laterAdds.reduce((sum,fill)=>sum+fill.shares,0);
       // 옛 매도를 복원하지 않는 정정·일부 취소는 현재 보유가 확인된 후속 매수뿐이어도 가능하다.
-      const fresh=matchesNewHolding(it,saleAt,laterAdds);
+      const fresh=matchesNewHolding(it,saleAt,laterAdds)&&(saleAt!==latest||closedAtLatest(it,row.id,latest)!==false);
       if(amend){
         if(proof===true||currentlyPositive&&fresh)continue;
         toast("매도 뒤 현재 보유 수량과 평균매수가를 원장으로 확인할 수 없어 재매수 체결 정정을 중지했어요.");
