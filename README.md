@@ -1,6 +1,6 @@
 # 매매 플래너
 
-개발·인수인계 지침: [AGENTS.md](AGENTS.md). Claude Code는 [CLAUDE.md](CLAUDE.md)를 통해 같은 지침을 읽습니다.
+개발·인수인계 지침: [AGENTS.md](AGENTS.md).
 
 공개 페이지: https://oax2310-blip.github.io/etf-planner/
 
