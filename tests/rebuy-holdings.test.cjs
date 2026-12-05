@@ -1508,3 +1508,55 @@ test('평단 표식 없이 반영한 재매수도 두 부분 매도 뒤 수량�
     }
   }
 });
+
+test('실제 새 매수 수량이 들어온 뒤에는 표식이 없어도 옛 전량 매도 수량을 되돌리지 않는다',()=>{
+  for(const newer of ['rebuy','buy'])for(const mode of ['cut-qty','cut-cancel','cut-price','reset','keep','sale-qty','sale-cancel','sale-price','ledger-blank']){
+    if(newer==='buy'&&mode==='keep')continue;
+    const cut=mode.startsWith('sale-')?'sell:example:0':'cut:example-rebuy:0';
+    const h=mode==='ledger-blank'?averageRebuyWithBasis(4,12000):averageRebuy(4,12000);
+    h.card.cuts=[];
+    if(mode.startsWith('sale-')){
+      h.api.check({key:cut,ticker:h.item.ticker,trade:{sign:-1,qty:4,price:10000,currency:'KRW'},commit:()=>cut});
+      h.card.cuts=[{shares:4,price:10000}]; // 해당 종목의 이후 재매수 기록에 쓸 합성 손절.
+    }else{
+      h.ctx.applyRebuyCut(0,{shares:4,price:10000});
+    }
+    if(mode==='ledger-blank')h.alloc.trades[h.initial].at='2026-12-04T07:00:00Z';
+    h.alloc.trades[cut].at='2026-12-04T08:00:00Z';
+    assert.deepEqual([h.item.shares,h.item.averagePrice],[0,12000],mode);
+    if(newer==="rebuy"){h.item.shares=1;delete h.item.averagePrice;}
+    const holdQty=newer==="buy"?1:2;
+    const next=newer==='buy'?'buy:asset-example:newer':h.key;
+    if(newer==='buy')h.api.check({key:next,ticker:h.item.ticker,trade:{sign:1,qty:1,price:8000,currency:'KRW'},commit:()=>next});
+    else h.ctx.applyRebuyBuy(0,0,{shares:1,price:8000});
+    const item=h.alloc.trades[next].items[0];
+    h.alloc.trades[next].at='2026-12-04T09:00:00Z';
+    assert.deepEqual([h.item.shares,item.execPrice,item.avgFresh],[holdQty,newer==="buy"?8000:undefined,undefined],mode);
+    const average=mode==='ledger-blank'?undefined:8000;
+    if(average!==undefined)h.item.averagePrice=average;else delete h.item.averagePrice;
+    const before=JSON.stringify([h.ctx.state,h.alloc]),writes=h.writes.length;
+    if(mode==='cut-qty')h.ctx.applyRebuyCut(0,{shares:3,price:10000});
+    if(mode==='cut-cancel'||mode==='ledger-blank')h.ctx.applyRebuyCut(0,null);
+    if(mode==='cut-price')h.ctx.applyRebuyCut(0,{shares:4,price:9900});
+    if(mode==='sale-qty'||mode==='sale-price'){
+      h.api.rescale(cut,{sign:-1,qty:mode==='sale-qty'?3:4,price:9900,currency:'KRW'});
+    }
+    if(mode==='sale-cancel')h.api.uncheck(cut);
+    if(mode==='reset'||mode==='keep'){
+      if(mode==='keep'){const choice=[true,false];h.ctx.confirm=()=>choice.shift();}
+      h.els.rReset.onclick();
+    }
+    if(mode==='keep'){
+      assert.equal(h.alloc.trades?.[cut],undefined,mode);
+      assert.equal(h.alloc.trades?.[h.key],undefined,mode);
+      assert.deepEqual([h.item.shares,h.item.averagePrice],[holdQty,average],mode);
+    }else if(mode.endsWith('-price')){
+      assert.equal(h.alloc.trades[cut].price,9900,mode);
+      assert.deepEqual([h.item.shares,h.item.averagePrice],[holdQty,average],mode);
+    }else{
+      assert.deepEqual([h.item.shares,h.item.averagePrice],[holdQty,average],mode);
+      assert.equal(JSON.stringify([h.ctx.state,h.alloc]),before,mode);
+      assert.equal(h.writes.length,writes,mode);
+    }
+  }
+});

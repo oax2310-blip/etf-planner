@@ -1018,7 +1018,7 @@ test('통합 매도 진행 카드는 여러 계좌의 회차 체결을 합쳐 �
 });
 
 test('통합 매도 정정은 새 반영 계좌의 평단 경계를 검사하고 그대로 남긴 행은 건너뛴다',()=>{
-  for(const [add,prefix] of [[true,'buy'],[true,'rebuy'],[false,'buy'],[false,'rebuy']]){
+  for(const recordedSale of [false,true])for(const [add,prefix] of [[true,'buy'],[true,'rebuy'],[false,'buy'],[false,'rebuy']]){
     const r=load();r.ctx.allocLink=r.link;
     const ticker='111111',a={id:'a-example',name:'가상 A',ticker,shares:4,averagePrice:12000},
       b={id:'b-example',name:'가상 B',ticker,shares:4,averagePrice:15000};
@@ -1030,11 +1030,16 @@ test('통합 매도 정정은 새 반영 계좌의 평단 경계를 검사하고
     record(add?[[a.id,1]]:[[a.id,1],[b.id,1]]);
     const key='sell:old-group:0';allocation.trades[key].at='2026-12-04T09:00:00Z';
     assert.equal(allocation.trades[key].items.some(row=>row.id===b.id),!add);
-    const newer=add?b:a;newer.shares=0;delete newer.averagePrice;
+    const newer=add?b:a;
+    if(recordedSale){
+      const cut='cut:other-plan:0';
+      r.link.check({key:cut,ticker,targetId:newer.id,trade:{sign:-1,qty:newer.shares,price:10000,currency:'KRW'},commit:()=>cut});
+      allocation.trades[cut].at='2026-12-04T09:30:00Z';
+    }else{newer.shares=0;delete newer.averagePrice;}
     const next=prefix+':'+newer.id+':new';
     r.link.check({key:next,ticker,targetId:newer.id,trade:{sign:1,qty:1,price:9000,currency:'KRW'},commit:()=>next});
     allocation.trades[next].at='2026-12-04T10:00:00Z';
-    assert.equal(allocation.trades[next].items[0].avgFresh,true);
+    assert.equal(allocation.trades[next].items[0].avgFresh,recordedSale?undefined:true);
     const before=JSON.stringify([p,allocation]),saved=writes.length,kept=JSON.stringify(allocation.trades[key].items.find(row=>row.id===a.id));
     record([[b.id,add?1:2]]);
     if(add){
