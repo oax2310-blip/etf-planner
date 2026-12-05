@@ -1419,3 +1419,35 @@ test('최신 손절이 부분 거래라면 후속 매수 합계와 수동 보유
     assert.equal(h.writes.length,writes);
   }
 });
+
+test('최초 평단 표식 없는 옛 매도가 둘이면 후속 매수 합계만으로 정정·취소하지 않는다',()=>{
+  for(const [sameTime,mode] of [[false,'price'],[false,'qty'],[false,'cancel'],[true,'price'],[true,'qty'],[true,'cancel'],[null,'price'],[null,'qty']]){
+    const h=averageRebuy(4,12000);
+    const sale=(i,qty,at)=>{
+      const key='sell:example:'+i;
+      h.api.check({key,ticker:h.item.ticker,trade:{sign:-1,qty,price:10000,currency:'KRW'},commit:()=>key});
+      h.alloc.trades[key].at=at;
+    };
+    sale(0,sameTime===null?4:1,'2026-12-04T08:00:00Z');
+    if(sameTime!==null)sale(1,1,sameTime?'2026-12-04T08:00:00Z':'2026-12-04T09:00:00Z');
+    h.fill(1);h.alloc.trades[h.key].at='2026-12-04T10:00:00Z';
+    assert.equal(h.entry().avgFresh,undefined);
+    if(sameTime!==null){
+      assert.deepEqual([h.item.shares,h.item.averagePrice],[3,11000]);
+      if(mode==='cancel'){
+        h.ctx.applyRebuyBuy(0,1,{shares:1,price:9000});
+        h.alloc.trades['rebuy:example-rebuy:25선:1'].at='2026-12-04T11:00:00Z';
+      }
+      Object.assign(h.item,{shares:mode==='cancel'?2:1,averagePrice:9000});
+    }
+    const before=JSON.stringify([h.ctx.state,h.alloc]),writes=h.writes.length;
+    if(mode==='price')h.price(8000);
+    if(mode==='qty')h.fill(3);
+    if(mode==='cancel')h.fill(0);
+    if(sameTime===null)assert.deepEqual([h.item.shares,h.item.averagePrice],mode==='price'?[1,8000]:[3,9000]);
+    else{
+      assert.equal(JSON.stringify([h.ctx.state,h.alloc]),before,JSON.stringify({sameTime,mode}));
+      assert.equal(h.writes.length,writes);
+    }
+  }
+});

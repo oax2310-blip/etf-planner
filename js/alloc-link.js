@@ -541,7 +541,7 @@ function allowRebuyAverageEdit(a,keys,trade,{undo=false,resizeSale=false,batch=f
       const fill={key,when:Date.parse(rec.at),shares,price:row.converted?null:plus(row.execPrice)};
       if(shares<0){
         const last=latestSaleByAccount.get(row.id);
-        latestSaleByAccount.set(row.id,last===undefined?fill.when:Math.max(last,fill.when));
+        latestSaleByAccount.set(row.id,{at:last?Math.max(last.at,fill.when):fill.when,count:(last?.count||0)+1});
         if(batch&&selected.has(key)){
           const rows=sellsByAccount.get(row.id)||[];
           rows.push(fill);sellsByAccount.set(row.id,rows);
@@ -621,7 +621,7 @@ function allowRebuyAverageEdit(a,keys,trade,{undo=false,resizeSale=false,batch=f
       if(!selectedSale&&retainedOrigin(row.id,fills)>saleAt)continue;
       // 새 avgFresh가 없어도 가장 가까운 매도가 실제 전량 매도이고 확인된 후속 매수만 정정한다면,
       // 앞선 매도까지 다시 복원할 필요는 없다. 취소·초기화에는 적용하지 않는다.
-      const latest=latestSaleByAccount.get(row.id);
+      const {at:latest,count}=latestSaleByAccount.get(row.id);
       const currentlyPositive=fills.every(fill=>!selected.has(fill.key)||fill.shares>0);
       const keepsPositive=retainedBuyAllocations?.has(row.id)&&currentlyPositive;
       if(amend&&keepsPositive&&!selectedSale&&saleAt<latest&&fills.every(fill=>!selected.has(fill.key)||fill.when>latest&&
@@ -629,8 +629,9 @@ function allowRebuyAverageEdit(a,keys,trade,{undo=false,resizeSale=false,batch=f
           matchesNewHolding(it,latest,afterSale(row.id,latest))&&closedAtLatest(it,row.id,latest)===true)continue;
       const proof=accountSaleBasisProof(a,row.id,key,trades,accountAverageAnchor(row.id,key,saleAt,trades));
       const laterAdds=afterSale(row.id,saleAt),bought=laterAdds.reduce((sum,fill)=>sum+fill.shares,0);
-      // 옛 매도를 복원하지 않는 정정·일부 취소는 현재 보유가 확인된 후속 매수뿐이어도 가능하다.
-      const fresh=matchesNewHolding(it,saleAt,laterAdds)&&(saleAt!==latest||closedAtLatest(it,row.id,latest)!==false);
+      // 최초 원장 없는 옛 단일 매도만 이전 호환으로 둔다. 연속 매도에서는 후속 매수 합계만으로 전량을 추정하지 않는다.
+      const fresh=saleAt===latest&&matchesNewHolding(it,saleAt,laterAdds)&&
+        (closedAtLatest(it,row.id,latest)===true||count===1&&closedAtLatest(it,row.id,latest)===null);
       if(amend){
         if(proof===true||currentlyPositive&&fresh)continue;
         toast("매도 뒤 현재 보유 수량과 평균매수가를 원장으로 확인할 수 없어 재매수 체결 정정을 중지했어요.");
