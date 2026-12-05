@@ -395,7 +395,7 @@ function allowRebuyAverageEdit(a,keys,trade,{undo=false,resizeSale=false,batch=f
       const mark=key.startsWith("rebuy:")&&!row?.converted&&plus(row?.execPrice)!==null&&
         (shares>0||shares===0&&plus(row?.exact)!==null); // 계좌별 반올림 0주에도 기존 평단 변경의 근거는 남는다.
       if(!shares&&!mark)continue;
-      const fill={key,when:Date.parse(rec.at),shares};
+      const fill={key,when:Date.parse(rec.at),shares,price:row?.converted?null:plus(row?.execPrice)};
       if(shares<0){
         if(batch&&selected.has(key)){
           const rows=sellsByAccount.get(row.id)||[];
@@ -439,11 +439,18 @@ function allowRebuyAverageEdit(a,keys,trade,{undo=false,resizeSale=false,batch=f
       const held=(finite(it.shares)||0)-(sellsByAccount.get(row.id)||[]).reduce((sum,fill)=>
         sum+(fill.when>saleAt?fill.shares:0),0);
       // 뒤 매수가 일반 분할매수인 경우도 평단이 바뀔 수 있다. 0주에 남은 값은 옛 평단의 근거가 아니다.
-      if(!laterAdds.length&&held>0)continue;
+      const roundedEvidence=later.some(fill=>fill.shares===0);
+      if(!laterAdds.length&&held>0&&!roundedEvidence)continue;
       const remove=laterAdds.reduce((sum,fill)=>sum+(selected.has(fill.key)?fill.shares:0),0);
       // 같은 계좌에 새 평단의 근거가 남는다면 그 근거를 지우지 않는 매수 취소는 허용한다.
       if(!selectedSale&&held>remove&&later.some(fill=>fill.shares>0&&!selected.has(fill.key)))continue;
-      if(held<=laterAdds.reduce((sum,fill)=>sum+fill.shares,0)){
+      const bought=laterAdds.reduce((sum,fill)=>sum+fill.shares,0),average=plus(it.averagePrice);
+      // 저장되지 않은 수동 수량 증가 자체는 매도 전 물량이 남아 있었다는 증거가 아니다.
+      // 현재 평균이 확인 가능한 후속 매수만의 평균과 같으면, 원가가 0주에서 다시 시작됐을 가능성을 배제할 수 없다.
+      const restartCost=bought>0&&laterAdds.every(fill=>fill.price!==null)
+        ?laterAdds.reduce((sum,fill)=>sum+fill.shares*fill.price,0)/bought:null;
+      const maybeRestarted=average!==null&&restartCost!==null&&Math.abs(average-restartCost)<=Math.max(1,average)*1e-10;
+      if(held<=bought||maybeRestarted||!bought&&roundedEvidence){
         toast("전량 매도 전 평균매수가를 복원할 수 없어 자동 되돌림을 중지했어요. 기록을 초기화할 때 보유량을 그대로 두는 선택은 가능합니다.");
         return false;
       }

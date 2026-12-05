@@ -532,6 +532,19 @@ test('재매수 뒤 전량 손절하고 일반 분할매수로 새 평단을 만
   }
 });
 
+test('전량 손절·재매수 뒤 수동으로 수량만 늘려도 옛 평단이 입증되지는 않는다',()=>{
+  const h=averageRebuy(4,12000);h.card.cuts=[];
+  h.ctx.applyRebuyCut(0,{shares:4,price:10000});
+  h.alloc.trades['cut:example-rebuy:0'].at='2026-12-04T10:00:00Z';
+  h.fill(1);
+  assert.deepEqual([h.item.shares,h.item.averagePrice],[1,9000]);
+  h.item.shares=2;
+  const snapshot=JSON.stringify([h.ctx.state,h.alloc]),writes=h.writes.length;
+  h.ctx.applyRebuyCut(0,null);h.els.rReset.onclick();
+  assert.equal(JSON.stringify([h.ctx.state,h.alloc]),snapshot);
+  assert.equal(h.writes.length,writes);
+});
+
 test('여러 계좌의 재매수를 줄여 실제 반영이 0주가 되어도 옛 전량 손절 복원을 막는다',()=>{
   const h=averageRebuy(4,12000),other={id:'asset-other',name:'가상 계좌 B',ticker:h.item.ticker,shares:5,averagePrice:12000};
   h.alloc.groups[0].items.push(other);
@@ -550,10 +563,13 @@ test('여러 계좌의 재매수를 줄여 실제 반영이 0주가 되어도 �
   assert.deepEqual([h.item.shares,other.shares],[0,6]);
   const row=h.alloc.trades[h.key].items.find(e=>e.id===h.item.id);
   assert.equal(row.shares,0);assert.equal(row.execPrice,9000);assert.ok(row.exact>0);
-  const snapshot=JSON.stringify([h.ctx.state,h.alloc]),writes=h.writes.length;
-  h.ctx.applyRebuyCut(0,null);
-  assert.equal(JSON.stringify([h.ctx.state,h.alloc]),snapshot);
-  assert.equal(h.writes.length,writes);
+  for(const shares of [0,1]){
+    h.item.shares=shares; // 수동 수량 증가도 반올림 전 체결의 옛 평단을 다시 만들지는 않는다.
+    const snapshot=JSON.stringify([h.ctx.state,h.alloc]),writes=h.writes.length;
+    h.ctx.applyRebuyCut(0,null);
+    assert.equal(JSON.stringify([h.ctx.state,h.alloc]),snapshot,shares);
+    assert.equal(h.writes.length,writes);
+  }
 });
 
 test('옛 체결을 섞어 두 가지 초기화 순서의 보유량이 다르면 양쪽 기록을 보존한다',()=>{
