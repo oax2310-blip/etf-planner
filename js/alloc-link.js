@@ -382,14 +382,17 @@ function rebuyAverageRecoverable(a,key,snapshot,trade){
   return true;
 }
 // 0주에서 새 평균가를 만든 분할매수·재매수의 avgFresh 표식은 해당 계좌의 시작점이다.
+function isAccountAverageOrigin(key,row,includeRounded=false){
+  const qty=finite(row?.shares);
+  return (key.startsWith("buy:")||key.startsWith("rebuy:"))&&row?.avgFresh===true&&!row.converted&&
+    plus(row.execPrice)!==null&&(qty>0||includeRounded&&qty===0&&plus(row.exact)!==null);
+}
 function accountAverageAnchor(id,key,when,trades,includeTarget=false){
   let anchor=null;
   for(const [name,entry] of trades){
     const at=Date.parse(entry?.at);
-    if((name.startsWith("buy:")||name.startsWith("rebuy:"))&&Number.isFinite(at)&&
-        (at<when||includeTarget&&name===key&&at===when)&&(!anchor||at>anchor.at)&&
-        Array.isArray(entry?.items)&&entry.items.some(row=>
-          row?.id===id&&!row.converted&&row.avgFresh===true&&finite(row.shares)>0&&plus(row.execPrice)!==null))anchor={at,key:name};
+    if(Number.isFinite(at)&&(at<when||includeTarget&&name===key&&at===when)&&(!anchor||at>anchor.at)&&
+        Array.isArray(entry?.items)&&entry.items.some(row=>row?.id===id&&isAccountAverageOrigin(name,row)))anchor={at,key:name};
   }
   return anchor;
 }
@@ -407,6 +410,8 @@ function accountSaleBasisProof(a,id,key,trades,origin){
       if(row?.id!==id)continue;
       const qty=finite(row.shares);
       if(qty===null||!Number.isFinite(at))return false;
+      // 다시 생긴 시작점은 중간의 수동 정리가 원장에 없어도 앞 보유와 합치지 않는다.
+      if(name!==origin.key&&isAccountAverageOrigin(name,row,true))return false;
       if(qty)timeline.push({name,at,qty,price:row.converted?null:plus(row.execPrice)});
       else if(name===key&&!row.converted&&plus(row.execPrice)!==null&&plus(row.exact)!==null)seen=true;
     }
@@ -434,7 +439,7 @@ function accountSaleBasisProof(a,id,key,trades,origin){
 function allowRebuyAverageEdit(a,keys,trade,{undo=false,resizeSale=false,batch=false,amendBuy=false,retainedBuyOrigins=null}={}){
   if(!a?.trades)return true;
   const selected=new Set(keys), trades=Object.entries(a.trades);
-  const markedByAccount=new Map(),addsByAccount=new Map(),sellsByAccount=new Map(),accountsWithSale=new Set();
+  const markedByAccount=new Map(),originsByAccount=new Map(),addsByAccount=new Map(),sellsByAccount=new Map(),accountsWithSale=new Set();
   if(!batch)for(const key of selected){
     if(!rebuyAverageRecoverable(a,key,buyAverageBefore(a,key),trade))return false;
   }
@@ -443,7 +448,8 @@ function allowRebuyAverageEdit(a,keys,trade,{undo=false,resizeSale=false,batch=f
       const shares=finite(row?.shares);
       const mark=key.startsWith("rebuy:")&&!row?.converted&&plus(row?.execPrice)!==null&&
         (shares>0||shares===0&&plus(row?.exact)!==null); // 계좌별 반올림 0주에도 기존 평단 변경의 근거는 남는다.
-      if(!shares&&!mark)continue;
+      const origin=isAccountAverageOrigin(key,row,true);
+      if(!shares&&!mark&&!origin)continue;
       const fill={key,when:Date.parse(rec.at),shares,price:row.converted?null:plus(row.execPrice)};
       if(shares<0){
         accountsWithSale.add(row.id);
@@ -452,6 +458,10 @@ function allowRebuyAverageEdit(a,keys,trade,{undo=false,resizeSale=false,batch=f
           rows.push(fill);sellsByAccount.set(row.id,rows);
         }
         continue;
+      }
+      if(origin){
+        const origins=originsByAccount.get(row.id)||[];
+        origins.push(fill);originsByAccount.set(row.id,origins);
       }
       if(shares>0){
         const adds=addsByAccount.get(row.id)||[];
@@ -471,9 +481,14 @@ function allowRebuyAverageEdit(a,keys,trade,{undo=false,resizeSale=false,batch=f
     }
   }
   for(const [id,fills] of markedByAccount){
-    if(accountsWithSale.has(id))continue; // 기록된 매도가 있으면 그 경계의 별도 증거를 아래에서 확인한다.
     for(const fill of fills){
       if(!selected.has(fill.key))continue;
+      // 매도 뒤의 후속 매수 합계로 대체하기 전에 새 시작점과의 경계를 확인한다.
+      if((originsByAccount.get(id)||[]).some(origin=>origin.key!==fill.key&&!(origin.when<fill.when))){
+        toast("이 체결 뒤 계좌의 평균매수가가 새로 시작되어 이전 재매수를 자동으로 바꿀 수 없어요.");
+        return false;
+      }
+      if(accountsWithSale.has(id))continue; // 기록된 매도가 있으면 그 경계의 별도 증거를 아래에서 확인한다.
       const origin=accountAverageAnchor(id,fill.key,fill.when,trades,true);
       if(accountSaleBasisProof(a,id,fill.key,trades,origin)===false){
         toast("현재 보유 수량과 평균매수가가 원장과 달라 재매수 체결을 자동으로 바꿀 수 없어요.");
