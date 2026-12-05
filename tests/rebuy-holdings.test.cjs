@@ -591,6 +591,32 @@ test('여러 계좌라도 기존 최초 평단 표식과 계좌 수량으로 증
   assert.deepEqual([h.item.shares,h.item.averagePrice,other.shares,other.averagePrice],[4,12000,5,15000]);
 });
 
+test('첫 재매수가 새 평단을 만든 계좌는 뒤 부분 손절 후에도 입증된 체결을 정정·취소한다',()=>{
+  for(const amend of [false,true]){
+    const h=averageRebuy(0,null);
+    h.fill(2);
+    assert.deepEqual([h.item.shares,h.item.averagePrice],[2,9000]);
+    assert.equal(h.entry().avgFresh,true);
+    h.alloc.trades[h.key].at='2026-12-04T09:00:00Z';
+    const cut='cut:example-rebuy:1';
+    h.ctx.applyRebuyCut(1,{shares:1,price:9000});
+    h.alloc.trades[cut].at='2026-12-04T10:00:00Z';
+    const later='rebuy:example-rebuy:25선:1';
+    h.ctx.applyRebuyBuy(0,1,{shares:1,price:7000});
+    assert.deepEqual([h.item.shares,h.item.averagePrice],[2,8000]);
+    if(amend){
+      h.handlers['[data-tranche-exec]']('8000',{value:'8000',dataset:{trancheExec:'0:1'},setCustomValidity(){},getAttribute:()=>null});
+      assert.equal(h.alloc.trades[later].items[0].execPrice,8000);
+      assert.deepEqual([h.item.shares,h.item.averagePrice],[2,8500]);
+    }else{
+      h.ctx.applyRebuyBuy(0,1,null);
+      assert.equal(h.alloc.trades[later],undefined);
+      assert.deepEqual([h.item.shares,h.item.averagePrice],[1,9000]);
+    }
+    assert.ok(h.alloc.trades[cut]);
+  }
+});
+
 test('첫 평단 표식 뒤 수동 0주를 거쳐 수량 장부만 일치하면 원가 불일치로 복원을 막는다',()=>{
   for(const multiple of [false,true]){
     const h=averageRebuy(0,null),other={id:'asset-other',name:'가상 계좌 B',ticker:h.item.ticker,shares:5,averagePrice:15000};

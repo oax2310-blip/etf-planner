@@ -381,13 +381,13 @@ function rebuyAverageRecoverable(a,key,snapshot,trade){
   }
   return true;
 }
-// 0주에서 새 평균가를 만들었다는 기존 분할매수 표식은 해당 계좌의 시작점이다.
+// 0주에서 새 평균가를 만든 분할매수·재매수의 avgFresh 표식은 해당 계좌의 시작점이다.
 function accountSaleBasisProof(a,id,key,saleAt,trades){
   let anchor=-Infinity;
   const it=uniqueAllocItem(a,id),ticker=linkTicker(assetTradeTicker(it));
   for(const [name,entry] of trades){
     const at=Date.parse(entry?.at);
-    if(name.startsWith("buy:")&&at<saleAt&&at>anchor&&Array.isArray(entry?.items)&&entry.items.some(row=>
+    if((name.startsWith("buy:")||name.startsWith("rebuy:"))&&at<saleAt&&at>anchor&&Array.isArray(entry?.items)&&entry.items.some(row=>
         row?.id===id&&!row.converted&&row.avgFresh===true&&finite(row.shares)>0&&plus(row.execPrice)!==null))anchor=at;
   }
   if(!it||!Number.isFinite(anchor)||!ticker)return null;
