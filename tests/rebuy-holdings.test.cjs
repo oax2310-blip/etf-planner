@@ -509,6 +509,84 @@ test('저장된 보유량이나 평단으로 이전 재매수 원가를 역산�
   }
 });
 
+test('재매수 뒤 전량 손절하고 일반 분할매수로 새 평단을 만든 경우 옛 손절을 자동 복원하지 않는다',()=>{
+  for(const ordinaryCanceled of [false,true]){
+    const h=averageRebuy(4,12000);
+    h.fill(2);
+    h.alloc.trades[h.key].at='2026-12-04T10:00:00Z';
+    h.ctx.applyRebuyCut(1,{shares:6,price:10000});
+    h.alloc.trades['cut:example-rebuy:1'].at='2026-12-04T11:00:00Z';
+    assert.deepEqual([h.item.shares,h.item.averagePrice],[0,11000]);
+    const key='buy:asset-example:end';
+    h.api.check({ticker:h.item.ticker,key,label:'가상 분할매수',
+      trade:{sign:1,qty:1,price:7000,currency:'KRW'},commit:()=>key});
+    assert.deepEqual([h.item.shares,h.item.averagePrice],[1,7000]);
+    if(ordinaryCanceled){
+      h.api.uncheck(key,{currency:'KRW',ticker:h.item.ticker});
+      assert.deepEqual([h.item.shares,h.item.averagePrice],[0,7000]);
+    }
+    const snapshot=JSON.stringify([h.ctx.state,h.alloc]),writes=h.writes.length;
+    h.ctx.applyRebuyCut(1,null);h.els.rReset.onclick();
+    assert.equal(JSON.stringify([h.ctx.state,h.alloc]),snapshot);
+    assert.equal(h.writes.length,writes);
+  }
+});
+
+test('여러 계좌의 재매수를 줄여 실제 반영이 0주가 되어도 옛 전량 손절 복원을 막는다',()=>{
+  const h=averageRebuy(4,12000),other={id:'asset-other',name:'가상 계좌 B',ticker:h.item.ticker,shares:5,averagePrice:12000};
+  h.alloc.groups[0].items.push(other);
+  const cut='cut:example-rebuy:0';
+  h.api.check({key:cut,ticker:h.item.ticker,label:'가상 전량 손절',
+    picks:[{id:h.item.id,unit:'shares',n:4}],trade:{sign:-1,qty:4,price:10000,currency:'KRW'},
+    commit:()=>{h.card.cuts=[{shares:4,price:10000}];return cut;}});
+  h.alloc.trades[cut].at='2026-12-04T10:00:00Z';
+  assert.deepEqual([h.item.shares,other.shares],[0,5]);
+  h.api.check({ticker:h.item.ticker,key:h.key,label:'가상 재매수',
+    picks:[{id:h.item.id,unit:'shares',n:1},{id:other.id,unit:'shares',n:2}],
+    trade:{sign:1,qty:3,price:9000,currency:'KRW',ticker:h.item.ticker},
+    commit:()=>{h.card.stages[0].buys=[{shares:3,price:9000}];return h.key;}});
+  assert.deepEqual([h.item.shares,other.shares],[1,7]);
+  h.fill(1);
+  assert.deepEqual([h.item.shares,other.shares],[0,6]);
+  const row=h.alloc.trades[h.key].items.find(e=>e.id===h.item.id);
+  assert.equal(row.shares,0);assert.equal(row.execPrice,9000);assert.ok(row.exact>0);
+  const snapshot=JSON.stringify([h.ctx.state,h.alloc]),writes=h.writes.length;
+  h.ctx.applyRebuyCut(0,null);
+  assert.equal(JSON.stringify([h.ctx.state,h.alloc]),snapshot);
+  assert.equal(h.writes.length,writes);
+});
+
+test('옛 체결을 섞어 두 가지 초기화 순서의 보유량이 다르면 양쪽 기록을 보존한다',()=>{
+  const h=averageRebuy(4,12000);
+  h.fill(1);
+  h.alloc.trades[h.key].at='2026-12-04T10:00:00Z';
+  h.ctx.applyRebuyCut(1,{shares:3,price:10000});
+  h.alloc.trades['cut:example-rebuy:1'].at='2026-12-04T11:00:00Z';
+  h.ctx.applyRebuyBuy(0,1,{shares:2,price:9500});
+  const legacy=h.alloc.trades['rebuy:example-rebuy:25선:1'];
+  legacy.at='2026-12-04T12:00:00Z';
+  delete legacy.items[0].execPrice;
+  Object.assign(h.item,{shares:1,averagePrice:11400});
+  const snapshot=JSON.stringify([h.ctx.state,h.alloc]),writes=h.writes.length;
+  h.els.rReset.onclick();
+  assert.equal(JSON.stringify([h.ctx.state,h.alloc]),snapshot);
+  assert.equal(h.writes.length,writes);
+  // 평단 표식은 A에만 있고, B의 옛 기록은 두 복원 순서 사이에 수량이 달라진다.
+  const mixed=averageRebuy(2,12000);
+  mixed.fill(1);
+  mixed.alloc.trades[mixed.key].at='2026-12-04T10:00:00Z';
+  const other={id:'asset-other',name:'가상 계좌 B',ticker:mixed.item.ticker,shares:1,averagePrice:15000};
+  mixed.alloc.groups[0].items.push(other);
+  mixed.card.cuts[1]={shares:3,price:10000};
+  mixed.card.stages[0].buys[1]={shares:2,price:9500};
+  mixed.alloc.trades['cut:example-rebuy:1']={label:'가상 옛 손절',at:'2026-12-04T11:00:00Z',qty:3,price:10000,items:[{id:other.id,shares:-3}]};
+  mixed.alloc.trades['rebuy:example-rebuy:25선:1']={label:'가상 옛 재매수',at:'2026-12-04T12:00:00Z',qty:2,price:9500,items:[{id:other.id,shares:2}]};
+  const before=JSON.stringify([mixed.ctx.state,mixed.alloc]),saved=mixed.writes.length;
+  mixed.els.rReset.onclick();
+  assert.equal(JSON.stringify([mixed.ctx.state,mixed.alloc]),before,'다른 계좌에서만 순서 차이가 생겨도 양쪽을 보존');
+  assert.equal(mixed.writes.length,saved);
+});
+
 test('같은 명목 주수라도 환산 손절가가 실제 계좌 수량을 바꾸면 늦은 정정을 막는다',()=>{
   const h=averageRebuy(4,12000),cut='cut:example-rebuy:0';
   h.item.ticker='222222';h.item.tradeTicker='111111';
