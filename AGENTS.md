@@ -21,6 +21,11 @@
 - 큰 파일은 통째로 읽지 않는다: README는 grep -n '^## ' README.md로 절 위치부터, Actions가 갱신하는 data/currency-pressure.json(검색 제외: .ignore)·sp500-tr.json은 필요한 키만.
 - 날짜별 변경 기록은 git log/PR에만. 자료 조회일·출처는 유지.
 
+## 임시 동결: 수집기 핀 전환(etf-planner-data #988) 대기 — 전환 병합 직후 이 절을 지운다
+
+- 수집기 고정 실행 파일(js/ma-ladder.js·prices.js·rebuy.js·trade-alerts.js·assets-calc.js) 변경과 records 저장 형식(재매수·달러선물·분할매수 카드 필드) 변경 PR은 작업·검토까지만 하고 병합은 전환 뒤로 미룬다. 운영 수집기는 SHA로 고정돼 바로 영향은 없지만, 저장 형식 변경은 수집기 입력 검증과 어긋나 전환 전 확인용 정규장 실행을 흐릴 수 있다.
+- 그 밖의 화면·문구·자산 화면 작업은 그대로 진행한다.
+
 ## 수정·보완 자가 점검 (Claude·GPT(Codex)·제미나이 공통)
 
 처음 작업과 보완 모두, 검토에 넘기기 전에 스스로 찾을 수 있는 문제는 먼저 찾아 고친다. 자가 점검은 검토를 대신하지 않는다.
