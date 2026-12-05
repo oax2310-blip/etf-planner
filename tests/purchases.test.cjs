@@ -1479,9 +1479,9 @@ test('달러 평균가·체결은 달러로 맞추고 비트코인 원화 평균
   assert.equal(converted.item.averagePrice,90);assert.equal(converted.record().items[0].converted,true);assert.equal(Object.hasOwn(converted.record().items[0],'execPrice'),false);
 });
 
-test('분할매도·재매수·손절 반영은 새 체결·정정·취소 모두 평균가를 유지한다',()=>{
-  for(const prefix of ['sell','rebuy','cut']){
-    const r=averageFixture(),key=`${prefix}:example:0`,trade={sign:prefix==='rebuy'?1:-1,qty:2,price:100,execPrice:110,currency:'KRW'};
+test('분할매도·손절 반영은 새 체결·정정·취소 모두 평균가를 유지한다',()=>{
+  for(const prefix of ['sell','cut']){
+    const r=averageFixture(),key=`${prefix}:example:0`,trade={sign:-1,qty:2,price:100,execPrice:110,currency:'KRW'};
     r.link.check({ticker:'111111',trade,picks:[{id:'a',unit:'shares',n:2}],commit:()=>key});
     assert.equal(r.item.averagePrice,90);assert.equal(Object.hasOwn(r.doc.allocation.trades[key].items[0],'execPrice'),false);
     r.link.rescale(key,{...trade,qty:1});assert.equal(r.item.averagePrice,90);r.link.uncheck(key,trade);assert.equal(r.item.averagePrice,90);

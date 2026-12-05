@@ -2081,3 +2081,76 @@ test('자산 화면 종목 줄 손익률은 소수 둘째 자리 반올림 값�
     assert.doesNotMatch(row,/[+−]0%/);
   }
 });
+
+test('0주 계좌는 보유 0주만 보여 주며 남은 평균가가 그룹·전체 합계에 쓰이지 않는다',()=>{
+  const rendered=[];
+  for(const averagePrice of [50,undefined]){
+    const data=fixture(),zero=data.allocation.groups[0].items[0];
+    Object.assign(zero,{shares:0,averagePrice});
+    const h=page(data),row=h.row('a');
+    rendered.push(h.html());
+    assert.match(row,/<div class="asset-profit"><span class="asset-profit-result">보유 0주<\/span><\/div>/);
+    assert.doesNotMatch(row,/평균매수가|profit-gain|profit-loss/);
+    h.open('a');
+    assert.equal(h.node('averagePricePreview').innerHTML,'<span class="asset-profit-result">보유 0주</span>');
+    assert.match(h.row('b'),/profit-loss/,'양수 보유의 손익은 유지');
+    h.field('shares','1');h.submit();
+    assert.equal(zero.shares,1);assert.equal(zero.averagePrice,undefined,'0주에 남은 평균가를 수동 수량 저장에 쓰지 않음');
+  }
+  assert.equal(rendered[0],rendered[1],'0주 평균가가 그룹·전체 합계와 종목 줄에 영향 없음');
+});
+test('저장된 0주에서 수량을 늘리면 옛 평균가를 비우고 0이나 빈칸으로 되돌리면 복원한다',()=>{
+  const data=fixture(),item=data.allocation.groups[0].items[0],notice=/0주 때 남은 평균매수가를 비웠습니다/;
+  Object.assign(item,{shares:0,averagePrice:50.1234});
+  const h=page(data),initial=JSON.stringify(data);
+  h.open('a');assert.equal(h.input.value,'50.1');
+  for(const value of ['0','']){
+    h.field('shares','1');
+    assert.equal(h.input.value,'');
+    assert.match(h.node('averagePriceHint').textContent,notice);
+    assert.equal(JSON.stringify(data),initial);
+    h.field('shares',value);
+    assert.equal(h.input.value,'50.1');
+    assert.doesNotMatch(h.node('averagePriceHint').textContent,notice);
+  }
+  h.field('shares','1');h.cancel();assert.equal(JSON.stringify(data),initial);assert.deepEqual(h.writes,[]);
+  h.open('a');h.field('shares','1');h.submit();
+  assert.equal(item.shares,1);assert.equal(Object.hasOwn(item,'averagePrice'),false);
+  assert.deepEqual(h.writes,['allocation']);
+});
+
+test('수량이 0이 아니거나 평균가를 직접 만졌으면 옛 평균가 자동 비우기를 건너뛴다',()=>{
+  for(const shares of [null,2,0]){
+    const data=fixture(),item=data.allocation.groups[0].items[0];
+    Object.assign(item,{shares,averagePrice:50});
+    const h=page(data);h.open('a');
+    if(shares===0)h.edit('51');
+    h.field('shares','1');
+    assert.equal(h.input.value,shares===0?'51':'50');
+    assert.doesNotMatch(h.node('averagePriceHint').textContent,/0주 때 남은 평균매수가를 비웠습니다/);
+    h.submit();
+    assert.equal(item.shares,1);assert.equal(item.averagePrice,shares===0?51:50);
+  }
+});
+
+test('원화 평균가인 0 BTC를 다시 입력해도 평균가 통화 설정은 보존한다',()=>{
+  const {data,quotes,item}=btcFixture('KRW');
+  item.shares=0;
+  const h=page(data,quotes);h.open('a');
+  assert.match(h.node('averagePricePreview').innerHTML,/보유 0 BTC/);
+  h.field('shares','0.01');
+  assert.equal(h.input.value,'');h.submit();
+  assert.equal(item.shares,0.01);assert.equal(Object.hasOwn(item,'averagePrice'),false);
+  assert.equal(item.averageCurrency,'KRW');
+});
+
+test('수정 중 다른 탭이 바꾼 평균가를 자동 비우기가 지우지 않는다',()=>{
+  const data=fixture(),item=data.allocation.groups[0].items[0];
+  Object.assign(item,{shares:0,averagePrice:50});
+  const h=page(data);h.open('a');h.field('shares','1');
+  const next=structuredClone(data);next.allocation.groups[0].items[0].averagePrice=60;
+  h.replaceDoc(next);h.submit();
+  assert.equal(next.allocation.groups[0].items[0].averagePrice,60);
+  assert.deepEqual(h.writes,[]);
+  assert.equal(h.node('itemDialog').open,true);
+});
