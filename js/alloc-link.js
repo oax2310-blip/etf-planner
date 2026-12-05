@@ -158,10 +158,10 @@ function describe(rec){
   }).filter(Boolean);
   return list.length>2?`${list.length}개 계좌`:list.join(" · ");
 }
-// 분할매수('buy:')만 반영 직전의 계좌별 S0(보유)·A0(현재 평균가)·q0(표식 수량)·q0*p0를 기억한다.
+// 분할매수·재매수('buy:'·'rebuy:') 반영 직전의 계좌별 S0(보유)·A0(현재 평균가)·q0(표식 수량)·q0*p0를 기억한다.
 // 이미 반영됐는데 items[].execPrice가 하나도 없는 옛 회차는 건드리지 않는다. 조회·불러오기에서는 호출하지 않는다.
 function buyAverageBefore(a,key){
-  if(!a||typeof key!=="string"||!key.startsWith("buy:"))return null;
+  if(!a||typeof key!=="string"||!key.startsWith("buy:")&&!key.startsWith("rebuy:"))return null;
   const rec=a.trades?.[key],items=Array.isArray(rec?.items)?rec.items:[];
   if(rec&&!items.some(e=>plus(e?.execPrice)!==null))return null;
   const rows=new Map((a.groups||[]).flatMap(g=>(g.items||[]).map(it=>[it.id,{shares:finite(it.shares)||0,average:plus(it.averagePrice),qty:0,cost:0,fresh:false}])));
@@ -178,6 +178,7 @@ function buyAverageBefore(a,key){
 // 더하기: q1은 반영 뒤 이 키의 계좌별 양수 순수량, Sb=max(0,S1-q1). q1>0이면 Sb>0일 때 (Sb*A'+q1*p1)/(Sb+q1), Sb=0이면 p1.
 // p1=execPrice→tradePrice→price(호출부가 trade.execPrice로 전달). A' 없는 기존 보유는 건너뛰며, 첫 표식도 평균가가 있거나 기존 보유 0일 때만 붙인다.
 // 취소(q1=0)는 A', 단 Sb=0이고 이 회차가 평균가를 처음 만든 avgFresh이면 averagePrice를 지운다.
+// 0주에 남은 평균가는 손익 표시·합산에 쓰지 않고 다음 체결은 체결가로 시작하므로 취소 전 평균가를 별도 저장하지 않는다.
 // 양의 유한수만 유효숫자 12자리로 저장하고, 남은 반영 entry에 p1·avgFresh를 유지한다. 직접 수정한 평균가도 그때의 A0로 쓴다.
 function matchBuyAverage(a,key,before,trade){
   if(!before)return false;
@@ -186,7 +187,8 @@ function matchBuyAverage(a,key,before,trade){
   let changed=false;
   for(const [id,r] of before){
     const entries=after.get(id)||[],q1=Math.max(0,entries.reduce((n,e)=>n+finite(e.shares),0)),it=allocItemById(a,id);
-    if(!it||!(r.qty>0||q1>0)||itemProfit(it,prices,fx).currency!==trade?.currency||q1>0&&price===null)continue;
+    if(!it||!(r.qty>0||q1>0)||itemProfit(it,prices,fx).currency!==trade?.currency||q1>0&&price===null||
+      key.startsWith("rebuy:")&&trade?.ticker&&linkTicker(assetTradeTicker(it))!==linkTicker(trade.ticker))continue;
     const cost=q1*price;
     if(r.qty===q1&&Math.abs(r.cost-cost)<=Number.EPSILON*Math.max(Math.abs(r.cost),Math.abs(cost))*8)continue;
     const s1=finite(it.shares)||0,sb=Math.max(0,s1-q1);let average=r.average;
@@ -364,8 +366,27 @@ function uncheck(key,trade,saveSource=false,commit){
     return savedAllocation(()=>tradeToast(`자산 배분 되돌림 · ${rec.items.map(e=>allocItemById(a,e.id)?.name).filter(Boolean).slice(0,2).join(" · ")||rec.label}${average?" · 평균매수가 맞춤":""}`));
   });
 }
+// 초기화의 기존 수량 되돌림 순서는 보존한다. 평균가만 별도 사본에서 최근 체결부터 풀어
+// 손절 복원분이 이전 매수의 실제 기준 수량에 섞이지 않게 한다. 최종 수량이 다른 계좌에는 적용하지 않는다.
+function reverseRebuyAverage(a,keys,trade){
+  const marked=new Set(keys), tracked=keys.some(k=>k.startsWith("rebuy:")&&
+    Array.isArray(a.trades?.[k]?.items)&&a.trades[k].items.some(e=>plus(e?.execPrice)!==null));
+  if(!tracked)return null;
+  const order=Object.keys(a.trades).filter(k=>marked.has(k)).reverse()
+    .sort((x,y)=>String(a.trades[y].at).localeCompare(String(a.trades[x].at)));
+  const rows=(a.groups||[]).map(g=>({...g,items:(g.items||[]).map(it=>({...it}))}));
+  const draft={...a,groups:rows,trades:{...a.trades}};
+  for(const k of order){
+    const before=buyAverageBefore(draft,k);
+    revertTrade(draft,k);
+    matchBuyAverage(draft,k,before,trade);
+  }
+  const result=new Map(), original=allAllocItems(a);
+  allAllocItems(draft).forEach((it,i)=>{if(it.averagePrice!==original[i].averagePrice)result.set(it.id,it);});
+  return result;
+}
 // 초기화에서 보유량 유지 선택은 반영 키만 지운다.
-function forget(keys,label,commit=()=>true){
+function forget(keys,label,commit=()=>true,trade){
   if(!prepareTrade(keys))return false;
   const a=allocOf(),hit=[...new Set(keys)].filter(k=>a?.trades?.[k]);
   const revert=hit.length&&confirm(`자산 배분에 반영한 ${label} ${hit.length}건도 되돌릴까요?
@@ -374,8 +395,16 @@ function forget(keys,label,commit=()=>true){
   return saveTrade(true,()=>{
     if(!commit())return false;
     const current=allocOf();
-    if(revert)hit.forEach(k=>revertTrade(current,k));
-    else if(hit.length){hit.forEach(k=>delete current.trades[k]);if(!Object.keys(current.trades).length)delete current.trades;}
+    if(revert){
+      const averageOnly=trade&&reverseRebuyAverage(current,hit,trade);
+      hit.forEach(k=>revertTrade(current,k));
+      if(averageOnly)for(const [id,row] of averageOnly){
+        const it=uniqueAllocItem(current,id);
+        if(!it||it.shares!==row.shares)continue; // 보유량 부족으로 되돌림 순서의 결과가 다르면 평균가는 추정하지 않는다.
+        if(Object.hasOwn(row,"averagePrice"))it.averagePrice=row.averagePrice;
+        else delete it.averagePrice;
+      }
+    }else if(hit.length){hit.forEach(k=>delete current.trades[k]);if(!Object.keys(current.trades).length)delete current.trades;}
     return !hit.length||savedAllocation(revert?()=>tradeToast(`자산 배분 되돌림 · ${hit.length}건`):null);
   });
 }

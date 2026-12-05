@@ -24,7 +24,7 @@ const allocation = () => ({groups: [
 
 // real: 가짜 allocLink 대신 실제 alloc-link.js(계좌 고르는 창·손절/재매수 계좌)를 함께 실행한다.
 function ui(state = {}, {alloc = allocation(), link = true, real = false, prices = null} = {}) {
-  const els = {}, listeners = [];
+  const els = {}, listeners = [], handlers = {}, writes = [];
   const el = id => els[id] ||= {id, value: '', textContent: '', innerHTML: '', hidden: undefined, focus() {}, reset() {}, showModal() { this.open = true; }, close() { this.open = false; },
     classList: {toggle() {}}, querySelectorAll: () => [], append() {}, setAttribute() {}, dataset: {}};
   const form = el('rebuyForm');
@@ -33,23 +33,23 @@ function ui(state = {}, {alloc = allocation(), link = true, real = false, prices
   // 검색 칸(item-search.js)이 만든 요소도 id로 찾는다.
   const document = {activeElement: null, body: {append() {}}, createElement() { const e = {value: '', dataset: {}, classList: {add() {}, remove() {}}, setAttribute() {}, append() {}, focus() {}}; Object.defineProperty(e, 'id', {get: () => e._id, set(v) { e._id = v; els[v] = e; }}); return e; }};
   let n = 0, stored = null;
-  const assetStore = {doc: {allocation: alloc}, prices, subscribe: fn => { listeners.push(fn); return () => {}; }};
+  const assetStore = {doc: {allocation: alloc}, prices, saveSection: section => writes.push([section, plain(assetStore.doc)]), subscribe: fn => { listeners.push(fn); return () => {}; }};
   const ctx = vm.createContext({...require('./helpers/money-input.cjs'),
-    state, save() {}, $: el, $$: () => [], onEdit() {}, id: () => `id-${++n}`, PENCIL: '', confirm: () => true, document,
+    state, save() {}, $: el, $$: () => [], onEdit: (sel, fn) => { handlers[sel] = fn; }, setTimeout: () => 0, clearTimeout() {}, id: () => `id-${++n}`, PENCIL: '', confirm: () => true, document,
     esc: v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c])),
     money: v => `${v}원`, priceText: (v, c) => c === 'USD' ? `$${v}` : `${v}원`,
     usd: new Intl.NumberFormat('en-US'), won: new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 8}), decimal: new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 1}),
     shown: v => String(v), memoCount: () => '', stockEntry: () => null, priceData: null, priceStamp: () => '', priceWarning: () => '', assetStore,
     ...(link && !real ? {allocLink: {holding: ticker => { const s = linkSummaryOf(ctx, assetStore, ticker); return s; }, line: () => '', check() {}, uncheck() {}, forget() {}, rescale() {}}} : {}),
   });
-  vm.runInContext(real ? `${read('alloc-link.js')}\n;\n${source}` : source, ctx);
+  vm.runInContext(real ? `${['linked-records.js','split-adjust.js','alloc-link.js'].map(read).join('\n;\n')}\n;\n${source}` : source, ctx);
   ctx.renderRebuy();
   // 목록 행·'변경' 누르기: 가짜 요소의 onclick에 closest가 그 속성을 찾는 대상을 넘긴다.
   const click = (node, attr, dataset = {}) => node.onclick({target: {closest: sel => sel.split(',').includes(`[${attr}]`) ? {dataset} : null}});
   const pick = itemId => click(els.rebuyItemList, 'data-pick', {pick: itemId});
   const repick = () => click(els.rebuyPicked, 'data-repick');
   const rules = () => { els.rRules.onclick(); return els.rebuyRuleDialog.innerHTML; }; // 손절 기준 창(현재가·이탈 전 보유는 이 창에 읽기 전용)
-  return {ctx, els, form, listeners, assetStore, pick, repick, rules, items: () => ctx.state.rebuy?.items || []};
+  return {ctx, els, form, listeners, handlers, writes, assetStore, pick, repick, rules, items: () => ctx.state.rebuy?.items || []};
 }
 // alloc-link.js의 holding()과 같은 계산(linkSummary 사용) — 파일 자체는 DOM에 의존하므로 계산 함수만 그대로 부른다.
 function linkSummaryOf(ctx, store, ticker) {
@@ -325,4 +325,114 @@ test('손절·재매수 계좌: 자산 배분에 연결 계좌가 없으면 계�
   assert.match(u.els.rebuyHoldingHint.textContent, /같은 종목 코드의 자산 배분 계좌 2개\(가상국내ETF, 가상국내ETF\(B\)\)의 보유를 함께 봅니다/);
   u.pick('i1');
   assert.match(u.els.rebuyHoldingHint.textContent, /자산 배분 보유 \(같은 코드 계좌 2개 합계\) 150주를/);
+});
+
+function averageRebuy(shares=0,averagePrice=8000){
+  const ticker='111111',item={id:'asset-example',name:'가상 ETF',ticker,shares,averagePrice};
+  if(shares===undefined)delete item.shares;
+  if(averagePrice===null)delete item.averagePrice;
+  const alloc={groups:[{id:'example',name:'가상 계좌',items:[item]}]};
+  const card={id:'example-rebuy',name:'가상 ETF',ticker,lowPrice:11000,currentPrice:9000,shares:40,
+    steps:4,sellPct:25,cuts:[{shares:10,price:10000}],stages:[{name:'25선',price:9000}]};
+  const h=ui({rebuy:{items:[card]}},{real:true,alloc,prices:{stocks:{[ticker]:{kind:'국내',close:9000}}}});
+  const input=(selector,key,value)=>h.handlers[selector](String(value),{value:String(value),dataset:{[key]:'0:0'},setCustomValidity(){},getAttribute:()=>null});
+  const key='rebuy:example-rebuy:25선:0';
+  return {...h,item,card,alloc,key,api:vm.runInContext('allocLink',h.ctx),
+    fill:n=>input('[data-tranche-qty]','trancheQty',n),
+    price:n=>input('[data-tranche-exec]','trancheExec',n),
+    entry:()=>alloc.trades?.[key]?.items[0]};
+}
+
+test('재매수: 0주에서 새 체결가를 쓰고 취소 뒤 남은 값은 다음 분할매수·재매수에 쓰이지 않는다',()=>{
+  for(const previous of [8000,12000]){
+    const h=averageRebuy(0,previous);h.fill(1);
+    assert.equal(h.item.shares,1);assert.equal(h.item.averagePrice,9000);
+    assert.deepEqual(plain(h.entry()),{id:h.item.id,shares:1,execPrice:9000});
+    h.price(8800);assert.equal(h.item.averagePrice,8800);
+    h.fill(0);
+    assert.equal(h.item.shares,0);assert.equal(h.item.averagePrice,8800,'취소 뒤 0주에 값이 남아도 새 저장 필드 없음');
+    assert.equal(h.entry(),undefined);assert.equal(h.api.holdingProfitLine(h.item),'','플래너에서도 0주의 평단을 보이지 않음');
+    h.api.check({ticker:h.item.ticker,key:'buy:asset-example:end',label:'분할매수 가상 회차',
+      trade:{sign:1,qty:2,price:8500,currency:'KRW'},commit:()=> 'buy:asset-example:end'});
+    assert.equal(h.item.shares,2);assert.equal(h.item.averagePrice,8500,'분할매수는 0주 때 남은 값 대신 새 체결가 사용');
+    h.api.uncheck('buy:asset-example:end',{currency:'KRW'});
+    assert.equal(h.item.shares,0);assert.equal(h.item.averagePrice,8500);
+    h.fill(1);assert.equal(h.item.averagePrice,9000,'재매수 역시 새 체결가 사용');
+    assert.equal(h.writes.at(-1)[1].allocation.groups[0].items[0].averagePrice,9000);
+  }
+});
+
+test('재매수: 가중평균, 수량·가격 정정, 취소, 처음 기록한 avgFresh 규칙을 유지한다',()=>{
+  const h=averageRebuy(2,12000);h.fill(1);
+  assert.equal(h.item.shares,3);assert.equal(h.item.averagePrice,11000);
+  h.fill(2);assert.equal(h.item.shares,4);assert.equal(h.item.averagePrice,10500);
+  h.price(8000);assert.equal(h.item.shares,4);assert.equal(h.item.averagePrice,10000);
+  assert.equal(h.entry().execPrice,8000);
+  h.fill(0);assert.equal(h.item.shares,2);assert.equal(h.item.averagePrice,12000);
+  const fresh=averageRebuy(0,null);fresh.fill(1);assert.equal(fresh.entry().avgFresh,true);
+  fresh.fill(0);assert.equal(fresh.item.shares,0);assert.equal(Object.hasOwn(fresh.item,'averagePrice'),false);
+});
+
+test('재매수: execPrice 표시 없는 옛 반영, 통화 불일치, 금액 계좌, 손절 반영·취소는 평균가를 건드리지 않는다',()=>{
+  const old=averageRebuy(0,8000);old.fill(1);
+  delete old.entry().execPrice;old.item.averagePrice=8000;
+  old.price(8500);old.fill(2);
+  assert.equal(old.item.averagePrice,8000);assert.equal(Object.hasOwn(old.entry(),'execPrice'),false);
+  old.fill(0);assert.equal(old.item.averagePrice,8000);
+  for(const mode of ['mismatched','amount','cut']){
+    const h=averageRebuy(2,12000),key=mode==='cut'?'cut:example-rebuy:0':h.key;
+    if(mode==='amount'){delete h.item.shares;h.item.amount=10;}
+    h.api.check({ticker:h.item.ticker,key,label:'가상 체결',trade:{sign:mode==='cut'?-1:1,qty:1,price:9000,currency:mode==='mismatched'?'USD':'KRW'},commit:()=>key});
+    assert.ok(h.alloc.trades[key]);
+    assert.equal(h.item.averagePrice,12000);assert.equal(Object.hasOwn(h.alloc.trades[key].items[0],'execPrice'),false);
+    h.api.uncheck(key,{currency:'KRW',ticker:h.item.ticker});
+    assert.equal(h.item.averagePrice,12000);assert.equal(h.alloc.trades?.[key],undefined);
+  }
+});
+
+test('초기화에서 반영 되돌리기는 재매수 평균가도 되돌리고 유지 선택은 그대로 둔다',()=>{
+  for(const revert of [false,true]){
+    const h=averageRebuy(4,12000);
+    h.card.cuts=[];
+    h.ctx.applyRebuyCut(0,{shares:2,price:10000});
+    assert.equal(h.item.shares,2);assert.equal(h.item.averagePrice,12000);
+    h.fill(1);assert.equal(h.item.shares,3);assert.equal(h.item.averagePrice,11000);
+    const confirms=[true,revert];
+    h.ctx.confirm=()=>confirms.shift();
+    h.els.rReset.onclick();
+    assert.deepEqual(confirms,[]);
+    assert.equal(h.alloc.trades,undefined);
+    assert.deepEqual([h.item.shares,h.item.averagePrice],revert?[4,12000]:[3,11000]);
+  }
+});
+
+test('초기화 시 보유가 모자라면 예전 수량 되돌림을 보존하고 평균가를 추정하지 않는다',()=>{
+  const h=averageRebuy(4,12000);
+  h.card.cuts=[];
+  h.ctx.applyRebuyCut(0,{shares:2,price:10000});
+  h.fill(1);
+  assert.equal(h.item.averagePrice,11000);
+  h.item.shares=0; // 별도 거래로 보유가 없는 상태에서 과거 반영 두 건을 초기화한다.
+  h.els.rReset.onclick();
+  assert.equal(h.alloc.trades,undefined);
+  assert.equal(h.item.shares,1,'기존 되돌림: 손절 2주 복원 뒤 재매수 1주 차감');
+  assert.equal(h.item.averagePrice,11000,'수량 결과가 다른 별도 역산을 적용하지 않음');
+});
+
+test('재매수 취소: 양쪽 1→2 분할이 반영한 평균가와 체결가를 같은 단위로 되돌린다',()=>{
+  const h=averageRebuy(2,12000);h.fill(1);
+  const run=vm.runInContext(`(planner, assets, options)=>{
+    const step=applySplit(planner,assets,splitPreview(planner,assets,options));
+    return {...step,plannerData:appendSplitLog(step.plannerData,{...options,id:"example-split",
+      appliedAt:options.exDate+"T10:00:00Z",planner:true,assets:true,
+      plannerTrades:step.plannerTrades,assetsTrades:step.assetsTrades})};
+  }`,h.ctx);
+  const options={ticker:'111111',from:1,to:2,exDate:'2026-12-05'};
+  h.alloc.trades[h.key].at='2026-12-04T10:00:00Z';
+  const next=run(h.ctx.state,h.assetStore.doc,options);
+  assert.equal(next.assetsDoc.allocation.trades[h.key].items[0].execPrice,4500);
+  const item=next.assetsDoc.allocation.groups[0].items[0];
+  assert.deepEqual([item.shares,item.averagePrice],[6,5500]);
+  h.ctx.state=next.plannerData;h.assetStore.doc=next.assetsDoc;h.ctx.renderRebuy();h.fill(0);
+  assert.deepEqual([item.shares,item.averagePrice],[4,6000]);
 });
