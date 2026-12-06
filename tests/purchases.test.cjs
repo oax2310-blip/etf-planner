@@ -4074,3 +4074,219 @@ test('우선순위 이동 뒤 비추종 분할매수 정정 거절 시 계획도
     assert.deepEqual(writes,[]);
   }
 });
+
+for(const manual of [false,true])for(const kind of ['zero-residue','existing','converted'])for(const edit of ['reduce','zero','uncheck']){
+  const label=`${manual?'직접 입력':'이동평균선'} / ${kind} / ${edit}`;
+  test(`뒤 재매수를 소급 차감하지 않는다: ${label}`,()=>{
+    const r=averageFixture({manual,budget:7.2,manualAmount:7.2,manualShares:8,price:9000,shares:5,average:12000});
+    const {other,move}=linkedAccounts(r,{tradeTicker:r.item.ticker,price:9000});
+    delete other.tradeTicker;
+    other.shares=kind==='existing'?2:0;other.averagePrice=15000;r.render();
+    r.fill(2);
+    assert.deepEqual(Array.from(r.record().items,row=>row.id),['a'],label);
+    r.record().at='2026-12-04T09:00:00Z';
+    const next='rebuy:example:25선:0',ticker=kind==='converted'?'222222':other.ticker;
+    assert.equal(r.link.check({key:next,ticker,trade:{sign:1,qty:2,price:9000,currency:'KRW'},
+      picks:[{id:other.id,unit:'shares',n:2}],commit:()=>next}),true,label);
+    const rec=r.doc.allocation.trades[next];
+    rec.at='2026-12-04T10:00:00Z';
+    assert.equal(rec.items[0].avgFresh,undefined,label);
+    assert.equal(!!rec.items[0].converted,kind==='converted',label);
+    move(other.id,-1);
+    const before=JSON.stringify(r.doc),writes=r.writes.length;
+    if(edit==='uncheck')r.cancel();else r.fill(edit==='reduce'?1:0);
+    assert.equal(other.shares,kind==='existing'?4:2,`${label}: 후속 재매수로 생긴 보유를 차감하지 않음`);
+    assert.equal(JSON.stringify(r.doc),before,`${label}: 체결 원본과 두 계좌·원장을 모두 보존`);
+    assert.equal(r.writes.length,writes,label);
+    let commits=0;
+    assert.equal(r.link.uncheck(next,{ticker,currency:'KRW'},false,()=>{commits++;return next;}),true,label);
+    assert.equal(commits,1,label);
+    assert.equal(other.shares,kind==='existing'?2:0,label);
+  });
+}
+
+test('옛 회차의 새 1순위 계좌에도 2→3주 이어 사기와 선행 재매수 뒤 감량은 정상 반영한다',()=>{
+  for(const edit of ['increase','earlier-rebuy']){
+    const r=averageFixture({budget:7.2,price:9000,shares:5,average:12000});
+    const {other,move}=linkedAccounts(r,{tradeTicker:r.item.ticker,price:9000});
+    delete other.tradeTicker;other.averagePrice=15000;r.render();
+    r.fill(2);r.record().at='2026-12-04T09:00:00Z';
+    const next='rebuy:example:25선:0';
+    assert.equal(r.link.check({key:next,ticker:other.ticker,trade:{sign:1,qty:2,price:9000,currency:'KRW'},
+      picks:[{id:other.id,unit:'shares',n:2}],commit:()=>next}),true);
+    r.doc.allocation.trades[next].at=edit==='increase'?'2026-12-04T10:00:00Z':'2026-12-04T08:00:00Z';
+    move(other.id,-1);const qty=edit==='increase'?3:1;
+    r.fill(qty);
+    assert.equal(r.execution().shares,qty);
+    assert.equal(other.shares,7+qty-2);
+  }
+});
+
+test('새 우선 계좌의 재매수가 동시각이거나 시각 불명이면 소급 차감하지 않는다',()=>{
+  for(const at of ['2026-12-04T18:00:00+09:00','옛 시각 불명']){
+    const r=averageFixture({budget:7.2,price:9000}),{other,move}=linkedAccounts(r,{tradeTicker:r.item.ticker,price:9000});
+    delete other.tradeTicker;r.render();r.fill(2);r.record().at='2026-12-04T09:00:00Z';
+    const next='rebuy:example:25선:0';
+    assert.equal(r.link.check({key:next,ticker:other.ticker,trade:{sign:1,qty:2,price:9000,currency:'KRW'},
+      picks:[{id:other.id,unit:'shares',n:2}],commit:()=>next}),true);
+    r.doc.allocation.trades[next].at=at;
+    move(other.id,-1);
+    const before=JSON.stringify(r.doc),writes=r.writes.length;
+    r.cancel();
+    assert.equal(JSON.stringify(r.doc),before,at);
+    assert.equal(r.writes.length,writes,at);
+  }
+});
+
+test('평단 경계로 남은 0주 행은 뒤 재매수 수량을 소급 차감할 근거가 아니다',()=>{
+  const r=averageFixture({budget:7.2,price:9000}),{other,move}=linkedAccounts(r,{tradeTicker:r.item.ticker,price:9000});
+  delete other.tradeTicker;other.shares=0;r.render();
+  move(other.id,-1);r.fill(1);r.record().at='2026-12-04T09:00:00Z';
+  move(r.item.id,-1);r.fill(3);
+  move(other.id,-1);r.fill(2);
+  const row=r.record().items.find(e=>e.id===other.id);
+  assert.deepEqual([row.shares,row.avgFresh,other.shares],[0,true,0]);
+  other.shares=1;delete other.averagePrice; // 이후 평단 없이 개별 보유 수량을 입력한 옛 기록
+  const next='rebuy:example:25선:0';
+  assert.equal(r.link.check({key:next,ticker:other.ticker,trade:{sign:1,qty:1,price:9000,currency:'KRW'},
+    picks:[{id:other.id,unit:'shares',n:1}],commit:()=>next}),true);
+  r.doc.allocation.trades[next].at='2026-12-04T10:00:00Z';
+  assert.equal(r.doc.allocation.trades[next].items[0].avgFresh,undefined);
+  r.render();
+  const before=JSON.stringify(r.doc),writes=r.writes.length;
+  r.fill(1);r.cancel();
+  assert.equal(other.shares,2);
+  assert.equal(JSON.stringify(r.doc),before);
+  assert.equal(r.writes.length,writes);
+});
+
+test('뒤 재매수가 있는 1순위 계좌는 해당 옛 회차의 실제 반영 주수까지만 차감할 수 있다',()=>{
+  const r=averageFixture({budget:7.2,price:9000}),{other,move}=linkedAccounts(r,{tradeTicker:r.item.ticker,price:9000});
+  delete other.tradeTicker;other.averagePrice=15000;r.render();
+  move(other.id,-1);r.fill(1);r.record().at='2026-12-04T09:00:00Z';
+  move(r.item.id,-1);r.fill(3);
+  const next='rebuy:example:25선:0';
+  assert.equal(r.link.check({key:next,ticker:other.ticker,trade:{sign:1,qty:2,price:10000,currency:'KRW'},
+    picks:[{id:other.id,unit:'shares',n:2}],commit:()=>next}),true);
+  r.doc.allocation.trades[next].at='2026-12-04T10:00:00Z';
+  move(other.id,-1);
+  const before=JSON.stringify(r.doc),writes=r.writes.length;
+  r.fill(1);
+  assert.equal(other.shares,8);
+  assert.equal(JSON.stringify(r.doc),before);
+  assert.equal(r.writes.length,writes);
+  r.fill(2);
+  assert.equal(r.execution().shares,2);
+  assert.equal(other.shares,7);
+  assert.equal(r.record().items.some(e=>e.id===other.id),false);
+});
+
+test('분할매수도 시각 없는 최초 원장과 현재 평단이 다르면 정정·취소하지 않는다',()=>{
+  for(const manual of [false,true])for(const mismatch of [false,true]){
+    const r=averageFixture({manual,shares:0,average:null,price:9000,budget:7.2,manualAmount:7.2});
+    r.fill(2);
+    assert.equal(r.record().items[0].avgFresh,true);
+    r.record().at='legacy-invalid';
+    if(mismatch)r.item.averagePrice=11000;
+    const before=JSON.stringify(r.doc),writes=r.writes.length;
+    assert.equal(vm.runInContext('externalData.assets',r.ctx)(r.doc),r.doc);
+    r.change('[data-purchase-exec]',8000);
+    if(mismatch){
+      assert.equal(JSON.stringify(r.doc),before);
+      r.fill(0);
+      assert.equal(JSON.stringify(r.doc),before);
+      assert.equal(r.writes.length,writes);
+    }else{
+      assert.equal(r.item.averagePrice,8000);
+      r.fill(0);
+      assert.equal(r.item.shares,0);
+      assert.equal(r.record(),undefined);
+    }
+  }
+});
+
+test('시각 없는 최초 비트코인 매수도 1사토시 차이를 다른 보유로 구분한다',()=>{
+  for(const manual of [false,true])for(const shares of [0.004,0.00400001]){
+    const r=averageFixture({manual,bitcoin:true,currency:'USD',budget:500,manualAmount:500,manualShares:0.01,
+      price:10000,shares:0,average:null});
+    r.fill(0.004);
+    assert.equal(r.record().items[0].avgFresh,true);
+    r.record().at='legacy-invalid';
+    r.item.shares=shares;r.render();
+    const before=JSON.stringify(r.doc),writes=r.writes.length;
+    r.change('[data-purchase-exec]',8000);
+    if(shares===0.004){
+      assert.equal(r.item.averagePrice,8000);
+      r.cancel();
+      assert.equal(r.item.shares,0);
+    }else{
+      assert.equal(JSON.stringify(r.doc),before);
+      r.cancel();
+      assert.equal(JSON.stringify(r.doc),before);
+      assert.equal(r.writes.length,writes);
+    }
+  }
+});
+
+function amountShiftRebuy(manual,later){
+  const r=averageFixture({manual,price:9000,budget:7.2,manualAmount:7.2,manualShares:8});
+  const {other,move}=linkedAccounts(r,{tradeTicker:r.item.ticker,price:9000});
+  delete other.tradeTicker;delete other.shares;other.amount=10;r.render();
+  r.fill(2);r.record().at='2026-12-04T09:00:00Z';
+  const next='rebuy:card:25선:0';
+  const rebuy=()=>{
+    assert.equal(r.link.check({key:next,ticker:other.ticker,trade:{sign:1,qty:2,price:9000,currency:'KRW',value:1.8},
+      picks:[{id:other.id,unit:'amount',n:1.8}],commit:()=>next}),true);
+    r.doc.allocation.trades[next].at=later?'2026-12-04T10:00:00Z':'2026-12-04T08:00:00Z';
+  };
+  return {r,other,next,move,rebuy};
+}
+
+for(const manual of [false,true])for(const input of ['reduce','zero','uncheck']){
+  test(`금액 계좌의 뒤 재매수는 소급 차감하지 않는다: ${manual?'직접 입력':'이동평균선'} / ${input}`,()=>{
+    const {r,other,next,move,rebuy}=amountShiftRebuy(manual,true);
+    rebuy();assert.equal(other.amount,11.8);
+    move(other.id,-1);
+    const before=JSON.stringify(r.doc),writes=r.writes.length;
+    if(input==='uncheck')r.cancel();else r.fill(input==='zero'?0:1);
+    assert.equal(other.amount,11.8);
+    assert.equal(JSON.stringify(r.doc),before);
+    assert.equal(r.writes.length,writes);
+    assert.equal(r.link.uncheck(next,{ticker:other.ticker,currency:'KRW'}),true);
+    assert.equal(other.amount,10);
+  });
+}
+
+test('금액 계좌는 이어 사기, 기존에 반영한 금액 이내, 선행 재매수 뒤 감량을 유지한다',()=>{
+  for(const manual of [false,true]){
+    const {r,other,move,rebuy}=amountShiftRebuy(manual,true);
+    move(other.id,-1);
+    r.fill(3);
+    assert.equal(other.amount,10.9);
+    rebuy();r.render();
+    assert.equal(other.amount,12.7);
+    const before=JSON.stringify(r.doc);
+    r.fill(1);assert.equal(JSON.stringify(r.doc),before,'기존 0.9만원을 넘는 차감은 보류');
+    r.fill(2);assert.equal(other.amount,11.8,'기존에 반영한 0.9만원까지만 차감');
+    assert.equal(r.execution().shares,2);
+    r.fill(3);assert.equal(other.amount,12.7,'후속 재매수가 있어도 이어 사기 허용');
+
+    const old=amountShiftRebuy(manual,false);
+    old.rebuy();old.move(old.other.id,-1);
+    old.r.fill(1);
+    assert.equal(old.other.amount,10.9);
+    assert.equal(old.r.execution().shares,1);
+  }
+});
+
+test('뒤 재매수 금액은 같은 시각·숫자 시각이어도 계좌의 소급 차감 근거가 되지 않는다',()=>{
+  for(const at of ['2026-12-04T18:00:00+09:00',0]){
+    const {r,other,next,move,rebuy}=amountShiftRebuy(false,true);
+    rebuy();r.doc.allocation.trades[next].at=at;
+    move(other.id,-1);
+    const before=JSON.stringify(r.doc),writes=r.writes.length;
+    r.cancel();
+    assert.equal(JSON.stringify(r.doc),before,String(at));
+    assert.equal(r.writes.length,writes,String(at));
+  }
+});

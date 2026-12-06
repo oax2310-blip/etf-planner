@@ -2287,3 +2287,45 @@ test('0주 자동 취소의 잔여 평단은 메모 수정에서 그대로 두�
   h.open(item.id);h.edit('9500');h.submit();
   assert.deepEqual([latest.shares,latest.averagePrice],[0,undefined]);
 });
+
+test('종목 수정 창은 체결 시간대를 실제 시각으로 비교하고 무효·같은 시각에 기존 순서를 유지한다',()=>{
+  const data=fixture(),trade=(label,at,id='a')=>({label,at,items:[{id,shares:1}]});
+  data.allocation.trades={
+    bad:trade('무효','zzz'),
+    sameA:trade('동시 A','2026-12-04T10:00:00Z'),
+    missing:trade('시각 없음',undefined),
+    sameB:trade('동시 B','2026-12-04T19:00:00+09:00'),
+    numeric:trade('숫자 시각',Date.parse('2026-12-04T15:00:00Z')),
+    newer:trade('실제 최신','2026-12-04T11:00:00Z'),
+    other:trade('다른 종목','2026-12-04T18:00:00Z','b'),
+    blank:trade('빈 시각','  '),
+  };
+  const before=JSON.stringify(data),h=page(data);
+  h.open('a');
+  const shown=h.node('itemTrades');
+  assert.equal(shown.open,false);
+  assert.match(shown.innerHTML,/<small>7건<\/small>/);
+  assert.deepEqual([...shown.innerHTML.matchAll(/<li><b>([^<]+)<\/b>/g)].map(m=>m[1]),
+    ['실제 최신','동시 A','동시 B','무효','시각 없음','숫자 시각','빈 시각']);
+  const shownDates=[...shown.innerHTML.matchAll(/<li>.*?<small>([^<]*)<\/small><\/li>/g)].map(m=>m[1]);
+  assert.deepEqual(shownDates,['12/04','12/04','12/04','','','','']);
+  assert.equal(JSON.stringify(data),before);
+  assert.deepEqual(h.writes,[]);
+});
+
+
+test('객체나 배열이 체결 시각으로 저장된 옛 자산도 종목 수정 창을 차단하지 않는다',()=>{
+  const data=fixture(),legacy={toString:'legacy-invalid'};
+  data.allocation.trades={
+    object:{label:'객체 시각',at:legacy,items:[{id:'a',shares:1}]},
+    array:{label:'배열 시각',at:[legacy],items:[{id:'a',shares:1}]},
+  };
+  const before=JSON.stringify(data),h=page(data);
+  h.open('a');
+  const shown=h.node('itemTrades').innerHTML;
+  assert.match(shown,/<b>객체 시각<\/b>.*?<small><\/small>/);
+  assert.match(shown,/<b>배열 시각<\/b>.*?<small><\/small>/);
+  assert.doesNotMatch(shown,/legacy-invalid/);
+  assert.equal(JSON.stringify(data),before);
+  assert.deepEqual(h.writes,[]);
+});

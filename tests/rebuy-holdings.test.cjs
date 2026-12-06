@@ -1699,3 +1699,76 @@ test('새 주식 보유의 평단은 금액 전용 옛 체결을 정상 정정�
   assert.equal(h.entry().amount,1.8);
   assert.equal(h.card.stages[0].buys[0].shares,2);
 });
+
+test('숫자 시각이 있는 옛 손절이나 뒤 매수의 순서를 추정해 현재 보유를 되돌리지 않는다',()=>{
+  for(const bad of ['cut','buy','both'])for(const edit of ['resize','cancel','price-only']){
+    const h=averageRebuy(4,null),cut='cut:example-rebuy:0';
+    h.card.cuts=[];
+    h.ctx.applyRebuyCut(0,{shares:4,price:10000});
+    h.alloc.trades[cut].at=bad!=='buy'?0:'2026-12-04T09:00:00Z';
+    h.item.shares=1;delete h.item.averagePrice;
+    h.ctx.applyRebuyBuy(0,0,{shares:1,price:8000});
+    h.alloc.trades[h.key].at=bad!=='cut'?9999:'2026-12-04T10:00:00Z';
+    h.item.averagePrice=8000;
+    assert.equal(h.alloc.trades[h.key].items[0].avgFresh,undefined);
+    const before=JSON.stringify([h.ctx.state,h.alloc]),writes=h.writes.length;
+    h.ctx.applyRebuyCut(0,edit==='cancel'?null:{shares:edit==='resize'?3:4,price:9900});
+    assert.deepEqual([h.item.shares,h.item.averagePrice],[2,8000],bad+'/'+edit);
+    if(edit==='price-only')assert.equal(h.card.cuts[0].price,9900);
+    else{
+      assert.equal(JSON.stringify([h.ctx.state,h.alloc]),before,bad+'/'+edit);
+      assert.equal(h.writes.length,writes,bad+'/'+edit);
+    }
+  }
+});
+
+test('전량 손절 양쪽의 시각이 불명이면 옛 분할매수 원장의 정정과 취소를 보류한다',()=>{
+  for(const bad of ['old-buy','sale','later-buy'])for(const edit of ['resize','cancel','price']){
+    const h=averageRebuy(5,12000),old='buy:asset-example:end',cut='cut:example-rebuy:0',ticker=h.item.ticker;
+    const trade={sign:1,qty:2,price:9000,currency:'KRW',ticker};
+    assert.equal(h.api.check({key:old,ticker,trade,picks:[{id:h.item.id,unit:'shares',n:2}],commit:()=>old}),true);
+    h.alloc.trades[old].at=bad==='old-buy'?0:'2026-12-04T09:00:00Z';
+    h.card.cuts=[];h.ctx.applyRebuyCut(0,{shares:7,price:10000});
+    h.alloc.trades[cut].at=bad==='sale'?'legacy-invalid':'2026-12-04T09:30:00Z';
+    h.item.shares=1;delete h.item.averagePrice;
+    h.ctx.applyRebuyBuy(0,0,{shares:1,price:8000});
+    h.alloc.trades[h.key].at=bad==='later-buy'?9999:'2026-12-04T10:00:00Z';
+    h.item.averagePrice=8000;
+    const before=JSON.stringify([h.ctx.state,h.alloc]),writes=h.writes.length;
+    let commits=0;const commit=()=>{commits++;return old;};
+    const result=edit==='price'?h.api.reprice(old,{...trade,price:7000,execPrice:7000},commit)
+      :edit==='resize'?h.api.rescale(old,{...trade,qty:1},true,commit):h.api.uncheck(old,trade,true,commit);
+    assert.equal(result,false,bad+'/'+edit);
+    assert.equal(commits,0,bad+'/'+edit);
+    assert.equal(JSON.stringify([h.ctx.state,h.alloc]),before,bad+'/'+edit);
+    assert.equal(h.writes.length,writes,bad+'/'+edit);
+  }
+});
+
+for(const bad of ['cut','buy','both','none'])for(const edit of ['resize','cancel']){
+  test(`평단 공란이며 잔여 보유가 충분한 손절의 순서 보호: ${bad}/${edit}`,()=>{
+    const h=averageRebuy(8,null),cut='cut:example-rebuy:0';
+    h.card.cuts=[];
+    h.ctx.applyRebuyCut(0,{shares:4,price:10000});
+    h.alloc.trades[cut].at=bad==='cut'||bad==='both'?0:'2026-12-04T09:00:00Z';
+    h.ctx.applyRebuyBuy(0,0,{shares:1,price:8000});
+    const buy=h.alloc.trades[h.key];
+    buy.at=bad==='buy'||bad==='both'?9999:'2026-12-04T10:00:00Z';
+    // 평단·전량 매도·부족한 잔량에 기대지 않고 순서 불명 분기만 검증한다.
+    assert.equal(h.item.averagePrice,undefined);
+    assert.equal(buy.items[0].avgFresh,undefined);
+    assert.equal(h.item.shares,5);
+    assert.equal(buy.items[0].shares,1);
+    assert.ok(h.item.shares>buy.items[0].shares);
+    const before=JSON.stringify([h.ctx.state,h.alloc]),writes=h.writes.length;
+    h.ctx.applyRebuyCut(0,edit==='cancel'?null:{shares:3,price:10000});
+    if(bad==='none'){
+      assert.equal(h.item.shares,edit==='cancel'?9:6,'유효한 시각이면 옛 부분 손절의 정상 변경을 허용');
+      assert.equal(h.card.cuts[0]?.shares,edit==='cancel'?undefined:3);
+    }else{
+      assert.equal(h.item.shares,5);
+      assert.equal(JSON.stringify([h.ctx.state,h.alloc]),before);
+      assert.equal(h.writes.length,writes);
+    }
+  });
+}
