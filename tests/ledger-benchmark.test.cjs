@@ -1745,3 +1745,52 @@ test('월 입력: 원화에서 달러로 바꾼 행에 옛 환율 필드가 남�
     assert.deepEqual(h.saves,['ledger']);assert.equal(y.months[0].pnl,13500,'재열기 뒤에도 통화 변경 전 환율이 되살아나지 않음');
   }
 });
+
+test('월 입력: 추가 달러 손익의 저장 환율 안내는 달러·직접 원화 입력과 함께 갱신된다',()=>{
+  const old={broker:'비트코인',label:'실현손익',amount:-80,currency:'USD',fx:1300};
+  const y={year:2026,accounts:[],months:[{m:3,pnlEntries:[old]}]},h=ledgerDialog(y);
+  const entry=k=>h.query(`[data-pnl-entry="0"][data-k="${k}"]`)[0];
+  const text=(expected)=>{const hint=h.node('pnlEntryFxHint0');assert.equal(hint.textContent,expected);assert.equal(hint.hidden,!expected);};
+  h.openMonth();
+  assert.equal(entry('krw').attrs['aria-describedby'],'pnlEntryFxHint0');
+  assert.equal(entry('krw').attrs['aria-labelledby'],'pnlEntryKrwLabel0');
+  assert.ok(!('required' in entry('krw').attrs));
+  assert.equal(entry('krw').value,'');
+  text('기록된 환율 1,300원/달러 · -104,000원 적용');
+  typeLedgerField(entry('amount'),'-25.5');text('기록된 환율 1,300원/달러 · -33,150원 적용');
+  typeLedgerField(entry('krw'),'0');text('직접 입력한 0원 적용');
+  typeLedgerField(entry('amount'),'80');text('직접 입력한 0원 적용');
+  typeLedgerField(entry('krw'),'1200.5');text('직접 입력한 1,200.5원 적용');
+  typeLedgerField(entry('amount'),'');text('');
+  typeLedgerField(entry('amount'),'80');text('직접 입력한 1,200.5원 적용');
+  typeLedgerField(entry('krw'),'');text('기록된 환율 1,300원/달러 · 104,000원 적용');
+  typeLedgerField(entry('amount'),'');text('');
+  typeLedgerField(entry('amount'),'0');text('기록된 환율 1,300원/달러 · 0원 적용');
+  const type=(k,value)=>{const field=entry(k);field.value=value;h.listeners.get('input')({target:field});field.oninput();return field;};
+  for(const value of ['1e2','0x10','-']){assert.ok(type('amount',value).validationMessage);text('');}
+  type('amount','-80');
+  for(const value of ['1e2','0x10','-']){assert.ok(type('krw',value).validationMessage);text('');}
+  type('krw','');text('기록된 환율 1,300원/달러 · -104,000원 적용');
+  type('amount','0');text('기록된 환율 1,300원/달러 · 0원 적용');
+  assert.deepEqual(y.months[0].pnlEntries,[old]);assert.deepEqual(h.saves,[]);
+  h.submit();
+  assert.deepEqual(ledgerPlain(y.months[0].pnlEntries),[{...old,amount:0}]);
+});
+
+test('월 입력: 기록 환율 안내는 삭제·통화 전환 뒤 맞는 행에만 남고 원화 필수 조건은 유지한다',()=>{
+  const y={year:2026,accounts:[],months:[{m:3,pnlEntries:[
+    {broker:'가상 원화',amount:1},
+    {broker:'가상 달러',amount:2,currency:'USD',fx:1500},
+    {broker:'가상 무환율 달러',amount:1,currency:'USD',fx:0,krw:1400},
+  ]}]},h=ledgerDialog(y);
+  h.openMonth();
+  assert.equal(h.query('[id^="pnlEntryFxHint"]').length,1);
+  assert.equal(h.node('pnlEntryFxHint1').textContent,'기록된 환율 1,500원/달러 · 3,000원 적용');
+  h.query('[data-pnl-del="0"]')[0].onclick();
+  assert.equal(h.query('[id^="pnlEntryFxHint"]').length,1);
+  assert.equal(h.node('pnlEntryFxHint0').textContent,'기록된 환율 1,500원/달러 · 3,000원 적용');
+  const select=()=>h.query('[data-pnl-entry="0"][data-k="currency"]')[0];
+  select().value='KRW';select().onchange();assert.equal(h.query('[id^="pnlEntryFxHint"]').length,0);
+  select().value='USD';select().onchange();assert.equal(h.query('[id^="pnlEntryFxHint"]').length,0);
+  assert.ok('required' in h.query('[data-pnl-entry="0"][data-k="krw"]')[0].attrs);
+});

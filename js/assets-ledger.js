@@ -369,6 +369,14 @@ function openMonth(y, n){
     el("dividendFxLabel").textContent=dividendBasis===fxLine?"125개월 평균 환율 (원/달러)":"기록된 환율 (원/달러)";
     el("dividendFxHint").textContent=dividendBasis!==fxLine?"기존 기록의 환율입니다. 새 배당은 125개월 평균선을 적용합니다.":dividendFx?`${dividendFxAt?`${dividendFxAt} 기준 · `:""}자동 적용${prices?.fx?.maStale?" · 갱신 필요":""}`:"125개월 평균선을 불러오면 자동 적용됩니다.";
     el("kiwoomDividendWon").textContent=amount!==null?(finite(fixed[4].krw)!==null?wonA(fixed[4].krw):"평균선 필요"):"—";
+    extra.forEach((r,i)=>{
+      const fx=r.currency==="USD"?plus(r.fx):null;
+      if(fx===null)return;
+      const hint=el(`pnlEntryFxHint${i}`),amount=finite(r.amount),direct=finite(r.krw),won=pnlDollarKrw(amount,fx);
+      const invalid=el(`pnlEntryAmount${i}`).validationMessage||el(`pnlEntryKrw${i}`).validationMessage;
+      hint.textContent=invalid?"":direct!==null&&amount!==null?`직접 입력한 ${moneyInputText(direct)}원 적용`:won!==null?`기록된 환율 ${moneyInputText(fx)}원/달러 · ${wonA(won)} 적용`:"";
+      hint.hidden=!hint.textContent;
+    });
   };
   const convertDividend=()=>{
     const row=fixed[4], won=pnlDollarKrw(row.amount,dividendFx);delete row.krw;delete row.fx;delete row.fxBasis;delete row.fxAt;
@@ -385,9 +393,9 @@ function openMonth(y, n){
     el("pnlEntryRows").innerHTML=extra.map((r,i)=>`<div class="pnl-entry"><div class="pnl-entry-head"><span>추가 내역 ${i+1}</span><button class="remove" type="button" data-pnl-del="${i}" aria-label="추가 내역 ${i+1} 삭제">삭제</button></div><div class="pnl-entry-grid">
       <label class="field"><span>증권사</span><input data-pnl-entry="${i}" data-k="broker" maxlength="40" required value="${escA(r.broker)}" placeholder="증권사 이름"></label>
       <label class="field"><span>구분 (선택)</span><input data-pnl-entry="${i}" data-k="label" maxlength="80" value="${escA(r.label)}" placeholder="계좌·배당 등"></label>
-      <label class="field"><span>금액${r.currency==="USD"?" (달러)":" (원)"}</span><input data-pnl-entry="${i}" data-k="amount" ${signedMoneyAttrs} required value="${moneyText(r.amount)}"></label>
+      <label class="field"><span>금액${r.currency==="USD"?" (달러)":" (원)"}</span><input data-pnl-entry="${i}" data-k="amount" id="pnlEntryAmount${i}" ${signedMoneyAttrs} required value="${moneyText(r.amount)}"></label>
       <label class="field"><span>통화</span><select data-pnl-entry="${i}" data-k="currency"><option value="KRW"${r.currency!=="USD"?" selected":""}>원화</option><option value="USD"${r.currency==="USD"?" selected":""}>달러</option></select></label>
-      ${r.currency==="USD"?`<label class="field dialog-wide"><span>원화 입금액 (원)</span><input data-pnl-entry="${i}" data-k="krw" ${signedMoneyAttrs}${plus(r.fx)===null?" required":""} value="${moneyText(r.krw)}"></label>`:""}</div></div>`).join("");
+      ${r.currency==="USD"?`<label class="field dialog-wide"><span id="pnlEntryKrwLabel${i}">원화 입금액 (원)</span><input data-pnl-entry="${i}" data-k="krw" id="pnlEntryKrw${i}" aria-labelledby="pnlEntryKrwLabel${i}" ${signedMoneyAttrs}${plus(r.fx)===null?" required":` aria-describedby="pnlEntryFxHint${i}"`} value="${moneyText(r.krw)}">${plus(r.fx)===null?"":`<small class="field-hint" id="pnlEntryFxHint${i}" hidden></small>`}</label>`:""}</div></div>`).join("");
     all("[data-pnl-entry]").forEach(x=>{
       const change=()=>{const r=extra[Number(x.dataset.pnlEntry)],k=x.dataset.k;
         if(k==="currency"){
