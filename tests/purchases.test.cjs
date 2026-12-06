@@ -4435,10 +4435,10 @@ test('분할매수: 긴 기준가와 체결가는 줄을 쪼개지 않고 비트
   assert.equal(cssRule('css/purchases.css','#purchaseTable:not(.btc) .stage-price .price.xlong')['white-space'],'nowrap');
 });
 
-function touchAfterPurchaseSave({manual=true,exec=false,from="first",dock=false}={}){
+function touchAfterPurchaseSave({manual=true,exec=false,from="first",dock=false,initialTarget}={}){
   const r=setup({manual,manualShares:4,manualAmount:4,price:10000,end:12000,ma:{'25선':10000},budget:20,interactiveFocus:true});
   if(manual)r.item.buyPlan.stages.push({id:'later',price:10000,shares:4,amount:4},{id:'newest',price:9000,shares:4,amount:4});
-  if(from==='target')r.item.target=10;
+  if(from==='target'||initialTarget!==undefined)r.item.target=initialTarget??10;
   r.change(manual?'[data-purchase-shares][data-stage="0"]':'[data-purchase-buy-shares][data-key="25선:0"]',1);
   r.initialize();r.render();
   const source=from==='target'?'[data-purchase-target]':from==='price'?'[data-purchase-exec][data-stage="0"]':
@@ -4650,4 +4650,96 @@ test('분할매수 이어지는 첫 터치: 두 번째 저장 실패·중복 ID�
     assert.equal(r.document.activeElement,r.document.body,condition);
     assert.equal(r.saveCalls(),2);
   }
+});
+
+async function targetAfterFirstFill({exec=false,dock=false,replace=null,value='15'}={}){
+  const r=touchAfterPurchaseSave({exec,dock,initialTarget:10}),selector='[data-purchase-target]';
+  r.tap();
+  r.dispatch('pointerdown');
+  const pending=r.input(selector);
+  pending.focus();pending.value=value;
+  await r.finish(true,(item,items)=>{
+    // 실제 원장 저장의 새 문서를 흉내 내고, 처음 그린 계획에는 반영하지 않는다.
+    item.buyPlan.stages[1].execPrice=10050;
+    replace?.(item,items);
+  },true);
+  assert.equal(r.document.activeElement,pending,'첫 체결 완료 뒤에도 편집 중인 목표 입력 유지');
+  assert.equal(pending.value,value);
+  assert.equal(r.store.doc.allocation.trades['buy:a:later'].qty,1);
+  assert.equal(r.saveCalls(),1);
+  pending.blur=()=>{r.document.activeElement=r.document.body;pending.onchange();};
+  return {r,pending};
+}
+
+for(const kind of ['그냥 확정','수량','체결가','하단 이동']){
+  test(`분할매수: 첫 체결 대기 중 입력한 목표를 확정할 때(${kind}) 최신 문서에 한 번 저장한다`,async()=>{
+    const exec=kind==='체결가',dock=kind==='하단 이동';
+    const {r,pending}=await targetAfterFirstFill({exec,dock});
+    if(kind==='그냥 확정')pending.blur();
+    else{
+      r.target.onpointerdown({button:0,preventDefault(){}});
+      r.target.onclick();
+    }
+    assert.deepEqual(r.alerts,[]);
+    assert.equal(r.saveCalls(),2);
+    assert.equal(r.document.activeElement,r.document.body);
+    await r.finish(true,null,true);
+    assert.equal(r.store.doc.allocation.groups[0].items[0].target,15);
+    assert.equal(r.store.doc.allocation.trades['buy:a:later'].qty,1);
+    if(kind==='그냥 확정')return;
+    assert.equal(r.document.activeElement,r.input(r.selector));
+    r.change(r.selector,exec?12000:2);await r.finish(true,null,true);
+    assert.equal(r.store.doc.allocation.groups[0].items[0].buyPlan.stages[0][exec?'execPrice':'shares'],exec?12000:2);
+    assert.equal(r.saveCalls(),3);
+  });
+}
+
+test('분할매수: 목표 편집의 최신 계좌·계획·목표가 달라졌거나 소유자가 모호하면 저장하지 않는다',async()=>{
+  for(const replace of [
+    item=>{item.target=12;},
+    item=>{item.buyPlan.stages[0].price=9000;},
+    (item,items)=>{items.push({id:item.id,ticker:'222222',shares:0});},
+    (item,items)=>{items.push({id:'b',name:'새 목표 계좌',ticker:item.ticker,shares:0,target:5});},
+  ]){
+    const {r,pending}=await targetAfterFirstFill({replace});
+    const before=JSON.stringify(r.store.doc);
+    pending.blur();
+    assert.equal(r.saveCalls(),1);
+    assert.equal(JSON.stringify(r.store.doc),before);
+    assert.match(r.alerts.at(-1),/목표 비중이나 계획이 변경/);
+  }
+});
+
+test('분할매수: 최신 문서로 목표 편집을 옮겨도 입력 범위와 실패 뒤 초점 보호를 유지한다',async()=>{
+  const invalid=await targetAfterFirstFill({value:'101'});
+  invalid.pending.blur();
+  assert.equal(invalid.r.saveCalls(),1);
+  assert.match(invalid.r.alerts.at(-1),/목표 비중은 0~100 사이/);
+  const {r}=await targetAfterFirstFill({exec:true});
+  r.target.onpointerdown({button:0,preventDefault(){}});
+  r.target.onclick();
+  assert.equal(r.saveCalls(),2);
+  await r.finish(false,null,true);
+  assert.equal(r.document.activeElement,r.document.body);
+});
+
+test('분할매수: 최신 목표를 저장하는 동안 목적 회차가 바뀌면 초점을 보류한다',async()=>{
+  const {r}=await targetAfterFirstFill({exec:true});
+  r.target.onpointerdown({button:0,preventDefault(){}});
+  r.target.onclick();
+  assert.equal(r.saveCalls(),2);
+  await r.finish(true,item=>{item.buyPlan.stages[0].price=9000;},true);
+  assert.equal(r.store.doc.allocation.groups[0].items[0].target,15);
+  assert.equal(r.document.activeElement,r.document.body);
+});
+
+test('분할매수: 목표 편집은 저장하되 먼저 바뀐 목적 회차의 옛 입력에 초점을 주지 않는다',async()=>{
+  const {r}=await targetAfterFirstFill({exec:true,replace:item=>{item.buyPlan.stages[0].execPrice=11000;}});
+  r.target.onpointerdown({button:0,preventDefault(){}});
+  r.target.onclick();
+  assert.equal(r.saveCalls(),2);
+  await r.finish(true,null,true);
+  assert.equal(r.store.doc.allocation.groups[0].items[0].target,15);
+  assert.equal(r.store.doc.allocation.groups[0].items[0].buyPlan.stages[0].execPrice,11000);
+  assert.equal(r.document.activeElement,r.document.body);
 });

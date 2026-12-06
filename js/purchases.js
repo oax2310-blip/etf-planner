@@ -13,8 +13,15 @@ const setText=(obj,key,v)=>{const t=String(v??"").trim();if(t)obj[key]=t;else de
 let doc=assetStore.doc,prices=assetStore.prices,redrawLater=false,initialized=false,selectedPurchaseId=null,purchasePointerDown=false,purchaseEditRejected=false,purchaseAccountDeletingId=null,purchasePlansOpen=false,purchasePlanQuery="",purchasePlotW=325,purchasePlotFixing=false; // purchasePlotW: 곡선 그래프의 실제 폭(px, 렌더 뒤 잰 값) // purchasePlansOpen: 모바일 제목 ▾로 연 저장된 계획 목록(화면 상태)
 // 완료 회차는 기본 접기하되 표 순서의 마지막 완료 1개(last-done)는 체결가 수정을 위해 남긴다. 마지막 완료는 그릴 때마다 고르고, 종목별 펼침 상태도 자산·체결·동기화 기록에는 저장하지 않는다.
 let purchaseHandoff=null; // 저장을 기다리는 회차표 첫 터치(화면 상태)
+const purchaseTargetInputs=new WeakMap(); // 그릴 때의 목표 편집 대상과 계좌별 기준
 const purchaseRowInputs=new WeakMap(); // 그릴 때의 회차 근거. 다른 탭의 기록이 오면 새 입력과 대조한다.
 const rememberPurchaseSave=(x,result)=>{if(purchaseHandoff?.edit===x)purchaseHandoff.result=result;return result;};
+function rebindPurchaseHandoff(edit){
+  const handoff=purchaseHandoff;
+  if(handoff?.edit!==edit)return;
+  const next=handoff.destination();
+  handoff.rebound=next&&next.stamp===handoff.target?.stamp?next.record:null;
+}
 let actPurchaseRow=null; // 가장 최근 renderPurchases의 [체결] 실행 함수(그 렌더의 rowData·fills를 쓴다)
 const openCompletedPurchases=new Set(),openPurchaseAccounts=new Set(),sortingPurchaseAccounts=new Set(),editingPurchaseMemos=new Set(),purchaseMemoDrafts=new Map(),purchaseCurvePick=new Map(); // 완료 회차 펼침·계좌 펼침·순서 바꾸기·메모 편집 열림·작성 중 메모는 화면 상태로만 둔다
 let priceChartState=null,unmountPriceChart=null;
@@ -248,12 +255,27 @@ function bindPurchaseAccounts(it){
     el("purchaseAccountDeleteToggle")?.focus({preventScroll:true});
   });
   all("[data-purchase-target]").forEach(x=>{
+    purchaseTargetInputs.set(x,{record:it,stamp:purchaseTargetStamp(it)});
     const placeholder=()=>x.placeholder||x.getAttribute?.("placeholder")||"";
     x.oninput=()=>{if(x.parentNode?.dataset)x.parentNode.dataset.value=x.value||placeholder();};
     x.onchange=()=>{
       if(x.dataset.escaping)return;
-      const current=findItemByRef(it),value=x.value.trim(),n=Number(value);
-      if(!current?.it?.buyPlan||x.validity&&!x.validity.valid||value!==""&&(!Number.isFinite(n)||n<0||n>100)){alert("목표 비중은 0~100 사이로 입력하세요.");rejectPurchaseEdit();return;}
+      const value=x.value.trim(),n=Number(value);
+      if(x.validity&&!x.validity.valid||value!==""&&(!Number.isFinite(n)||n<0||n>100)){alert("목표 비중은 0~100 사이로 입력하세요.");return rejectPurchaseEdit();}
+      const current=findItemByRef(it);
+      if(!current?.it?.buyPlan||doc!==assetStore.doc){
+        // 다른 회차 체결로 문서가 복제돼도 대상 계획·목표 계좌가 그대로면 최신 입력으로 넘긴다.
+        const prior=purchaseTargetInputs.get(x),id=x.dataset.purchaseTarget;
+        render();
+        const fresh=[...all("[data-purchase-target]")].find(y=>y.dataset.purchaseTarget===id);
+        const next=purchaseTargetInputs.get(fresh);
+        if(!next||fresh===x||uniqueItem(id)?.it!==next.record||next.stamp!==prior?.stamp){
+          alert("편집 중 목표 비중이나 계획이 변경되었습니다. 새 기록을 확인한 뒤 다시 입력해 주세요.");
+          return rejectPurchaseEdit();
+        }
+        rebindPurchaseHandoff(x);
+        fresh.value=value;return rememberPurchaseSave(x,fresh.onchange());
+      }
       const {own,holder}=targetEditorState(current.it);if(!holder){rejectPurchaseEdit();return;}
       if(value===""&&!own.length||value!==""&&own.length===1&&finite(holder.it.target)===n){render();return;}
       if(own.length>1){
@@ -265,8 +287,9 @@ function bindPurchaseAccounts(it){
       }
       if(value===""){for(const r of own)delete r.it.target;}
       else{holder.it.target=n;for(const r of own)if(r.it!==holder.it)delete r.it.target;}
-      if(rememberPurchaseSave(x,saveSection("allocation"))===false)return rejectPurchaseEdit();
-      render();
+      const saved=rememberPurchaseSave(x,saveSection("allocation"));
+      if(saved===false){rejectPurchaseEdit();return false;}
+      render();return saved;
     };
     x.onkeydown=e=>{
       if(e.key==="Enter"){e.preventDefault();x.blur?.();}
@@ -396,6 +419,13 @@ function targetEditorState(it,s=allocationSummary(doc.allocation,prices)){
   const holder=own.find(r=>r.it===it)||own[0]||planRow;
   const value=own.length?String(targetSum(own.map(r=>finite(r.it.target)))):"";
   return {rows,own,holder,value};
+}
+// 체결값(수량·체결가 등)은 목표 편집의 근거가 아니다. 목표 출처·계좌와 계획 설정만 대조한다.
+function purchaseTargetStamp(it){
+  const {rows,holder}=targetEditorState(it),{buys,stages,...settings}=it.buyPlan;
+  const account=({g,it})=>[g.id,it.id,it.ticker,it.tradeTicker,it.section,it.name,it.target];
+  return JSON.stringify([it.id,it.ticker,it.tradeTicker,settings,stages?.map(s=>[s.id,s.price,s.amount]),
+    rows.map(account),holder&&account(holder)]);
 }
 function purchaseTargetInline(it,s,target,scope,weight=""){
   const {rows,own,holder,value}=targetEditorState(it,s),display=target!==null?`목표 ${pc(target)}${TARGET_SCOPE[scope]||""}`:"목표 미입력";
@@ -1020,7 +1050,7 @@ function renderPurchases(){
   const findRowInput=(selector,id,key)=>[...all(selector)].find(y=>inputOwner(y)===id&&!y.disabled&&purchaseRowInputs.get(y)?.key===key);
   function handoffRowFocus(edit,selector,id,key,record,scroll=false){
     const plan=record?.buyPlan,target=findRowInput(selector,id,key);
-    const handoff={edit,selector,id,key,target:purchaseRowInputs.get(target)};purchaseHandoff=handoff;
+    const handoff={edit,target:purchaseRowInputs.get(target),destination:()=>purchaseRowInputs.get(findRowInput(selector,id,key))};purchaseHandoff=handoff;
     const discard=()=>{if(purchaseHandoff===handoff)purchaseHandoff=null;};
     const valid=()=>purchaseHandoff===handoff&&!purchaseEditRejected&&state.tab==="buys"&&
       !el("linkDialog")?.open&&!el("purchaseDialog")?.open&&!document.querySelector("dialog[open]");
@@ -1079,11 +1109,7 @@ function renderPurchases(){
         }
         // 새 핸들러가 저장할 계획을 사용한다. 누른 목적 회차의 근거도 그대로일 때만 초점을 잇는다.
         // 이 대조는 저장 전이므로 같은 회차를 수정해 정상적으로 바뀐 내용과 외부 교체를 혼동하지 않는다.
-        const handoff=purchaseHandoff;
-        if(handoff?.edit===x){
-          const target=findRowInput(handoff.selector,handoff.id,handoff.key),next=purchaseRowInputs.get(target);
-          handoff.rebound=next&&next.stamp===handoff.target?.stamp?next.record:null;
-        }
+        rebindPurchaseHandoff(x);
         fresh.value=value;return rememberPurchaseSave(x,fresh.onchange());
       }
       return rememberPurchaseSave(x,apply(x,id));
