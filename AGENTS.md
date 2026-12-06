@@ -1,7 +1,6 @@
 # 작업 진입점
 
 - 사용자에게 보내는 답·요약·질문·파일 캡션은 모두 한국어로 쓴다(코드·명령·파일 이름·오류 원문은 그대로).
-- 이 파일 → 관련 파일 머리 → 필요한 함수·호출부·테스트 순서. README는 필요한 절만 읽는다.
 - 보안·권한·데이터 정본은 CLAUDE.md "보안 구조 유지 지침"도 함께 지킨다(AGENTS.md만 읽는 에이전트도 작업 전에 그 절을 읽는다).
 - 점검·수정 요청에서는 보고된 증상뿐 아니라 관련 기능의 다른 오류와 회귀도 함께 확인한다. 고치는 작업은 아래 "수정·보완 자가 점검"을 거친다.
 - 점검에서 보완할 발견 사항이 있으면 최종 답변에 그 항목 전체를 담은 복사용 보완 프롬프트를 코드 블록 하나로 함께 제공한다. 아래 "미루는 시점"대로 3차 보완까지는 병합을 막지 않는 항목도 병합을 막는 항목(아래 "병합 기준")과 나눠 표시해 모두 넣는다. 4차 보완부터는 병합을 막는 항목만 넣고, 막지 않는 항목은 "다음 PR로 미룰 항목"으로 따로 적으며 아래 "마무리 알림"대로 답변 끝에 다음 PR용 프롬프트를 붙인다. 항목마다 파일·줄, 재현 방법, 기대 결과와 확인 방법, 실사용 영향(높음·중간·낮음, 근거 한 줄)을 적는다. 미확인 가설은 검증을 요청하는 항목으로 표시한다.
@@ -18,7 +17,7 @@
 - CSS·JS 변경 시 세 HTML의 로컬 참조 ?v=를 함께 +1. push-sw.js의 importScripts ?v=도 같은 값으로 맞춘다. node scripts/bump-asset-version.cjs로 올린다. 로딩 순서는 script 태그·tests/files.test.cjs가 기준. theme.js만 head의 CSS 앞에서 바로 실행, 나머지 script는 defer(CSP meta가 미리 받기를 꺼서), 인라인 script 금지.
 - 검증: node --test --test-reporter=dot tests/*.cjs(성공은 점, 실패만 상세. 파일만 집계되면 --experimental-test-isolation=none 추가). 수정 중에는 grep -l 파일명 tests/*.cjs로 찾은 관련 테스트부터. 계산 규칙은 담당 함수 주석에만 두고 변경 시 같이 수정.
 - 수집기 고정 실행 파일(js/ma-ladder.js·prices.js·rebuy.js·trade-alerts.js·assets-calc.js)은 이름·위치·분리를 바꾸지 않고, DOM 없는 최상위 실행과 전역 진입점 buildTradeAlertRules·purchaseAlertRules를 유지. 수정하면 CLAUDE.md의 SHA 갱신 검토 대상.
-- 큰 파일은 통째로 읽지 않는다: README는 grep -n '^## ' README.md로 절 위치부터, Actions가 갱신하는 data/currency-pressure.json(검색 제외: .ignore)·sp500-tr.json은 필요한 키만.
+- 파일을 고치기 전에 머리 주석부터 읽는다(역할·연결 파일·같이 고칠 테스트가 적혀 있음). 큰 파일은 통째로 읽지 않는다: README는 grep -n '^## ' README.md로 절 위치부터, Actions가 갱신하는 data/currency-pressure.json(검색 제외: .ignore)·sp500-tr.json은 필요한 키만.
 - 날짜별 변경 기록은 git log/PR에만. 자료 조회일·출처는 유지.
 
 ## 임시 동결: 수집기 핀 전환(etf-planner-data #988) 대기 — 전환 병합 직후 이 절을 지운다
