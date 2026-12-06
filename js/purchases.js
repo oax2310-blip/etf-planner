@@ -922,7 +922,6 @@ function renderPurchases(){
   // 반영 키: 'buy:종목 id:회차 키(이동평균선 돌파) 또는 회차 id(직접 입력)'. 수량 없는 옛 기록은 이미 반영한 수량을 먼저 읽고, 사용자가 고칠 때만 shares에 기록한다.
   const stageKey=(id,x)=>{const stage=stageOf(x);return stage?`buy:${id}:${stage.id||`#${x.dataset.stage}`}`:"";};
   const buyTrade=(it,plan,b={})=>({sign:1,qty:finite(b.shares),price:finite(b.tradePrice)??finite(b.price),execPrice:finite(b.execPrice??execBase(b)),currency:b.tradeCurrency??planCurrency(plan,it),value:finite(b.actual)});
-  const keepShares=(key,b)=>{const qty=recordedShares(key,b),rec=doc.allocation?.trades?.[key];if(qty!==null){b.shares=qty;if(rec&&finite(rec.qty)===null)rec.qty=qty;}return qty;};
   const inputRow=(id,x)=>rowData.get(x.dataset.key!==undefined?`buy:${id}:${x.dataset.key}`:stageKey(id,x));
   const oldBuy=(plan,r)=>r.line?purchaseBuys(plan)[r.line.key]:r.stage;
   // 누적 0·체크 해제는 체결과 자산 반영을 되돌린다. 추종 ETF 직접 입력은 sourceShares(원래 기준 티커 주수, null이면 원래 빈칸)를 복원한다.
@@ -931,9 +930,14 @@ function renderPurchases(){
     if(!purchaseTradeKeySafe(found.it)){warnDuplicatePurchaseTrade();return render();}
     const trade=buyTrade(found.it,plan,oldBuy(plan,r)),lead=leadOf(found.it,plan),back=followsLead(r,lead)?{key:r.key,ticker:assetTradeTicker(r.tradeItem),targetId:lead.id,trade:{...trade,sign:-1,qty:r.shares,value:r.actual},total:{qty:0,value:0}}:null;
     if(!preparePurchaseTrade(found.it,r.key,back?[lead.id]:[]))return rejectPurchaseEdit();
-    if(r.line){const buys={...purchaseBuys(plan)};delete buys[r.line.key];if(Object.keys(buys).length)plan.buys=buys;else delete plan.buys;}
-    else{const b=r.stage;if(Object.hasOwn(b,"sourceShares")){if(finite(b.sourceShares)!==null)b.shares=b.sourceShares;else delete b.shares;}else if(finite(b.plannedShares)!==null)b.shares=b.plannedShares;for(const key of ["plannedShares","sourceShares","done","partial","actual","execPrice","tradeTicker","tradePrice","tradeCurrency","tradeTargetId"])delete b[key];}
-    if(back)allocLink.shift({...back,saveSource:true});else allocLink.uncheck(r.key,trade,true);render();
+    const commit=()=>{
+      if(r.line){const buys={...purchaseBuys(plan)};delete buys[r.line.key];if(Object.keys(buys).length)plan.buys=buys;else delete plan.buys;}
+      else{const b=r.stage;if(Object.hasOwn(b,"sourceShares")){if(finite(b.sourceShares)!==null)b.shares=b.sourceShares;else delete b.shares;}else if(finite(b.plannedShares)!==null)b.shares=b.plannedShares;for(const key of ["plannedShares","sourceShares","done","partial","actual","execPrice","tradeTicker","tradePrice","tradeCurrency","tradeTargetId"])delete b[key];}
+      return r.key;
+    };
+    const applied=back?allocLink.shift({...back,saveSource:true},commit):allocLink.uncheck(r.key,trade,true,commit);
+    if(applied===false)return rejectPurchaseEdit();
+    render();
   }
   function writeFill(id,r,b,lead=null){
     const found=activeFound(id),plan=found?.it.buyPlan;if(!plan)return render();
@@ -941,17 +945,17 @@ function renderPurchases(){
     if(!preparePurchaseTrade(found.it,r.key,ids))return rejectPurchaseEdit();
     const snapshot=JSON.stringify(plan);
     const commit=()=>{if(!preparePurchaseTrade(found.it,r.key,ids)||found.it.buyPlan!==plan||JSON.stringify(plan)!==snapshot)return false;
-      if(r.recorded&&(r.line||finite(b.plannedShares)!==null))keepShares(r.key,oldBuy(plan,r));
       if(!r.recorded)dropTrades(k=>k===r.key); // 체결 기록이 없는 회차의 반영 기록은 지운 계획의 것(dropTrades 주석)
       if(r.line)plan.buys={...purchaseBuys(plan),[r.line.key]:b};
       else{delete r.stage.done;delete r.stage.partial;Object.assign(r.stage,b);}
       return r.key;};
     if(r.recorded){
-      if(commit()){const t=buyTrade(found.it,plan,b),dq=(finite(b.shares)||0)-r.shares,dv=(finite(b.actual)||0)-(r.actual||0);
-        if(lead)allocLink.shift({key:r.key,ticker:assetTradeTicker(r.tradeItem),targetId:lead.id,trade:{...t,sign:dq<0||!dq&&dv<0?-1:1,qty:Math.abs(dq),value:Math.abs(dv)},total:{qty:t.qty,value:t.value},saveSource:true});
-        else allocLink.rescale(r.key,t,true);}
+      const t=buyTrade(found.it,plan,b),dq=(finite(b.shares)||0)-r.shares,dv=(finite(b.actual)||0)-(r.actual||0);
+      const applied=lead?allocLink.shift({key:r.key,ticker:assetTradeTicker(r.tradeItem),targetId:lead.id,trade:{...t,sign:dq<0||!dq&&dv<0?-1:1,qty:Math.abs(dq),value:Math.abs(dv)},total:{qty:t.qty,value:t.value},saveSource:true},commit)
+        :allocLink.rescale(r.key,t,true,commit,r.line||finite(b.plannedShares)!==null?recordedShares(r.key,oldBuy(plan,r)):null);
+      if(applied===false)return rejectPurchaseEdit();
       render();}
-    else allocLink.check({key:r.key,saveSource:true,ticker:b.tradeTicker||found.it.ticker,ownId:r.targetId||id,targetId:r.targetId||id,trade:buyTrade(found.it,plan,b),label:`${found.it.name} 분할매수 ${r.label}`,prefer:[`buy:${id}:`],redraw:render,commit});
+    else allocLink.check({key:r.key,saveSource:true,replaceReflection:true,ticker:b.tradeTicker||found.it.ticker,ownId:r.targetId||id,targetId:r.targetId||id,trade:buyTrade(found.it,plan,b),label:`${found.it.name} 분할매수 ${r.label}`,prefer:[`buy:${id}:`],redraw:render,commit});
   }
   // 체크 전에도 누적 주수만 입력한다(체결 금액 칸 없음). 기준가가 있어야 새 체결을 기록하고, 예정액이 없는 직접 입력은 가격·수량·환율로 금액을 계산한다.
   // 금액은 양수만 기록하며 잔량은 유지한다. 체크는 잔량까지 전부 체결한 상태만 표시한다. 0·체크 해제는 기준가 없이도 취소한다.
@@ -1013,9 +1017,10 @@ function renderPurchases(){
     const id=x.dataset.purchaseExec,found=activeFound(id),plan=found?.it.buyPlan,b=x.dataset.key!==undefined?purchaseBuys(plan)[x.dataset.key]:plan?.stages?.[Number(x.dataset.stage)];
     if(!b||x.dataset.key===undefined&&!purchaseStageRecorded(b)){purchaseEditRejected=true;return false;}
     const key=`buy:${id}:${x.dataset.key??b.id??`#${x.dataset.stage}`}`;
+    const execPrice=n===null||n===finite(execBase(b))?undefined:n,trade=buyTrade(found.it,plan,{...b,execPrice});
     if(!preparePurchaseTrade(found.it,key)){purchaseEditRejected=true;return false;}
-    if(n===null||n===finite(execBase(b)))delete b.execPrice;else b.execPrice=n;
-    allocLink.reprice(key,buyTrade(found.it,plan,b));return false;
+    if(allocLink.reprice(key,trade,()=>{if(execPrice===undefined)delete b.execPrice;else b.execPrice=execPrice;return key;})===false)purchaseEditRejected=true;
+    return false;
   });
   all("[data-purchase-alert-all]").forEach(button=>button.onclick=()=>{
     const item=selected&&button.dataset.purchaseAlertAll===String(selected.it.id??"")?findItemByRef(selected.it)?.it:uniqueItem(button.dataset.purchaseAlertAll)?.it;

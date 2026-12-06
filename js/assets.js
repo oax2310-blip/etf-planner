@@ -61,6 +61,7 @@ const profitRateA = value => {if(value===null)return "—";value=profitRound2A(v
 function profitResultA(p){
   return `<span>평가손익 <b class="${profitColorA(p.profit)}">${p.profit===null?p.shares===null?"수량 미입력":p.fx===null?"환율 대기":"시세 대기":profitMoneyA(p.profit,p.currency,true)}</b></span><span>손익률 <b class="${profitRateColorA(p.rate)}">${profitRateA(p.rate)}</b></span>`;
 }
+const zeroHoldingA = unit => `<span class="asset-profit-result">보유 0${unit}</span>`;
 // 자산 배분 종목 줄의 짧은 손익: '손익 −$1,746.36 −11.42%'(평가손익·손익률). 계산할 수 없으면 수량 미입력·시세 대기·환율 대기를 보인다.
 function profitLineA(p){
   if(p.profit===null)return `<span class="asset-profit-result">${p.shares===null?"수량 미입력":p.fx===null?"환율 대기":"시세 대기"}</span>`;
@@ -280,7 +281,7 @@ function renderAlloc(tab="alloc"){
       <div class="asset-body"><button class="asset-name" type="button" data-item="${escA(it.id)}"><strong>${escA(it.name)}${tradeBadge(trade.buy,"buy","매수중","분할매수")}${tradeBadge(trade.sell,"sell","매도중","분할매도")}</strong></button>
       <span class="asset-val">${man(r.value)}</span>${meta?`<small class="asset-meta">${meta}</small>`:""}<span class="asset-pct"><span>현재 ${pc(cur)}</span>${t!==null?`<small>목표 ${pc(t)}</small>${itemGap(it).html}`:""}</span>
       ${chips||it.note?`<div class="asset-extra">${chips}${it.note?`<p class="asset-note" title="${escA(it.note)}"><span class="alloc-note-label">메모</span>${noteLineA(it.note)}</p>`:""}</div>`:""}
-      ${p.averagePrice===null?"":`<div class="asset-profit"><span class="average-price-value">평균매수가 ${averageMoneyA(p.averagePrice,p.currency)}</span>${profitLineA(p)}</div>`}</div></div>`; };
+      ${p.shares===0?`<div class="asset-profit">${zeroHoldingA(unit)}</div>`:p.averagePrice===null?"":`<div class="asset-profit"><span class="average-price-value">평균매수가 ${averageMoneyA(p.averagePrice,p.currency)}</span>${profitLineA(p)}</div>`}</div></div>`; };
   // 그룹 손익은 검색·소분류 유무와 무관하게 이 그룹의 전체 종목 목록만 allocationProfitSummary의 통화별 원래 단위 합계로 계산한다.
   // 환율은 평가액과 같은 s.fx(assetFx: 시세 파일의 현물 환율, 없으면 직접 넣은 cashFx)를 쓴다.
   // 달러 평균가 보유는 매수 당시 환율 기록이 없어 매입금액·손익 모두 현재 환율로 원화 환산하며 환차손익은 제외한다. 원화 평균가 코인은 이미 원화이므로 다시 환산하지 않는다. 손익률은 합산 손익 ÷ 합산 매입금액 × 100.
@@ -478,10 +479,21 @@ function openItem(id, groupId){
   input.value=moneyInputText(averageShown>0?averageShown:average);input.setCustomValidity("");
   currencyInput.value=it.averageCurrency==="KRW"?"KRW":"";
   const initial=Object.fromEntries(keys.map(k=>[k,f.elements[k].value])), initialDone=f.done.checked, initialGroup=f.group.value;
+  const initialShares=it.shares, initialAverage=it.averagePrice, initialAverageCurrency=it.averageCurrency;
+  const initialTradeTicker=linkTicker(assetTradeTicker(it));
+  let averageTouched=false, averageCleared=false, clearedForNewHolding=false;
+  const updateEmptyHoldingAverage=()=>{
+    if(initialShares!==0||average===null||averageTouched)return;
+    const shares=numIn(f.shares.value);
+    if(shares>0){input.value="";averageCleared=clearedForNewHolding=true;}
+    else if(averageCleared&&(shares===0||f.shares.value.trim()==="")){
+      input.value=initial.averagePrice;averageCleared=false;
+    }
+  };
   // 창을 연 뒤 동기화·체결이 갱신한 값은 보존하고 실제로 고친 입력만 최신 종목에 반영한다. 미리보기는 저장하지 않는다.
   const draftItem=current=>{
     const draft={...current};
-    for(const key of keys)if(!found||f.elements[key].value!==initial[key]){
+    for(const key of keys)if(!found||f.elements[key].value!==initial[key]||key==="averagePrice"&&clearedForNewHolding&&averageTouched){
       const value=f.elements[key].value;
       if(["shares","target","averagePrice"].includes(key))setNum(draft,key,value);
       else if(key==="name")draft.name=value.trim()||"이름 없음";
@@ -501,10 +513,11 @@ function openItem(id, groupId){
     const currency=p.currency==="USD"?"달러 (USD)":p.currency==="KRW"?"원 (KRW)":"종목 통화";
     currencyInput.hidden=!coin;
     el("averagePriceLabel").textContent=`평균매수가 (${currency} · 1${unit} 기준)`;
-    el("averagePriceHint").textContent=coin?"선택한 통화의 1 BTC 평균매수가를 입력하세요. 비우고 저장하면 삭제됩니다.":"실제 보유 종목의 통화로 입력하세요. 비우고 저장하면 삭제됩니다.";
+    el("averagePriceHint").textContent=p.shares===0&&(initialShares!==0&&f.shares.value!==initial.shares||averageTouched)?"보유 0주로 저장하면 평균매수가는 남기지 않습니다.":averageCleared?"0주 때 남은 평균매수가를 비웠습니다. 새 평균매수가를 입력하세요.":coin?"선택한 통화의 1 BTC 평균매수가를 입력하세요. 비우고 저장하면 삭제됩니다.":"실제 보유 종목의 통화로 입력하세요. 비우고 저장하면 삭제됩니다.";
     const converted=p.currentPriceKRW!==undefined?` · ${p.currentPriceKRW===null?p.fx===null?"환율 대기":"원화 환산 대기":`원화 환산 ${wonA(p.currentPriceKRW)}`}`:"";
     el("averagePriceHolding").innerHTML=`<span>보유 수량 <b>${p.shares===null?"미입력":`${nfShares.format(p.shares)}${unit}`}</b></span><span>현재가 <b>${p.q?quoteText(p.q):"시세 대기"}${converted}</b></span>`;
-    el("averagePricePreview").innerHTML=invalid?`<p class="hint">${invalidMessage}</p>`:p.averagePrice===null?'<p class="hint">평균매수가를 입력하면 손익을 계산합니다.</p>':profitResultA(p);
+    el("averagePricePreview").innerHTML=invalid?`<p class="hint">${invalidMessage}</p>`:p.shares===0?zeroHoldingA(unit):
+      p.averagePrice===null?'<p class="hint">평균매수가를 입력하면 손익을 계산합니다.</p>':profitResultA(p);
     const groups=alloc.groups.map(g=>({...g,items:g.items.map(x=>x.id===id?draft:x)}));
     if(!id)groups.find(g=>g.id===f.group.value)?.items.push(draft);
     const code=linkTicker(assetTradeTicker(draft)), key=p.q&&p.currency!==p.q.currency?`${code}:${p.currency}`:code, total=allocationProfitSummary({cashFx:alloc.cashFx,groups},prices).tickers.get(key);
@@ -514,7 +527,9 @@ function openItem(id, groupId){
     const target=el("itemPurchaseTarget"), group=alloc.groups.find(g=>g.id===(f.group.value!==initialGroup?f.group.value:current?.g.id||f.group.value));
     target.hidden=!tracksETF(draft);target.textContent=`매수 반영 대상 · 자산 배분 › ${group?.name||"그룹 선택"} › ${draft.name||"종목 이름 입력"}${p.shares!==null?` · 현재 보유 ${nfShares.format(p.shares)}${unit}`:""}`;
   };
-  input.oninput=preview;currencyInput.onchange=preview;f.tradeTicker.oninput=preview;f.ticker.oninput=preview;f.name.oninput=preview;f.shares.oninput=preview;
+  input.oninput=()=>{averageTouched=true;averageCleared=false;preview();};
+  currencyInput.onchange=preview;f.tradeTicker.oninput=preview;f.ticker.oninput=preview;f.name.oninput=preview;
+  f.shares.oninput=()=>{updateEmptyHoldingAverage();preview();};
   f.group.onchange=()=>{fillSections();preview();};preview();
   // 플래너에서 체크로 반영한 체결(allocation.trades — 규칙은 assets-calc.js '플래너 체결 → 자산 배분 연동'): 이 종목에 더하거나 뺀 양. 체크를 풀면 플래너가 되돌린다.
   const trades=Object.values(a.trades&&typeof a.trades==="object"?a.trades:{}).flatMap(t=>(Array.isArray(t?.items)?t.items:[]).filter(e=>found&&e.id===it.id).map(e=>({t,e}))).sort((x,y)=>String(y.t.at).localeCompare(String(x.t.at)));
@@ -544,6 +559,23 @@ function openItem(id, groupId){
     const current=id?findItem(id):null;
     if(id&&!current){alert("이 보유 항목이 삭제되어 저장하지 않았습니다.");dlg("itemDialog").close();return;}
     if(!a?.groups.length){alert("먼저 그룹을 추가하세요.");return;}
+    // 빈 수량으로 저장하는 것은 0주를 유지하는 것과 다르다. 표시 복원은 하되, 수량 미입력으로 돌아가며
+    // 0주에만 남아 있던 값을 다음 양수 입력에 넘기지는 않는다. 실제로 보유를 수동 정리한 경우
+    // 다음 체결이 새 평단으로 시작할 수 있도록 이전 평균가를 지운다(자동 매도·취소의 잔여값은 변경하지 않는다).
+    const sharesEdited=f.shares.value!==initial.shares, submittedShares=numIn(f.shares.value);
+    const manualZero=submittedShares===0&&(averageTouched||sharesEdited&&initialShares!==0);
+    const discardZeroAverage=manualZero||averageCleared||initialShares===0&&average!==null&&!averageTouched&&f.shares.value.trim()==="";
+    const addingShares=sharesEdited&&submittedShares>0;
+    const becameEmpty=current?.it.shares===0&&initialShares!==0&&!averageTouched&&addingShares;
+    const basisChanged=current&&(current.it.shares!==initialShares||current.it.averagePrice!==initialAverage||
+      current.it.averageCurrency!==initialAverageCurrency);
+    if(current&&(averageTouched||sharesEdited)&&(linkTicker(assetTradeTicker(current.it))!==initialTradeTicker||
+      itemProfit(current.it,prices,assetFx(prices,a)).currency!==averageCurrency)){
+      alert("실제 거래 종목 또는 평균매수가 통화가 바뀌었습니다. 수정 창을 다시 열어 주세요.");return;
+    }
+    if(becameEmpty||(discardZeroAverage||initialShares===0&&!averageTouched&&addingShares)&&basisChanged){
+      alert("보유 수량 또는 평균매수가가 바뀌었습니다. 수정 창을 다시 열어 주세요.");return;
+    }
     const target=current?.it||{id:newId(),amount:0}, draft=draftItem(target), tradeTicker=draft.tradeTicker||"", sourceKind=purchaseQuoteKind(draft.ticker),tradeKind=purchaseQuoteKind(tradeTicker);
     if(tradeTicker&&(!["국내","해외"].includes(sourceKind)||!["국내","해외"].includes(tradeKind))){alert("기준 티커와 실제 매수 ETF에 국내 종목 코드 또는 미국 심볼을 넣으세요.");f.tradeTicker.focus();return;}
     const g=a.groups.find(x=>x.id===(f.group.value!==initialGroup?f.group.value:current?.g.id||f.group.value));
@@ -551,7 +583,8 @@ function openItem(id, groupId){
     // 체결된 분할매수의 기준 티커를 바꿔도 옛 회차 기준가는 변환하지 않는다.
     const tickerMessage=typeof goldEstimate==="object"?goldEstimate.tickerChangeMessage(target,draft):"";
     if(tickerMessage&&!confirm(tickerMessage))return;
-    if(draft.averageCurrency!=="KRW"||!plus(draft.averagePrice)||purchaseQuoteKind(assetTradeTicker(draft))!=="코인")delete draft.averageCurrency;
+    if(discardZeroAverage)delete draft.averagePrice;
+    if(draft.averageCurrency!=="KRW"||(!discardZeroAverage&&!plus(draft.averagePrice))||purchaseQuoteKind(assetTradeTicker(draft))!=="코인")delete draft.averageCurrency;
     // 금액·기존 수동 시세는 입력란 제거와 관계없이 유지한다. 평가 기준가는 보유량·코드를 실제 수정할 때만 갱신한다.
     const marketFields=x=>JSON.stringify([x.amount,x.ticker,x.tradeTicker,x.shares]);
     if(!current||marketFields(target)!==marketFields(draft))resetBase(draft,prices,a);

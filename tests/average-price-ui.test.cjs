@@ -2081,3 +2081,209 @@ test('자산 화면 종목 줄 손익률은 소수 둘째 자리 반올림 값�
     assert.doesNotMatch(row,/[+−]0%/);
   }
 });
+
+test('0주 계좌는 보유 0주만 보여 주며 남은 평균가가 그룹·전체 합계에 쓰이지 않는다',()=>{
+  const rendered=[];
+  for(const averagePrice of [50,undefined]){
+    const data=fixture(),zero=data.allocation.groups[0].items[0];
+    Object.assign(zero,{shares:0,averagePrice});
+    const h=page(data),row=h.row('a');
+    rendered.push(h.html());
+    assert.match(row,/<div class="asset-profit"><span class="asset-profit-result">보유 0주<\/span><\/div>/);
+    assert.doesNotMatch(row,/평균매수가|profit-gain|profit-loss/);
+    h.open('a');
+    assert.equal(h.node('averagePricePreview').innerHTML,'<span class="asset-profit-result">보유 0주</span>');
+    assert.match(h.row('b'),/profit-loss/,'양수 보유의 손익은 유지');
+    h.field('shares','1');h.submit();
+    assert.equal(zero.shares,1);assert.equal(zero.averagePrice,undefined,'0주에 남은 평균가를 수동 수량 저장에 쓰지 않음');
+  }
+  assert.equal(rendered[0],rendered[1],'0주 평균가가 그룹·전체 합계와 종목 줄에 영향 없음');
+});
+test('저장된 0주에서 수량을 늘리면 옛 평균가를 비우고 0이나 빈칸으로 되돌리면 복원한다',()=>{
+  const data=fixture(),item=data.allocation.groups[0].items[0],notice=/0주 때 남은 평균매수가를 비웠습니다/;
+  Object.assign(item,{shares:0,averagePrice:50.1234});
+  const h=page(data),initial=JSON.stringify(data);
+  h.open('a');assert.equal(h.input.value,'50.1');
+  for(const value of ['0','']){
+    h.field('shares','1');
+    assert.equal(h.input.value,'');
+    assert.match(h.node('averagePriceHint').textContent,notice);
+    assert.equal(JSON.stringify(data),initial);
+    h.field('shares',value);
+    assert.equal(h.input.value,'50.1');
+    assert.doesNotMatch(h.node('averagePriceHint').textContent,notice);
+  }
+  h.field('shares','1');h.cancel();assert.equal(JSON.stringify(data),initial);assert.deepEqual(h.writes,[]);
+  h.open('a');h.field('shares','1');h.submit();
+  assert.equal(item.shares,1);assert.equal(Object.hasOwn(item,'averagePrice'),false);
+  assert.deepEqual(h.writes,['allocation']);
+});
+
+test('0주에서 자동으로 비운 뒤 같은 표시값을 직접 입력하면 실제로 다시 입력한 값이 저장된다',()=>{
+  for(const sync of [false,true]){
+    const data=fixture(),item=data.allocation.groups[0].items[0];
+    Object.assign(item,{shares:0,averagePrice:50.1234});
+    const h=page(data);h.open('a');assert.equal(h.input.value,'50.1');
+    h.field('shares','1');assert.equal(h.input.value,'');
+    h.edit('50.1');
+    const next=sync?structuredClone(data):data;
+    if(sync){next.allocation.groups[0].items[0].averagePrice=60;h.replaceDoc(next);}
+    h.submit();
+    const saved=next.allocation.groups[0].items[0];
+    assert.equal(saved.shares,1);assert.equal(saved.averagePrice,50.1);
+    assert.deepEqual(h.writes,['allocation']);
+  }
+});
+
+test('수량이 0이 아니거나 평균가를 직접 만졌으면 옛 평균가 자동 비우기를 건너뛴다',()=>{
+  for(const shares of [null,2,0]){
+    const data=fixture(),item=data.allocation.groups[0].items[0];
+    Object.assign(item,{shares,averagePrice:50});
+    const h=page(data);h.open('a');
+    if(shares===0)h.edit('51');
+    h.field('shares','1');
+    assert.equal(h.input.value,shares===0?'51':'50');
+    assert.doesNotMatch(h.node('averagePriceHint').textContent,/0주 때 남은 평균매수가를 비웠습니다/);
+    h.submit();
+    assert.equal(item.shares,1);assert.equal(item.averagePrice,shares===0?51:50);
+  }
+});
+
+test('원화 평균가인 0 BTC를 다시 입력해도 평균가 통화 설정은 보존한다',()=>{
+  const {data,quotes,item}=btcFixture('KRW');
+  item.shares=0;
+  const h=page(data,quotes);h.open('a');
+  assert.match(h.node('averagePricePreview').innerHTML,/보유 0 BTC/);
+  h.field('shares','0.01');
+  assert.equal(h.input.value,'');h.submit();
+  assert.equal(item.shares,0.01);assert.equal(Object.hasOwn(item,'averagePrice'),false);
+  assert.equal(item.averageCurrency,'KRW');
+});
+
+test('수정 중 다른 탭이 바꾼 평균가를 자동 비우기가 지우지 않는다',()=>{
+  const data=fixture(),item=data.allocation.groups[0].items[0];
+  Object.assign(item,{shares:0,averagePrice:50});
+  const h=page(data);h.open('a');h.field('shares','1');
+  const next=structuredClone(data);next.allocation.groups[0].items[0].averagePrice=60;
+  h.replaceDoc(next);h.submit();
+  assert.equal(next.allocation.groups[0].items[0].averagePrice,60);
+  assert.deepEqual(h.writes,[]);
+  assert.equal(h.node('itemDialog').open,true);
+});
+
+test('평균가 없는 0주에서 양수 입력 중 다른 탭이 붙인 평단을 새 보유량에 쓰지 않는다',()=>{
+  const data=fixture(),item=data.allocation.groups[0].items[0];
+  item.shares=0;delete item.averagePrice;
+  const h=page(data);h.open('a');h.field('shares','1');
+  const next=structuredClone(data), latest=next.allocation.groups[0].items[0];
+  latest.averagePrice=30;
+  h.replaceDoc(next);h.submit();
+  assert.deepEqual([latest.shares,latest.averagePrice],[0,30]);
+  assert.deepEqual(h.writes,[]);
+  assert.equal(h.node('itemDialog').open,true);
+});
+
+test('수정 중 다른 탭이 실제 거래 종목을 바꾸면 이전 종목용 평단은 저장하지 않는다',()=>{
+  for(const ticker of ['MSFT','900001']){
+    const data=fixture(),item=data.allocation.groups[0].items[0];
+    Object.assign(item,{shares:0,averagePrice:50});
+    const h=page(data);h.open('a');h.field('shares','1');h.edit('50.1');
+    const next=structuredClone(data), latest=next.allocation.groups[0].items[0];
+    Object.assign(latest,{ticker,averagePrice:13000});
+    h.replaceDoc(next);h.submit();
+    assert.deepEqual([latest.ticker,latest.shares,latest.averagePrice],[ticker,0,13000]);
+    assert.deepEqual(h.writes,[]);
+    assert.equal(h.node('itemDialog').open,true);
+  }
+});
+
+test('수정 중 다른 탭이 같은 비트코인 계좌의 평균가 통화를 바꿔도 이전 입력을 저장하지 않는다',()=>{
+  const {data,quotes,item}=btcFixture('USD');
+  item.shares=0;
+  const h=page(data,quotes);h.open(item.id);h.field('shares','0.1');h.edit('50.1');
+  const next=structuredClone(data), latest=next.allocation.groups[0].items[0];
+  Object.assign(latest,{averageCurrency:'KRW',averagePrice:13000});
+  h.replaceDoc(next);h.submit();
+  assert.deepEqual([latest.averageCurrency,latest.shares,latest.averagePrice],['KRW',0,13000]);
+  assert.deepEqual(h.writes,[]);
+  assert.equal(h.node('itemDialog').open,true);
+});
+
+test('0주에서 수량 빈칸을 저장하면 이전 평균가가 다음 수정 창의 양수 보유에 되살아나지 않는다',()=>{
+  const data=fixture(),item=data.allocation.groups[0].items[0];
+  Object.assign(item,{shares:0,averagePrice:50.1234});
+  const h=page(data);
+  h.open('a');h.field('shares','1');assert.equal(h.input.value,'');
+  h.field('shares','');assert.equal(h.input.value,'50.1','저장 전에는 값 복원');
+  h.submit();assert.equal(Object.hasOwn(item,'shares'),false);assert.equal(Object.hasOwn(item,'averagePrice'),false);
+  h.open('a');h.field('shares','1');h.submit();
+  assert.equal(item.shares,1);assert.equal(Object.hasOwn(item,'averagePrice'),false);
+});
+
+test('양수 보유를 수정하는 중 다른 탭에서 0주가 되면 옛 평균가를 붙여 저장하지 않는다',()=>{
+  const data=fixture(),item=data.allocation.groups[0].items[0];
+  Object.assign(item,{shares:1,averagePrice:50});
+  const h=page(data);h.open('a');h.field('shares','2');
+  const next=structuredClone(data);next.allocation.groups[0].items[0].shares=0;
+  h.replaceDoc(next);h.submit();
+  assert.equal(next.allocation.groups[0].items[0].shares,0);
+  assert.deepEqual(h.writes,[]);
+  assert.match(h.alerts[0],/수정 창을 다시 열어/);
+});
+
+test('실제 자산 수정에서 보유를 0주로 정리하면 다음 분할매수·재매수는 이전 체결과 다른 평단으로 시작한다',()=>{
+  for(const nextType of ['buy','rebuy'])for(const entered of [false,true])for(const viaBlank of [false,true]){
+    const data=fixture(),item=data.allocation.groups[1].items.find(it=>it.id==='domestic');
+    item.shares=0;delete item.averagePrice;
+    const h=page(data),link=vm.runInContext('allocLink',h.ctx),old='rebuy:example:25선:0',next=nextType+':example:new';
+    Object.assign(h.ctx.document,{createElement:()=>({...h.node('linkToast'),classList:{add(){},remove(){}}}),body:{append(){}}});h.ctx.clearTimeout=()=>{};
+    const trade={sign:1,qty:2,price:9000,currency:'KRW',ticker:item.ticker};
+    const fill=(key,qty,hour)=>{
+      link.check({key,ticker:item.ticker,targetId:item.id,trade:{...trade,qty},commit:()=>key});
+      data.allocation.trades[key].at=`2026-12-04T${hour}:00:00Z`;
+    };
+    fill(old,2,'09');
+    assert.equal(data.allocation.trades[old].items[0].avgFresh,true);
+    h.ctx.render();h.open(item.id);
+    if(viaBlank){h.field('shares','');h.submit();assert.deepEqual([item.shares,item.averagePrice],[undefined,9000]);h.open(item.id);}
+    h.field('shares','0');
+    if(entered)h.edit('8500');
+    assert.match(h.node('averagePricePreview').innerHTML,/보유 0주/);
+    assert.match(h.node('averagePriceHint').textContent,/평균매수가는 남기지 않습니다/);
+    h.submit();assert.deepEqual([item.shares,item.averagePrice],[0,undefined]);
+    assert.equal(Object.hasOwn(h.saved().allocation.groups[1].items.find(it=>it.id===item.id),'averagePrice'),false);
+    fill(next,1,'10');assert.equal(data.allocation.trades[next].items[0].avgFresh,true);
+    h.ctx.render();h.open(item.id);h.field('shares','3');h.submit();
+    const oldRec=JSON.stringify(data.allocation.trades[old]),writes=h.writes.length;let changes=0;
+    const commit=()=>{changes++;return old;};
+    assert.equal(link.rescale(old,{...trade,price:8000},false,commit),false);
+    assert.equal(link.rescale(old,{...trade,qty:3},false,commit),false);
+    assert.equal(link.uncheck(old,trade,false,commit),false);
+    assert.deepEqual([changes,h.writes.length,item.shares,item.averagePrice],[0,writes,3,9000]);
+    assert.equal(JSON.stringify(data.allocation.trades[old]),oldRec);
+    h.ctx.render();h.open(item.id);h.field('shares','1');h.submit();
+    const currentCommit=()=>next;
+    assert.equal(link.rescale(next,{...trade,qty:1,price:8000},false,currentCommit),true);
+    assert.deepEqual([item.shares,item.averagePrice],[1,8000]);
+    assert.equal(link.rescale(next,{...trade,qty:2,price:8000},false,currentCommit),true);
+    assert.deepEqual([item.shares,item.averagePrice],[2,8000]);
+    assert.equal(link.uncheck(next,trade,false,currentCommit),true);
+    assert.deepEqual([item.shares,item.averagePrice],[0,undefined]);
+    assert.equal(JSON.stringify(data.allocation.trades[old]),oldRec);
+  }
+});
+
+test('0주 자동 취소의 잔여 평단은 메모 수정에서 그대로 두고 수동 정리의 동시 평단 변경은 덮지 않는다',()=>{
+  const d=fixture(),item=d.allocation.groups[1].items.find(it=>it.id==='domestic');
+  const h=page(d);h.open(item.id);h.field('shares','0');
+  const newer=JSON.parse(JSON.stringify(d)),latest=newer.allocation.groups[1].items.find(it=>it.id==='domestic');
+  latest.averagePrice=11000;h.replaceDoc(newer);h.submit();
+  assert.deepEqual([latest.shares,latest.averagePrice],[4,11000]);assert.deepEqual(h.writes,[]);
+  assert.match(h.alerts.at(-1),/다시 열어/);
+  latest.shares=0;h.ctx.render();h.open(item.id);h.field('note','메모만 수정');h.submit();
+  assert.deepEqual([latest.shares,latest.averagePrice],[0,11000]);
+  h.open(item.id);h.field('shares','0.0');h.submit();
+  assert.deepEqual([latest.shares,latest.averagePrice],[0,11000]);
+  h.open(item.id);h.edit('9500');h.submit();
+  assert.deepEqual([latest.shares,latest.averagePrice],[0,undefined]);
+});

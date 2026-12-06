@@ -859,6 +859,9 @@ function rebuyBuyRecord(r,i,t,text,complete=false){
 // allocLink가 없으면(테스트·수집 작업) 체크만 한다.
 // 계좌 고르는 창이 먼저 고를 계좌(prefer, alloc-link.js preferred): 손절은 최근 손절 계좌, 재매수는 최근 재매수 계좌 → 손절한 계좌. 화면의 손절·재매수 계좌 줄도 같은 값을 쓴다.
 const rebuyFill = (r, rec, sign) => ({sign,qty:Number(rec?.shares)||null,price:Number(rec?.price)||null,currency:rebuyUsd(r)?"USD":"KRW"});
+// 반영 취소·초기화에는 체결가가 없어도 원래 종목·통화가 있어야 같은 계좌의 평균가만 되돌린다.
+const rebuyAverageScope = r => ({ticker:r.ticker,currency:rebuyUsd(r)?"USD":"KRW"});
+const rebuyAssetBuyFill = (r,rec) => ({...rebuyFill(r,rec,1),ticker:r.ticker});
 const rebuyPrefer = (r, kind) => kind==="cut"?[`cut:${r.id}:`]:[`rebuy:${r.id}:`,`cut:${r.id}:`];
 function rebuyLink(fn, ...args){
   if((fn==="uncheck"||fn==="rescale")&&(typeof allocLink!=="object"||!allocLink.prepareTrade)){
@@ -1018,9 +1021,9 @@ function applyRebuyBuy(i,t,rec){
     if(!r.stages.some(stageTouched)){delete r.planned;delete r.plannedEndLine;delete r.resumeEndLine;}
     save();return `rebuy:${r.id}:${st.name}:${t}`;
   };
-  if(rec&&!had)rebuyLink("check",{key,ticker:src.ticker,trade:rebuyFill(src,rec,1),label:`${src.name||"재매수"} ${stage.name} ${t+1}차 재매수`,prefer:rebuyPrefer(src,"buy"),commit,redraw:renderRebuy});
+  if(rec&&!had)rebuyLink("check",{key,ticker:src.ticker,trade:rebuyAssetBuyFill(src,rec),label:`${src.name||"재매수"} ${stage.name} ${t+1}차 재매수`,prefer:rebuyPrefer(src,"buy"),commit,redraw:renderRebuy});
   else{
-    const trade=rec?rebuyFill(src,{shares:rec.shares,price:stage.done?rec.execPrice:rec.price},1):undefined;
+    const trade=rec?rebuyAssetBuyFill(src,{shares:rec.shares,price:stage.done?rec.execPrice:rec.price}):rebuyAverageScope(src);
     rebuyLink(rec?"rescale":"uncheck",key,trade,false,commit);renderRebuy();
   }
   return false;
@@ -1484,7 +1487,7 @@ function renderRebuy(){
     if(!name||stages.filter(x=>x.name===name).length!==1||!prepareRebuyTrade(src,JSON.stringify(src),key))return false;
     const original=stages[i].done?stages[i]:stages[i].buys?.[t];
     if(!original)return false;
-    rebuyLink("rescale",key,rebuyFill(src,{shares:original.shares,price:qty},1),false,()=>{
+    rebuyLink("rescale",key,rebuyAssetBuyFill(src,{shares:original.shares,price:qty}),false,()=>{
       const rec=fillOf("trancheExec",el);if(!rec)return false;
       rec[0][rec[1]]=qty;save();return key;
     });
@@ -1507,7 +1510,7 @@ function renderRebuy(){
       r.stopEpoch=newRebuyStopEpoch();r.cuts=[];r.stages.forEach(x=>{Object.assign(x,{done:false,shares:null,execPrice:null});delete x.buys;delete x.partial;delete x.plannedShares;});
       delete r.planned;delete r.plannedEndLine;delete r.resumeEndLine;save();return true;
     };
-    if(typeof allocLink==="object"&&allocLink.prepareTrade)rebuyLink("forget",keys,`${title} 손절·재매수`,commit);
+    if(typeof allocLink==="object"&&allocLink.prepareTrade)rebuyLink("forget",keys,`${title} 손절·재매수`,commit,rebuyAverageScope(src));
     else if(commit()&&keys.length)rebuyLink("forget",keys,`${title} 손절·재매수`);
     renderRebuy();
   };
