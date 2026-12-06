@@ -12,6 +12,7 @@ const setNum=(obj,key,v)=>{const n=numIn(v);if(n===null)delete obj[key];else obj
 const setText=(obj,key,v)=>{const t=String(v??"").trim();if(t)obj[key]=t;else delete obj[key];};
 let doc=assetStore.doc,prices=assetStore.prices,redrawLater=false,initialized=false,selectedPurchaseId=null,purchasePointerDown=false,purchaseEditRejected=false,purchaseAccountDeletingId=null,purchasePlansOpen=false,purchasePlanQuery="",purchasePlotW=325,purchasePlotFixing=false; // purchasePlotW: 곡선 그래프의 실제 폭(px, 렌더 뒤 잰 값) // purchasePlansOpen: 모바일 제목 ▾로 연 저장된 계획 목록(화면 상태)
 // 완료 회차는 기본 접기하되 표 순서의 마지막 완료 1개(last-done)는 체결가 수정을 위해 남긴다. 마지막 완료는 그릴 때마다 고르고, 종목별 펼침 상태도 자산·체결·동기화 기록에는 저장하지 않는다.
+let purchaseHandoff=null; // 저장을 기다리는 회차표 첫 터치(화면 상태)
 let actPurchaseRow=null; // 가장 최근 renderPurchases의 [체결] 실행 함수(그 렌더의 rowData·fills를 쓴다)
 const openCompletedPurchases=new Set(),openPurchaseAccounts=new Set(),sortingPurchaseAccounts=new Set(),editingPurchaseMemos=new Set(),purchaseMemoDrafts=new Map(),purchaseCurvePick=new Map(); // 완료 회차 펼침·계좌 펼침·순서 바꾸기·메모 편집 열림·작성 중 메모는 화면 상태로만 둔다
 let priceChartState=null,unmountPriceChart=null;
@@ -928,7 +929,7 @@ function renderPurchases(){
     if(purchaseTradeKeySafe(it))return true;
     warnDuplicatePurchaseTrade();return false;
   }
-  const planOf=id=>activeFound(id)?.it.buyPlan, stageOf=x=>planOf(x.dataset.purchaseDone||x.dataset.purchaseShares)?.stages?.[Number(x.dataset.stage)];
+  const planOf=id=>activeFound(id)?.it.buyPlan;
   all("[data-purchase-fold]").forEach(b=>b.onclick=()=>{
     if(b.disabled)return;
     const id=b.dataset.purchaseFold,open=!openCompletedPurchases.has(id);if(open)openCompletedPurchases.add(id);else openCompletedPurchases.delete(id);
@@ -936,9 +937,13 @@ function renderPurchases(){
   });
   // 회차의 누적 체결 수량을 저장·반영한다. 첫 체결 때 계획 수량을 고정하고, 추가 체결은 같은 반영 키의 총량을 맞춰 차이만 자산에 반영한다.
   // 반영 키: 'buy:종목 id:회차 키(이동평균선 돌파) 또는 회차 id(직접 입력)'. 수량 없는 옛 기록은 이미 반영한 수량을 먼저 읽고, 사용자가 고칠 때만 shares에 기록한다.
-  const stageKey=(id,x)=>{const stage=stageOf(x);return stage?`buy:${id}:${stage.id||`#${x.dataset.stage}`}`:"";};
+  const inputKey=(id,x,plan)=>{
+    if(x.dataset.key!==undefined)return `buy:${id}:${x.dataset.key}`;
+    const stage=plan?.stages?.[Number(x.dataset.stage)];
+    return stage?`buy:${id}:${stage.id||`#${x.dataset.stage}`}`:"";
+  };
   const buyTrade=(it,plan,b={})=>({sign:1,qty:finite(b.shares),price:finite(b.tradePrice)??finite(b.price),execPrice:finite(b.execPrice??execBase(b)),currency:b.tradeCurrency??planCurrency(plan,it),value:finite(b.actual)});
-  const inputRow=(id,x)=>rowData.get(x.dataset.key!==undefined?`buy:${id}:${x.dataset.key}`:stageKey(id,x));
+  const inputRow=(id,x)=>rowData.get(inputKey(id,x,planOf(id)));
   const oldBuy=(plan,r)=>r.line?purchaseBuys(plan)[r.line.key]:r.stage;
   // 누적 0·체크 해제는 체결과 자산 반영을 되돌린다. 추종 ETF 직접 입력은 sourceShares(원래 기준 티커 주수, null이면 원래 빈칸)를 복원한다.
   function clearFill(id,r){
@@ -953,7 +958,7 @@ function renderPurchases(){
     };
     const applied=back?allocLink.shift({...back,saveSource:true},commit):allocLink.uncheck(r.key,trade,true,commit);
     if(applied===false)return rejectPurchaseEdit();
-    render();
+    render();return applied;
   }
   function writeFill(id,r,b,lead=null){
     const found=activeFound(id),plan=found?.it.buyPlan;if(!plan)return render();
@@ -970,8 +975,12 @@ function renderPurchases(){
       const applied=lead?allocLink.shift({key:r.key,ticker:assetTradeTicker(r.tradeItem),targetId:lead.id,trade:{...t,sign:dq<0||!dq&&dv<0?-1:1,qty:Math.abs(dq),value:Math.abs(dv)},total:{qty:t.qty,value:t.value},saveSource:true},commit)
         :allocLink.rescale(r.key,t,true,commit,r.line||finite(b.plannedShares)!==null?recordedShares(r.key,oldBuy(plan,r)):null);
       if(applied===false)return rejectPurchaseEdit();
-      render();}
-    else allocLink.check({key:r.key,saveSource:true,replaceReflection:true,ticker:b.tradeTicker||found.it.ticker,ownId:r.targetId||id,targetId:r.targetId||id,trade:buyTrade(found.it,plan,b),label:`${found.it.name} 분할매수 ${r.label}`,prefer:[`buy:${id}:`],redraw:render,commit});
+      render();return applied;
+    }
+    const applied=allocLink.check({key:r.key,saveSource:true,replaceReflection:true,ticker:b.tradeTicker||found.it.ticker,ownId:r.targetId||id,targetId:r.targetId||id,trade:buyTrade(found.it,plan,b),label:`${found.it.name} 분할매수 ${r.label}`,prefer:[`buy:${id}:`],redraw:render,commit});
+    // 계좌 선택 대기와 즉시 반영 거절 모두 다음 입력으로 이동하지 않는다.
+    if(!applied)purchaseEditRejected=true;
+    return applied;
   }
   // 체크 전에도 누적 주수만 입력한다(체결 금액 칸 없음). 기준가가 있어야 새 체결을 기록하고, 예정액이 없는 직접 입력은 가격·수량·환율로 금액을 계산한다.
   // 금액은 양수만 기록하며 잔량은 유지한다. 체크는 잔량까지 전부 체결한 상태만 표시한다. 0·체크 해제는 기준가 없이도 취소한다.
@@ -993,7 +1002,7 @@ function renderPurchases(){
     if(!r.line&&!r.recorded&&fill?.tradeTicker)b.sourceShares=finite(old.shares);
     if(r.line){b.price=old?.price??fill?.price??r.price;b.plannedActual=finite(old?.plannedActual)??Number(full.toFixed(8));b.next=old?.next??r.line.next??null;}
     else{delete b.done;delete b.partial;if(n>=target)b.done=true;else b.partial=true;}
-    writeFill(id,r,b,follow?lead:null);
+    return writeFill(id,r,b,follow?lead:null);
   }
   all("[data-purchase-done], [data-purchase-buy]").forEach(x=>x.onchange=()=>{
     const id=x.dataset.purchaseDone||x.dataset.purchaseBuy,r=inputRow(id,x);if(!r)return render();
@@ -1002,12 +1011,15 @@ function renderPurchases(){
     return render();
   });
   const quantityInputSelector="[data-purchase-shares], [data-purchase-buy-shares]";
-  all(quantityInputSelector).forEach(x=>{
-    const owner=y=>y.dataset.purchaseShares||y.dataset.purchaseBuyShares,id=owner(x);
-    x.onchange=()=>fillShares(id,inputRow(id,x),numIn(x.value));
+  const execInputSelector="[data-purchase-exec]";
+  const inputOwner=x=>x.dataset.purchaseShares??x.dataset.purchaseBuyShares??x.dataset.purchaseExec;
+  const rememberSave=(x,result)=>{if(purchaseHandoff?.edit===x)purchaseHandoff.result=result;};
+  // 두 칸 모두 실제 누른 회차로 이어 준다. 첫 체결의 Web Lock 저장은 나중에 표를 다시 그리며,
+  // 저장이 만든 복제 객체는 허용하되 다른 탭이 바꾼 계획·회차에는 늦은 초점을 옮기지 않는다.
+  const planStamp=it=>JSON.stringify([it.ticker,it.tradeTicker,it.buyPlan]);
+  function bindRowInput(x,selector){
     if(x.closest?.("#purchaseTable.btc"))return;
-    // 다른 입력을 확정하면서 표가 교체돼도, 실제로 누른 회차의 새 입력에 첫 터치가 이어져야 한다.
-    // 평소 입력(이미 초점이 있거나 다른 편집이 없을 때)은 숫자 입력의 기본 터치 동작을 그대로 쓴다.
+    const id=inputOwner(x);
     let prior=null;
     x.onpointerdown=e=>{
       const active=focusedPurchaseEdit();
@@ -1019,14 +1031,38 @@ function renderPurchases(){
       const edit=prior;prior=null;if(!edit||edit!==focusedPurchaseEdit())return;
       purchasePointerDown=false;purchaseEditRejected=false;
       const key=inputRow(id,x)?.key,record=activeFound(id)?.it,plan=record?.buyPlan;
+      const handoff={edit};purchaseHandoff=handoff;
       edit.blur();
       if(redrawLater)render();
-      if(!key||!plan||purchaseEditRejected||el("linkDialog")?.open||activeFound(id)?.it!==record||record.buyPlan!==plan)return;
-      const live=[...all(quantityInputSelector)].find(y=>owner(y)===id&&!y.disabled&&
-        (y.dataset.key!==undefined?`buy:${id}:${y.dataset.key}`:stageKey(id,y))===key);
-      live?.focus({preventScroll:true});
+      const valid=()=>purchaseHandoff===handoff&&!purchaseEditRejected&&state.tab==="buys"&&
+        !el("linkDialog")?.open&&!el("purchaseDialog")?.open&&!document.querySelector("dialog[open]");
+      const discard=()=>{if(purchaseHandoff===handoff)purchaseHandoff=null;};
+      if(!key||!plan||!valid()){discard();return;}
+      const focus=livePlan=>{
+        const live=[...all(selector)].find(y=>inputOwner(y)===id&&!y.disabled&&inputKey(id,y,livePlan)===key);
+        discard();live?.focus({preventScroll:true});
+      };
+      const saved=handoff.result;
+      if(saved?.then){
+        const stamp=planStamp(record);
+        if(document.activeElement&&document.activeElement!==document.body){discard();return;}
+        // allocLink.check의 저장 뒤 redraw까지 기다린다. 그동안 새 입력·터치가 있으면 취소한다.
+        saved.then(ok=>{
+          const [live,...duplicates]=(assetStore.doc.allocation?.groups||[]).flatMap(g=>g.items||[]).filter(it=>it.id===record.id);
+          if(ok===false||!valid()||duplicates.length||!live||planStamp(live)!==stamp||
+            (document.activeElement&&document.activeElement!==document.body)){discard();return;}
+          focus(live.buyPlan);
+        },discard);
+      }else if(activeFound(id)?.it===record&&record.buyPlan===plan)focus(plan);
+      else discard();
     };
+  }
+  all(quantityInputSelector).forEach(x=>{
+    const id=inputOwner(x);
+    x.onchange=()=>rememberSave(x,fillShares(id,inputRow(id,x),numIn(x.value)));
+    bindRowInput(x,quantityInputSelector);
   });
+  all(execInputSelector).forEach(x=>bindRowInput(x,execInputSelector));
   all("[data-purchase-partial]").forEach(x=>{x.indeterminate=true;});
   // 요약 카드·하단 버튼의 [체결]은 그 회차 체크박스를 켠 것과 같은 경로(잔량까지 체결)다. 보조 버튼은 회차표의 체결 수량·체결가 입력으로 옮긴다.
   // 편집 입력의 blur 저장이 다시 그리면 이 렌더의 rowData는 옛 값이 된다. 그래서 버튼은 blur 뒤 가장 최근 렌더가 등록한 actPurchaseRow를 부른다.
@@ -1060,7 +1096,9 @@ function renderPurchases(){
     const key=`buy:${id}:${x.dataset.key??b.id??`#${x.dataset.stage}`}`;
     const execPrice=n===null||n===finite(execBase(b))?undefined:n,trade=buyTrade(found.it,plan,{...b,execPrice});
     if(!preparePurchaseTrade(found.it,key)){purchaseEditRejected=true;return false;}
-    if(allocLink.reprice(key,trade,()=>{if(execPrice===undefined)delete b.execPrice;else b.execPrice=execPrice;return key;})===false)purchaseEditRejected=true;
+    const applied=allocLink.reprice(key,trade,()=>{if(execPrice===undefined)delete b.execPrice;else b.execPrice=execPrice;return key;});
+    if(applied===false)purchaseEditRejected=true;
+    rememberSave(x,applied);
     return false;
   });
   all("[data-purchase-alert-all]").forEach(button=>button.onclick=()=>{
@@ -1350,6 +1388,8 @@ function initialize(){
     if(kept&&x.value!==originalMode){alert("체결 기록이 있어 방식을 바꿀 수 없습니다. 기록을 지우려면 계획을 삭제하고 새로 만드세요.");f.mode.value=originalMode;return;}
     renderDraft();});
   f.manualCurrency.onchange=()=>{if(f.manualCurrency.value==="USD")purchaseDraft.currency="USD";else delete purchaseDraft.currency;renderPurchaseDraft();};
+  // 늦게 끝난 저장이 다음 터치나 키보드 이동에서 얻은 초점을 되찾지 않는다.
+  for(const event of ["pointerdown","keydown","focusin"])document.addEventListener(event,()=>{purchaseHandoff=null;},true);
   document.addEventListener("focusout",()=>setTimeout(()=>{if(redrawLater)redrawIdle();},0));
   const releasePurchasePointer=()=>{if(!purchasePointerDown)return;purchasePointerDown=false;if(redrawLater)redrawIdle();};
   document.addEventListener("pointerup",()=>{if(purchasePointerDown)setTimeout(releasePurchasePointer,0);});

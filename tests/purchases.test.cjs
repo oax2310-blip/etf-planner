@@ -9,7 +9,7 @@ const visibleText=html=>html.replace(/<[^>]*>/g,'');
 const roundedWon=value=>`${Math.round(value).toLocaleString('ko-KR')}원`;
 
 // 실제 렌더·입력 핸들러와 자산 반영 코드를 함께 실행한다. DOM은 입력값·이벤트를 담는 최소 대역이다.
-function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,manual=false,manualShares=8,manualAmount=8.9,ma=null,names=['25선'],wait=null,tracking=false,trackingPrice=10000,trackingCurrency='KRW',missingTracking=false,manualTrackingPrice=null,fx=1000,bitcoin=false,realStore=false,storageFailure=false,dismissed=null,cachedPrices=false}={}){
+function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,manual=false,manualShares=8,manualAmount=8.9,ma=null,names=['25선'],wait=null,tracking=false,trackingPrice=10000,trackingCurrency='KRW',missingTracking=false,manualTrackingPrice=null,fx=1000,bitcoin=false,realStore=false,storageFailure=false,dismissed=null,cachedPrices=false,interactiveFocus=false}={}){
   const ticker=bitcoin?'BTC-USD':currency==='USD'?'AAA':'111111',item={id:'a',name:'테스트 종목',ticker,shares:bitcoin?0.01:legacy?19:10,amount:0,
     buyPlan:wait?{wait:{line:wait},notify:{stages:true}}:manual?{stages:[{id:'s',price,...(manualShares===null?{}:{shares:manualShares}),amount:manualAmount}]}:{lines:{names,...(end===null?{}:{end}),budget}}};
   if(currency==='USD')item.buyPlan.currency='USD';
@@ -20,13 +20,13 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
   if(tracking&&!missingTracking)prices.stocks[item.tradeTicker]={kind:trackingCurrency==='USD'?'해외':'국내',close:trackingPrice,asOf:'2026-01-02'};
   const elements=new Map(),rendered=new Map(),classList={add(){},remove(){},toggle(){}};
   let chartParts=new Map();
-  const inputListeners=[];let htmlWrites=0;
+  const inputListeners=[],documentEvents=new Map();let htmlWrites=0;
   function element(){return {dataset:{},attrs:{},events:{},children:[],value:'',classList,validationMessage:'',
     setAttribute(k,v){this.attrs[k]=String(v);},getAttribute(k){return this.attrs[k]??null;},
     setCustomValidity(message){this.validationMessage=message;},checkValidity(){return !this.validationMessage;},reportValidity(){this.reported=true;return this.checkValidity();},
     setSelectionRange(){},matches(selector){return selector==='input[data-money]'&&Object.hasOwn(this.attrs,'data-money');},
     contains(node){return this===node||(rendered.get(this)||[]).includes(node)||this.children.some(child=>child.contains(node));},
-    closest(selector){return selector==='.link-row'?{classList}:null;},append(child){this.children.push(child);},focus(){},textContent:'',addEventListener(type,fn){this.events[type]=fn;},showModal(){this.open=true;},close(){this.open=false;},querySelectorAll:selector=>document.querySelectorAll(selector),querySelector:selector=>document.querySelectorAll(selector)[0]};}
+    closest(selector){return selector==='.link-row'?{classList}:null;},append(child){this.children.push(child);},focus(){if(interactiveFocus)document.activeElement=this;},textContent:'',addEventListener(type,fn){this.events[type]=fn;},showModal(){this.open=true;},close(){this.open=false;},querySelectorAll:selector=>document.querySelectorAll(selector),querySelector:selector=>document.querySelectorAll(selector)[0]};}
   // innerHTML로 그린 input·button을 기억해 querySelectorAll로 찾는다. 검색 칸(item-search.js)이 만든 요소도 id로 찾는다.
   function capturing(e){
     let chart=null;
@@ -65,7 +65,7 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
   const document={body:element(),createElement(){const e=capturing(element());let id='';Object.defineProperty(e,'id',{get:()=>id,set(v){id=v;elements.set(v,e);}});return e;},getElementById(id){
     if(!elements.has(id)){const node=element();node.id=id;elements.set(id,capturing(node));}
     return elements.get(id);
-  },addEventListener(type,fn){if(type==='input')inputListeners.push(fn);},removeEventListener(){},
+  },addEventListener(type,fn){if(type==='input')inputListeners.push(fn);else if(interactiveFocus){if(!documentEvents.has(type))documentEvents.set(type,[]);documentEvents.get(type).push(fn);}},removeEventListener(){},
   querySelector(selector){return this.querySelectorAll(selector.replace(/^\[data-purchase-price-chart\] /,''))[0];},querySelectorAll(selector){
     const staticMoney=selector==='input[data-money]'?[purchaseForm?.lineBudget,purchaseForm?.lineEnd].filter(Boolean):[];
     return [...staticMoney,...[...rendered.values()].flat().filter(node=>selector.split(',').some(s=>{
@@ -99,7 +99,7 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
   ctx.ResizeObserver=class{observe(){}disconnect(){}};
   const before=JSON.stringify(doc);api.purchasePlanner.render();assert.equal(JSON.stringify(doc),before,'화면을 여는 것만으로 기록을 바꾸지 않음');
   function change(selector,value){const node=document.querySelectorAll(selector)[0];assert.ok(node,selector);if(typeof value==='boolean')node.checked=value;else node.value=String(value);node.onchange();}
-  return {ctx,doc,item,prices,store:api.assetStore,link:api.allocLink,storage,htmlWrites:()=>htmlWrites,warningRenders:()=>warningRenders,change,alerts,names:renameDialogs,form:purchaseForm,edit:()=>document.querySelectorAll('[data-purchase-edit]')[0].onclick(),submit:()=>purchaseForm.onsubmit({preventDefault(){}}),rules:()=>api.purchaseAlertRules(doc,prices),sync:before=>api.syncPurchaseTargets(before,doc.allocation,prices),render:api.purchasePlanner.render,initialize:api.purchasePlanner.initialize,emit:(type='change')=>listeners.forEach(fn=>fn(type)),element:document.getElementById.bind(document),html:()=>document.getElementById('buysView').innerHTML,input:selector=>document.querySelectorAll(selector)[0],inputs:selector=>document.querySelectorAll(selector),type(node,value){node.value=value;inputListeners.forEach(fn=>fn({target:node}));node.oninput?.();},
+  return {ctx,doc,item,prices,dispatch:type=>documentEvents.get(type)?.forEach(fn=>fn({type})),store:api.assetStore,link:api.allocLink,storage,htmlWrites:()=>htmlWrites,warningRenders:()=>warningRenders,change,alerts,names:renameDialogs,form:purchaseForm,edit:()=>document.querySelectorAll('[data-purchase-edit]')[0].onclick(),submit:()=>purchaseForm.onsubmit({preventDefault(){}}),rules:()=>api.purchaseAlertRules(doc,prices),sync:before=>api.syncPurchaseTargets(before,doc.allocation,prices),render:api.purchasePlanner.render,initialize:api.purchasePlanner.initialize,emit:(type='change')=>listeners.forEach(fn=>fn(type)),element:document.getElementById.bind(document),html:()=>document.getElementById('buysView').innerHTML,input:selector=>document.querySelectorAll(selector)[0],inputs:selector=>document.querySelectorAll(selector),type(node,value){node.value=value;inputListeners.forEach(fn=>fn({target:node}));node.oninput?.();},
     chartPart:name=>chartParts.get(name),chartSource(raw){storage.set(chartData.key,JSON.stringify(chartData.extract(raw,chartRepo,'fake-etag',[item.ticker])));}};
 }
 
@@ -4430,4 +4430,71 @@ test('분할매수: 긴 기준가와 체결가는 줄을 쪼개지 않고 비트
   b.change('[data-purchase-shares]','0.00006');
   assert.match(b.html(),/<span class="price" aria-hidden="true">체결 /);
   assert.equal(cssRule('css/purchases.css','#purchaseTable:not(.btc) .stage-price .price.xlong')['white-space'],'nowrap');
+});
+
+function touchAfterPurchaseSave({manual=true,exec=false}={}){
+  const r=setup({manual,manualShares:4,manualAmount:4,price:10000,end:12000,ma:{'25선':10000},budget:20,interactiveFocus:true});
+  if(manual)r.item.buyPlan.stages.push({id:'later',price:10000,shares:4,amount:4});
+  r.change(manual?'[data-purchase-shares][data-stage="0"]':'[data-purchase-buy-shares][data-key="25선:0"]',1);
+  r.initialize();r.render();
+  const source=manual?'[data-purchase-shares][data-stage="1"]':'[data-purchase-buy-shares][data-key="end"]';
+  const selector=exec?(manual?'[data-purchase-exec][data-stage="0"]':'[data-purchase-exec][data-key="25선:0"]'):
+    (manual?'[data-purchase-shares][data-stage="0"]':'[data-purchase-buy-shares][data-key="25선:0"]');
+  let resolve,saveCalls=0;
+  r.store.saveSection=()=>{saveCalls++;return new Promise(done=>{resolve=done;});};
+  const edit=r.input(source),target=r.input(selector),document=r.ctx.document;
+  assert.ok(edit,r.inputs('[data-purchase-buy-shares]').map(x=>x.dataset.key).join(','));
+  edit.focus();
+  edit.blur=()=>{document.activeElement=document.body;edit.onchange();};
+  const event={button:0,preventDefault(){event.prevented=true;}};
+  function tap(value=1){edit.value=String(value);target.onpointerdown(event);target.onclick();assert.equal(event.prevented,true);}
+  async function finish(ok=true,change){
+    const next=structuredClone(r.store.doc);
+    change?.(next.allocation.groups[0].items[0]);
+    r.store.doc=next;
+    resolve(ok);await new Promise(done=>setImmediate(done));
+  }
+  return {...r,document,target,selector,tap,finish,saveCalls:()=>saveCalls};
+}
+
+for(const manual of [true,false])for(const exec of [true,false]){
+  test(`분할매수 ${manual?'직접':'돌파'} 첫 체결 비동기 저장 뒤 첫 ${exec?'체결가':'수량'} 터치는 새 회차 입력으로 이어진다`,async()=>{
+    const r=touchAfterPurchaseSave({manual,exec});
+    r.tap();r.target.onclick();assert.equal(r.saveCalls(),1,'중복 click은 최초 체결을 재실행하지 않는다');
+    assert.equal(r.document.activeElement,r.document.body,'저장 중 교체될 옛 입력에 초점을 주지 않는다');
+    await r.finish();
+    const live=r.input(r.selector);
+    assert.notEqual(live,r.target,'실제 allocLink.check의 저장 후 redraw를 통과');
+    assert.equal(r.document.activeElement,live,'방금 누른 종류·회차의 새 입력에 초점');
+    const writes=r.htmlWrites();
+    live.onpointerdown({button:0,preventDefault(){assert.fail('같은 입력의 기본 터치 동작을 가로채지 않는다');}});
+    live.onclick();
+    assert.equal(r.document.activeElement,live);
+    assert.equal(r.htmlWrites(),writes);
+    assert.equal(r.saveCalls(),1);
+  });
+}
+
+test('분할매수 비동기 첫 체결 실패나 계획 교체, 계좌 모달 동안에는 늦게 초점을 주지 않는다',async()=>{
+  for(const scenario of ['failed','replaced','same key replaced','modal','new focus','wrong tab','next pointer','next key']){
+    const r=touchAfterPurchaseSave({exec:true});
+    r.tap();
+    const other=r.element('unrelated');
+    if(scenario==='new focus')other.focus();
+    if(scenario==='modal')r.element('linkDialog').showModal();
+    if(scenario==='wrong tab')r.ctx.state.tab='plans';
+    if(scenario==='next pointer')r.dispatch('pointerdown');
+    if(scenario==='next key')r.dispatch('keydown');
+    await r.finish(scenario!=='failed',scenario==='replaced'?item=>{item.buyPlan.stages[0].id='different';}:
+      scenario==='same key replaced'?item=>{item.buyPlan.stages[0]={...item.buyPlan.stages[0],price:8000};}:undefined);
+    assert.equal(r.document.activeElement,scenario==='new focus'?other:r.document.body,scenario);
+  }
+});
+
+test('분할매수 수량 거절 뒤에는 체결가를 터치해도 초점을 옮기거나 저장하지 않는다',()=>{
+  const r=touchAfterPurchaseSave({exec:true});
+  r.tap(5);
+  assert.equal(r.document.activeElement,r.document.body);
+  assert.equal(r.saveCalls(),0);
+  assert.equal(r.item.buyPlan.stages[1].partial,undefined);
 });
