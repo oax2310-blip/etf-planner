@@ -317,7 +317,7 @@ test('회차표: 새 체결이 들어갈 회차의 계좌·ETF가 같으면 표 
   r.render();assert.equal(JSON.stringify(r.doc),before,'표 모양만 바꾸고 기록은 그대로');
   const {move}=linkedAccounts(r);move('b',-1);const first=r.inputs('[data-purchase-buy-shares]')[0];first.value='1';first.onchange();move('a',-1);
   assert.equal(target(),1,'다른 계좌로 체결한 부분 체결이 있어도 새 체결 회차 기준으로 올림');assert.match(buyTargetLine(r),/<b class="purchase-target-name">테스트 종목<\/b><b class="buy-target-held">보유 10주<\/b><small class="buy-target-info"><span class="cut">테스트 계좌<\/span><span>·<\/span><span>222222<\/span>/);
-  assert.match(r.html(),/purchase-sub">추가 계좌 · 다른 계좌 ETF · 333333 · 남은 예상 /);assert.doesNotMatch(r.html(),/purchase-sub">[^<]*테스트 계좌/,'새 체결 회차는 계좌를 반복하지 않음');
+  assert.match(r.html(),/purchase-sub">추가 계좌 · 다른 계좌 ETF · 333333<\/small>/,'부분 체결의 남은 예상액은 아래 줄 대신 상태 칸');assert.match(r.html(),/<div class="status partial"><span class="status-sr">부분 체결 · 남은 예상 <\/span>약 [\d.,]+만원<\/div>/);assert.doesNotMatch(r.html(),/purchase-sub">[^<]*테스트 계좌/,'새 체결 회차는 계좌를 반복하지 않음');
 });
 
 const buyTargetLine=r=>r.html().match(/<div class="purchase-check-target">[\s\S]*?<\/div>/)?.[0].replace(/>\s+</g,'><')||'';
@@ -1504,7 +1504,7 @@ test('표식 없는 돌파 회차는 체결가만 숫자로 저장하고 기준�
     const withoutExec=JSON.parse(JSON.stringify(r.doc));delete withoutExec.allocation.groups[0].items[0].buyPlan.buys.end.execPrice;
     assert.equal(JSON.stringify(withoutExec),before,'체결가 외 기록은 불변');
     assert.equal(JSON.stringify(r.rules()),rules);assert.equal(b.price,10000);assert.equal(r.item.averagePrice,8000);
-    assert.match(r.html(),/future-tap-price purchase-exec-price/);assert.match(r.html(),/체결 ₩9876\.54/);
+    assert.match(r.html(),/future-tap-price purchase-exec-price/);assert.match(r.html(),/aria-hidden="true">₩9876\.54<\/span>/,'한 줄 회차표의 체결가는 금액만');
     const saved=JSON.stringify(r.doc);r.render();r.render();assert.equal(JSON.stringify(r.doc),saved,'조회는 체결가를 만들거나 바꾸지 않음');
   }
 });
@@ -1554,20 +1554,20 @@ test('추종 ETF 체결가 기본값·통화는 첫 체결의 tradePrice·tradeC
     r.change(manual?'[data-purchase-shares]':'[data-purchase-buy-shares]',60);
     const b=manual?r.item.buyPlan.stages[0]:r.item.buyPlan.buys.end;
     assert.equal(b.price,100);assert.equal(b.tradePrice,15000);assert.equal(r.input('[data-purchase-exec]').value,'15,000');
-    assert.match(r.html(),/체결 ₩15000/);assert.match(r.input('[data-purchase-exec]').attrs['aria-label'],/222222 1주.*KRW/);
+    assert.match(r.html(),/aria-hidden="true">₩15000<\/span>/);assert.match(r.input('[data-purchase-exec]').attrs['aria-label'],/222222 1주.*KRW/);
     const actual=b.actual,held=r.item.shares;r.change('[data-purchase-exec]',15100);
     assert.equal(b.execPrice,15100);assert.equal(b.actual,actual);assert.equal(r.item.shares,held);
     r.change('[data-purchase-exec]','15,000');assert.equal(Object.hasOwn(b,'execPrice'),false,'기준가 100이 아닌 실제 매수 기본값');
   }
   const r=setup({tracking:true,trackingPrice:20,trackingCurrency:'USD',budget:10});r.change('[data-purchase-buy-shares]',2);
-  assert.match(r.html(),/체결 \$20/);assert.match(r.input('[data-purchase-exec]').attrs['aria-label'],/BBB 1주.*USD/);
+  assert.match(r.html(),/aria-hidden="true">\$20<\/span>/,'원화 계획의 달러 체결가도 금액만');assert.match(r.input('[data-purchase-exec]').attrs['aria-label'],/BBB 1주.*USD/);
 });
 
 test('달러 회차는 원화 환산 줄을 체결가로 대체하고 비트코인 체결가는 1 BTC 가격을 보인다',()=>{
   const r=setup({currency:'USD',price:90,end:120,budget:100,ma:{'25선':100}}),blocks=()=>[...r.html().matchAll(/<div class="stage-price">([\s\S]*?)<\/div>/g)].map(m=>m[1]);
   assert.ok(blocks().length>1);assert.ok(blocks().every(b=>b.includes('class="krw"')));
   r.change('[data-purchase-buy-shares]',1);
-  assert.match(blocks()[0],/체결 \$100/);assert.doesNotMatch(blocks()[0],/class="krw"/);
+  assert.match(blocks()[0],/aria-hidden="true">\$100<\/span>/);assert.doesNotMatch(blocks()[0],/class="krw"/);
   assert.ok(blocks().slice(1).every(b=>b.includes('class="krw"')));
   const btc=setup({manual:true,bitcoin:true,currency:'USD',price:90000.12,manualShares:0.00012345,manualAmount:1});
   btc.change('[data-purchase-shares]','0.00006');
@@ -4289,4 +4289,36 @@ test('뒤 재매수 금액은 같은 시각·숫자 시각이어도 계좌의 �
     assert.equal(JSON.stringify(r.doc),before,String(at));
     assert.equal(r.writes.length,writes,String(at));
   }
+});
+
+test('비트코인이 아닌 회차표는 한 줄: 달러 원화는 만·억 축약, 부분 체결은 목표 알약 비율과 상태 칸 남은 예상액',()=>{
+  const krw=fx=>{const r=setup({currency:'USD',price:90,end:120,budget:100,ma:{'25선':100},fx});return /<span class="krw">([^<]+)<\/span>/.exec(r.html())[1];};
+  assert.deepEqual([0.5,138,1380,999990,1e6].map(krw),['≈50원','≈1.4만','≈13.8만','≈9,999.9만','≈1억'],'1만 원 미만은 원, 1억 원부터 억(9,999.95만 원 이상도 억)');
+  const r=setup({currency:'USD',price:90,end:120,budget:100,ma:{'25선':100},fx:1380}),row=()=>r.html().match(/<div class="purchase-row[^"]*partial[^"]*"[\s\S]*?<div class="status[\s\S]*?<\/div>/)?.[0]||'';
+  r.change('[data-purchase-buy-shares]',1);
+  assert.match(row(),/^<div class="purchase-row line partial next" style="--fill:33\.3%">/,'체결 1주 / 목표 3주');
+  assert.match(row(),/<div class="purchase-qty">3주<\/div>/,'알약 글자는 목표 수량');
+  assert.match(row(),/<div class="status partial"><span class="status-sr">부분 체결 · 남은 예상 <\/span>약 27\.6만원<\/div>/,'체결액 13.8만원 × 남은 2주 ÷ 체결 1주');
+  assert.match(row(),/aria-hidden="true">\$100<\/span>/,'체결가는 금액만');
+  r.change('[data-purchase-buy-shares]',3);
+  assert.doesNotMatch(r.html(),/style="--fill:|status-sr/,'완료하면 알약·남은 예상액을 지운다');
+  const btc=setup({manual:true,bitcoin:true,currency:'USD',price:90000.12,manualShares:0.00012345,manualAmount:1});btc.change('[data-purchase-shares]','0.00006');
+  assert.match(btc.html(),/<div class="status partial">부분 체결<\/div>/,'비트코인 표는 기존 상태 글자');assert.doesNotMatch(btc.html(),/--fill:/);
+});
+
+test('분할매수 회차표 CSS: 수량 글자 위 투명 입력은 누를 때만 보이고 다음 대기 회차는 강조하지 않는다',()=>{
+  const css='css/purchases.css',sel='#purchaseTable:not(.btc) ';
+  assert.equal(cssRule(css,`${sel}.purchase-fill input`).opacity,'0');
+  assert.equal(cssRule(css,`${sel}.purchase-fill input:focus`).opacity,'1');
+  assert.equal(cssRule(css,`${sel}.purchase-row:has(.purchase-fill input:focus) .purchase-qty`).visibility,'hidden');
+  assert.equal(cssRule(css,`${sel}.purchase-row>:is(.purchase-qty,.purchase-fill)`)['grid-column'],'3','수량과 입력은 같은 칸');
+  assert.match(cssRule(css,`${sel}.purchase-row.partial .purchase-qty`).background,/var\(--fill,0%\)/);
+  assert.equal(cssRule(css,`${sel}.purchase-round small`).display,'none');
+  const pill=cssRule(css,`${sel}.purchase-row.partial .purchase-qty`),qty=cssRule(css,`${sel}.purchase-qty`);
+  assert.equal(pill['margin-right'],'-5px','알약 오른쪽 여백만큼 내보내 글자 끝을 다른 회차 수량과 맞춘다');assert.match(pill.padding,/^0 ?5px$/);assert.equal(pill['font-size'],undefined,'알약 글씨는 다른 회차 수량과 같은 크기');assert.equal(qty['font-size'],'13px');
+  assert.equal(cssRule(css,`${sel}.purchase-row>.check input:indeterminate`).width,'13px','부분 체결 − 상자는 13px');
+  assert.match(cssRule(css,'#purchaseTable.no-alert:not(.btc) .purchase-row').padding,/^9\.5px ?8px$/,'체결·대기 줄 41px');
+  assert.equal(cssRule(css,'#purchaseTable.no-alert:not(.btc) .purchase-row:is(.due,.partial)')['padding-top'],'8px','도달·부분 체결 카드 38px');
+  assert.equal(cssRule(css,'#purchaseTable .purchase-row:is(.due,.partial)+.purchase-row:is(.due,.partial)')['margin-top'],'4px','연달은 카드 사이 간격');
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname,'..',css),'utf8'),/purchase-row\.next \.purchase-round\{color/,'다음 회차 파란 글자 없음');
 });
