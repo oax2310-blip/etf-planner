@@ -4047,3 +4047,30 @@ test('분할매수 가격 정정에서 실제 원가 영향이 없는 음수 배
     }
   }
 });
+
+test('우선순위 이동 뒤 비추종 분할매수 정정 거절 시 계획도 바꾸지 않는다',()=>{
+  for(const manual of [false,true])for(const qty of [0,2]){
+    const r=setup({price:9000,manual,manualShares:8,manualAmount:7.2});
+    const field=manual?'[data-purchase-shares]':'[data-purchase-buy-shares]',key=manual?'buy:a:s':'buy:a:end';
+    const {other,zero,move}=linkedAccounts(r,{tradeTicker:r.item.ticker,price:9000});
+    delete other.tradeTicker;
+    Object.assign(other,{shares:8,averagePrice:12000});
+    Object.assign(r.item,{shares:2,averagePrice:12000});r.render();
+    move('b',-1);r.change(field,1);
+    r.doc.allocation.trades[key].at='2026-12-04T09:00:00Z';
+    move('a',-1);r.change(field,3);
+    move('b',-1);r.change(field,1);
+    assert.deepEqual(Array.from(r.doc.allocation.trades[key].items,row=>[row.id,row.shares]).sort(),[['a',2],['b',-1]]);
+    const next='rebuy:other:25선:0';
+    r.link.check({key:next,ticker:r.item.ticker,picks:[{id:'b',unit:'shares',n:1}],
+      trade:{sign:1,qty:1,price:8000,currency:'KRW'},commit:()=>next});
+    r.doc.allocation.trades[next].at='2026-12-04T10:00:00Z';
+    zero.tradeTicker='222222';r.render();
+    move('c',-1);move('c',-1);
+    assert.equal(r.item.buyPlan.buyPriority[0],'c');
+    const before=JSON.stringify(r.doc),writes=[];
+    r.store.saveSection=k=>writes.push(k);r.change(field,qty);
+    assert.equal(JSON.stringify(r.doc),before,JSON.stringify({manual,qty}));
+    assert.deepEqual(writes,[]);
+  }
+});

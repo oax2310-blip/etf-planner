@@ -1068,3 +1068,36 @@ test('빈 계좌 선택의 통합 매도 되돌림도 새 평단이 있으면 �
   assert.equal(commits,0);
   assert.deepEqual(writes,[]);
 });
+
+test('통합매도 원본도 새 계좌의 이후 매수가 있으면 기록하지 않는다',()=>{
+  for(const mode of ['later-rebuy','manual-zero','zero-row','no-later']){
+    const r=load();r.ctx.allocLink=r.link;
+    const ticker='111111',a={id:'a',name:'가상 A',ticker,shares:4,averagePrice:12000},
+      b={id:'b',name:'가상 B',ticker,shares:2,averagePrice:15000};
+    const p={id:'grp',title:'가상 통합매도',ticker,currency:'KRW',holdings:[{shares:6}],stages:1,startPrice:12000,endPrice:12000,checked:[false]};
+    const allocation={groups:[{id:'g-a',items:[a]},{id:'g-b',items:[b]}]};
+    const prices={stocks:{[ticker]:{kind:'국내',close:12000,asOf:'2026-12-04'}}},writes=[];
+    r.ctx.state.plans=[p];r.ctx.assetStore={doc:{allocation},prices,saveSection:s=>writes.push(s)};
+    const record=(id,n)=>r.api.recordPlanGroupFill(p,0,new Map([[id,n]]),false,()=>{});
+    const key='sell:grp:0';record(a.id,1);allocation.trades[key].at='2026-12-04T09:00:00Z';
+    assert.equal(p.fills[0].execution.qty,1);
+    if(mode==='zero-row')allocation.trades[key].items.push({id:'b',shares:0,qty:1});
+    if(mode==='manual-zero'||mode==='zero-row')b.shares=0;
+    if(mode!=='no-later'){
+      const buy='rebuy:b:25선:0';
+      r.link.check({key:buy,ticker,targetId:b.id,trade:{sign:1,qty:1,price:9000,currency:'KRW'},commit:()=>buy});
+      allocation.trades[buy].at='2026-12-04T10:00:00Z';
+      assert.equal(allocation.trades[buy].items[0].avgFresh,undefined);
+    }
+    const before=JSON.stringify([p,allocation]),assetWrites=writes.length,sourceWrites=r.writes.length;
+    record(b.id,1);
+    if(mode==='no-later'){
+      assert.equal(b.shares,1);
+      assert.equal(p.fills[0].execution.qty,2);
+    }else{
+      assert.equal(JSON.stringify([p,allocation]),before,mode);
+      assert.equal(writes.length,assetWrites);
+      assert.equal(r.writes.length,sourceWrites);
+    }
+  }
+});
