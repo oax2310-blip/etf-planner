@@ -8,7 +8,7 @@ const source=['linked-records.js','split-adjust.js','alloc-link.js','ma-ladder.j
   'item-search.js','rebuy.js','data-validation.js'].map(file=>fs.readFileSync(path.join(__dirname,'../js',file),'utf8')).join('\n;\n');
 const key='rebuy:example-rebuy:25선:0', ticker='111111';
 
-function fixture(){
+function fixture({initialRebuy=true}={}){
   const elements=new Map(), editors=new Map(), writes=[], errors=[];
   const el=id=>{
     if(!elements.has(id))elements.set(id,{value:'',textContent:'',innerHTML:'',classList:{toggle(){}},focus(){},
@@ -36,14 +36,17 @@ function fixture(){
     dataset:{[dataset]:'0:0'},setCustomValidity(){},getAttribute:()=>null});
   const qty=value=>input('[data-tranche-qty]','trancheQty',value);
   const price=value=>input('[data-tranche-exec]','trancheExec',value);
-  qty(2);
-  assert.equal(allocation.trades[key].items[0].avgFresh,true);
-  assert.deepEqual([item.shares,item.averagePrice],[2,9000]);
-  return {state,assetStore,allocation,item,qty,price,writes,errors,validate:vm.runInContext('externalData.assets',ctx)};
+  if(initialRebuy){
+    qty(2);
+    assert.equal(allocation.trades[key].items[0].avgFresh,true);
+    assert.deepEqual([item.shares,item.averagePrice],[2,9000]);
+  }
+  return {state,assetStore,allocation,item,qty,price,writes,errors,
+    api:vm.runInContext('allocLink',ctx),validate:vm.runInContext('externalData.assets',ctx)};
 }
 
 test('무효 체결 시각이 있는 백업은 그대로 읽고 단일 최초 매수의 정정·취소는 보류한다',async t=>{
-  for(const at of ['legacy-invalid',null,undefined]){
+  for(const at of ['legacy-invalid',null,undefined,0,1," "]){
     for(const edit of ['price','cancel']){
       await t.test(`${at}/${edit}`,()=>{
         const h=fixture(), entry=h.allocation.trades[key];
@@ -103,4 +106,44 @@ test('같은 평단만으로는 시각 없는 최초 매수와 현재 보유가 
   h.price(8000);
   assert.equal(JSON.stringify([h.state,h.assetStore.doc]),before);
   assert.equal(h.writes.length,count);
+});
+
+test('숫자 체결 시각은 자바스크립트의 임의 연도로 해석해 같은 계좌 원장의 다른 행을 건너뛰지 않는다',async t=>{
+  for(const numericAt of ['edited','other'])for(const edit of ['price','cancel']){
+    await t.test(`${numericAt}/${edit}`,()=>{
+      const h=fixture();
+      h.allocation.trades[key].at=numericAt==='edited'?0:'2026-12-04T09:00:00Z';
+      h.allocation.trades['buy:asset-example:other']={
+        at:numericAt==='other'?0:'1999-12-31T09:00:00Z',items:[{id:h.item.id,shares:1,execPrice:9000}]};
+      const before=JSON.stringify([h.state,h.assetStore.doc]), count=h.writes.length;
+      assert.equal(h.validate(h.assetStore.doc),h.assetStore.doc);
+      assert.equal(JSON.stringify([h.state,h.assetStore.doc]),before,'숫자 시각 백업은 원형으로 읽는다');
+      if(edit==='price')h.price(8000);else h.qty(0);
+      assert.equal(JSON.stringify([h.state,h.assetStore.doc]),before,'수량·평단을 입증할 수 없으면 양쪽 원본을 보존');
+      assert.equal(h.writes.length,count);
+    });
+  }
+});
+
+
+test('분할매수 buy:a:end도 숫자 시각은 백업에서 그대로 읽고 현재 평단이 다르면 가격 정정과 취소를 차단한다',async t=>{
+  for(const edit of ['price','cancel'])await t.test(edit,()=>{
+    const h=fixture({initialRebuy:false}), buy='buy:a:end';
+    h.item.id='a';
+    const trade={sign:1,qty:2,price:9000,currency:'KRW',ticker};
+    h.api.check({key:buy,ticker,trade,picks:[{id:'a',unit:'shares',n:2}],commit:()=>buy});
+    assert.deepEqual([h.item.shares,h.item.averagePrice,h.allocation.trades[buy].items[0].avgFresh],[2,9000,true]);
+    h.allocation.trades[buy].at=0;
+    h.item.averagePrice=11000;
+    const before=JSON.stringify(h.assetStore.doc),count=h.writes.length;
+    assert.equal(h.validate(h.assetStore.doc),h.assetStore.doc);
+    assert.equal(JSON.stringify(h.assetStore.doc),before);
+    let commits=0;
+    const commit=()=>{commits++;return buy;};
+    if(edit==='price')h.api.reprice(buy,{...trade,price:8000},commit);
+    else h.api.uncheck(buy,trade,true,commit);
+    assert.equal(commits,0);
+    assert.equal(JSON.stringify(h.assetStore.doc),before);
+    assert.equal(h.writes.length,count);
+  });
 });

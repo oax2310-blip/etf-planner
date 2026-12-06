@@ -4227,3 +4227,66 @@ test('시각 없는 최초 비트코인 매수도 1사토시 차이를 다른 �
     }
   }
 });
+
+function amountShiftRebuy(manual,later){
+  const r=averageFixture({manual,price:9000,budget:7.2,manualAmount:7.2,manualShares:8});
+  const {other,move}=linkedAccounts(r,{tradeTicker:r.item.ticker,price:9000});
+  delete other.tradeTicker;delete other.shares;other.amount=10;r.render();
+  r.fill(2);r.record().at='2026-12-04T09:00:00Z';
+  const next='rebuy:card:25선:0';
+  const rebuy=()=>{
+    assert.equal(r.link.check({key:next,ticker:other.ticker,trade:{sign:1,qty:2,price:9000,currency:'KRW',value:1.8},
+      picks:[{id:other.id,unit:'amount',n:1.8}],commit:()=>next}),true);
+    r.doc.allocation.trades[next].at=later?'2026-12-04T10:00:00Z':'2026-12-04T08:00:00Z';
+  };
+  return {r,other,next,move,rebuy};
+}
+
+for(const manual of [false,true])for(const input of ['reduce','zero','uncheck']){
+  test(`금액 계좌의 뒤 재매수는 소급 차감하지 않는다: ${manual?'직접 입력':'이동평균선'} / ${input}`,()=>{
+    const {r,other,next,move,rebuy}=amountShiftRebuy(manual,true);
+    rebuy();assert.equal(other.amount,11.8);
+    move(other.id,-1);
+    const before=JSON.stringify(r.doc),writes=r.writes.length;
+    if(input==='uncheck')r.cancel();else r.fill(input==='zero'?0:1);
+    assert.equal(other.amount,11.8);
+    assert.equal(JSON.stringify(r.doc),before);
+    assert.equal(r.writes.length,writes);
+    assert.equal(r.link.uncheck(next,{ticker:other.ticker,currency:'KRW'}),true);
+    assert.equal(other.amount,10);
+  });
+}
+
+test('금액 계좌는 이어 사기, 기존에 반영한 금액 이내, 선행 재매수 뒤 감량을 유지한다',()=>{
+  for(const manual of [false,true]){
+    const {r,other,move,rebuy}=amountShiftRebuy(manual,true);
+    move(other.id,-1);
+    r.fill(3);
+    assert.equal(other.amount,10.9);
+    rebuy();r.render();
+    assert.equal(other.amount,12.7);
+    const before=JSON.stringify(r.doc);
+    r.fill(1);assert.equal(JSON.stringify(r.doc),before,'기존 0.9만원을 넘는 차감은 보류');
+    r.fill(2);assert.equal(other.amount,11.8,'기존에 반영한 0.9만원까지만 차감');
+    assert.equal(r.execution().shares,2);
+    r.fill(3);assert.equal(other.amount,12.7,'후속 재매수가 있어도 이어 사기 허용');
+
+    const old=amountShiftRebuy(manual,false);
+    old.rebuy();old.move(old.other.id,-1);
+    old.r.fill(1);
+    assert.equal(old.other.amount,10.9);
+    assert.equal(old.r.execution().shares,1);
+  }
+});
+
+test('뒤 재매수 금액은 같은 시각·숫자 시각이어도 계좌의 소급 차감 근거가 되지 않는다',()=>{
+  for(const at of ['2026-12-04T18:00:00+09:00',0]){
+    const {r,other,next,move,rebuy}=amountShiftRebuy(false,true);
+    rebuy();r.doc.allocation.trades[next].at=at;
+    move(other.id,-1);
+    const before=JSON.stringify(r.doc),writes=r.writes.length;
+    r.cancel();
+    assert.equal(JSON.stringify(r.doc),before,String(at));
+    assert.equal(r.writes.length,writes,String(at));
+  }
+});
