@@ -99,7 +99,7 @@ function renderLedger(){
   // 달 줄의 실현손익·수익률은 그달 선물·옵션을 더한 값이다(맨 위 그래프의 달 값과 같다). 입력 창에서는 따로 넣는다.
   // 선물·옵션을 월별로 넣는 해(한 달이라도 넣음)만 기록한 달 중 비어 있는 달에 '선물·옵션 미입력'을 표시한다. 넣은 값(0원 포함)은 줄에 표시하지 않는다.
   const monthRow=n=>{
-    const m=months.get(n), t=m?monthTotals(y,m):{}, pnl=monthPnl(m), f=finite(m?.futures), p=pnl===null&&f===null?null:(pnl||0)+(f||0), r=p!==null&&t.total>0?p/t.total*100:null, gaps=m?ledgerBalanceGaps(y,m,months).length:0, blanks=ledgerPnlBlanks(m);
+    const m=months.get(n), t=m?monthTotals(y,m):{}, pnl=monthPnl(m), f=finite(m?.futures), p=pnl===null&&f===null?null:(pnl||0)+(f||0), r=p!==null&&t.total>0?p/t.total*100:null, gaps=m?ledgerBalanceGaps(y,m,months).length:0, blanks=ledgerPnlBlanks(m,y.year);
     const warning=n===12?ledgerWarningIcon(yearEnd?.message):"";
     return `<button class="ledger-row${m?"":" blank"}" type="button" data-month="${n}"><span>${n}월${warning}</span><span class="${p<0?"neg":""}">${p!==null?wonA(p):"—"}${blanks?`<small class="same-tag">빈칸 ${blanks}개 · 확인</small>`:""}${m&&monthFutures&&finite(m.futures)===null?`<small class="same-tag">선물·옵션 미입력</small>`:""}</span><span class="${r<0?"neg":""}">${pc(r)}</span><span>${t.total!==null&&t.total!==undefined?wonA(t.total):"—"}${gaps?`<small class="same-tag">빈 계좌 ${gaps}개 · 확인</small>`:""}</span></button>`;
   };
@@ -216,20 +216,27 @@ function ledgerBenchmarkYtdRow(choices,picked,both){
 }
 // 자주 적는 손익 항목은 빈 전용 칸으로 보여 준다. 실제 금액을 넣은 항목만 pnlEntries에 저장하고, 열기만 해서는 기록을 만들지 않는다.
 let updateLedgerDividendFx=null;
+const LEDGER_BITCOIN_PNL={broker:"비트코인",label:"실현손익"};
 const LEDGER_PNL_FIELDS=[{broker:"신한",label:"기본계좌+ISA"},{broker:"신한",label:"연금저축"},{broker:"신한",label:"배당"},
-  {broker:"키움(영웅문)",label:"실현손익"},{broker:"키움(영웅문)",label:"배당",currency:"USD"}];
+  {broker:"키움(영웅문)",label:"실현손익"},{broker:"키움(영웅문)",label:"배당",currency:"USD"},LEDGER_BITCOIN_PNL];
+const LEDGER_BITCOIN_SLOT=LEDGER_PNL_FIELDS.indexOf(LEDGER_BITCOIN_PNL);
 // 저장된 pnlEntries를 전용 칸(증권사·구분·통화가 같은 항목, 옛 이름 포함)과 추가 내역으로 나눈 사본. 빈 전용 칸은 이름만 남는다.
-function ledgerPnlSlots(m){
-  const fixed=LEDGER_PNL_FIELDS.map(p=>({...p})), extra=[], matched=new Set();
+function ledgerPnlSlots(m,year){
+  // 2026년에만 전용 칸을 만들며, 다른 해와 다른 이름·통화의 비트코인 내역은 추가 내역으로 남긴다.
+  const fields=LEDGER_PNL_FIELDS.filter(p=>p!==LEDGER_BITCOIN_PNL||Number(year)===2026);
+  const fixed=fields.map(p=>({...p})), extra=[], matched=new Set();
   const brokerKey=v=>String(v||"").replace(/\s|\(영웅문\)|증권/g,""), labelKey=v=>String(v||"").replace(/\s/g,"").replace(/·/g,"+").replace(/^배당입금내역$/, "배당");
   for(const entry of Array.isArray(m?.pnlEntries)?m.pnlEntries:[]){
-    const i=LEDGER_PNL_FIELDS.findIndex((p,i)=>!matched.has(i)&&brokerKey(p.broker)===brokerKey(entry.broker)&&labelKey(p.label)===labelKey(entry.label)&&(p.currency||"KRW")===(entry.currency||"KRW"));
+    const i=fields.findIndex((p,i)=>!matched.has(i)&&(p.currency||"KRW")===(entry.currency||"KRW")&&
+      (p===LEDGER_BITCOIN_PNL?entry.broker===p.broker&&entry.label===p.label&&finite(entry.amount)!==null:
+        brokerKey(p.broker)===brokerKey(entry.broker)&&labelKey(p.label)===labelKey(entry.label)));
     if(i<0)extra.push({...entry});else{fixed[i]={...entry};matched.add(i);}
   }
   return {fixed,extra};
 }
 // 항목별로 적은 달(pnlEntries 있음)에서 비어 있는 전용 칸 수. 0원을 넣은 칸은 채운 것으로 보고, 합계만 적은 달은 0이다.
-const ledgerPnlBlanks=m=>Array.isArray(m?.pnlEntries)&&m.pnlEntries.length?ledgerPnlSlots(m).fixed.filter(r=>finite(r.amount)===null&&finite(r.krw)===null).length:0;
+const ledgerPnlEntered=(r,i)=>finite(r.amount)!==null||i!==LEDGER_BITCOIN_SLOT&&finite(r.krw)!==null;
+const ledgerPnlBlanks=(m,year)=>Array.isArray(m?.pnlEntries)&&m.pnlEntries.length?ledgerPnlSlots(m,year).fixed.filter((r,i)=>!ledgerPnlEntered(r,i)).length:0;
 // 키움 해외 계좌와 RP를 기록한 계좌는 잔액을 나눠 입력한다. 이름이 바뀌어도 0을 포함한 RP 기록(원화 rp·달러 rpUsd)을 보여 주며 loan은 제외한다.
 function ledgerRpAccount(account, m, index){
   const name=String(account.name||"").replace(/\s+/g,"");
@@ -266,7 +273,7 @@ function openMonth(y, n){
   // 저장한 달러 RP는 기록한 환율을 유지하고(금액을 고쳐도 같음), 새 RP와 평균선 갱신 뒤에는 현재 125개월선을 쓴다.
   const rpSaved=new Map(accounts.map(({index})=>[index,ledgerRpSaved(m,index)])), rpKeep=new Set(accounts.filter(({index})=>rpSaved.get(index).fx).map(({index})=>index));
   const rpFx=index=>rpKeep.has(index)?rpSaved.get(index).fx:assetDividendFx(prices);
-  const {fixed,extra}=ledgerPnlSlots(m);
+  const {fixed,extra}=ledgerPnlSlots(m,y.year);
   const gaps=new Set(ledgerBalanceGaps(y,m,months).map(x=>x.index)); // 입력이 빠졌을 수 있는 계좌 칸(ledgerBalanceGaps)
   const yearEnd=n===12?ledgerYearEndWarning(y):null;
   const missingYearEnd=new Set(yearEnd?.missing.map(({index})=>index));
@@ -278,7 +285,7 @@ function openMonth(y, n){
   // label·title·text는 부른 쪽에서 이스케이프한 값이다. 버튼은 label 밖(span 안)에 둔다.
   const tip=(id,warn,label,title,text)=>`<button class="ledger-tip-button${warn?" warn":""}" type="button" data-ledger-tip="${id}" popovertarget="${id}" aria-label="${label}"><span aria-hidden="true">${warn?"⚠":"!"}</span></button><span class="ledger-tip" id="${id}" popover><strong>${title}</strong><small>${text}</small></span>`;
   const gapText="앞뒤 달에는 잔액이 있습니다. 비워 두면 총자산에 더하지 않아 수익률이 실제와 달라질 수 있습니다. 해지했다면 0원을 입력하세요.";
-  const input=(i,label,signed=false)=>{const attrs=`data-pnl-fixed="${i}" data-k="amount" value="${moneyText(fixed[i].amount)}" placeholder="미입력"`;return `<label class="field"><span>${label}</span><input ${attrs} ${signed?signedMoneyAttrs:moneyAttrs}></label>`;}; // 손익 칸만 정수 키패드('-' 키), 배당은 양수
+  const input=(i,label,signed=false,hint="")=>{const attrs=`data-pnl-fixed="${i}" data-k="amount" value="${moneyText(fixed[i].amount)}" placeholder="미입력"`;return `<label class="field"><span>${label}</span><input ${attrs} ${signed?signedMoneyAttrs:moneyAttrs}>${hint?`<small class="field-hint">${hint}</small>`:""}</label>`;}; // 손익 칸만 정수 키패드('-' 키), 배당은 양수
   const normalBalanceFields=[], rpBalanceCards=[];
   accounts.forEach(({account,index})=>{
     const split=ledgerRpAccount(account,m,index), balance=numIn(bal[index]), value=finite(m.rp?.[index]), base=split&&balance!==null&&value!==null?balance-value:bal[index];
@@ -299,6 +306,7 @@ function openMonth(y, n){
   el("monthFields").innerHTML=`<label class="field dialog-wide"><span>실현손익 합계 (원)</span><input name="pnl" ${signedMoneyAttrs} value="${moneyText(monthPnl(m))}"><small class="field-hint" id="pnlTotalHint"></small></label>
     <div class="dialog-wide pnl-broker-grid"><section class="pnl-broker"><h3>신한</h3>${input(0,"기본계좌+ISA (원)",true)}${input(1,"연금저축 (원)",true)}${input(2,"배당 (원)")}</section>
       <section class="pnl-broker"><h3>키움증권</h3>${input(3,"실현손익 (원)",true)}${input(4,"배당 (달러)")}<label class="field"><span id="dividendFxLabel"></span><input name="dividendFx" ${moneyAttrs} readonly placeholder="평균선 필요"><small class="field-hint" id="dividendFxHint"></small></label><div class="pnl-broker-sum"><div class="pnl-conversion"><span>배당 원화 환산액</span><output id="kiwoomDividendWon"></output></div><button class="btn mini ghost" type="button" id="refreshDividendFx">125개월 평균선 갱신</button></div></section></div>
+    ${fixed[LEDGER_BITCOIN_SLOT]?`<section class="dialog-wide pnl-broker"><h3>비트코인</h3>${input(LEDGER_BITCOIN_SLOT,"실현손익 (원)",true,"매매가 없던 달은 0원을 입력하세요.")}</section>`:""}
     <details class="dialog-wide pnl-other" id="pnlOther"${extra.length?" open":""}><summary>다른 증권사·항목 추가</summary><div id="pnlEntryRows"></div><button class="btn mini" type="button" id="addPnlEntry">＋ 내역</button></details>
     ${supportsPopover?`<div class="field dialog-wide"><span><label for="ledgerFutures">선물·옵션 손익 (원)</label>${tip("ledgerFuturesTip",yearFutures,yearFutures?"선물·옵션 손익 경고: 연도 설정 금액 확인":"선물·옵션 손익 안내","선물·옵션 손익",futuresText)}</span><input name="futures" id="ledgerFutures" ${signedMoneyAttrs} value="${moneyText(m.futures)}" placeholder="미입력"></div>`
       :`<label class="field dialog-wide"><span>선물·옵션 손익 (원)</span><input name="futures" ${signedMoneyAttrs} value="${moneyText(m.futures)}" placeholder="미입력"><small class="field-hint">${futuresText}</small></label>`}
@@ -350,7 +358,7 @@ function openMonth(y, n){
     help.addEventListener("toggle",e=>{if(e.newState==="open")place();});
   });
   let manualPnl=f.pnl.value;
-  const entries=()=>[...fixed.filter(r=>finite(r.amount)!==null||finite(r.krw)!==null),...extra];
+  const entries=()=>[...fixed.filter(ledgerPnlEntered),...extra];
   const update=()=>{
     const rows=entries(), wasAuto=f.pnl.readOnly;f.pnl.readOnly=!!rows.length;
     if(rows.length){f.pnl.value=moneyInputText(pnlEntriesTotal(rows));f.pnl.setCustomValidity("");}
