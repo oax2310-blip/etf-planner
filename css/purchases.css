@@ -204,7 +204,7 @@
 .purchase-target-hint{display:none;margin:5px 0 0;font-size:11.5px;line-height:1.45;color:var(--text-3);word-break:keep-all;overflow-wrap:anywhere}
 .alloc-link:has(.purchase-target-inline:focus-within)+.purchase-target-hint{display:block}
 .bp-meta:has(.purchase-target-inline:focus-within)+.purchase-target-hint{display:block}
-/* 분할매수 요약·곡선·하단 버튼(js/purchases.js purchaseAccountBox·purchaseCurveCard·card). 색은 .bp 변수로 두고 다크는 사용자 시안 값을 쓴다. */
+/* 분할매수 요약·곡선(js/purchases.js purchaseAccountBox·purchaseCurveCard·card). 색은 .bp 변수로 두고 다크는 사용자 시안 값을 쓴다. */
 .bp{--bp-blue:#3d6be0;--bp-blue-2:#2f5bd6;--bp-mint:#13a36b;--bp-orange:#c97a12;--bp-red:var(--danger);--bp-loss:var(--accent);--bp-card:var(--surface);--bp-line:var(--line);--bp-inset:var(--surface-2);--bp-inset-shadow:inset 0 2px 5px rgba(15,23,41,.12),inset 0 -1px 0 rgba(255,255,255,.7);--bp-track:var(--surface-3);--bp-btn:var(--surface-2);--bp-tip:var(--surface);--bp-tip-line:var(--line-strong)}
 @media screen{:root[data-theme=dark] .bp{--bp-blue:#5282ff;--bp-blue-2:#6694ff;--bp-mint:#46dba0;--bp-orange:#f2a541;--bp-red:#ff5a52;--bp-loss:#7e9bff;--bp-card:linear-gradient(180deg,rgba(22,27,40,.92),rgba(16,20,30,.96));--bp-line:rgba(255,255,255,.08);--bp-inset:linear-gradient(180deg,#05070b,#090c12);--bp-inset-shadow:inset 0 4px 12px rgba(0,0,0,.92),inset 0 1px 3px rgba(0,0,0,.95),inset 0 -1px 0 rgba(255,255,255,.04),0 1px 0 rgba(255,255,255,.06);--bp-track:rgba(255,255,255,.07);--bp-btn:linear-gradient(180deg,#2d3444,#1d222e);--bp-tip:rgba(20,26,39,.94);--bp-tip-line:rgba(255,255,255,.13)}}
 .bp .card.bp-sum,.bp .card.bp-chart{background:var(--bp-card);border-color:var(--bp-line);border-radius:22px;margin-bottom:14px}
@@ -421,11 +421,6 @@
 .price-chart-dates{display:flex;justify-content:space-between;padding-top:3px;color:var(--text-3);font-size:11px;line-height:15px}
 .price-chart-fallback{margin:0;color:var(--text-2);font-size:12px;line-height:1.4;word-break:keep-all}
 .bp-sum>.price-chart-fallback{margin-top:9px}
-/* 하단 버튼 */
-.bp-dock{display:grid;grid-template-columns:.78fr 1.22fr;gap:10px;margin:14px 0 4px}
-.bp .bp-sub,.bp .bp-main{min-height:50px;padding:0 12px;border-radius:16px;font-size:14px;font-weight:700;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bp .bp-main{border:1px solid rgba(130,170,255,.45);background:linear-gradient(180deg,#5684ff,#3d6bf2);color:#fff;box-shadow:0 8px 24px rgba(68,114,248,.42)}
-.bp .bp-main:disabled{opacity:.5;box-shadow:none}
 @media(max-width:700px){.bp .card.bp-sum{padding-left:16px;padding-right:16px}.bp-now{font-size:29px}}
 :root[data-theme=dark] .bp-memo{background:rgba(255,255,255,.03);border-color:rgba(255,255,255,.07)}:root[data-theme=dark] .bp-memo-text{color:#8c96a8}
 .bp-acc-ctrl[hidden]{display:none}

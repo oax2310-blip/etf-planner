@@ -2559,40 +2559,42 @@ test('분할매수 본문 밖 입력은 계좌 삭제 토글과 행 삭제 버�
   assert.equal(blurs,0);assert.equal(prevented,0);assert.equal(r.item.target,undefined);assert.equal(confirms,1);
 });
 
-// ---------- 요약 카드·곡선 카드·계좌 펼침·하단 버튼 ----------
+// ---------- 요약 카드·곡선 카드·계좌 펼침 ----------
 const docWithoutTime=r=>JSON.stringify(r.doc).replace(/"at":"[^"]+"/g,'');
-const mainButton=r=>r.inputs('[data-purchase-act]').find(x=>/\bbp-main\b/.test(x.attrs.class));
-test('하단 주 버튼·체결 대기 상자의 [체결]은 그 회차 체크박스와 같은 기록을 남기고, 대상은 부분 체결 → 도달 미체결 → 다음 회차 순이다',()=>{
+const dueButton=(r,key)=>r.inputs('[data-purchase-act]').find(x=>/\bbp-act-btn\b/.test(x.attrs.class)&&(key===undefined||x.dataset.key===key));
+test('도달 상자의 [체결]은 해당 회차 체크박스와 같은 기록을 남긴다',()=>{
   const opts={budget:100,end:null,names:['25일선','32일선'],price:12500,ma:{'25일선':10000,'32일선':16000}};
   const viaButton=setup(opts),viaBox=setup(opts),box=(r,key)=>r.inputs('[data-purchase-buy]').find(x=>x.dataset.key===key);
-  assert.equal(mainButton(viaButton).dataset.key,'25일선:0','도달 미체결 첫 회차');assert.match(viaButton.html(),/✓ 25일선 1차 \d+주 체결 완료<\/button>/);
-  viaButton.inputs('[data-purchase-act]').find(x=>/bp-act-btn/.test(x.attrs.class)&&x.dataset.key==='25일선:0').onclick();
-  const b=box(viaBox,'25일선:0');b.checked=true;b.onchange();
-  assert.equal(docWithoutTime(viaButton),docWithoutTime(viaBox),'체결 대기 상자의 [체결] = 체크박스');assert.ok(viaButton.doc.allocation.trades['buy:a:25일선:0']);
-  assert.equal(mainButton(viaButton).dataset.key,'25일선:1','다음 도달 미체결 회차로 넘어감');
-  for(const r of [viaButton,viaBox]){const x=r.inputs('[data-purchase-buy-shares]').find(x=>x.dataset.key==='25일선:1');x.value='1';x.onchange();}
-  assert.equal(mainButton(viaButton).dataset.key,'25일선:1','부분 체결 회차가 먼저');assert.match(viaButton.html(),/✓ 25일선 2차 남은 \d+주 체결<\/button>/);
-  mainButton(viaButton).onclick();const p=box(viaBox,'25일선:1');p.checked=true;p.onchange();
-  assert.equal(docWithoutTime(viaButton),docWithoutTime(viaBox),'하단 주 버튼 = 잔량까지 체크');
-  assert.equal(mainButton(viaButton).dataset.key,'25일선:2','도달이 없으면 다음 회차');assert.doesNotMatch(viaButton.html(),/bp-due/);
-  const both=setup(opts);const first=both.inputs('[data-purchase-buy-shares]').find(x=>x.dataset.key==='25일선:0');first.value='1';first.onchange();
-  assert.equal(mainButton(both).dataset.key,'25일선:0','부분 체결(1차)과 도달 미체결(2차)이 함께 있으면 부분 체결이 먼저');
-  const manualButton=setup({manual:true,price:10500}),manualBox=setup({manual:true,price:10500});
-  assert.equal(mainButton(manualButton).dataset.stage,'0');mainButton(manualButton).onclick();
+  for(const key of ['25일선:0','25일선:1']){
+    const action=dueButton(viaButton,key);assert.ok(action,'도달한 회차의 체결 버튼');
+    action.onclick();const b=box(viaBox,key);b.checked=true;b.onchange();
+    assert.equal(docWithoutTime(viaButton),docWithoutTime(viaBox),'회차와 자산 원장이 같음');
+    assert.ok(viaButton.doc.allocation.trades[`buy:a:${key}`]);
+  }
+  assert.equal(viaButton.inputs('[data-purchase-act]').length,0,'아직 도달하지 않은 다음 회차는 바로 체결 버튼 없음');
+  const manualButton=setup({manual:true}),manualBox=setup({manual:true});
+  dueButton(manualButton).onclick();
   const m=manualBox.input('[data-purchase-done]');m.checked=true;m.onchange();
-  assert.equal(docWithoutTime(manualButton),docWithoutTime(manualBox),'직접 입력 회차도 같은 경로');assert.equal(manualButton.item.buyPlan.stages[0].done,true);
+  assert.equal(docWithoutTime(manualButton),docWithoutTime(manualBox));
+  assert.equal(manualButton.item.buyPlan.stages[0].done,true);
 });
-test('하단 보조 버튼은 대상 회차의 체결 수량 입력으로, 완료 뒤 체결가 수정은 마지막 완료 회차의 체결가 입력으로 옮기고 기록은 바꾸지 않는다',()=>{
-  const r=setup({budget:100,end:null,names:['25일선','32일선'],price:12500,ma:{'25일선':10000,'32일선':16000}}),before=JSON.stringify(r.doc);
-  const focused=[];for(const x of r.inputs('[data-purchase-buy-shares]'))x.focus=()=>focused.push(x.dataset.key);
-  r.input('[data-purchase-focus]').onclick();assert.deepEqual(focused,['25일선:0']);assert.equal(JSON.stringify(r.doc),before);
-  const done=setup(),x=done.input('[data-purchase-buy]');x.checked=true;x.onchange();
-  assert.match(done.html(),/<span class="bp-badge ok">✓ 매수 완료<\/span>/);assert.equal(done.inputs('[data-purchase-act]').length,0);
-  const exec=[];for(const e of done.inputs('[data-purchase-exec]'))e.focus=()=>exec.push(e.dataset.key);
-  done.input('[data-purchase-exec-focus]').onclick();assert.deepEqual(exec,['end']);
-  done.input('[data-purchase-new]').onclick();assert.match(done.alerts.at(-1),/모든 종목에 분할매수 계획이 있습니다/,'＋ 추가와 같은 경로');
-  done.doc.allocation.groups[0].items.push({id:'n',name:'새 종목',ticker:'222222',shares:0});done.render();
-  done.input('[data-purchase-new]').onclick();assert.equal(done.element('purchaseTitle').textContent,'새 분할매수 계획','새 분할매수 계획 창');
+
+test('진행 대기·부분 체결·완료 화면의 회차표는 하단 버튼 줄 없이 끝난다',()=>{
+  const r=setup({manual:true,manualShares:4});
+  r.prices.stocks['111111'].close=10500;r.render();
+  const noDock=()=>{
+    assert.doesNotMatch(r.html(),/\bbp-(?:dock|main|sub)\b|data-purchase-(?:focus|exec-focus|new)\b/);
+    assert.match(r.html(),/id="purchaseRows"[\s\S]*?<\/section>\s*<\/div>/);
+    assert.ok(r.element('addPurchase').onclick,'저장된 계획의 ＋ 추가 유지');
+  };
+  assert.match(r.html(),/purchase-row next/);noDock();assert.equal(r.inputs('[data-purchase-act]').length,0);
+  r.change('[data-purchase-shares]',2);
+  assert.match(r.html(),/purchase-row partial/);noDock();
+  r.change('[data-purchase-shares]',4);
+  assert.match(r.html(),/purchase-row done last-done/);assert.match(r.html(),/모든 회차의 매수가 완료되었습니다/);noDock();
+  r.element('addPurchase').onclick();assert.match(r.alerts.at(-1),/모든 종목에 분할매수 계획이 있습니다/);
+  r.doc.allocation.groups[0].items.push({id:'n',name:'새 종목',ticker:'222222',shares:0});r.render();
+  r.element('addPurchase').onclick();assert.equal(r.element('purchaseTitle').textContent,'새 분할매수 계획');
 });
 const sampleChart=(ticker,close=12000)=>({stocks:{[ticker]:{weekly:[['2026-01-02',close-200,close+100,close-300,close-100,0],['2026-01-09',close+100,close+200,close-100,close,0]],
   monthly:[['2025-12-01',close+100,close+200,close-300,close-100,0],['2026-01-01',close-100,close+100,close-200,close,0]]}},
@@ -3206,42 +3208,34 @@ test('분할매수 시세 대기: 회차 시세 대기를 표시하고 기준가
   assert.match(r.html(),/매수 완료 <b>0 \/ [1-9]\d*회/);
   assert.equal(r.input('[data-purchase-fold]').disabled,true,'완료 0회에는 비활성화');
 });
-test('완료 뒤 [체결가 수정]은 접혀도 보이는 마지막 완료 회차(last-done)의 체결가 입력에 포커스를 맞추고, 숨은 완료 회차만 그 표를 펼친다',()=>{
+test('완료 회차를 접어도 회차표의 마지막 완료 회차에서 체결가를 편집할 수 있다',()=>{
   const r=setup({budget:100,end:null,names:['25일선','32일선'],price:20000,ma:{'25일선':10000,'32일선':16000}});
   for(const x of r.inputs('[data-purchase-buy]')){const box=r.inputs('[data-purchase-buy]').find(y=>y.dataset.key===x.dataset.key);box.checked=true;box.onchange();}
-  assert.match(r.html(),/class="purchase-table hide-completed/,'완료 회차는 접힌 기본 상태');
-  const target=r.input('[data-purchase-exec-focus]').dataset.key;
+  assert.match(r.html(),/class="purchase-table hide-completed/);
   const last=r.html().match(/<div class="purchase-row[^"]*\blast-done\b[^"]*">[\s\S]*?data-purchase-exec="a" data-key="([^"]+)"/);
-  assert.ok(last,'last-done 회차에 체결가 입력이 있음');assert.equal(target,last[1],'접혀도 보이는(last-done) 회차를 고름');
-  const css=fs.readFileSync(path.join(__dirname,'../css/purchases.css'),'utf8');assert.match(css,/#purchaseTable\.hide-completed \.purchase-row\.done:not\(\.last-done\),/,'접어도 마지막 완료 회차는 보임');assert.doesNotMatch(css,/hide-completed \.purchase-row\.done[,{]/,'완료 회차 전체를 숨기는 규칙 없음');
-  const fold=r.input('[data-purchase-fold]');
-  assert.equal(fold.getAttribute('aria-expanded'),'false');fold.querySelector=()=>({});
-  const table=r.element('purchaseTable');table.querySelector=selector=>selector==='[data-purchase-fold]'?fold:null;
-  const document=r.ctx.document,queryAll=document.querySelectorAll;
-  const otherFold={onclick:()=>assert.fail('다른 표의 접힘 버튼은 호출하지 않는다')};
-  document.querySelectorAll=selector=>selector==='[data-purchase-fold]'?[otherFold,...queryAll(selector)]:queryAll(selector);
-  let hidden=false;const focused=[];for(const e of r.inputs('[data-purchase-exec]')){
-    e.closest=selector=>selector==='#purchaseTable'?table:selector==='#purchaseTable.hide-completed .purchase-row.done:not(.last-done)'&&hidden?{}:null;
-    e.focus=()=>focused.push(e.dataset.key);
-  }
-  r.input('[data-purchase-exec-focus]').onclick();
-  assert.equal(fold.getAttribute('aria-expanded'),'false','last-done은 접힌 채로 보이므로 펼치지 않음');assert.deepEqual(focused,[target]);
-  hidden=true;r.input('[data-purchase-exec-focus]').onclick();
-  assert.equal(fold.getAttribute('aria-expanded'),'true','숨은 완료 회차면 그 표를 펼침');assert.deepEqual(focused,[target,target]);
+  assert.ok(last,'last-done 회차에 체결가 입력이 있음');
+  const css=fs.readFileSync(path.join(__dirname,'../css/purchases.css'),'utf8');
+  assert.match(css,/#purchaseTable\.hide-completed \.purchase-row\.done:not\(\.last-done\),/);
+  const x=r.inputs('[data-purchase-exec]').find(e=>e.dataset.key===last[1]);x.value='9000';x.onchange();
+  assert.equal(r.item.buyPlan.buys[last[1]].execPrice,9000);
+  assert.equal(r.input('[data-purchase-fold]').getAttribute('aria-expanded'),'false','직접 편집해도 접힌 상태 유지');
 });
-test('반영 계좌가 없어진 부분 체결 회차는 회차표 체크박스처럼 하단 [체결] 버튼도 끄고, 계획 수량을 모르는 부분 체결은 음수 없이 잔량 체결로 보인다',()=>{
+test('반영 계좌가 없어진 부분 체결 회차와 계획 수량을 모르는 회차는 체크박스로 전량 체결할 수 없다',()=>{
   const r=setup({budget:100,end:null,names:['25일선','32일선'],price:12500,ma:{'25일선':10000,'32일선':16000}}),{move}=linkedAccounts(r);move('b',-1);
   const x=r.inputs('[data-purchase-buy-shares]').find(x=>x.dataset.key==='25일선:0');x.value='1';x.onchange();assert.equal(r.item.buyPlan.buys['25일선:0'].tradeTargetId,'b');
   r.doc.allocation.groups[1].items=r.doc.allocation.groups[1].items.filter(x=>x.id!=='b');r.render();
-  const box=r.inputs('[data-purchase-buy]').find(x=>x.dataset.key==='25일선:0'),act=r.inputs('[data-purchase-act]').filter(x=>x.dataset.key==='25일선:0');
-  assert.equal(box.disabled,true,'회차표 체크박스는 꺼짐');assert.ok(act.length);for(const b of act)assert.equal(b.disabled,true,'하단 [체결] 버튼도 꺼짐');
+  const box=r.inputs('[data-purchase-buy]').find(x=>x.dataset.key==='25일선:0'),act=dueButton(r,'25일선:0');
+  assert.equal(box.disabled,true);assert.equal(act,undefined,'이미 일부 체결한 회차는 도달 상자에 따로 나오지 않음');
   const m=setup({manual:true,price:10500});
   m.item.buyPlan.stages=[{id:'s1',price:10000,shares:8,amount:8,done:true,actual:8},{id:'s2',partial:true,actual:3.06},{id:'s3',price:10400,shares:8,amount:8.4}];
   m.doc.allocation.trades={'buy:a:s2':{qty:3,price:10200,value:3.06,items:[{id:'a',shares:3}]}};m.render();
-  const main=mainButton(m);assert.equal(main.dataset.stage,'1');assert.equal(main.disabled,true);
-  assert.match(m.html(),/>✓ 2차 잔량 체결<\/button>/);assert.doesNotMatch(m.html().match(/<div class="bp-dock">[\s\S]*?<\/div>/)[0],/남은 [−-]?\d/,'계획 수량을 모르면 남은 수량 숫자를 쓰지 않음');
+  const unknown=m.inputs('[data-purchase-done]').find(x=>x.dataset.stage==='1'),before=JSON.stringify(m.doc);
+  assert.ok(unknown);unknown.checked=true;unknown.onchange();
+  assert.equal(JSON.stringify(m.doc),before,'계획 수량을 모르면 기존 부분 체결을 유지');
+  assert.equal(m.inputs('[data-purchase-done]').find(x=>x.dataset.stage==='1').checked,false);
+  assert.match(m.html(),/계획에 매수 가격·수량을 입력하면 남은 수량을 계산합니다/);
   const over=setup({manual:true,price:10500});over.item.buyPlan.stages=[{id:'s1',price:10200,shares:10,plannedShares:8,amount:8.2,partial:true,actual:10.2},{id:'s2',price:10400,shares:8,amount:8.4}];over.render();
-  assert.match(over.html(),/>✓ 1차 남은 0주 체결<\/button>/,'옛 기록에서 체결이 계획보다 많아도 음수를 쓰지 않음');
+  assert.match(over.html(),/10주 체결, 0주 남음/,'옛 기록에서 체결이 계획보다 많아도 음수를 쓰지 않음');
 });
 test('계좌 상자를 접으면 메모 편집도 닫혀 다시 펼치면 메모 한 줄로 보인다',()=>{
   const r=setup();r.item.buyPlan.note='메모';r.render();
@@ -3251,20 +3245,22 @@ test('계좌 상자를 접으면 메모 편집도 닫혀 다시 펼치면 메모
 });
 test('미체결 회차에 수량을 입력한 직후(blur 전) [체결]을 누르면 blur 뒤 최신 회차 상태로 잔량만 더해 중복 가산하지 않는다',()=>{
   const a=setup(),planned=Number(a.input('[data-purchase-buy-shares]').attrs.max),start=a.item.shares;
-  tapFocusedPurchaseEdit(a,mainButton(a),'[data-purchase-buy-shares]',3);
+  tapFocusedPurchaseEdit(a,dueButton(a),'[data-purchase-buy-shares]',3);
   assert.equal(a.item.shares,start+planned,`보유 ${start} + 계획 ${planned}주만 더함(중복 가산 없음)`);assert.equal(a.input('[data-purchase-buy]').checked,true);
   assert.equal(a.doc.allocation.trades['buy:a:end'].qty,planned,'자산 반영 기록도 계획 수량 한 번');
 });
-test('부분 체결 회차에 0을 입력한 직후(blur 전) [체결]을 눌러도 예외 없이 취소 뒤 계획 수량만큼 체결한다',()=>{
+test('부분 체결 회차를 0으로 취소한 뒤 회차표 체크박스로 계획 수량만큼 다시 체결한다',()=>{
   const b=setup();b.change('[data-purchase-buy-shares]',3);const startB=b.item.shares-3,plannedB=Number(b.input('[data-purchase-buy-shares]').attrs.max);
-  tapFocusedPurchaseEdit(b,mainButton(b),'[data-purchase-buy-shares]',0);
+  b.change('[data-purchase-buy-shares]',0);
+  assert.equal(b.item.shares,startB);assert.equal(b.doc.allocation.trades?.['buy:a:end'],undefined);
+  const box=b.input('[data-purchase-buy]');box.checked=true;box.onchange();
   assert.equal(b.item.shares,startB+plannedB);assert.equal(b.input('[data-purchase-buy]').checked,true);
 });
 test('목표 비중을 바꾼 직후(blur 전) [체결]을 누르면 바뀐 목표로 다시 계산한 계획 수량만큼 체결한다',()=>{
   const c=setup({realStore:true,cachedPrices:true,budget:200,end:null,names:['25일선','32일선'],ma:{'25일선':10000,'32일선':20000}});c.doc.allocation.total=1000;c.item.target=21;c.item.buyPlan.lines.target=21;c.initialize();c.render();
   const saved=()=>JSON.parse(c.storage.get('etf-planner-assets-v1')).allocation.groups[0].items[0];
   const startC=Number(c.input('[data-purchase-buy-shares]').attrs.max)&&saved().shares,oldPlanned=Number(c.inputs('[data-purchase-buy-shares]')[0].attrs.max);
-  tapFocusedPurchaseEdit(c,mainButton(c),'[data-purchase-target]',30);
+  tapFocusedPurchaseEdit(c,dueButton(c),'[data-purchase-target]',30);
   const item=saved(),newPlanned=item.buyPlan.buys['25일선:0'].plannedShares;assert.equal(item.target,30);assert.notEqual(newPlanned,oldPlanned,'목표가 바뀌어 계획 수량이 달라지는 경우');
   assert.equal(item.shares,startC+newPlanned,'옛 계획 수량이 아니라 새 계획 수량으로 체결');
 });
@@ -3277,10 +3273,9 @@ test('기준가가 없는 부분 체결 회차가 강조여도 곡선 점으로 
   r.item.buyPlan.stages.push({id:'s3',price:13000,shares:10,amount:13});r.render();
   assert.match(r.html(),/class="card bp-chart"/);assert.doesNotMatch(r.html(),/₩null|NaN/);assert.match(r.html(),/<div class="bp-tip (?:[lcr](?: below)?|s[lr])"[^>]*><b>₩10500<\/b>/,'기준가 없는 강조 회차는 점으로 쓰지 않고, 말풍선은 현재가');
 });
-test('부분 체결과 도달 미체결이 함께 있으면 곡선 말풍선과 하단 버튼 모두 부분 체결 회차를 가리킨다',()=>{
+test('부분 체결과 도달 미체결이 함께 있으면 곡선 말풍선은 부분 체결 회차를 가리킨다',()=>{
   const r=setup({budget:100,end:null,names:['25일선','32일선'],price:12500,ma:{'25일선':10000,'32일선':16000}});
   const x=r.inputs('[data-purchase-buy-shares]').find(x=>x.dataset.key==='25일선:0');x.value='1';x.onchange();
-  assert.equal(mainButton(r).dataset.key,'25일선:0');
   r.inputs('[data-curve-pick]').find(x=>x.dataset.curvePick==='0').onclick();const tip=r.html().match(/<div class="bp-tip[^"]*"[^>]*>[\s\S]*?<\/div>/)[0];assert.match(tip,/<b>₩10000<\/b>/,'25일선 지점은 부분 체결 회차(1차) 가격');assert.doesNotMatch(tip,/₩12000/);
 });
 test('계좌 펼침이 열린 채 대표 계좌를 지워 계획이 옮겨 가도 펼침이 열려 있다',()=>{
@@ -3310,30 +3305,15 @@ test('0에 가까운 손익은 반올림한 값으로 계좌 상자에서 "−0%
   assert.match(r.html(),/<span class="bp-acc-sum-pl ?" title="[^"]*">0만원<\/span><small class="">\(0%\)<\/small>/,'−0.02%·−168원: 0%·0만원, 중립 색');
   r.prices.stocks['111111'].close=9990;r.render();assert.match(r.html(),/<small class="profit-loss">\(−0\.1%\)<\/small>/,'반올림해 0이 아니면 부호와 손실 색 유지');
 });
-test('편집 입력 포커스(blur 전)에서 하단 보조 버튼을 눌러도 blur 저장 뒤 최신 화면의 대상 입력으로 옮긴다',()=>{
-  const spy=found=>{Object.prototype.scrollIntoView=function(){found.push(this);};};
-  try{
-    const c=setup({realStore:true,cachedPrices:true,budget:200,end:null,names:['25일선','32일선'],ma:{'25일선':10000,'32일선':20000}});c.doc.allocation.total=1000;c.item.target=21;c.item.buyPlan.lines.target=21;c.initialize();c.render();
-    const sub=c.input('[data-purchase-focus]'),hits=[];assert.ok(sub,'하단 부분 체결 버튼');spy(hits);
-    tapFocusedPurchaseEdit(c,sub,'[data-purchase-target]',30);
-    assert.equal(JSON.parse(c.storage.get('etf-planner-assets-v1')).allocation.groups[0].items[0].target,30,'목표 저장');
-    assert.equal(hits.length,1,'버튼 동작 한 번');assert.ok(c.inputs('[data-purchase-buy-shares]').includes(hits[0]),'최신 렌더의 수량 입력');assert.equal(hits[0].dataset.key,'25일선:0');
-    const d=setup(),x=d.input('[data-purchase-buy]');x.checked=true;x.onchange();const edit=d.input('[data-purchase-exec-focus]'),execHits=[];assert.ok(edit,'체결가 수정 버튼');spy(execHits);
-    tapFocusedPurchaseEdit(d,edit,'[data-purchase-exec]',9000);
-    assert.equal(d.item.buyPlan.buys.end.execPrice,9000,'체결가 저장');assert.equal(execHits.length,1);assert.ok(d.inputs('[data-purchase-exec]').includes(execHits[0]),'최신 렌더의 체결가 입력');
-  }finally{delete Object.prototype.scrollIntoView;}
-});
-test('부분 체결 뒤 목표 비중을 낮춘 직후(blur 전) [체결]은 기록에 저장된 계획 수량으로 잔량을 체결하고 부분 체결을 취소하지 않는다',()=>{
+test('부분 체결 뒤 목표 비중을 낮춰도 회차표 체크박스는 기록에 저장된 계획 수량으로 잔량을 체결한다',()=>{
   const c=setup({realStore:true,cachedPrices:true,budget:200,end:null,names:['25일선','32일선'],ma:{'25일선':10000,'32일선':20000}});c.doc.allocation.total=1000;c.item.target=21;c.item.buyPlan.lines.target=21;c.initialize();c.render();
   const saved=()=>JSON.parse(c.storage.get('etf-planner-assets-v1')).allocation.groups[0].items[0];c.change('[data-purchase-buy-shares]',1);
   const start=saved().shares,planned=saved().buyPlan.buys['25일선:0'].plannedShares;assert.equal(saved().buyPlan.buys['25일선:0'].shares,1);
-  tapFocusedPurchaseEdit(c,mainButton(c),'[data-purchase-target]',1);
+  c.change('[data-purchase-target]',1);
+  const box=c.inputs('[data-purchase-buy]').find(x=>x.dataset.key==='25일선:0');box.checked=true;box.onchange();
   const b=saved().buyPlan.buys['25일선:0'];assert.equal(saved().target,1);assert.equal(b.plannedShares,planned,'기록의 계획 수량 유지');assert.equal(b.shares,planned,'잔량까지 체결(0주 취소 아님)');assert.equal(saved().shares,start+planned-1);
 });
-test('편집 입력 포커스(blur 전)에서 [＋ 새 분할매수 계획]·메모 [편집 ›]·[취소]·[저장]을 눌러도 입력 저장 뒤 버튼 동작을 한 번에 수행한다',()=>{
-  const a=setup(),x=a.input('[data-purchase-buy]');x.checked=true;x.onchange();const alerts=a.alerts.length;
-  tapFocusedPurchaseEdit(a,a.input('[data-purchase-new]'),'[data-purchase-target]',33);
-  assert.equal(a.item.target,33,'목표 저장');assert.equal(a.alerts.length,alerts+1);assert.match(a.alerts.at(-1),/모든 종목에 분할매수 계획이 있습니다/,'새 계획 경로 실행');
+test('편집 입력 포커스(blur 전)에서 메모 [편집 ›]·[취소]·[저장]을 눌러도 입력 저장 뒤 버튼 동작을 한 번에 수행한다',()=>{
   const b=setup();b.element('purchaseAccountToggle').onclick();
   tapFocusedPurchaseEdit(b,b.element('purchaseMemoEdit'),'[data-purchase-target]',34);
   assert.equal(b.item.target,34);assert.match(b.html(),/id="purchaseMemoEditor">/,'메모 편집 열림');
@@ -4404,27 +4384,6 @@ test('분할매수: 부분 체결가만 정정해도 남은 예상액의 원장 
   assert.equal(r.item.buyPlan.stages[0].execPrice,12000);
 });
 
-test('분할매수: 미뤄둔 표 갱신 뒤 하단 부분 체결 버튼이 새 입력에 초점을 준다',()=>{
-  const r=setup({manual:true});r.initialize();r.change('[data-purchase-shares]',2);
-  const x=r.input('[data-purchase-shares]'),b=r.input('[data-purchase-focus]'),before=r.htmlWrites();
-  let focused;
-  x.tagName='INPUT';x.type='number';x.focus=()=>{focused=x;};
-  x.blur=()=>{r.ctx.document.activeElement=null;};
-  r.ctx.document.activeElement=x;
-  r.store.doc=structuredClone(r.store.doc);
-  r.store.doc.allocation.groups[0].name='다른 탭에서 바뀐 계좌 표시 이름';
-  r.emit();
-  assert.equal(r.htmlWrites(),before,'편집 중에는 갱신을 미룬다');
-  const all=r.ctx.document.querySelectorAll.bind(r.ctx.document);
-  r.ctx.document.querySelectorAll=s=>all(s).map(y=>{
-    if(y.dataset.purchaseShares!==undefined&&y!==x)y.focus=()=>{focused=y;};
-    return y;
-  });
-  b.onpointerdown({button:0,preventDefault(){}});b.onclick();
-  assert.notEqual(focused,x,'이미 제거된 입력이면 안 된다');
-  assert.equal(focused,r.input('[data-purchase-shares]'));
-});
-
 test('분할매수: 긴 기준가와 체결가는 줄을 쪼개지 않고 비트코인 체결가 스타일은 유지한다',()=>{
   const r=setup({manual:true,manualShares:4,manualAmount:80000,price:123456789});
   r.change('[data-purchase-shares]',2);
@@ -4435,7 +4394,7 @@ test('분할매수: 긴 기준가와 체결가는 줄을 쪼개지 않고 비트
   assert.equal(cssRule('css/purchases.css','#purchaseTable:not(.btc) .stage-price .price.xlong')['white-space'],'nowrap');
 });
 
-function touchAfterPurchaseSave({manual=true,exec=false,from="first",dock=false,initialTarget}={}){
+function touchAfterPurchaseSave({manual=true,exec=false,from="first",initialTarget}={}){
   const r=setup({manual,manualShares:4,manualAmount:4,price:10000,end:12000,ma:{'25선':10000},budget:20,interactiveFocus:true});
   if(manual)r.item.buyPlan.stages.push({id:'later',price:10000,shares:4,amount:4},{id:'newest',price:9000,shares:4,amount:4});
   if(from==='target'||initialTarget!==undefined)r.item.target=initialTarget??10;
@@ -4447,7 +4406,7 @@ function touchAfterPurchaseSave({manual=true,exec=false,from="first",dock=false,
     (manual?'[data-purchase-shares][data-stage="0"]':'[data-purchase-buy-shares][data-key="25선:0"]');
   let resolve,saveCalls=0;
   r.store.saveSection=()=>{saveCalls++;return new Promise(done=>{resolve=done;});};
-  const edit=r.input(source),target=r.input(dock?(exec?'[data-purchase-exec-focus]':'[data-purchase-focus]'):selector),document=r.ctx.document;
+  const edit=r.input(source),target=r.input(selector),document=r.ctx.document;
   assert.ok(target,'목적 입력·버튼');
   assert.ok(edit,r.inputs('[data-purchase-buy-shares]').map(x=>x.dataset.key).join(','));
   edit.focus();
@@ -4529,21 +4488,18 @@ test('분할매수 목표 비중 저장으로 돌파 예산이 바뀌면 늦은 
   assert.equal(r.document.activeElement,r.document.body);
 });
 
-for(const from of ['first','price']){
-  test(`분할매수 ${from==='first'?'첫 체결':'체결가 정정'} 저장 후 하단 버튼이 최신 수량 입력을 선택한다`,async()=>{
-    const r=touchAfterPurchaseSave({from,dock:true});
-    r.tap(from==='first'?1:10500);
-    assert.equal(r.document.activeElement,r.document.body);
-    await r.finish(true,null,true);
-    assert.equal(r.document.activeElement,r.input(r.selector));
-    r.change(r.selector,2);
-    await r.finish();
-    const rows=r.store.doc.allocation.groups[0].items[0].buyPlan.stages;
-    assert.equal(rows[0].shares,2);
-    if(from==='first')assert.equal(rows[1].shares,1);
-    else assert.equal(rows[0].execPrice,10500);
-  });
-}
+test('분할매수 체결가 정정 저장 후 직접 누른 최신 수량 입력으로 옮긴다',async()=>{
+  const r=touchAfterPurchaseSave({from:'price'});
+  r.tap(10500);
+  assert.equal(r.document.activeElement,r.document.body);
+  await r.finish(true,null,true);
+  assert.equal(r.document.activeElement,r.input(r.selector));
+  r.change(r.selector,2);
+  await r.finish();
+  const rows=r.store.doc.allocation.groups[0].items[0].buyPlan.stages;
+  assert.equal(rows[0].shares,2);
+  assert.equal(rows[0].execPrice,10500);
+});
 
 test('분할매수: 첫 체결 대기 중 새로 입력한 회차도 blur 뒤 최신 기록에 한 번만 저장한다',async()=>{
   for(const replace of [false,true]){
@@ -4592,8 +4548,8 @@ test('분할매수 최초 반영 함수가 false 또는 undefined를 반환하�
   }
 });
 
-async function chainPurchaseFocus({exec=false,dock=false,replace=null}={}){
-  const r=touchAfterPurchaseSave({exec,dock}),src='[data-purchase-shares][data-stage="2"]';
+async function chainPurchaseFocus({exec=false,replace=null}={}){
+  const r=touchAfterPurchaseSave({exec}),src='[data-purchase-shares][data-stage="2"]';
   r.tap();
   r.dispatch('pointerdown');
   const pending=r.input(src);
@@ -4613,9 +4569,9 @@ async function chainPurchaseFocus({exec=false,dock=false,replace=null}={}){
   return r;
 }
 
-for(const kind of ['수량','체결가','하단 이동']){
+for(const kind of ['수량','체결가']){
   test(`분할매수 이어지는 첫 터치: 밀린 3주 저장 뒤 ${kind}의 최신 입력과 저장을 잇는다`,async()=>{
-    const exec=kind==='체결가',r=await chainPurchaseFocus({exec,dock:kind==='하단 이동'});
+    const exec=kind==='체결가',r=await chainPurchaseFocus({exec});
     await r.finish(true,null,true);
     assert.equal(r.document.activeElement,r.input(r.selector),'저장에 쓴 최신 계획에서 목적 칸을 찾는다');
     assert.equal(r.store.doc.allocation.trades['buy:a:newest'].qty,3);
@@ -4652,8 +4608,8 @@ test('분할매수 이어지는 첫 터치: 두 번째 저장 실패·중복 ID�
   }
 });
 
-async function targetAfterFirstFill({exec=false,dock=false,replace=null,value='15'}={}){
-  const r=touchAfterPurchaseSave({exec,dock,initialTarget:10}),selector='[data-purchase-target]';
+async function targetAfterFirstFill({exec=false,replace=null,value='15'}={}){
+  const r=touchAfterPurchaseSave({exec,initialTarget:10}),selector='[data-purchase-target]';
   r.tap();
   r.dispatch('pointerdown');
   const pending=r.input(selector);
@@ -4671,10 +4627,10 @@ async function targetAfterFirstFill({exec=false,dock=false,replace=null,value='1
   return {r,pending};
 }
 
-for(const kind of ['그냥 확정','수량','체결가','하단 이동']){
+for(const kind of ['그냥 확정','수량','체결가']){
   test(`분할매수: 첫 체결 대기 중 입력한 목표를 확정할 때(${kind}) 최신 문서에 한 번 저장한다`,async()=>{
-    const exec=kind==='체결가',dock=kind==='하단 이동';
-    const {r,pending}=await targetAfterFirstFill({exec,dock});
+    const exec=kind==='체결가';
+    const {r,pending}=await targetAfterFirstFill({exec});
     if(kind==='그냥 확정')pending.blur();
     else{
       r.target.onpointerdown({button:0,preventDefault(){}});
