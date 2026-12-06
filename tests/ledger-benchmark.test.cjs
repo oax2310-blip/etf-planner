@@ -415,7 +415,7 @@ function ledgerDialog(year,{popover=true}={}){
       matches(selector){return match(this,selector);},getBoundingClientRect:()=>({left:20,right:52,top:100,bottom:132}),
       focus(){},setSelectionRange(){},reportValidity(){
         const fields=id==='monthForm'?[...query('input','monthFields'),...query('input','pnlEntryRows')]:id==='yearForm'?[this.futures,this.note,...query('input','accountRows')]:[];
-        return !this.validationMessage&&fields.every(field=>!field.validationMessage);
+        return !this.validationMessage&&fields.every(field=>!field.validationMessage&&(!('required' in (field.attrs||{}))||field.value!==''));
       },showModal(){this.open=true;},close(){this.open=false;},
       showPopover(){this.popoverOpen=true;},hidePopover(){this.popoverOpen=false;}};
     let html='';Object.defineProperty(x,'innerHTML',{get:()=>html,set:value=>{
@@ -1685,4 +1685,63 @@ test('월 입력: 항목 전환 뒤 비우면 같은 창에서 직접 적은 합
   h.openMonth();typeLedgerField(bitcoinField(h),'-800');h.submit();
   h.openMonth();typeLedgerField(bitcoinField(h),'');h.input('pnl','0');h.submit();
   assert.deepEqual(ledgerPlain(y.months),[{m:3,pnl:0,total:1000000}]);
+});
+
+test('월 입력: 옛 달러 손익은 저장 환율로 합산해 빈 원화 칸을 그대로 저장한다',()=>{
+  const old={broker:'비트코인',label:'실현손익',amount:-80,currency:'USD',fx:1300};
+  for(const year of [2025,2026,2027]){
+    const y={year,accounts:[],months:[{m:3,total:123456,pnlEntries:[old]}]},h=ledgerDialog(y);
+    const entry=k=>h.query(`[data-pnl-entry="0"][data-k="${k}"]`)[0];
+    h.openMonth();
+    assert.equal(entry('krw').value,'');
+    assert.equal(h.node('monthForm').pnl.value,'-104,000');
+    h.input('total','150000');h.submit();
+    assert.deepEqual(h.saves,['ledger']);
+    assert.equal(y.months[0].total,150000);
+    assert.equal(y.months[0].pnl,-104000);
+    assert.deepEqual(ledgerPlain(y.months[0].pnlEntries),[old]);
+    h.openMonth();typeLedgerField(entry('amount'),'-100');
+    assert.equal(h.node('monthForm').pnl.value,'-130,000');
+    typeLedgerField(entry('krw'),'0');h.submit();
+    assert.deepEqual(ledgerPlain(y.months[0].pnlEntries),[{...old,amount:-100,krw:0}]);
+    assert.equal(y.months[0].pnl,0,'직접 입력한 0원이 기록 환율보다 우선');
+    h.openMonth();typeLedgerField(entry('krw'),'');h.submit();
+    assert.equal(y.months[0].pnl,-130000);
+    assert.deepEqual(ledgerPlain(y.months[0].pnlEntries),[{...old,amount:-100}]);
+  }
+});
+
+test('월 입력: 추가 달러 손익에 사용 가능한 기록 환율이 없으면 원화 입금액이 필수다',()=>{
+  for(const fx of [undefined,0,-1300,'잘못된 환율']){
+    const y={year:2026,accounts:[],months:[]},h=ledgerDialog(y);
+    if(fx!==undefined)y.months.push({m:3,pnlEntries:[{broker:'가상',amount:0,currency:'USD',fx}]});
+    const entry=k=>h.query(`[data-pnl-entry="0"][data-k="${k}"]`)[0];
+    h.openMonth();
+    if(fx===undefined){
+      h.node('addPnlEntry').onclick();typeLedgerField(entry('broker'),'가상');typeLedgerField(entry('amount'),'0');
+      const currency=entry('currency');currency.value='USD';currency.onchange();
+    }
+    assert.ok('required' in entry('krw').attrs);
+    h.submit();assert.deepEqual(h.saves,[]);assert.equal(h.node('monthDialog').open,true);
+    typeLedgerField(entry('krw'),'0');h.submit();
+    assert.deepEqual(h.saves,['ledger']);assert.equal(y.months[0].pnl,0);
+  }
+});
+
+test('월 입력: 원화에서 달러로 바꾼 행에 옛 환율 필드가 남아 있어도 입금액을 요구한다',()=>{
+  for(const startsInDollars of [false,true]){
+    const old={broker:'가상',amount:10,krw:12000,fx:1300,fxBasis:'125개월선',fxAt:'2026-02-27',...(startsInDollars?{currency:'USD'}:{})};
+    const y={year:2026,accounts:[],months:[{m:3,pnlEntries:[old]}]},h=ledgerDialog(y);
+    const entry=k=>h.query(`[data-pnl-entry="0"][data-k="${k}"]`)[0];
+    const currency=value=>{const field=entry('currency');field.value=value;field.onchange();};
+    h.openMonth();
+    if(startsInDollars)currency('KRW');
+    currency('USD');assert.equal(entry('krw').value,'','이전 통화의 환산액을 채우지 않는다');h.submit();
+    assert.deepEqual(h.saves,[]);assert.deepEqual(y.months[0].pnlEntries,[old]);
+    typeLedgerField(entry('krw'),'13500');h.submit();
+    assert.deepEqual(h.saves,['ledger']);assert.equal(y.months[0].pnl,13500);
+    assert.deepEqual(ledgerPlain(y.months[0].pnlEntries),[{broker:'가상',amount:10,currency:'USD',krw:13500}]);
+    h.openMonth();typeLedgerField(entry('krw'),'');h.submit();
+    assert.deepEqual(h.saves,['ledger']);assert.equal(y.months[0].pnl,13500,'재열기 뒤에도 통화 변경 전 환율이 되살아나지 않음');
+  }
 });

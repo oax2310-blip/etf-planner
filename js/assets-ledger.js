@@ -380,16 +380,23 @@ function openMonth(y, n){
   // 시세가 새로 오면 기록 환율이 없는 RP는 새 평균선으로 다시 계산하고, 배당은 아직 환산하지 않은 125개월선 기준만 바꾼다.
   updateLedgerDividendFx=()=>{if(!fxButton.isConnected||!dlg("monthDialog").open)return;updateBalances();if(dividendBasis!==fxLine||(finite(fixed[4].amount)!==null&&finite(fixed[4].krw)!==null))return;useAverage();convertDividend();update();};
   fxButton.onclick=async()=>{fxButton.disabled=true;fxButton.textContent="평균선 불러오는 중…";try{await refreshAssetPrices();if(!fxButton.isConnected||!dlg("monthDialog").open)return;useAverage();convertDividend();update();if(assetDividendFx(prices))rpKeep.clear();updateBalances();if(!dividendFx)el("dividendFxHint").textContent=assetConfig()?"125개월 평균선을 받지 못했습니다. 잠시 후 다시 불러와 주세요.":"동기화를 연결해 125개월 평균선을 불러와 주세요.";}finally{fxButton.disabled=false;fxButton.textContent="125개월 평균선 갱신";}};
+  // 저장된 양수 환율이 있으면 기존 합산 경로가 계산한다. 직접 입력한 원화가 우선이며 새 달러 내역에는 원화 입력이 필요하다.
   const draw=()=>{
     el("pnlEntryRows").innerHTML=extra.map((r,i)=>`<div class="pnl-entry"><div class="pnl-entry-head"><span>추가 내역 ${i+1}</span><button class="remove" type="button" data-pnl-del="${i}" aria-label="추가 내역 ${i+1} 삭제">삭제</button></div><div class="pnl-entry-grid">
       <label class="field"><span>증권사</span><input data-pnl-entry="${i}" data-k="broker" maxlength="40" required value="${escA(r.broker)}" placeholder="증권사 이름"></label>
       <label class="field"><span>구분 (선택)</span><input data-pnl-entry="${i}" data-k="label" maxlength="80" value="${escA(r.label)}" placeholder="계좌·배당 등"></label>
       <label class="field"><span>금액${r.currency==="USD"?" (달러)":" (원)"}</span><input data-pnl-entry="${i}" data-k="amount" ${signedMoneyAttrs} required value="${moneyText(r.amount)}"></label>
       <label class="field"><span>통화</span><select data-pnl-entry="${i}" data-k="currency"><option value="KRW"${r.currency!=="USD"?" selected":""}>원화</option><option value="USD"${r.currency==="USD"?" selected":""}>달러</option></select></label>
-      ${r.currency==="USD"?`<label class="field dialog-wide"><span>원화 입금액 (원)</span><input data-pnl-entry="${i}" data-k="krw" ${signedMoneyAttrs} required value="${moneyText(r.krw)}"></label>`:""}</div></div>`).join("");
+      ${r.currency==="USD"?`<label class="field dialog-wide"><span>원화 입금액 (원)</span><input data-pnl-entry="${i}" data-k="krw" ${signedMoneyAttrs}${plus(r.fx)===null?" required":""} value="${moneyText(r.krw)}"></label>`:""}</div></div>`).join("");
     all("[data-pnl-entry]").forEach(x=>{
       const change=()=>{const r=extra[Number(x.dataset.pnlEntry)],k=x.dataset.k;
-        if(k==="currency"){if(x.value==="USD")r.currency="USD";else{delete r.currency;delete r.krw;}draw();return;}
+        if(k==="currency"){
+          if(x.value!==(r.currency==="USD"?"USD":"KRW")){
+            // 이전 통화의 원화 환산액·환율을 새 달러 금액에 재사용하지 않는다.
+            delete r.krw;delete r.fx;delete r.fxBasis;delete r.fxAt;
+          }
+          if(x.value==="USD")r.currency="USD";else{delete r.currency;delete r.krw;}draw();return;
+        }
         if(k==="amount"||k==="krw")setNum(r,k,x.value);else setText(r,k,x.value);update();};
       if(x.tagName==="SELECT")x.onchange=change;else x.oninput=change;
     });
