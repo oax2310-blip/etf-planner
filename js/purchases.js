@@ -230,10 +230,10 @@ function focusedPurchaseEdit(){
 }
 // 터치의 합성 click은 pointerup 타이머 뒤에 올 수 있다. 기본 초점 이동을 막고 click 안에서 blur 저장·검증을 마친 뒤 계좌 버튼·화살표 동작을 수행한다.
 // 입력을 거부했거나 체결 계좌를 고르는 창이 열렸으면 후속 동작은 멈춘다. 추가 창 열기·삭제 취소 경로도 미룬 표시를 마친다.
-function bindPurchaseAccountAction(button,action,ownsBlur=false){
+function bindPurchaseAccountAction(button,action){
   button.onpointerdown=e=>{if(!button.disabled&&e.button===0){purchasePointerDown=true;if(focusedPurchaseEdit())e.preventDefault();}};
   button.onclick=()=>{if(button.disabled)return;purchasePointerDown=false;purchaseEditRejected=false;
-    try{if(ownsBlur)return action(focusedPurchaseEdit());focusedPurchaseEdit()?.blur();if(purchaseEditRejected||el("linkDialog")?.open)return;action();}
+    try{focusedPurchaseEdit()?.blur();if(purchaseEditRejected||el("linkDialog")?.open)return;action();}
     finally{if(redrawLater)render();}
   };
 }
@@ -476,7 +476,7 @@ function waitCard({g,it},s,notes){
     ${card}
     <div class="control-grid">${memoPanel(it)}</div><p class="footnote">현재가가 ${escA(movingLineText(info.line)||"선택한 이동평균선")} 이하가 되면 알림을 받고 매수를 결정합니다. 같은 조건에 머무는 동안에는 알림을 반복하지 않으며, 대기만으로 보유량은 바뀌지 않습니다.</p></div>`;
 }
-// ---------- 분할매수 요약·곡선·하단 버튼(이동평균선 돌파·직접 입력) ----------
+// ---------- 분할매수 요약·곡선(이동평균선 돌파·직접 입력) ----------
 // 매수대기 계획은 제목·연결 보유·대기 카드를 그대로 쓴다. 여기 화면은 표시만 하며 저장 기록에 필드를 만들지 않는다.
 const bpSign=v=>v>0?"+":v<0?"−":"",bpRound1=v=>v===null?null:Math.sign(v)*Math.round(Math.abs(v)*10)/10||0; // 소수 첫째 자리로 보이는 값은 그 반올림 값으로 부호·색을 정한다(−0% 방지)
 const bpShort=t=>String(t||"").replace(/(\d+)(일|주|월)선$/,"$1$2"); // x축 글자: 25일선 → 25일(시선·직접 이름은 그대로)
@@ -791,8 +791,8 @@ function renderPurchases(){
       return r.plannedShares===null?"계획에 매수 가격·수량을 입력하면 남은 수량을 계산합니다":"누적 체결 수량을 입력하면 남은 수량을 계산합니다";
     };
     const notes=[partialRows.length===1?(r=>`${escA(movingLineText(r.label))} 부분 체결 · ${leftOf(r)||`${qtyOf(r.shares,r.tradeItem)} 체결, ${qtyOf(r.plannedShares-r.shares,r.tradeItem)} 남음`}`)(partialRows[0]):partialRows.length?btcTable?`부분 체결 ${partialRows.length}회 · 아래 회차표에서 남은 수량을 확인하세요`:`부분 체결 ${partialRows.length}회 · ${partialRows.map(r=>`${escA(movingLineText(r.label))} ${leftOf(r)||`${qtyOf(r.plannedShares-r.shares,r.tradeItem)} 남음`}`).join(" · ")}`:""].filter(Boolean);
-    // 요약 카드 → 진행 중에는 회차 곡선, 완료 뒤에는 가격 차트(봉을 쓸 수 없으면 회차 곡선) → 회차표 → 하단 버튼.
-    // 강조 회차는 부분 체결 → 도달 미체결 → 다음 회차 순. 하단 주 버튼과 체결 대기 상자의 [체결]은 그 회차 체크박스와 같은 fillShares 경로를 탄다.
+    // 요약 카드 → 진행 중에는 회차 곡선, 완료 뒤에는 가격 차트(봉을 쓸 수 없으면 회차 곡선) → 회차표.
+    // 강조 회차는 부분 체결 → 도달 미체결 → 다음 회차 순. 체결 대기 상자의 [체결]은 그 회차 체크박스와 같은 fillShares 경로를 탄다.
     const complete=p.count>0&&p.done===p.count,focus=partialRows[0]||dueRows[0]||next||null,pctDone=p.count?Math.round(p.done/p.count*100):0;
     const history=complete?plannerPurchaseHistory(it.ticker):null,unit=purchaseChartData.defaultPeriod(history);
     const accounts=targetsOf(it,plan,s),accountItems=accounts.map(r=>r.it),sum=allocLink.holdingsProfit(accountItems,s.fx);
@@ -830,9 +830,6 @@ function renderPurchases(){
         <div class="bp-price"><strong class="bp-now">${now!==null?rowPt(now):"시세 대기"}</strong>${badge}</div>${bar}
         <div class="bp-meta"><div class="bp-meta-line"><span class="bp-shares">${shareLine}</span>${weight.text?`<span class="bp-gap">${weight.text}</span>`:""}</div><p class="alloc-link bp-goal" title="자산 배분 · 연결된 전체 계좌 합계 비중"><span>${parts.control}<span class="bp-gap-desktop">${parts.gapText}</span></span></p>${parts.weightScope?`<small class="bp-weight-scope">${parts.weightScope}</small>`:""}</div>${parts.hint}
       </div>${goldNote(it)}${notes.map(t=>`<p class="buy-track-note">${t}</p>`).join("")}${purchaseNoteButtons(it,waits)}${dueBox}${purchaseAccountBox(it,s,accounts,sum)}${chartCard?"":fallback}</section>${parts.warnings}`;
-    const dockRow=focus,left=r=>(r.plannedShares??0)-(r.shares||0); // qtyOf가 음수를 0으로 막는다. 계획 수량을 모르는 부분 체결은 숫자 없이 잔량 체결
-    const dock=complete&&lastDone?`<div class="bp-dock"><button class="btn bp-sub" type="button" data-purchase-exec-focus="${id}" ${lastDone.attr}>체결가 수정</button><button class="btn primary bp-main" type="button" data-purchase-new="${id}">＋ 새 분할매수 계획</button></div>`
-      :dockRow?`<div class="bp-dock"><button class="btn bp-sub" type="button" data-purchase-focus="${id}" ${dockRow.attr}>부분 체결 · 체결가</button><button class="btn primary bp-main" type="button" data-purchase-act="${id}" ${dockRow.attr}${blockedOf(dockRow)?" disabled":""}>✓ ${label(dockRow)} ${dockRow.recorded?dockRow.plannedShares===null?"잔량 체결":`남은 ${qtyOf(left(dockRow),dockRow.tradeItem)} 체결`:`${qtyOf(dockRow.plannedShares||0,dockRow.tradeItem)} 체결 완료`}</button></div>`:"";
     return `<div data-purchase-item="${id}" class="bp">${summary}${chartCard}
       <div class="section-heading"><h2 id="purchaseCheckTitle">분할매수 체크</h2>${alertLine}</div>
       <section class="purchase-table${completedOpen?"":" hide-completed"} no-alert${btcTable?" btc":""}" id="purchaseTable" aria-labelledby="purchaseCheckTitle">
@@ -843,7 +840,7 @@ function renderPurchases(){
           <span class="purchase-fold-end"><b>${pctDone}%</b><span class="purchase-fold-arrow" aria-hidden="true"></span>${canFold?`<span class="sync-status" data-completed-action>${completedOpen?"접기":"펼치기"}</span>`:""}</span>
         </button>`:`<p class="purchase-fold-wait">${budgetMissing?"예산 입력 대기":targetReached?"목표 도달":"회차 시세 대기"}</p>`}
         <div id="purchaseRows">${rows.map(row).join("")||`<div class="empty">${emptyText}</div>`}${complete?'<p class="completed-fold-empty">모든 회차의 매수가 완료되었습니다.</p>':""}</div>
-      </section>${dock}
+      </section>
       </div>`;
   };
   // 카드 이름이 있으면 제목·목록 카드 모두 카드 이름을 굵게 보이고, 없으면 매수 반영 대상 종목 이름(leadName)을 쓴다. PC 아래 줄에 종목 코드(카드 이름이 있으면 종목 이름). 모바일은 같은 표시 이름이 다른 코드에도 있을 때만 보조 줄을 보인다(.show-code). 중복 카드 이름에서 종목명으로도 구분되지 않으면 종목 코드를 보조 표시로 쓴다.
@@ -1045,10 +1042,10 @@ function renderPurchases(){
   const quantityInputSelector="[data-purchase-shares], [data-purchase-buy-shares]";
   const execInputSelector="[data-purchase-exec]";
   const inputOwner=x=>x.dataset.purchaseShares??x.dataset.purchaseBuyShares??x.dataset.purchaseExec;
-  // 직접 터치와 하단 버튼은 같은 저장 완료 신호와 회차 키를 사용한다.
+  // 회차표에서 다른 입력을 직접 누르면 저장을 마친 뒤 같은 회차 키의 최신 입력으로 옮긴다.
   const planStamp=it=>JSON.stringify([it.ticker,it.tradeTicker,it.buyPlan]);
   const findRowInput=(selector,id,key)=>[...all(selector)].find(y=>inputOwner(y)===id&&!y.disabled&&purchaseRowInputs.get(y)?.key===key);
-  function handoffRowFocus(edit,selector,id,key,record,scroll=false){
+  function handoffRowFocus(edit,selector,id,key,record){
     const plan=record?.buyPlan,target=findRowInput(selector,id,key);
     const handoff={edit,target:purchaseRowInputs.get(target),destination:()=>purchaseRowInputs.get(findRowInput(selector,id,key))};purchaseHandoff=handoff;
     const discard=()=>{if(purchaseHandoff===handoff)purchaseHandoff=null;};
@@ -1061,11 +1058,6 @@ function renderPurchases(){
       const live=findRowInput(selector,id,key);
       discard();
       if(!live)return;
-      if(scroll){
-        if(live.closest?.("#purchaseTable.hide-completed .purchase-row.done:not(.last-done)"))
-          live.closest("#purchaseTable")?.querySelector("[data-purchase-fold]")?.onclick?.();
-        live.scrollIntoView?.({block:"center",behavior:"smooth"});
-      }
       live.focus({preventScroll:true});
     };
     const currentRows=()=>(assetStore.doc.allocation?.groups||[]).flatMap(g=>g.items||[]).filter(it=>it.id===record.id);
@@ -1082,10 +1074,9 @@ function renderPurchases(){
       },discard);
     }else{
       const [fresh,...duplicates]=currentRows();
-      // 동기 저장은 그 자리에서 바뀐 DOM이 확정된다. 하단에서 목표를 바꿨으면 같은 키의 최신 칸을 허용한다.
-      const ownTarget=scroll&&edit?.dataset.purchaseTarget===id;
+      // 동기 저장은 그 자리에서 바뀐 DOM이 확정된다.
       if(activeFound(id)?.it===record&&record.buyPlan===plan||
-        saved!==false&&!duplicates.length&&fresh?.buyPlan&&(planStamp(fresh)===planStamp(handoff.rebound??record)||ownTarget&&saved===true))focus();
+        saved!==false&&!duplicates.length&&fresh?.buyPlan&&planStamp(fresh)===planStamp(handoff.rebound??record))focus();
       else discard();
     }
   }
@@ -1130,7 +1121,7 @@ function renderPurchases(){
   }
   all(quantityInputSelector).forEach(x=>bindRowInput(x,quantityInputSelector,(x,id)=>fillShares(id,inputRow(id,x),numIn(x.value))));
   all("[data-purchase-partial]").forEach(x=>{x.indeterminate=true;});
-  // 요약 카드·하단 버튼의 [체결]은 그 회차 체크박스를 켠 것과 같은 경로(잔량까지 체결)다. 보조 버튼은 회차표의 체결 수량·체결가 입력으로 옮긴다.
+  // 도달 상자의 [체결]은 그 회차 체크박스를 켠 것과 같은 경로(잔량까지 체결)다.
   // 편집 입력의 blur 저장이 다시 그리면 이 렌더의 rowData는 옛 값이 된다. 그래서 버튼은 blur 뒤 가장 최근 렌더가 등록한 actPurchaseRow를 부른다.
   actPurchaseRow=(id,key,stageIndex)=>{
     const stage=key===undefined?planOf(id)?.stages?.[Number(stageIndex)]:null;
@@ -1138,15 +1129,6 @@ function renderPurchases(){
     fillShares(id,r,r.plannedShares);
   };
   all("[data-purchase-act]").forEach(b=>bindPurchaseAccountAction(b,()=>actPurchaseRow?.(b.dataset.purchaseAct,b.dataset.key,b.dataset.stage)));
-  function bindDockFocus(selector,buttonSelector){
-    all(buttonSelector).forEach(b=>bindPurchaseAccountAction(b,edit=>{
-      const id=b.dataset.purchaseFocus??b.dataset.purchaseExecFocus,record=selected?.it;
-      handoffRowFocus(edit,selector,id,inputKey(id,b,record?.buyPlan),record,true);
-    },true));
-  }
-  bindDockFocus(quantityInputSelector,"[data-purchase-focus]");
-  bindDockFocus(execInputSelector,"[data-purchase-exec-focus]");
-  all("[data-purchase-new]").forEach(b=>bindPurchaseAccountAction(b,()=>openPurchase(null))); // 편집 입력 blur 저장 뒤 실행
   // 체결가는 당시 실제 매수 종목(tradeTicker, 없으면 계획 종목) 1주·1 BTC의 회차 평균이며 통화는 tradeCurrency → 계획 통화다.
   // 표시는 execPrice → tradePrice → price. 입력 때만 양수를 execPrice에 저장하고 빈칸·기본값(tradePrice → price)은 delete한다.
   // 기준가·수량·배분용 금액·자산 보유는 재계산하지 않고 평균매수가만 allocLink.reprice로 맞춘다. 수량 정정은 기존 execPrice를 유지한다(fillShares의 old 복사).

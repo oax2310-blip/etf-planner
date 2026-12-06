@@ -421,11 +421,6 @@
 .price-chart-dates{display:flex;justify-content:space-between;padding-top:3px;color:var(--text-3);font-size:11px;line-height:15px}
 .price-chart-fallback{margin:0;color:var(--text-2);font-size:12px;line-height:1.4;word-break:keep-all}
 .bp-sum>.price-chart-fallback{margin-top:9px}
-/* 하단 버튼 */
-.bp-dock{display:grid;grid-template-columns:.78fr 1.22fr;gap:10px;margin:14px 0 4px}
-.bp .bp-sub,.bp .bp-main{min-height:50px;padding:0 12px;border-radius:16px;font-size:14px;font-weight:700;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bp .bp-main{border:1px solid rgba(130,170,255,.45);background:linear-gradient(180deg,#5684ff,#3d6bf2);color:#fff;box-shadow:0 8px 24px rgba(68,114,248,.42)}
-.bp .bp-main:disabled{opacity:.5;box-shadow:none}
 @media(max-width:700px){.bp .card.bp-sum{padding-left:16px;padding-right:16px}.bp-now{font-size:29px}}
 :root[data-theme=dark] .bp-memo{background:rgba(255,255,255,.03);border-color:rgba(255,255,255,.07)}:root[data-theme=dark] .bp-memo-text{color:#8c96a8}
 .bp-acc-ctrl[hidden]{display:none}
