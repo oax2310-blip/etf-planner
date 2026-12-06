@@ -1019,12 +1019,13 @@ function renderPurchases(){
   const planStamp=it=>JSON.stringify([it.ticker,it.tradeTicker,it.buyPlan]);
   const findRowInput=(selector,id,key)=>[...all(selector)].find(y=>inputOwner(y)===id&&!y.disabled&&purchaseRowInputs.get(y)?.key===key);
   function handoffRowFocus(edit,selector,id,key,record,scroll=false){
-    const plan=record?.buyPlan,handoff={edit};purchaseHandoff=handoff;
+    const plan=record?.buyPlan,target=findRowInput(selector,id,key);
+    const handoff={edit,selector,id,key,target:purchaseRowInputs.get(target)};purchaseHandoff=handoff;
     const discard=()=>{if(purchaseHandoff===handoff)purchaseHandoff=null;};
     const valid=()=>purchaseHandoff===handoff&&!purchaseEditRejected&&state.tab==="buys"&&
       !el("linkDialog")?.open&&!el("purchaseDialog")?.open&&!document.querySelector("dialog[open]");
     edit?.blur();
-    if(!key||!plan||!valid()){discard();return;}
+    if(!key||!plan||handoff.rebound===null||!valid()){discard();return;}
     if(redrawLater)render();
     const focus=()=>{
       const live=findRowInput(selector,id,key);
@@ -1040,7 +1041,7 @@ function renderPurchases(){
     const currentRows=()=>(assetStore.doc.allocation?.groups||[]).flatMap(g=>g.items||[]).filter(it=>it.id===record.id);
     const saved=handoff.result;
     if(saved?.then){
-      const stamp=planStamp(record),noInput=()=>!document.activeElement||document.activeElement===document.body;
+      const stamp=planStamp(handoff.rebound??record),noInput=()=>!document.activeElement||document.activeElement===document.body;
       if(!noInput()){discard();return;}
       saved.then(ok=>{
         const [fresh,...duplicates]=currentRows();
@@ -1054,7 +1055,7 @@ function renderPurchases(){
       // 동기 저장은 그 자리에서 바뀐 DOM이 확정된다. 하단에서 목표를 바꿨으면 같은 키의 최신 칸을 허용한다.
       const ownTarget=scroll&&edit?.dataset.purchaseTarget===id;
       if(activeFound(id)?.it===record&&record.buyPlan===plan||
-        saved!==false&&!duplicates.length&&fresh?.buyPlan&&(planStamp(fresh)===planStamp(record)||ownTarget&&saved===true))focus();
+        saved!==false&&!duplicates.length&&fresh?.buyPlan&&(planStamp(fresh)===planStamp(handoff.rebound??record)||ownTarget&&saved===true))focus();
       else discard();
     }
   }
@@ -1063,7 +1064,7 @@ function renderPurchases(){
     const key=r?.key;
     if(plan&&key){
       const {stages,buys,...settings}=plan;
-      purchaseRowInputs.set(x,{key,stamp:JSON.stringify([record.ticker,record.tradeTicker,settings,oldBuy(plan,r),
+      purchaseRowInputs.set(x,{key,record,stamp:JSON.stringify([record.ticker,record.tradeTicker,settings,oldBuy(plan,r),
         r.price,r.shares,r.plannedShares,r.actual,r.targetId,doc.allocation?.trades?.[key]])});
     }
     x.onchange=()=>{
@@ -1075,6 +1076,13 @@ function renderPurchases(){
         if(!fresh||fresh===x||purchaseRowInputs.get(fresh)?.stamp!==prior?.stamp){
           alert("편집 중 회차나 계획이 변경되었습니다. 새 기록을 확인한 뒤 다시 입력해 주세요.");
           return rejectPurchaseEdit();
+        }
+        // 새 핸들러가 저장할 계획을 사용한다. 누른 목적 회차의 근거도 그대로일 때만 초점을 잇는다.
+        // 이 대조는 저장 전이므로 같은 회차를 수정해 정상적으로 바뀐 내용과 외부 교체를 혼동하지 않는다.
+        const handoff=purchaseHandoff;
+        if(handoff?.edit===x){
+          const target=findRowInput(handoff.selector,handoff.id,handoff.key),next=purchaseRowInputs.get(target);
+          handoff.rebound=next&&next.stamp===handoff.target?.stamp?next.record:null;
         }
         fresh.value=value;return rememberPurchaseSave(x,fresh.onchange());
       }

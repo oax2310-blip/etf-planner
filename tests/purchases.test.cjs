@@ -4591,3 +4591,63 @@ test('분할매수 최초 반영 함수가 false 또는 undefined를 반환하�
     assert.equal(r.saveCalls(),0);
   }
 });
+
+async function chainPurchaseFocus({exec=false,dock=false,replace=null}={}){
+  const r=touchAfterPurchaseSave({exec,dock}),src='[data-purchase-shares][data-stage="2"]';
+  r.tap();
+  r.dispatch('pointerdown');
+  const pending=r.input(src);
+  pending.focus();pending.value='3';
+  await r.finish(true,replace,true);
+  assert.equal(r.document.activeElement,pending,'먼저 저장한 회차가 완료돼도 새 편집은 남긴다');
+  assert.equal(pending.value,'3');
+  assert.equal(r.saveCalls(),1);
+  pending.blur=()=>{r.document.activeElement=r.document.body;pending.onchange();};
+  r.dispatch('pointerdown');
+  const tap={button:0,preventDefault(){tap.prevented=true;}};
+  r.target.onpointerdown(tap);
+  assert.equal(tap.prevented,true);
+  r.target.onclick();
+  assert.equal(r.saveCalls(),2,'3주 입력을 최신 문서에 한 번만 저장하기 시작한다');
+  assert.equal(r.document.activeElement,r.document.body,'저장 중 옛 DOM에는 초점을 주지 않는다');
+  return r;
+}
+
+for(const kind of ['수량','체결가','하단 이동']){
+  test(`분할매수 이어지는 첫 터치: 밀린 3주 저장 뒤 ${kind}의 최신 입력과 저장을 잇는다`,async()=>{
+    const exec=kind==='체결가',r=await chainPurchaseFocus({exec,dock:kind==='하단 이동'});
+    await r.finish(true,null,true);
+    assert.equal(r.document.activeElement,r.input(r.selector),'저장에 쓴 최신 계획에서 목적 칸을 찾는다');
+    assert.equal(r.store.doc.allocation.trades['buy:a:newest'].qty,3);
+    r.change(r.selector,exec?12000:2);
+    await r.finish(true,null,true);
+    const a=r.store.doc.allocation;
+    assert.equal(a.groups[0].items[0].buyPlan.stages[0][exec?'execPrice':'shares'],exec?12000:2);
+    assert.equal(a.trades['buy:a:newest'].qty,3);
+    assert.equal(r.saveCalls(),3);
+  });
+}
+
+test('분할매수 이어지는 첫 터치: 저장 전 목적 회차의 교체는 3주 저장만 하고 초점을 보류한다',async()=>{
+  for(const sameKey of [true,false]){
+    const r=await chainPurchaseFocus({replace:item=>{
+      if(sameKey)item.buyPlan.stages[0].price=9000;
+      else item.buyPlan.stages[0].id='replacement';
+    }});
+    await r.finish(true,null,true);
+    assert.equal(r.document.activeElement,r.document.body);
+    assert.equal(r.store.doc.allocation.trades['buy:a:newest'].qty,3);
+    assert.equal(r.saveCalls(),2);
+  }
+});
+
+test('분할매수 이어지는 첫 터치: 두 번째 저장 실패·중복 ID·모달·새 터치가 생기면 초점을 보류한다',async()=>{
+  for(const condition of ['failed','duplicate','modal','pointer']){
+    const r=await chainPurchaseFocus({exec:true});
+    if(condition==='modal')r.element('linkDialog').showModal();
+    if(condition==='pointer')r.dispatch('pointerdown');
+    await r.finish(condition!=='failed',condition==='duplicate'?(it,items)=>items.push({id:it.id,ticker:'222222',shares:0}):null,true);
+    assert.equal(r.document.activeElement,r.document.body,condition);
+    assert.equal(r.saveCalls(),2);
+  }
+});
