@@ -560,7 +560,7 @@
 /* 알약은 글자(다른 회차 수량과 같은 13px)를 그대로 두고 좌우 5px만 감싸며, 오른쪽 여백을 열 간격으로 내보내 글자 끝을 다른 회차 수량과 맞춘다. 줄 높이는 18px로 줄여 행 높이를 키우지 않는다. */
 #purchaseTable:not(.btc) .purchase-row.partial .purchase-qty{
   margin-right:-5px;padding:0 5px;border-radius:9999px;line-height:18px;
-  background:linear-gradient(90deg,rgba(240,164,58,.55) var(--fill,0%),rgba(255,255,255,.08) var(--fill,0%));
+  background:linear-gradient(90deg,rgba(240,164,58,.55) var(--fill,0%),rgba(128,128,128,.16) var(--fill,0%));
 }
 #purchaseTable:not(.btc) .purchase-fill{position:relative;z-index:1;align-self:stretch;justify-self:stretch}
 #purchaseTable:not(.btc) .purchase-fill input{
