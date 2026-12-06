@@ -4349,3 +4349,76 @@ test('비트코인이 아닌 회차표의 남은 예상액은 반올림으로 �
   assert.doesNotMatch(u.html(),/회차표에서/);
 });
 
+test('분할매수 부분 체결: 긴 예상액은 수량과 독립된 상태 열에 표시한다',()=>{
+  const css=cssRule('css/purchases.css','#purchaseTable.no-alert:not(.btc) .purchase-row');
+  assert.match(css['grid-template-columns'],/minmax\(84px,\.6fr\)$/,'393px 실측: 약 9,999.9만원의 글자 폭은 약 78px');
+});
+
+test('분할매수 부분 체결: 계산할 수 없는 회차는 필요한 입력을 안내하고 비트코인 문구는 유지한다',()=>{
+  const r=setup({manual:true}),p=r.item.buyPlan;
+  p.stages=[{id:'s',price:10000,shares:1,plannedShares:3,actual:1,partial:true},{id:'missing',actual:4,partial:true}];
+  r.render();
+  assert.match(r.html(),/부분 체결 2회 · 1차 2주 남음 · 2차 계획에 매수 가격·수량을 입력하면 남은 수량을 계산합니다/);
+  const btc=setup({manual:true,bitcoin:true,currency:'USD'});btc.item.buyPlan.stages=[{id:'missing',actual:4,partial:true}];btc.render();
+  assert.match(btc.html(),/1차 부분 체결 · 남은 수량은 아래 회차표에서 확인하세요/);
+});
+
+test('분할매수: 다른 입력값을 반영하며 표를 다시 그려도 첫 수량 터치가 같은 회차로 이어진다',()=>{
+  const r=setup({manual:true});
+  r.change('[data-purchase-shares]',2);
+  const q=r.input('[data-purchase-shares]'),prev=r.input('[data-purchase-exec]');
+  r.ctx.document.activeElement=prev;
+  prev.value='10,500';
+  let focused=null,prevented=0;
+  prev.blur=()=>{
+    r.ctx.document.activeElement=null;
+    prev.onchange();
+    const live=r.input('[data-purchase-shares]');
+    assert.notEqual(live,q);
+    live.focus=()=>{focused=live;};
+  };
+  q.onpointerdown({button:0,preventDefault(){prevented++;}});q.onclick();
+  assert.equal(prevented,1);assert.equal(focused,r.input('[data-purchase-shares]'));
+  assert.equal(r.item.buyPlan.stages[0].execPrice,10500);
+  const live=r.input('[data-purchase-shares]');
+  live.onpointerdown({button:0,preventDefault(){assert.fail('이미 같은 입력이면 기본 터치를 대체하지 않는다');}});
+});
+
+test('분할매수: 부분 체결가만 정정해도 남은 예상액의 원장 금액 기준은 그대로다',()=>{
+  const r=setup({manual:true,manualShares:4,manualAmount:4,price:10000});
+  r.change('[data-purchase-shares]',2);
+  const status=()=>r.html().match(/남은 예상 <\/span>([^<]+)/)?.[1];
+  assert.equal(status(),'약 2만원');
+  r.change('[data-purchase-exec]','12,000');
+  assert.equal(status(),'약 2만원');
+  assert.equal(r.item.buyPlan.stages[0].actual,2);
+  assert.equal(r.item.buyPlan.stages[0].execPrice,12000);
+});
+
+test('분할매수: 미뤄둔 표 갱신 뒤 하단 부분 체결 버튼이 새 입력에 초점을 준다',()=>{
+  const r=setup({manual:true});r.initialize();r.change('[data-purchase-shares]',2);
+  const x=r.input('[data-purchase-shares]'),b=r.input('[data-purchase-focus]'),before=r.htmlWrites();
+  let focused;
+  x.tagName='INPUT';x.type='number';x.focus=()=>{focused=x;};
+  x.blur=()=>{r.ctx.document.activeElement=null;};
+  r.ctx.document.activeElement=x;r.emit();
+  assert.equal(r.htmlWrites(),before,'편집 중에는 갱신을 미룬다');
+  const all=r.ctx.document.querySelectorAll.bind(r.ctx.document);
+  r.ctx.document.querySelectorAll=s=>all(s).map(y=>{
+    if(y.dataset.purchaseShares!==undefined&&y!==x)y.focus=()=>{focused=y;};
+    return y;
+  });
+  b.onpointerdown({button:0,preventDefault(){}});b.onclick();
+  assert.notEqual(focused,x,'이미 제거된 입력이면 안 된다');
+  assert.equal(focused,r.input('[data-purchase-shares]'));
+});
+
+test('분할매수: 긴 기준가와 체결가는 줄을 쪼개지 않고 비트코인 체결가 스타일은 유지한다',()=>{
+  const r=setup({manual:true,manualShares:4,manualAmount:80000,price:123456789});
+  r.change('[data-purchase-shares]',2);
+  assert.match(r.html(),/<span class="price xlong" aria-hidden="true">₩123456789<\/span>/);
+  const b=setup({manual:true,bitcoin:true,currency:'USD',price:90000.12,manualShares:0.00012345,manualAmount:1});
+  b.change('[data-purchase-shares]','0.00006');
+  assert.match(b.html(),/<span class="price" aria-hidden="true">체결 /);
+  assert.equal(cssRule('css/purchases.css','#purchaseTable:not(.btc) .stage-price .price.xlong')['white-space'],'nowrap');
+});
