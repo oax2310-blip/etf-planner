@@ -4375,13 +4375,22 @@ test('분할매수: 다른 입력값을 반영하며 표를 다시 그려도 첫
     prev.onchange();
     const live=r.input('[data-purchase-shares]');
     assert.notEqual(live,q);
-    live.focus=()=>{focused=live;};
+    live.focus=()=>{
+      focused=live;
+      r.ctx.document.activeElement=live;
+    };
   };
   q.onpointerdown({button:0,preventDefault(){prevented++;}});q.onclick();
   assert.equal(prevented,1);assert.equal(focused,r.input('[data-purchase-shares]'));
   assert.equal(r.item.buyPlan.stages[0].execPrice,10500);
   const live=r.input('[data-purchase-shares]');
+  assert.equal(r.ctx.document.activeElement,live,'새 DOM의 수량 입력에 실제로 초점이 있음을 먼저 확인');
+  const before=r.htmlWrites();
+  live.blur=()=>assert.fail('같은 수량 입력을 누르면 이미 있는 초점을 해제하지 않는다');
   live.onpointerdown({button:0,preventDefault(){assert.fail('이미 같은 입력이면 기본 터치를 대체하지 않는다');}});
+  live.onclick();
+  assert.equal(r.ctx.document.activeElement,live);
+  assert.equal(r.htmlWrites(),before,'같은 수량을 누르는 것만으로 표를 다시 그리지 않는다');
 });
 
 test('분할매수: 부분 체결가만 정정해도 남은 예상액의 원장 금액 기준은 그대로다',()=>{
