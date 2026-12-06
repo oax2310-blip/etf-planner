@@ -554,17 +554,18 @@
 #purchaseTable:not(.btc) .stage-price .purchase-exec-price .price{font-size:14px;font-weight:700;color:var(--text)}
 #purchaseTable:not(.btc) .purchase-row.done .stage-price .purchase-exec-price .price{color:var(--text-2)}
 #purchaseTable:not(.btc) .purchase-row>:is(.purchase-qty,.purchase-fill){grid-column:3;grid-row:1}
-#purchaseTable:not(.btc) .purchase-qty{justify-self:end;font-size:13px;font-weight:700;color:var(--text);white-space:nowrap}
-#purchaseTable:not(.btc) .purchase-row:has(.purchase-fill input:not(:disabled)):not(.done,.partial) .purchase-qty{border-bottom:1.5px dashed var(--line-strong)}
+#purchaseTable:not(.btc) .purchase-qty{justify-self:end;border-bottom:1.5px solid transparent;font-size:13px;font-weight:700;color:var(--text);white-space:nowrap}
+/* 고칠 수 있는 대기·도달 수량만 점선을 보이고, 체결 회차도 같은 두께의 투명한 밑줄을 둬 줄 높이를 맞춘다(알약은 밑줄 없이 18px). */
+#purchaseTable:not(.btc) .purchase-row:has(.purchase-fill input:not(:disabled)):not(.done,.partial) .purchase-qty{border-bottom-style:dashed;border-bottom-color:var(--line-strong)}
 #purchaseTable:not(.btc) .purchase-row.done .purchase-qty{color:var(--planner-mint)}
 /* 알약은 글자(다른 회차 수량과 같은 13px)를 그대로 두고 좌우 5px만 감싸며, 오른쪽 여백을 열 간격으로 내보내 글자 끝을 다른 회차 수량과 맞춘다. 줄 높이는 18px로 줄여 행 높이를 키우지 않는다. */
 #purchaseTable:not(.btc) .purchase-row.partial .purchase-qty{
-  margin-right:-5px;padding:0 5px;border-radius:9999px;line-height:18px;
+  margin-right:-5px;padding:0 5px;border-bottom:0;border-radius:9999px;line-height:18px;
   background:linear-gradient(90deg,rgba(240,164,58,.55) var(--fill,0%),rgba(128,128,128,.16) var(--fill,0%));
 }
 #purchaseTable:not(.btc) .purchase-fill{position:relative;z-index:1;align-self:stretch;justify-self:stretch}
 #purchaseTable:not(.btc) .purchase-fill input{
-  position:absolute;inset:-6px -4px;width:auto;height:auto;min-height:0;padding:0 6px;
+  position:absolute;inset:-6px -6px -6px -4px;width:auto;height:auto;min-height:0;padding:0 6px; /* 오른쪽은 열 간격(6px)까지 덮어 열 밖으로 5px 나온 알약 끝도 누를 수 있게 한다 */
   border:1px solid transparent;border-radius:6px;background:transparent;font-size:13px;font-weight:700;opacity:0;
 }
 #purchaseTable:not(.btc) .purchase-fill input:focus{opacity:1;outline:0;border-color:var(--accent);background:var(--field);box-shadow:0 0 0 3px var(--accent-soft)}
@@ -573,9 +574,11 @@
 #purchaseTable:not(.btc) .purchase-row>.status:not(.done,.partial,.due){color:var(--text-2)}
 #purchaseTable:not(.btc) .status.done::after{content:"✓"}
 #purchaseTable .status .status-sr{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
-/* 할 일이 있는 회차(도달·부분 체결)만 노란 카드로 묶고, 연달아 오면 카드를 띄운다. 다음 대기 회차는 강조하지 않는다. */
-#purchaseTable .purchase-row:is(.due,.partial){border-top-color:transparent;border-radius:10px;background:var(--warn-soft);box-shadow:inset 3px 0 var(--warn)}
-#purchaseTable .purchase-row:is(.due,.partial)+.purchase-row{border-top-color:transparent}
-#purchaseTable .purchase-row:is(.due,.partial)+.purchase-row:is(.due,.partial){margin-top:4px}
+/* 할 일이 있는 회차(도달·부분 체결)만 노란 카드로 묶고, 연달아 오면 카드를 띄운다. 다음 대기 회차는 강조하지 않는다.
+   비트코인 표는 기존대로(부분 체결 줄 강조 .purchase-row.partial, 다음 회차 파란 글자) 둔다. */
+#purchaseTable:not(.btc) .purchase-row:is(.due,.partial){border-top-color:transparent;border-radius:10px;background:var(--warn-soft);box-shadow:inset 3px 0 var(--warn)}
+#purchaseTable:not(.btc) .purchase-row:is(.due,.partial)+.purchase-row{border-top-color:transparent}
+#purchaseTable:not(.btc) .purchase-row:is(.due,.partial)+.purchase-row:is(.due,.partial){margin-top:4px}
+#purchaseTable.btc .purchase-row.next .purchase-round{color:var(--planner-blue)}
 
 .buy-wait .buy-wait-alert,.rebuy-card-alert{justify-content:flex-end}

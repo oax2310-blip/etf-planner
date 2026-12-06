@@ -71,8 +71,9 @@ const qtyNum=(v,it)=>(unitOf(it)<1?nf8:nf1).format(v), qtyUnit=it=>unitOf(it)<1?
 // 기준가 칸의 달러 가격은 센트를 빼고 반올림(renderPurchases rowPt). 원화 환산 줄·알림·기록은 원래 값 그대로.
 const holdingQty=(v,it)=>`${nf8.format(v)}${qtyUnit(it)}`;
 const wonAmount=v=>priceText(v*1e4,"KRW");
-// 분할매수 회차표 한 줄 표시용 원화 축약(화면 전용, 원 단위 입력): 1만 원 이상은 '10.1만', 1억 원 이상은 '1.2억'. 계산·기록·알림은 원래 값을 쓴다.
-const shortWon=v=>{const n=Math.round(Number(v)||0),m=Math.round(n/1e3)/10;return m>=1e4?`${nf1.format(Math.round(n/1e7)/10)}억`:n>=1e4?`${nf1.format(m)}만`:`${nf1.format(n)}원`;};
+// 분할매수 회차표 한 줄 표시용 원화 축약(화면 전용, 원 단위 입력): 원 단위로 반올림한 값이 1만 원 이상이면 '10.1만', 표시값이 1억 이상이면 '1.2억'.
+// 만·억 뒤에 붙일 글자(won, 예: '원')는 단위를 정한 이 함수에서 함께 붙여, 9,999.5원처럼 반올림으로 단위가 바뀌는 값도 '1만원'으로 맞춘다. 계산·기록·알림은 원래 값을 쓴다.
+const shortWon=(v,won="")=>{const n=Math.round(Number(v)||0),m=Math.round(n/1e3)/10;return m>=1e4?`${nf1.format(Math.round(n/1e7)/10)}억${won}`:n>=1e4?`${nf1.format(m)}만${won}`:`${nf1.format(n)}원`;};
 // 계획·회차 키는 처음 고른 항목에 유지하고 새 체결은 우선순위 첫 항목에 반영한다. 추가 체결·취소도 같은 코드면 지금 우선순위 첫 항목을 따른다(followsLead).
 function targetInfo({g,it},s){
   const path=[g.name,it.section,it.name].filter(Boolean).map(escA).join(" › "), shares=finite(it.shares), byShares=shares!==null||!(finite(it.amount)>0);
@@ -715,8 +716,9 @@ function renderPurchases(){
     const btcTable=rows.length>0&&rows.every(r=>unitOf(r.tradeItem)<1); // 모든 회차가 비트코인일 때만 수량·체결을 한 칸으로 쌓는다
     const row=r=>{
       const actualItem=r.tradeItem,reached=due(r), partial=r.recorded&&!r.done,missingTarget=!!r.targetId&&!r.found,follows=followsLead(r,trade.target),missingFx=!r.recorded&&!r.tradeTicker&&cur==="USD"&&!s.fx&&!(r.stage?.amount>0), blocked=!r.recorded&&(!(r.plannedShares>0)||!(r.price>0)||missingFx), remaining=remainingOf(r);
-      // 부분 체결(비트코인 표 제외): 상태 칸에 남은 예상액(체결 평균 단가 × 남은 수량, 아래 줄 '남은 예상'과 같은 값)을 '약 27만원'으로 두고, 목표 수량 알약을 체결 비율만큼 채운다.
-      const leftWon=partial&&!btcTable&&remaining!==null&&r.shares>0?r.actual*remaining/r.shares:null,leftText=leftWon===null?"":`약 ${shortWon(leftWon*1e4)}${leftWon>=1?"원":""}`;
+      // 부분 체결(비트코인 표 제외): 상태 칸에 남은 예상액을 '약 27만원'으로 두고, 목표 수량 알약을 체결 비율만큼 채운다.
+      // 남은 예상액은 아래 줄 '남은 예상'(detailOf expected)과 같은 값: 체결 금액(actual, 원화 만 원) ÷ 체결 수량 × 남은 수량. 체결가(execPrice)를 정정해도 actual은 바뀌지 않으므로 이 값도 그대로다.
+      const leftWon=partial&&!btcTable&&remaining!==null&&r.shares>0?r.actual*remaining/r.shares:null,leftText=leftWon===null?"":`약 ${shortWon(leftWon*1e4,"원")}`;
       const fillPct=partial&&!btcTable&&r.plannedShares>0&&r.shares!==null?Math.max(0,Math.min(100,r.shares/r.plannedShares*100)):null;
       const shown=r.done?r.shares:r.plannedShares, fallback=shown!==null?"":r.done?"체결 수량 미입력":r.stage?.condition||"수량 계산 불가";
       const krw=cur==="USD"?`<span class="krw">${r.price>0?s.fx?btcTable?`≈ ₩${nf1.format(Math.round(r.price*s.fx))}`:`≈${shortWon(r.price*s.fx)}`:"환율 대기":"시세 대기"}</span>`:"";
@@ -746,7 +748,11 @@ function renderPurchases(){
     const dueRows=rows.filter(r=>!r.recorded&&due(r)),partialRows=rows.filter(r=>r.recorded&&!r.done),qtyOf=(v,item)=>qtyText(Number(Math.max(0,v).toFixed(8)),item);
     const shareLine=!rows.length?emptyText:sharesKnown&&!mixedTickers?`체결 <b>${qtyOf(filledShares,summaryItem)}</b> · 남은 <b>${qtyOf(remainingShares,summaryItem)}</b>`:`부분 체결 ${partialCount}회 · 미완료 ${open.length}회`;
     // 도달 회차는 칩·띠·범례로만 표시하고 안내 문장은 부분 체결에만 둔다.
-    const notes=[partialRows.length===1?(r=>`${escA(movingLineText(r.label))} 부분 체결 · ${r.plannedShares!==null&&r.shares!==null?`${qtyOf(r.shares,r.tradeItem)} 체결, ${qtyOf(r.plannedShares-r.shares,r.tradeItem)} 남음`:"남은 수량은 아래 회차표에서 확인하세요"}`)(partialRows[0]):partialRows.length?`부분 체결 ${partialRows.length}회 · 아래 회차표에서 남은 수량을 확인하세요`:""].filter(Boolean);
+    // 부분 체결 안내: 한 회차면 체결·남은 수량. 여러 회차면 비트코인 표는 회차표 수량 칸에 '남은'이 보이므로 회차표로 안내하고,
+    // 그 밖의 표는 회차표가 남은 수량 대신 목표 수량 알약·남은 예상액을 보이므로 회차마다 남은 수량을 여기에 적는다.
+    // 남은 수량을 계산할 수 없으면(계획 수량 없음·옛 기록의 체결 수량 없음) 회차표에도 수량이 없으므로 필요한 입력을 안내한다.
+    const leftOf=r=>r.plannedShares===null?"계획에 매수 가격·수량을 입력하면 남은 수량을 계산합니다":r.shares===null?"누적 체결 수량을 입력하면 남은 수량을 계산합니다":"";
+    const notes=[partialRows.length===1?(r=>`${escA(movingLineText(r.label))} 부분 체결 · ${leftOf(r)||`${qtyOf(r.shares,r.tradeItem)} 체결, ${qtyOf(r.plannedShares-r.shares,r.tradeItem)} 남음`}`)(partialRows[0]):partialRows.length?btcTable?`부분 체결 ${partialRows.length}회 · 아래 회차표에서 남은 수량을 확인하세요`:`부분 체결 ${partialRows.length}회 · ${partialRows.map(r=>`${escA(movingLineText(r.label))} ${leftOf(r)?"남은 수량 확인 필요":`${qtyOf(r.plannedShares-r.shares,r.tradeItem)} 남음`}`).join(" · ")}`:""].filter(Boolean);
     // 요약 카드 → 진행 중에는 회차 곡선, 완료 뒤에는 가격 차트(봉을 쓸 수 없으면 회차 곡선) → 회차표 → 하단 버튼.
     // 강조 회차는 부분 체결 → 도달 미체결 → 다음 회차 순. 하단 주 버튼과 체결 대기 상자의 [체결]은 그 회차 체크박스와 같은 fillShares 경로를 탄다.
     const complete=p.count>0&&p.done===p.count,focus=partialRows[0]||dueRows[0]||next||null,pctDone=p.count?Math.round(p.done/p.count*100):0;

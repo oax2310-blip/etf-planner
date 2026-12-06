@@ -4317,8 +4317,35 @@ test('분할매수 회차표 CSS: 수량 글자 위 투명 입력은 누를 때�
   const pill=cssRule(css,`${sel}.purchase-row.partial .purchase-qty`),qty=cssRule(css,`${sel}.purchase-qty`);
   assert.equal(pill['margin-right'],'-5px','알약 오른쪽 여백만큼 내보내 글자 끝을 다른 회차 수량과 맞춘다');assert.match(pill.padding,/^0 ?5px$/);assert.equal(pill['font-size'],undefined,'알약 글씨는 다른 회차 수량과 같은 크기');assert.equal(qty['font-size'],'13px');
   assert.equal(cssRule(css,`${sel}.purchase-row>.check input:indeterminate`).width,'13px','부분 체결 − 상자는 13px');
+  assert.equal(qty['border-bottom'],'1.5pxsolidtransparent','체결 회차도 점선 회차와 같은 밑줄 두께로 줄 높이를 맞춘다');assert.equal(pill['border-bottom'],'0','알약은 밑줄 없이 18px');
+  assert.equal(cssRule(css,`${sel}.purchase-row:has(.purchase-fill input:not(:disabled)):not(.done,.partial) .purchase-qty`)['border-bottom-style'],'dashed');
+  assert.match(cssRule(css,`${sel}.purchase-fill input`).inset,/^-6px-6px-6px-4px$/,'투명 입력은 열 밖으로 5px 나온 알약 끝까지 덮는다(오른쪽 -6px)');
   assert.match(cssRule(css,'#purchaseTable.no-alert:not(.btc) .purchase-row').padding,/^9\.5px ?8px$/,'체결·대기 줄 41px');
   assert.equal(cssRule(css,'#purchaseTable.no-alert:not(.btc) .purchase-row:is(.due,.partial)')['padding-top'],'8px','도달·부분 체결 카드 38px');
-  assert.equal(cssRule(css,'#purchaseTable .purchase-row:is(.due,.partial)+.purchase-row:is(.due,.partial)')['margin-top'],'4px','연달은 카드 사이 간격');
-  assert.doesNotMatch(fs.readFileSync(path.join(__dirname,'..',css),'utf8'),/purchase-row\.next \.purchase-round\{color/,'다음 회차 파란 글자 없음');
+  assert.equal(cssRule(css,`${sel}.purchase-row:is(.due,.partial)+.purchase-row:is(.due,.partial)`)['margin-top'],'4px','연달은 카드 사이 간격');
+  // 비트코인 표는 기존 디자인(다음 회차 파란 글자, 부분 체결 줄만 기본 강조)을 유지한다: 회차표의 도달·부분 체결·다음 회차 규칙은 모두 .btc 또는 :not(.btc)로 나뉘어야 한다.
+  const selectors=[...fs.readFileSync(path.join(__dirname,'..',css),'utf8').replace(/\/\*[\s\S]*?\*\//g,'').matchAll(/([^{}]+)\{[^{}]*\}/g)].flatMap(m=>m[1].split(',')).map(x=>x.trim()).filter(x=>/^#purchaseTable\b/.test(x)&&/\.purchase-row(?::is\([^)]*\b(?:due|partial)\b|\.(?:due|partial|next)\b)/.test(x));
+  assert.ok(selectors.length>=4,selectors.join('\n'));
+  assert.deepEqual(selectors.filter(x=>!/^#purchaseTable(?:\.no-alert)?(?::not\(\.btc\)|\.btc)/.test(x)),[],'비트코인 표에 새 카드·간격이 번지지 않음');
+  assert.equal(cssRule(css,'#purchaseTable.btc .purchase-row.next .purchase-round').color,'var(--planner-blue)','비트코인 표 다음 회차 파란 글자 유지');
+  assert.deepEqual(selectors.filter(x=>/\.next \.purchase-round$/.test(x)),['#purchaseTable.btc .purchase-row.next .purchase-round'],'비트코인이 아닌 표는 다음 회차를 강조하지 않음');
 });
+
+test('비트코인이 아닌 회차표의 남은 예상액은 반올림으로 단위가 바뀌어도 원을 붙이고, 여러 부분 체결은 안내에 회차별 남은 수량을 적는다',()=>{
+  // 체결 1주 · 남은 2주인 회차의 체결 금액(actual, 만 원)만 바꿔 다시 그린다: 남은 예상액 = actual × 2.
+  const left=actual=>{const r=setup({currency:'USD',price:90,end:120,budget:100,ma:{'25선':100},fx:1380});r.change('[data-purchase-buy-shares]',1);r.item.buyPlan.buys['25선:0'].actual=actual;r.render();return /status-sr">부분 체결 · 남은 예상 <\/span>([^<]+)<\/div>/.exec(r.html())?.[1];};
+  assert.deepEqual([0.49998,0.499975,0.5].map(left),['약 1만원','약 1만원','약 1만원'],'9,999.6원·9,999.5원 → 1만원(반올림으로 단위가 바뀌어도 원을 함께 붙임)');
+  assert.deepEqual([0.49995,0.4].map(left),['약 9,999원','약 8,000원'],'1만 원 미만은 원 단위 그대로');
+  assert.deepEqual([4999.95,4999.975,499999.5].map(left),['약 9,999.9만원','약 1억원','약 100억원'],'억 경계도 원을 붙임(99억 9,999만 원은 약 100억원)');
+  const r=setup({currency:'USD',price:90,end:120,budget:200,names:['25선','50선'],ma:{'25선':100,'50선':95},fx:1380}),note=()=>[...r.html().matchAll(/<p class="buy-track-note">([^<]*)<\/p>/g)].map(m=>m[1]);
+  r.change('[data-purchase-buy-shares][data-key="25선:0"]',1);
+  assert.deepEqual(note(),['25선 1차 부분 체결 · 1주 체결, 3주 남음']);
+  r.change('[data-purchase-buy-shares][data-key="50선:0"]',1);
+  assert.deepEqual(note(),['부분 체결 2회 · 25선 1차 3주 남음 · 50선 1차 4주 남음'],'회차표는 남은 수량 대신 알약·남은 예상액을 보이므로 안내에 남은 수량');
+  const btc=setup({manual:true,bitcoin:true,currency:'USD',price:90000.12,manualShares:0.00012345,manualAmount:1});btc.change('[data-purchase-shares]','0.00006');
+  assert.match(btc.html(),/<p class="buy-track-note">1차 부분 체결 · 0\.00006 BTC 체결, 0\.00006345 BTC 남음<\/p>/,'비트코인 한 회차 안내는 기존 그대로');
+  const u=setup({manual:true,manualShares:null,manualAmount:10}),st=u.item.buyPlan.stages[0];delete st.price;Object.assign(st,{actual:4,partial:true});u.render();
+  assert.match(u.html(),/<p class="buy-track-note">1차 부분 체결 · 계획에 매수 가격·수량을 입력하면 남은 수량을 계산합니다<\/p>/,'남은 수량을 계산할 수 없으면 회차표로 보내지 않고 필요한 입력을 안내');
+  assert.doesNotMatch(u.html(),/회차표에서/);
+});
+
