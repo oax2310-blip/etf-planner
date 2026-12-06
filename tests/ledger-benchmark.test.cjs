@@ -261,24 +261,16 @@ const bitcoinPnl=amount=>({broker:'비트코인',label:'실현손익',amount});
 const allOtherPnl=()=>[{broker:'신한',label:'기본계좌+ISA',amount:100},{broker:'신한',label:'연금저축',amount:0},{broker:'신한 증권',label:'배당입금내역',amount:10},
   {broker:'키움(영웅문)',label:'실현손익',amount:-50},{broker:'키움',label:'배당',amount:1,currency:'USD',fx:1400,krw:1400}];
 
-test('월별 손익: 비트코인 빈칸은 2026년의 항목별 기록에만 포함하고 0원과 합계만 적은 달은 제외한다',()=>{
+test('월별 손익: 비트코인 추가 내역 유무와 무관하게 기존 전용 칸 5개만 센다',()=>{
   const all=allOtherPnl();
   for(const year of [2025,2026,2027]){
-    const months=[{m:1,pnl:1000},{m:2,pnlEntries:all},{m:3,pnlEntries:[all[0],all[3]]},
-      {m:4,pnlEntries:[all[0],{broker:'다른 증권사',amount:5}]},{m:5,pnlEntries:[...all,bitcoinPnl(0)]},
-      {m:6,pnlEntries:[...all,{...bitcoinPnl(-15),label:'거래소 손익'}]},{m:7,pnl:100,pnlEntries:[]}];
+    const months=[{m:1,pnl:1000},{m:2,pnlEntries:all},{m:3,pnlEntries:[...all,bitcoinPnl(0)]},
+      {m:4,pnlEntries:[all[0],bitcoinPnl(-15)]},{m:5,pnlEntries:[bitcoinPnl(-5)]},{m:6,pnl:100,pnlEntries:[]}];
     const data=ledgerTabDoc({year,accounts:[],months}),before=JSON.stringify(data),html=ledgerHtml(data,new Date(2030,9,16).getTime());
-    const row=n=>html.match(new RegExp(`data-month="${n}"[^]*?<\/button>`))[0];
-    assert.doesNotMatch(html,/내역 \d+건/);
-    for(const n of [1,5,7,8])assert.doesNotMatch(row(n),/빈칸/,`${year}년 ${n}월`);
-    if(year===2026){
-      for(const n of [2,6])assert.match(row(n),/빈칸 1개 · 확인/);
-      assert.match(row(3),/빈칸 4개 · 확인/);assert.match(row(4),/빈칸 5개 · 확인/);
-    }else{
-      for(const n of [2,6])assert.doesNotMatch(row(n),/빈칸/);
-      assert.match(row(3),/빈칸 3개 · 확인/);assert.match(row(4),/빈칸 4개 · 확인/);
-    }
-    assert.equal(JSON.stringify(data),before,'보기만 해서는 기록을 바꾸지 않음');
+    const row=n=>html.match(new RegExp(`data-month="${n}"[^]*?</button>`))[0];
+    for(const n of [1,2,3,6,7])assert.doesNotMatch(row(n),/빈칸/,`${year}년 ${n}월`);
+    assert.match(row(4),/빈칸 4개 · 확인/);assert.match(row(5),/빈칸 5개 · 확인/);
+    assert.equal(JSON.stringify(data),before);
   }
 });
 
@@ -1548,99 +1540,28 @@ test('선물·옵션 설명과 계좌 잔액 안내는 이름 옆 ! 버튼으로
 
 
 const ledgerPlain=x=>JSON.parse(JSON.stringify(x));
-const bitcoinField=h=>h.query('[data-pnl-fixed="5"]','monthFields')[0];
 function typeLedgerField(field,value){
   assert.ok(field);field.value=value;field.oninput();
 }
 
-test('월 입력: 2026년만 비트코인 손익 칸을 표시하고 열기만 해서는 기록하지 않는다',()=>{
+test('월 입력: 전용 칸 없이 저장된 비트코인 내역을 모든 연도에서 추가 내역으로 보존·수정·삭제한다',()=>{
   for(const year of [2025,2026,2027]){
-    const y={year,accounts:[],months:[]},h=ledgerDialog(y);
-    h.ctx.Date=class extends Date{constructor(...args){super(...(args.length?args:['2030-07-01T12:00:00Z']));}};
-    const html=h.openMonth(12);
-    if(year===2026){
-      assert.match(html,/<h3>비트코인<\/h3>/);
-      assert.match(html,/매매가 없던 달은 0원을 입력/);
-      assert.equal(bitcoinField(h)?.attrs.inputmode,'numeric');
-      assert.equal(bitcoinField(h)?.value,'');
-    }else{assert.doesNotMatch(html,/비트코인/);assert.equal(bitcoinField(h),undefined);}
-    assert.deepEqual(h.saves,[]);assert.deepEqual(ledgerPlain(y.months),[]);
-    h.submit();assert.deepEqual(ledgerPlain(y.months),[],'빈 달에 전용 칸은 저장되지 않음');
-  }
-});
-
-test('월 입력: 비트코인은 빈칸을 저장하지 않고 음수·0원만 기존 손익 항목으로 저장한다',()=>{
-  const y={year:2026,accounts:[],months:[{m:3,pnl:1200,total:1000000}]},h=ledgerDialog(y);
-  h.openMonth();h.submit();
-  assert.deepEqual(ledgerPlain(y.months),[{m:3,pnl:1200,total:1000000}],'합계만 적은 달을 그대로 둔다');
-  h.openMonth();typeLedgerField(h.query('[data-pnl-fixed="0"]')[0],'2000');typeLedgerField(bitcoinField(h),'-800');
-  assert.equal(h.node('monthForm').pnl.value,'1,200');
-  assert.equal(h.node('monthForm').pnl.readOnly,true);h.submit();
-  assert.deepEqual(ledgerPlain(y.months[0].pnlEntries),[{broker:'신한',label:'기본계좌+ISA',amount:2000},bitcoinPnl(-800)]);
-  h.openMonth();assert.equal(bitcoinField(h).value,'-800');
-  typeLedgerField(bitcoinField(h),'0');h.submit();
-  assert.deepEqual(ledgerPlain(y.months[0].pnlEntries.at(-1)),bitcoinPnl(0));
-  assert.equal(y.months[0].pnl,2000);
-  h.openMonth();typeLedgerField(bitcoinField(h),'');h.submit();
-  assert.deepEqual(ledgerPlain(y.months[0].pnlEntries),[{broker:'신한',label:'기본계좌+ISA',amount:2000}]);
-  assert.equal(y.months[0].pnl,2000);
-});
-
-test('월 입력: 다른 해의 비트코인 기존 추가 내역을 그대로 열고 수정·삭제할 수 있다',()=>{
-  for(const year of [2025,2027]){
-    const y={year,accounts:[],months:[{m:3,pnl:20,pnlEntries:[bitcoinPnl(-80),{broker:'가상',amount:100}]}]},h=ledgerDialog(y);
+    const old=bitcoinPnl(-80),other={broker:'가상',amount:100};
+    const y={year,accounts:[],months:[{m:3,pnl:20,pnlEntries:[old,other]},{m:4,pnl:200}]},h=ledgerDialog(y);
+    const extra=k=>h.query(`[data-pnl-entry="0"][data-k="${k}"]`)[0];
     const before=JSON.stringify(y),html=h.openMonth();
-    assert.equal(bitcoinField(h),undefined);assert.match(html,/id="pnlOther" open/);
-    assert.equal(h.query('[data-pnl-entry="0"][data-k="broker"]')[0].value,'비트코인');
+    assert.equal(h.query('[data-pnl-fixed]').length,5);
+    assert.doesNotMatch(html,/<h3>비트코인<\/h3>/);
+    assert.match(html,/id="pnlOther" open/);
+    assert.equal(extra('broker').value,'비트코인');assert.equal(extra('label').value,'실현손익');assert.equal(extra('amount').value,'-80');
     assert.equal(JSON.stringify(y),before);assert.deepEqual(h.saves,[]);
-    typeLedgerField(h.query('[data-pnl-entry="0"][data-k="amount"]')[0],'-90');h.submit();
-    assert.deepEqual(ledgerPlain(y.months[0].pnlEntries[0]),bitcoinPnl(-90));assert.equal(y.months[0].pnl,10);
+    h.submit();assert.deepEqual(ledgerPlain(y.months[0].pnlEntries),[old,other]);assert.equal(y.months[0].pnl,20);
+    h.openMonth();typeLedgerField(extra('amount'),'0');h.submit();
+    assert.deepEqual(ledgerPlain(y.months[0].pnlEntries),[bitcoinPnl(0),other]);assert.equal(y.months[0].pnl,100);
     h.openMonth();h.query('[data-pnl-del="0"]')[0].onclick();h.submit();
-    assert.deepEqual(ledgerPlain(y.months[0].pnlEntries),[{broker:'가상',amount:100}]);assert.equal(y.months[0].pnl,100);
+    assert.deepEqual(ledgerPlain(y.months),[{m:3,pnl:100,pnlEntries:[other]},{m:4,pnl:200}]);
   }
 });
-
-test('월 입력: 2026년 일치하는 기존 원화 항목만 전용 칸에 붙이고 나머지는 추가 내역에 둔다',()=>{
-  const first={...bitcoinPnl(-80),currency:'KRW',krw:-123};
-  const extras=[{...bitcoinPnl(5),broker:'비트코인 증권'},{...bitcoinPnl(10),label:'현물'},{...bitcoinPnl(1),currency:'USD',krw:1000},bitcoinPnl(20)];
-  const y={year:2026,accounts:[],months:[{m:3,pnl:955,pnlEntries:[first,...extras]}]},h=ledgerDialog(y);
-  const before=JSON.stringify(y);h.openMonth();
-  assert.equal(bitcoinField(h).value,'-80');assert.equal(h.query('[data-pnl-del]').length,4);
-  assert.equal(JSON.stringify(y),before);
-  h.submit();assert.deepEqual(ledgerPlain(y.months[0].pnlEntries),[first,...extras]);
-  h.openMonth();typeLedgerField(bitcoinField(h),'');h.submit();
-  assert.deepEqual(ledgerPlain(y.months[0].pnlEntries),extras,'전용 원화 금액을 비우면 낡은 환산액이 있어도 삭제한다');
-});
-
-// 전용 칸을 먼저 채우는 정확 일치 내역이 없는 달을 각각 본다.
-for(const [kind,entry,won] of [
-  ['증권사 이름',{...bitcoinPnl(-80),broker:'비트코인 증권'},-80],
-  ['구분 이름',{...bitcoinPnl(-80),label:'실현 손익'},-80],
-  ['통화',{...bitcoinPnl(-80),currency:'USD',krw:-104000,fx:1300},-104000],
-]){
-  test(`월 입력: 비트코인 옛 기록의 ${kind} 불일치 시 추가 내역에 남고 전용 칸은 빈칸이다`,()=>{
-    for(const fixed of [[],allOtherPnl()]){
-      const pnlEntries=[...fixed,entry],pnl=won+(fixed.length?1460:0);
-      const y={year:2026,accounts:[],months:[{m:3,pnl,pnlEntries}]},h=ledgerDialog(y);
-      const before=JSON.stringify(y),html=h.openMonth();
-      assert.equal(bitcoinField(h)?.value,'','일치하는 원화 항목만 전용 칸을 채운다');
-      assert.match(html,/id="pnlOther" open/);
-      assert.equal(h.query('[data-pnl-del]').length,1);
-      assert.equal(h.query('[data-pnl-entry="0"][data-k="broker"]')[0].value,entry.broker);
-      assert.equal(h.query('[data-pnl-entry="0"][data-k="label"]')[0].value,entry.label);
-      if(entry.currency==='USD'){
-        assert.equal(h.query('[data-pnl-entry="0"][data-k="krw"]')[0].value,'-104,000');
-        assert.match(h.node('pnlEntryRows').innerHTML,/<option value="USD" selected>/);
-      }
-      assert.equal(JSON.stringify(y),before);assert.deepEqual(h.saves,[]);
-      h.submit();
-      assert.deepEqual(ledgerPlain(y.months[0].pnlEntries),pnlEntries);
-      assert.equal(y.months[0].pnl,pnl);
-      const month=ledgerHtml(ledgerTabDoc(y),new Date(2030,9,16).getTime()).match(/data-month="3"[^]*?<\/button>/)[0];
-      assert.match(month,new RegExp(`빈칸 ${fixed.length?1:6}개 · 확인`),'추가 내역이 비트코인 전용 칸의 누락을 가리지 않는다');
-    }
-  });
-}
 
 test('월별 손익: 비트코인 손익은 기존 월·연·위 그래프에 한 번 합산된다',()=>{
   const y={year:2026,accounts:[],months:[
@@ -1664,8 +1585,7 @@ test('월 입력: 마지막 비트코인 내역을 지우면 자동 합계가 �
   for(const year of [2025,2026,2027]){
     const y={year,accounts:[],months:[{m:3,pnl:-800,total:1000000,pnlEntries:[bitcoinPnl(-800)]}]},h=ledgerDialog(y);
     h.openMonth();
-    if(year===2026)typeLedgerField(bitcoinField(h),'');
-    else h.query('[data-pnl-del="0"]')[0].onclick();
+    h.query('[data-pnl-del="0"]')[0].onclick();
     assert.equal(h.node('monthForm').pnl.readOnly,false);
     assert.equal(h.node('monthForm').pnl.value,'','자동 합계는 직접 적은 값이 아님');
     h.submit();
@@ -1677,13 +1597,13 @@ test('월 입력: 마지막 비트코인 내역을 지우면 자동 합계가 �
 
 test('월 입력: 항목 전환 뒤 비우면 같은 창에서 직접 적은 합계만 되살리고 새 직접 입력도 저장한다',()=>{
   const y={year:2026,accounts:[],months:[{m:3,pnl:1200,total:1000000}]},h=ledgerDialog(y);
-  h.openMonth();typeLedgerField(bitcoinField(h),'-800');
+  h.openMonth();typeLedgerField(h.query('[data-pnl-fixed="0"]')[0],'-800');
   assert.equal(h.node('monthForm').pnl.value,'-800');
-  typeLedgerField(bitcoinField(h),'');
+  typeLedgerField(h.query('[data-pnl-fixed="0"]')[0],'');
   assert.equal(h.node('monthForm').pnl.value,'1,200');
   h.submit();assert.deepEqual(ledgerPlain(y.months),[{m:3,pnl:1200,total:1000000}]);
-  h.openMonth();typeLedgerField(bitcoinField(h),'-800');h.submit();
-  h.openMonth();typeLedgerField(bitcoinField(h),'');h.input('pnl','0');h.submit();
+  h.openMonth();typeLedgerField(h.query('[data-pnl-fixed="0"]')[0],'-800');h.submit();
+  h.openMonth();typeLedgerField(h.query('[data-pnl-fixed="0"]')[0],'');h.input('pnl','0');h.submit();
   assert.deepEqual(ledgerPlain(y.months),[{m:3,pnl:0,total:1000000}]);
 });
 
