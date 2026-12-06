@@ -357,7 +357,8 @@ function openMonth(y, n){
     help.addEventListener("beforetoggle",e=>{if(e.newState==="open"){place();requestAnimationFrame(place);}});
     help.addEventListener("toggle",e=>{if(e.newState==="open")place();});
   });
-  let manualPnl=f.pnl.value;
+  // 저장된 상세 내역의 합계는 손입력값이 아니다. 마지막 내역을 지울 때 그 자동 합계를 되살리지 않는다.
+  let manualPnl=Array.isArray(m.pnlEntries)&&m.pnlEntries.length?"":f.pnl.value;
   const entries=()=>[...fixed.filter(ledgerPnlEntered),...extra];
   const update=()=>{
     const rows=entries(), wasAuto=f.pnl.readOnly;f.pnl.readOnly=!!rows.length;

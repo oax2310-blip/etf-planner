@@ -1629,3 +1629,30 @@ test('월별 손익: 비트코인 손익은 기존 월·연·위 그래프에 �
   near(chart.rate.at(-1).v,4.03,'연 수익률과 같은 누적 그래프');
   assert.equal(c.yearSummary(y).pnl,40000);
 });
+
+test('월 입력: 마지막 비트코인 내역을 지우면 자동 합계가 손입력 손익으로 남지 않는다',()=>{
+  for(const year of [2025,2026,2027]){
+    const y={year,accounts:[],months:[{m:3,pnl:-800,total:1000000,pnlEntries:[bitcoinPnl(-800)]}]},h=ledgerDialog(y);
+    h.openMonth();
+    if(year===2026)typeLedgerField(bitcoinField(h),'');
+    else h.query('[data-pnl-del="0"]')[0].onclick();
+    assert.equal(h.node('monthForm').pnl.readOnly,false);
+    assert.equal(h.node('monthForm').pnl.value,'','자동 합계는 직접 적은 값이 아님');
+    h.submit();
+    assert.deepEqual(ledgerPlain(y.months),[{m:3,total:1000000}]);
+    assert.equal(c.yearSummary(y).pnl,0);
+    assert.deepEqual(c.ledgerChartData(y,new Date(2030,1,1)).won,[]);
+  }
+});
+
+test('월 입력: 항목 전환 뒤 비우면 같은 창에서 직접 적은 합계만 되살리고 새 직접 입력도 저장한다',()=>{
+  const y={year:2026,accounts:[],months:[{m:3,pnl:1200,total:1000000}]},h=ledgerDialog(y);
+  h.openMonth();typeLedgerField(bitcoinField(h),'-800');
+  assert.equal(h.node('monthForm').pnl.value,'-800');
+  typeLedgerField(bitcoinField(h),'');
+  assert.equal(h.node('monthForm').pnl.value,'1,200');
+  h.submit();assert.deepEqual(ledgerPlain(y.months),[{m:3,pnl:1200,total:1000000}]);
+  h.openMonth();typeLedgerField(bitcoinField(h),'-800');h.submit();
+  h.openMonth();typeLedgerField(bitcoinField(h),'');h.input('pnl','0');h.submit();
+  assert.deepEqual(ledgerPlain(y.months),[{m:3,pnl:0,total:1000000}]);
+});
