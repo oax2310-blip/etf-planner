@@ -1744,3 +1744,31 @@ test('전량 손절 양쪽의 시각이 불명이면 옛 분할매수 원장의 
     assert.equal(h.writes.length,writes,bad+'/'+edit);
   }
 });
+
+for(const bad of ['cut','buy','both','none'])for(const edit of ['resize','cancel']){
+  test(`평단 공란이며 잔여 보유가 충분한 손절의 순서 보호: ${bad}/${edit}`,()=>{
+    const h=averageRebuy(8,null),cut='cut:example-rebuy:0';
+    h.card.cuts=[];
+    h.ctx.applyRebuyCut(0,{shares:4,price:10000});
+    h.alloc.trades[cut].at=bad==='cut'||bad==='both'?0:'2026-12-04T09:00:00Z';
+    h.ctx.applyRebuyBuy(0,0,{shares:1,price:8000});
+    const buy=h.alloc.trades[h.key];
+    buy.at=bad==='buy'||bad==='both'?9999:'2026-12-04T10:00:00Z';
+    // 평단·전량 매도·부족한 잔량에 기대지 않고 순서 불명 분기만 검증한다.
+    assert.equal(h.item.averagePrice,undefined);
+    assert.equal(buy.items[0].avgFresh,undefined);
+    assert.equal(h.item.shares,5);
+    assert.equal(buy.items[0].shares,1);
+    assert.ok(h.item.shares>buy.items[0].shares);
+    const before=JSON.stringify([h.ctx.state,h.alloc]),writes=h.writes.length;
+    h.ctx.applyRebuyCut(0,edit==='cancel'?null:{shares:3,price:10000});
+    if(bad==='none'){
+      assert.equal(h.item.shares,edit==='cancel'?9:6,'유효한 시각이면 옛 부분 손절의 정상 변경을 허용');
+      assert.equal(h.card.cuts[0]?.shares,edit==='cancel'?undefined:3);
+    }else{
+      assert.equal(h.item.shares,5);
+      assert.equal(JSON.stringify([h.ctx.state,h.alloc]),before);
+      assert.equal(h.writes.length,writes);
+    }
+  });
+}
