@@ -3356,6 +3356,7 @@ test('보유 합산에서 한 계좌라도 빠지거나 회차 가격·시세·�
   r.prices.fx.close=1000;
   const quote=r.prices.stocks.AAA;delete r.prices.stocks.AAA;blocked(/예상 평단 · 연결 계좌의 현재 시세/);
   r.prices.stocks.AAA=quote;
+  r.item.buyPlan.stages.push({id:'last',price:130,shares:2,amount:26}); // 두 기준가 점은 남겨 곡선의 오류 안내를 확인한다.
   r.item.buyPlan.stages[1].price=null;blocked(/예상 평단 · 남은 회차의 기준가/);
 });
 
@@ -5066,4 +5067,94 @@ test('분할매수: 목표 편집은 저장하되 먼저 바뀐 목적 회차의
   assert.equal(r.store.doc.allocation.groups[0].items[0].target,15);
   assert.equal(r.store.doc.allocation.groups[0].items[0].buyPlan.stages[0].execPrice,11000);
   assert.equal(r.document.activeElement,r.document.body);
+});
+
+test('곡선 후속: 다른 선이 강조돼도 일부만 완료한 다회차 묶음 칩은 첫 미완료 기준가와 평단을 보인다',()=>{
+  const r=setup({budget:100,price:9500,end:null,names:['25일선','80일선','32주선'],
+    ma:{'25일선':10000,'80일선':12000,'32주선':15000}});
+  r.item.averagePrice=8000;
+  r.item.buyPlan.buys={
+    '25일선:0':{price:10000,actual:2,plannedActual:4,shares:2,plannedShares:4},
+    '80일선:0':{price:12000,actual:1.2,shares:1,plannedShares:1},
+  };
+  r.render();
+  const input=k=>r.inputs('[data-purchase-buy-shares]').find(x=>x.dataset.key===k);
+  const qty=Number(input('80일선:1').attrs.max);
+  assert.ok(qty>0&&Number(input('80일선:2').attrs.max)>0);
+  assert.match(r.html(),/class="bp-core warn"/,'다른 선의 부분 체결이 강조됨');
+  const chip=r.input('[data-curve-pick="1"]'),before=JSON.stringify(r.doc);
+  chip.onclick();
+  assert.match(r.html(),/class="bp-tip[^"]*"[^>]*><b>₩13000<\/b><span>₩(\d+)<\/span>/);
+  const expected=Math.floor((10*8000+2*10000+qty*13000)/(12+qty));
+  assert.equal(curveTipAverage(r),expected,'완료분은 중복하지 않고 말풍선 기준가에 해당하는 회차까지 합산');
+  assert.equal(JSON.stringify(r.doc),before);
+});
+
+test('곡선 후속: 마지막 미완료 다회차 묶음의 칩 평단은 전역 최종 평단과 구분한다',()=>{
+  const r=setup({budget:100,price:9500,end:null,names:['25일선','80일선','32주선'],
+    ma:{'25일선':10000,'80일선':12000,'32주선':15000}});
+  r.item.averagePrice=8000;
+  r.item.buyPlan.buys={
+    '25일선:0':{price:10000,actual:2,plannedActual:4,shares:2,plannedShares:4},
+    '32주선:0':{price:15000,actual:1.5,shares:1,plannedShares:1,next:null}
+  };
+  r.render();
+  const open=r.inputs('[data-purchase-buy]').filter(x=>!x.checked).map(x=>x.dataset.key);
+  assert.deepEqual(open,['25일선:0','80일선:0','80일선:1','80일선:2']);
+  const before=JSON.stringify(r.doc);
+  assert.equal(curveAverage(r),12285,'전역 최종 평단은 80일선 3차까지 포함한다');
+  const chip=r.input('[data-curve-pick="1"]');
+  assert.match(chip.getAttribute('aria-label'),/^80일 기준가 보기/);
+  chip.onclick();
+  assert.match(r.html(),/class="bp-tip[^"]*"[^>]*><b>₩12000<\/b>/);
+  assert.equal(curveTipAverage(r),10842,'칩은 대표 회차인 80일선 1차까지의 평단을 표시한다');
+  assert.equal(curveAverage(r),12285,'칩을 골라도 전역 최종 평단은 그대로다');
+  assert.equal(JSON.stringify(r.doc),before);
+});
+
+test('곡선 후속: 다른 티커 단서가 없어도 0주로 내림된 환산 원장의 정확 수량을 인식한다',()=>{
+  const r=setup({currency:'USD',manual:true,fx:1000,price:120});
+  r.item.averagePrice=80;
+  r.item.buyPlan.stages=[
+    {id:'first',price:100,shares:2,plannedShares:5,actual:4,amount:10,partial:true},
+    {id:'next',price:120,shares:3,amount:3.6}
+  ];
+  const row={id:'a',shares:0,converted:true,exact:.5};
+  r.doc.allocation.trades={'buy:a:first':{qty:2,price:20000,value:4,items:[row]}};
+  r.render();
+  assert.equal(curveAverage(r),89.7,'환산 잔량은 주수가 아닌 남은 체결 금액 6만원으로 더함');
+  assert.match(r.html(),/보유 포함 예상 평단 · 환산|환산 최종 평단/);
+  for(const exact of [undefined,0]){
+    row.exact=exact;r.render();
+    assert.equal(curveAverage(r),91.25,'정확 수량이 없는 0주 원장은 환산 근거가 아님');
+  }
+});
+
+test('곡선 후속: 기준가가 하나뿐이면 곡선 안내만 숨기고 완료 가격 차트 안내는 유지한다',()=>{
+  const r=setup({manual:true});
+  assert.doesNotMatch(r.html(),/class="card bp-chart"|bp-average-note/);
+  r.change('[data-purchase-done]',true);
+  assert.doesNotMatch(r.html(),/class="card bp-chart"|bp-average-note/);
+  assert.match(r.html(),/class="price-chart-fallback">가격 차트 준비 중/);
+  r.change('[data-purchase-done]',false);
+  r.item.buyPlan.stages[0]={id:'s',price:10000,partial:true,shares:1,actual:1};
+  r.render();
+  assert.doesNotMatch(r.html(),/class="card bp-chart"|bp-average-note|price-chart-fallback/);
+});
+
+test('곡선 후속: 비트코인 기준가와 평단은 정수 달러, 평단의 1달러 미만은 올리지 않는다',()=>{
+  const r=setup({bitcoin:true,currency:'USD',manual:true,price:60000.5,fx:1000});
+  r.ctx.priceText=(v,c)=>c==='USD'?'$'+v.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}):roundedWon(v);
+  r.item.averagePrice=50000.99;
+  r.item.buyPlan.stages=[{id:'first',price:60000.5,shares:.01},{id:'next',price:70000.91,shares:.01}];
+  const before=JSON.stringify(r.doc);r.render();
+  const card=()=>r.html().match(/<section class="card bp-chart"[\s\S]*?<\/section>/)[0];
+  const tip=()=>card().match(/class="bp-tip[^"]*"[^>]*><b>([^<]+)<\/b><span>([^<]+)<\/span>/)?.slice(1);
+  assert.deepEqual(tip(),['$60,001','$50,000']);
+  assert.match(card(),/(?:최종 |최종 평단\(보유 포함\) <b>)\$60,000</);
+  r.input('[data-curve-pick="0"]').onclick();
+  assert.deepEqual(tip(),['$60,001','$55,000']);
+  r.input('[data-curve-pick="1"]').onclick();
+  assert.deepEqual(tip(),['$70,001','$60,000']);
+  assert.equal(JSON.stringify(r.doc),before);
 });

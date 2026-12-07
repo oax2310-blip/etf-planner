@@ -618,7 +618,8 @@ function purchaseAverages({rows,items,it,sum,now,cur,fx,trades}){
     if(r.tradeTicker||!r.recorded)return otherCode(it,r.tradeTicker||assetTradeTicker(r.tradeItem));
     const reflected=trades?.[r.key]?.items;
     // 옛 체결의 코드가 빠져도 다른 단위로 반영한 원장을 동일 종목의 주수로 합치지 않는다.
-    return Array.isArray(reflected)&&reflected.some(row=>row?.converted&&finite(row.shares)>0)||
+    return Array.isArray(reflected)&&reflected.some(row=>row?.converted&&
+      (finite(row.shares)>0||finite(row.shares)===0&&plus(row.exact)!==null))||
       !!r.found&&otherCode(it,assetTradeTicker(r.tradeItem));
   };
   const converted=holding.some(account=>otherCode(it,assetTradeTicker(account)))||rows.some(r=>!r.done&&tracksElsewhere(r));
@@ -655,30 +656,38 @@ function purchaseAverages({rows,items,it,sum,now,cur,fx,trades}){
   }
   return {at,end:added?cost/qty/rate:base,now:base,converted,exact:{at:exactAt,end:added?exactAverage():exactNow,now:exactNow}};
 }
-// 표시에서만 원 미만·센트 미만을 버린다. 계산과 좌표에서는 자르지 않는다.
-function purchaseCurveAverageText(value,currency,exact){
-  const places=currency==="USD"?2:0;
+// 표시에서만 원 미만·센트 미만을 버린다. 코인 곡선은 기준가와 같이 정수 달러로 표시하되 평단은 올리지 않는다.
+// 계산과 좌표에서는 자르지 않는다.
+function purchaseCurveAverageText(value,currency,exact,wholeDollar){
+  const places=currency==="USD"&&!wholeDollar?2:0;
+  const format=v=>wholeDollar?`$${nf1.format(v)}`:priceText(v,currency);
   if(exact&&exact[0]>=0n){
     const scale=places?100n:1n,units=exact[0]*scale/exact[1];
-    if(units<=(1n<<51n))return priceText(Number(units)/Number(scale),currency);
+    if(units<=(1n<<51n))return format(Number(units)/Number(scale));
+    if(wholeDollar)return `$${units.toLocaleString("en-US")}`;
     return places?`$${(units/scale).toLocaleString("en-US")}.${String(units%scale).padStart(2,"0")}`:`${units.toLocaleString("ko-KR")}원`;
   }
   // 값 자체의 가장 짧은 십진 표현을 자른다. 먼저 100을 곱하면 센트 경계가 반올림되어 바뀔 수 있다.
   const [mantissa,exponent="0"]=String(value).split("e"),[whole,fraction=""]=mantissa.split(".");
   const end=whole.length+Number(exponent)+places,digits=whole+fraction;
   const integer=end>0?Number(digits.slice(0,end).padEnd(end,"0")):0;
-  return priceText(integer/(places?100:1),currency);
+  return format(integer/(places?100:1));
 }
 // 곡선 카드(이평선·회차 기준가): 이동평균선 돌파는 선(단계)마다 점 하나(목표가는 따로), 직접 입력은 회차마다 점 하나를 회차표 순서로 같은 간격에 둔다.
-// 강조 회차(부분 체결 → 도달 미체결 → 다음)가 든 묶음은 그 회차 가격을 점으로 쓰고 나머지는 묶음의 첫 회차. 기준가가 있는 점이 둘보다 적으면 카드를 만들지 않는다.
+// 강조 회차(부분 체결 → 도달 미체결 → 다음)가 있으면 그 회차, 아니면 기준가가 있는 첫 미완료 회차를 대표로 고른다.
+// 미완료 기준가가 없으면 묶음의 첫 유효 기준가를 쓰고, 기준가가 있는 점이 둘보다 적으면 카드를 만들지 않는다.
 // 화면: 곡선(세로 22~83px, 높이는 아래 글자 위치에 따라 91~111px)과 아래 회차 칩. 직접 입력 카드에는 제목도 둔다. 기본은 현재가를 곡선 위(강조 회차에 가까운 구간)에 둔다.
 // 회차 칩을 누르면 그 회차 기준가·예상 평단을 말풍선(숫자 2줄)으로 보인다. 같은 칩을 다시 누르거나 카드의 다른 곳을 누르면 기본으로 돌아간다(pick: 화면 상태).
 // 위 자리의 HTML 말풍선(z-index 1)은 곡선 SVG(z-index 2) 아래에 놓이고, 곡선 모양으로 자른 카드 배경의 불투명 면에 겹친 부분이 가려진다.
 // 옆·아래 자리의 말풍선(z-index 3)은 곡선 SVG 위에 놓인다.
-function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,isWarn,groupDone,pick,plotW,fallback}){
-  const groups=[],avgPt=(v,exact)=>purchaseCurveAverageText(v,cur,exact);
+function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,wholeDollar,isWarn,groupDone,pick,plotW,fallback}){
+  const groups=[],avgPt=(v,exact)=>purchaseCurveAverageText(v,cur,exact,wholeDollar);
   rows.forEach((r,i)=>{const key=r.line?(r.line.key==="end"?"end":r.line.line):`#${i}`;let gr=groups.at(-1);if(!gr||gr.key!==key)groups.push(gr={key,rows:[],idx:[]});gr.rows.push(r);gr.idx.push(i);});
-  const pts=groups.map(gr=>{const k=gr.rows.indexOf(focus),j=k>=0&&gr.rows[k].price>0?k:gr.rows.findIndex(r=>r.price>0);return j<0?null:{gr,row:gr.rows[j],i:gr.idx[j],focus:j===k};}).filter(Boolean); // 강조 회차도 기준가가 있을 때만 점
+  const pts=groups.map(gr=>{
+    const k=gr.rows.indexOf(focus),open=gr.rows.findIndex(r=>!r.done&&r.price>0);
+    const j=k>=0&&gr.rows[k].price>0?k:open>=0?open:gr.rows.findIndex(r=>r.price>0);
+    return j<0?null:{gr,row:gr.rows[j],i:gr.idx[j],focus:j===k};
+  }).filter(Boolean);
   if(pts.length<2)return "";
   // viewBox 폭은 그래프의 실제 폭(px)이라 늘이거나 줄이지 않고 1:1로 그린다(곡선 22~83px, 높이는 아래 글자 위치에 따라 91~111px, 글자·말풍선 크기 그대로).
   // 가장 높은 점의 가격 글자는 그래프 맨 위에 둔다(TOP=22). 높이 H는 '최종' 글자(또는 가장 낮은 점·끝 가격 글자)가 끝나는 곳까지라 칩 줄 선에 붙는다.
@@ -700,7 +709,7 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,isWar
   const priorX=pts.reduce((x,p,k)=>p.row.done&&X(k)<nextX?X(k):x,0);
   const present=avg?.now>0?{x:(priorX+nextX)/2,v:avg.now}:null;
   const forecast=[...(present?[present]:[]),...future];
-  const avgOf=(p,values=avg)=>p.row.done?null:(p.gr.idx.includes(future.at(-1)?.i)?values?.end:values?.at?.[p.i])??null;
+  const avgOf=(p,values=avg)=>p.row.done?null:values?.at?.[p.i]??null;
   const vals=[...pts.map(p=>p.row.price),...forecast.map(p=>p.v),present?now:null].filter(v=>v>0),lo=Math.min(...vals),hi=Math.max(...vals),flat=!(hi-lo>Math.abs(hi)*1e-9);
   const Y=v=>flat?(TOP+BOT)/2:BOT-(BOT-TOP)*(v-lo)/(hi-lo);
   const ctrl=(list,k,monotone=false)=>{
@@ -840,7 +849,7 @@ function renderPurchases(){
     if(it.buyPlan.wait)return waitCard({g,it},s,currentNotes.get(it.id));
     const plan=it.buyPlan, lines=plan.lines, entry=lines?lineEntry(it):null, trade=lineOptions(it),target=targetsOf(it,plan,s)[0],p=purchaseSummary(plan,entry,trade), id=escA(it.id);
     const cur=planCurrency(plan,it), q=currentQuote(it), now=q&&q.currency===cur?q.close:null, up=purchaseDirection(plan)==="up";
-    const pt=v=>priceText(v,cur), kind=purchaseQuoteKind(it.ticker), rowPt=v=>kind==="코인"&&cur==="USD"?`$${nf1.format(Math.round(v))}`:pt(v), alertable=purchaseAlertable(it);
+    const pt=v=>priceText(v,cur),kind=purchaseQuoteKind(it.ticker),wholeDollar=kind==="코인"&&cur==="USD",rowPt=v=>wholeDollar?`$${nf1.format(Math.round(v))}`:pt(v), alertable=purchaseAlertable(it);
     // 회차 줄(두 방식 공통 모양): 이동평균선 돌파는 키(data-key), 직접 입력은 순번(data-stage)으로 체크·체결을 저장한다.
     const selection=lines?purchaseLineSelection(plan,entry,trade):{rows:[],skipped:[]},skippedKeys=new Set(selection.skipped.map(r=>r.key));
     const availableLevels=lines?purchaseLineLevels(lines,entry).filter(r=>!skippedKeys.has(r.key)):[];
@@ -973,14 +982,14 @@ function renderPurchases(){
     const avg=unit?{}:purchaseAverages({rows,items:accountItems,it,sum,now:reference,cur,fx:s.fx,trades:doc.allocation?.trades});
     const avgHint=avg.reason?`<p class="bp-average-note">예상 평단 · ${escA(avg.reason)}</p>`:!unit&&rows.some(r=>r.done)?'<p class="bp-average-note">지난 평단 · 기록 부족</p>':"";
     const chartCard=unit?purchaseChartView.markup(history):
-      purchaseCurveCard({id:it.id,rows,lines,focus,complete,rowPt,cur,now,avg,isWarn,groupDone:list=>list.every(r=>r.done),pick:purchaseCurvePick.get(it.id),plotW:purchasePlotW,fallback:avgHint+fallback});
+      purchaseCurveCard({id:it.id,rows,lines,focus,complete,rowPt,cur,now,avg,wholeDollar,isWarn,groupDone:list=>list.every(r=>r.done),pick:purchaseCurvePick.get(it.id),plotW:purchasePlotW,fallback:avgHint+fallback});
     const summary=`<section class="card bp-sum${complete?" complete":""}${weight.tone}" aria-label="계획 진행">
       <div class="bp-weight-track${parts.gap!==null?" has-target":""}" style="--bp-weight-progress:${weight.progress}%" aria-hidden="true"></div>
       <div class="bp-overview">
         <div class="bp-head"><h1 class="bp-name">${purchaseTitleButton(parts.head)}</h1>${p.count?`<span class="bp-count${complete?" done":""}">${p.done} / ${p.count}회 완료 (${pctDone}%)${partialCount?`<small> · 부분 ${partialCount}</small>`:""}</span>`:""}</div>
         <div class="bp-price"><strong class="bp-now">${now!==null?rowPt(now):"시세 대기"}</strong>${badge}</div>${bar}
         <div class="bp-meta"><div class="bp-meta-line"><span class="bp-shares">${shareLine}</span>${weight.text?`<span class="bp-gap">${weight.text}</span>`:""}</div><p class="alloc-link bp-goal" title="자산 배분 · 연결된 전체 계좌 합계 비중"><span>${parts.control}<span class="bp-gap-desktop">${parts.gapText}</span></span></p>${parts.weightScope?`<small class="bp-weight-scope">${parts.weightScope}</small>`:""}</div>${parts.hint}
-      </div>${goldNote(it)}${notes.map(t=>`<p class="buy-track-note">${t}</p>`).join("")}${purchaseNoteButtons(it,waits)}${dueBox}${purchaseAccountBox(it,s,accounts,sum)}${chartCard?"":avgHint+fallback}</section>${parts.warnings}`;
+      </div>${goldNote(it)}${notes.map(t=>`<p class="buy-track-note">${t}</p>`).join("")}${purchaseNoteButtons(it,waits)}${dueBox}${purchaseAccountBox(it,s,accounts,sum)}${chartCard?"":fallback}</section>${parts.warnings}`;
     return `<div data-purchase-item="${id}" class="bp">${summary}${chartCard}
       <div class="section-heading"><h2 id="purchaseCheckTitle">분할매수 체크</h2>${alertLine}</div>
       <section class="purchase-table${completedOpen?"":" hide-completed"} no-alert${btcTable?" btc":""}" id="purchaseTable" aria-labelledby="purchaseCheckTitle">
