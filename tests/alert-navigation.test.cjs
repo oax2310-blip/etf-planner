@@ -104,8 +104,9 @@ function page(initial={},assets={}){
   const node=name=>({name,dataset:{},classList:{toggle(){},add(){},remove(){}},closest:()=>null,style:{setProperty(){}},
     isConnected:true,getClientRects:()=>[{}],getBoundingClientRect:()=>({top:240,height:60,bottom:60}),focus:()=>calls.focused.push(name),
     scrollIntoView:()=>calls.scrolled.push(name),addEventListener(){}});
-  const nodes=Object.fromEntries(['plansView','buysView','futuresView','rebuyView','planMain','rebuyMain','alertForm','alertFormError','alertsDialog','futureRebuyPanel','futureBuyCard'].map(name=>[name,node(name)]));
+  const nodes=Object.fromEntries(['plansView','buysView','futuresView','rebuyView','planMain','rebuyMain','alertForm','alertFormError','alertsDialog','futureRebuyPanel','futureBuyCard','frCuts','frBuys','rCuts','rBuys'].map(name=>[name,node(name)]));
   nodes.alertsDialog.showModal=()=>nodes.alertsDialog.open=true;nodes.alertsDialog.close=()=>nodes.alertsDialog.open=false;
+  for(const name of ['frCuts','frBuys','rCuts','rBuys'])Object.assign(nodes[name],{open:false,querySelector:()=>null});
   const top=node('top');top.querySelector=()=>({offsetTop:20});
   const tabs=['plans','buys','futures','rebuy'].map(tab=>{const b=node(tab);b.dataset.tab=tab;b.addEventListener=(_,fn)=>b.onclick=fn;return b;});
   const cards=[],rules=[];
@@ -120,7 +121,7 @@ function page(initial={},assets={}){
     history:{replaceState:(_,__,hash)=>ctx.location.hash=hash},save:()=>calls.saves++,
     assetStore:{doc:assets,subscribe:fn=>assetListeners.push(fn)},
     renderPlans:()=>calls.tabs.push('plans'),renderRebuy:()=>calls.tabs.push('rebuy'),renderFutures:()=>calls.tabs.push('futures'),
-    purchasePlanner:{select:(id,...extra)=>calls.selectedBuys.push(extra.length?[id,...extra]:id),render:()=>calls.tabs.push('buys')},futureRebuyExpanded:false,priceData:null});
+    purchasePlanner:{select:(id,...extra)=>calls.selectedBuys.push(extra.length?[id,...extra]:id),render:()=>calls.tabs.push('buys')},futureRebuyExpanded:false,futureTableState:{cuts:{open:false},buys:{open:false}},priceData:null});
   for(const file of ['js/ma-ladder.js','js/core.js','js/assets-calc.js','js/rebuy.js','js/alerts.js','js/alert-target.js','js/push.js'])vm.runInContext(source(file),ctx);
   const renderRebuy=ctx.renderRebuy;
   ctx.renderRebuy=()=>calls.tabs.push('rebuy');
@@ -197,6 +198,87 @@ test('달러선물 손절·재매수 알림은 접힌 손절 영역만 펼치며
   assert.equal(b.ctx.futureCompletedOpen,false,'완료 회차 접기는 그대로');assert.equal(b.ctx.futureRebuyExpanded,false);
 });
 
+function linkAlertRow(p,table,attr,value,{hidden=false,done=false}={}){
+  const line=p.node('alert-row'),fold=p.node('fold');
+  line.closest=sel=>sel==='#rebuyCutRest[hidden]'&&hidden?fold:sel==='details'?table:null;
+  const input={disabled:false,closest:sel=>sel==='.purchase-row:not(.done)'&&!done?line:null};
+  table.querySelector=sel=>sel===`[${attr}="${value}"]`?input:null;
+  return line;
+}
+
+for(const [side,rule,table,other,attr,key] of [
+  ['손절','trade:future-rebuy:cut:1','frCuts','frBuys','data-fcut','1'],
+  ['재매수','trade:future-rebuy:buy:stage:3:2','frBuys','frCuts','data-fbuy','3:1'],
+])test(`달러선물 ${side} 알림은 현재 도달하지 않은 접힌 표를 열고 그 회차로 이동한다`,()=>{
+  const p=page({futures:{positions:[],levels:[],rebuy:{currentPrice:1350}}}),before=p.records();
+  linkAlertRow(p,p.nodes[table],attr,key);
+  const kind=table==='frCuts'?'cuts':'buys',otherKind=kind==='cuts'?'buys':'cuts';
+  // 손절의 반대쪽은 열어 두고 재매수의 반대쪽은 접어 둔다.
+  const otherOpen=kind==='cuts';
+  p.nodes[other].open=p.ctx.futureTableState[otherKind].open=otherOpen;
+  // 복귀 뒤 다시 그릴 때까지는 표와 화면 초점을 건드리지 않는다.
+  p.ctx.document.hidden=true;
+  p.open({ticker:'202612',ruleId:rule,line:'알림 문구보다 ruleId 우선'});
+  assert.equal(p.nodes[table].open,false);assert.deepEqual(p.calls.focused,[]);
+  p.ctx.document.hidden=false;p.ctx.render();p.flush();
+  assert.equal(p.nodes[table].open,true);assert.equal(p.nodes[other].open,otherOpen);
+  assert.equal(p.ctx.futureTableState[kind].open,true);assert.equal(p.ctx.futureTableState[otherKind].open,otherOpen);
+  assert.deepEqual(p.calls.focused,['alert-row']);
+  assert.equal(p.calls.scrolled.length,1);
+  assert.equal(p.ctx.location.hash,'#futures');assert.equal(p.records(),before);
+});
+
+test('일반 재매수 손절 알림은 선택한 종목의 숨은 미완료 손절만 펼친다',()=>{
+  const p=page({rebuy:{items:[{id:'test:card',ticker:'TEST'},{id:'other',ticker:'TEST'}]}});
+  const folds=vm.runInContext(`(()=>{
+    const s={started:false,cuts:[],tranches:[]};
+    return rebuyItems(state).map(r=>{const fold=rebuyFoldState(r,s);fold.tables.cuts.open=false;fold.tables.buys.open=false;return fold;});
+  })()`,p.ctx);
+  const [fold,other]=folds,before=p.records(),table=p.nodes.rCuts;
+  const line=linkAlertRow(p,table,'data-cut','7',{hidden:true});
+  line.closest=sel=>sel==='#rebuyCutRest[hidden]'&&!fold.rest?{}:sel==='details'?table:null;
+  p.open({ticker:'TEST',ruleId:'trade:rebuy:test:card:cut:7',line:'재매수 손절 8회'});
+  assert.equal(fold.rest,true);assert.deepEqual(p.calls.focused,[],'숨은 줄은 다시 그릴 때까지 기다린다');
+  p.flush();
+  assert.equal(p.state().selectedRebuy,'test:card');
+  assert.equal(fold.tables.cuts.open,true);assert.equal(fold.tables.buys.open,false);
+  assert.equal(fold.cuts,false);assert.equal(other.rest,false);assert.equal(other.tables.cuts.open,false);
+  assert.deepEqual(p.calls.focused,['alert-row']);
+  assert.equal(p.ctx.location.hash,'#rebuy');assert.equal(p.records(),before);
+});
+
+test('일반 재매수 알림의 이름·단계·회차가 맞을 때만 그 줄을 강조한다',()=>{
+  for(const [name,done,wanted] of [['60일선',false,'alert-row'],['25선',false,'rBuys'],['%FF',false,'rBuys'],['60일선',true,'rBuys']]){
+    const p=page({rebuy:{id:'r',ticker:'TEST',stages:[{name:'60일선',price:100}]}});
+    const before=p.records();
+    linkAlertRow(p,p.nodes.rBuys,'data-tranche-done','0:2',{done});
+    const nameKey=name==='%FF'?name:encodeURIComponent(name);
+    p.open({ticker:'TEST',ruleId:`trade:rebuy:r:buy:${nameKey}:0:3`});
+    assert.equal(p.nodes.rBuys.open,true);assert.equal(p.nodes.rCuts.open,false);
+    assert.deepEqual(p.calls.focused,[wanted]);assert.equal(p.records(),before);
+  }
+});
+
+test('옛 알림은 알려진 문구의 표만 열고, 해석할 수 없는 규칙은 표를 열지 않는다',()=>{
+  const hold={futures:{positions:[],levels:[],rebuy:{}},rebuy:{id:'r',ticker:'TEST'}};
+  for(const [ticker,line,ruleId,wanted] of [
+    ['202612','달러선물 신저점 손절 시작','','frCuts'],
+    ['202612','달러선물 손절 3회','','frCuts'],
+    ['202612','달러선물 재매수 25선 3차','','frBuys'],
+    ['TEST','재매수 신저점 이탈','','rCuts'],
+    ['TEST','재매수 손절 2회','','rCuts'],
+    ['TEST','재매수 25일선 2차','','rBuys'],
+    ['TEST','재매수 기타 알림','','rebuyMain'],
+    ['TEST','재매수 손절 2회','trade:rebuy:r:other','rebuyMain'],
+    ['202612','달러선물 손절 2회','trade:future-rebuy:other','futureRebuyPanel'],
+  ]){
+    const p=page(hold);
+    p.open({ticker,line,ruleId});
+    assert.deepEqual(p.calls.focused,[wanted],line);
+    assert.deepEqual(['frCuts','frBuys','rCuts','rBuys'].filter(n=>p.nodes[n].open),wanted.endsWith('Cuts')||wanted.endsWith('Buys')?[wanted]:[]);
+  }
+});
+
 test('기록이 아직 없으면 기다리고 수동 탭 전환 뒤에는 알림으로 다시 이동하지 않는다',()=>{
   const p=page();p.open({ticker:'TEST',line:'분할매도 첫 매도'});
   assert.match(p.ctx.location.hash,/^#alert\?/);
@@ -262,7 +344,7 @@ test('렌더 직후 수동 메뉴 이동은 예약된 스크롤을 취소한다'
 test('ruleId의 메뉴와 legacy 재매수 ID를 라벨보다 우선한다',()=>{
   const p=page({rebuy:{ticker:'TEST'}}),before=p.records();
   p.open({ticker:'TEST',line:'분할매도 첫 매도',ruleId:'trade:rebuy:legacy-0:breakdown'});
-  assert.equal(p.state().tab,'rebuy');assert.deepEqual(p.calls.focused,['rebuyMain']);assert.equal(p.records(),before);
+  assert.equal(p.state().tab,'rebuy');assert.deepEqual(p.calls.focused,['rCuts']);assert.equal(p.records(),before);
   const r=page({plans:[{id:'plan',ticker:'TEST'}],alerts:{rules:[{id:'rule',ticker:'TEST',period:60,unit:'일선'}]}});
   const node=r.node('rule');node.dataset.alertRule='rule';r.rules.push(node);
   r.open({ticker:'TEST',line:'60일선',ruleId:'rule'});assert.equal(r.nodes.alertsDialog.open,true);assert.deepEqual(r.calls.focused,['rule']);
@@ -320,7 +402,7 @@ test('재매수 알림은 옛 단일·이전 ID·실제 ID·규칙 ID 없는 유
     p.open({ticker:second.ticker,line:old.label,ruleId});
     assert.equal(p.picked(),'둘째 계좌');
     assert.equal(p.state().selectedRebuy,selectedId);
-    assert.deepEqual(p.calls.focused,['rebuyMain']);
+    assert.deepEqual(p.calls.focused,['rBuys']);
     assert.equal(p.ctx.location.hash,'#rebuy');
     assert.equal(p.records(),records);
   }
@@ -333,7 +415,7 @@ test('재매수 알림은 옛 단일·이전 ID·실제 ID·규칙 ID 없는 유
   vm.runInContext('state.rebuy.items.push(restoredRebuy)',delayed.ctx);
   delayed.ctx.render();delayed.flush();
   assert.equal(delayed.picked(),'둘째 계좌');
-  assert.deepEqual(delayed.calls.focused,['rebuyMain']);
+  assert.deepEqual(delayed.calls.focused,['rBuys']);
 });
 
 test('재매수 이동 보류는 탭이나 삭제 알림의 카드 방문을 바꾸지 않는다',()=>{

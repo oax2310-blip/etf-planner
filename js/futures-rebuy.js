@@ -26,7 +26,11 @@ function futureRebuyOpenNow(keys){if(keys.some(k=>!futureRebuySeen.includes(k)))
 // kind 표를 지금 펼칠지(key: 매매 시점 회차, 없으면 ""). bindFutureTable은 그 표의 열기·접기와 표 안 체크·입력을 기억한다.
 function futureTableOpen(kind,key){const t=futureTableState[kind];if(key&&key!==t.due)t.open=null;t.due=key;return t.open??!!key;}
 function bindFutureTable(kind,box,key){
-  const t=futureTableState[kind];box.ontoggle=()=>{t.open=box.open===!!key?null:box.open;};
+  const t=futureTableState[kind];box.ontoggle=()=>{
+    // 알림 이동·입력으로 명시적으로 연 표는 지금 도달이 기본이어도 시세 되돌림 뒤 열린 상태를 유지한다.
+    if(box.open&&t.open===true)return;
+    t.open=box.open===!!key?null:box.open;
+  };
   box.addEventListener("change",()=>{t.open=true;},true); // 체크·입력 처리(다시 그리기)보다 먼저 열린 상태를 남긴다
 }
 
