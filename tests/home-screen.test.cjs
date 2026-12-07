@@ -289,7 +289,7 @@ function pngSize(file) {
 }
 
 test('매니페스트와 Apple Touch 아이콘이 실제 크기의 투명 PNG를 읽고, 매니페스트 PNG 주소는 내용과 일치한다', () => {
-  const files = [['icons/planner-192.png', '192x192'], ['icons/planner-512.png', '512x512']];
+  const files = ['32x32', '48x48', '64x64', '192x192', '512x512'].map(size => [`icons/planner-${size.split('x')[0]}.png`, size]);
   assert.equal(manifest.icons.length, files.length);
   for (const [file, size] of files) {
     const icon = manifest.icons.find(icon => icon.sizes === size);
@@ -302,6 +302,49 @@ test('매니페스트와 Apple Touch 아이콘이 실제 크기의 투명 PNG를
   for (const [file, size] of [...files, ['icons/apple-touch-icon.png', '180x180']]) {
     assert.equal(pngSize(file), size);
     assert.equal(fs.readFileSync(path.join(root, file))[25], 6, `${file}: 투명도(RGBA) PNG`);
+  }
+});
+
+// 8비트 RGBA·비인터레이스 PNG의 불투명 영역(알파 > 8) 가로·세로 비율. 로고가 아이콘을 얼마나 채우는지 잰다.
+function logoCover(file) {
+  const data = fs.readFileSync(path.join(root, file));
+  const width = data.readUInt32BE(16), height = data.readUInt32BE(20);
+  assert.deepEqual([data[24], data[25], data[28]], [8, 6, 0], `${file}: 8비트 RGBA 비인터레이스`);
+  const chunks = [];
+  for (let pos = 8; pos < data.length;) {
+    const size = data.readUInt32BE(pos);
+    if (data.toString('ascii', pos + 4, pos + 8) === 'IDAT') chunks.push(data.subarray(pos + 8, pos + 8 + size));
+    pos += size + 12;
+  }
+  const raw = zlib.inflateSync(Buffer.concat(chunks)), stride = width * 4;
+  let prev = Buffer.alloc(stride), minX = width, minY = height, maxX = -1, maxY = -1;
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)], line = Buffer.from(raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1)));
+    for (let i = 0; i < stride; i++) {
+      const a = i >= 4 ? line[i - 4] : 0, b = prev[i], c = i >= 4 ? prev[i - 4] : 0;
+      const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+      line[i] = (line[i] + [0, a, b, (a + b) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][filter]) & 255;
+    }
+    for (let x = 0; x < width; x++) if (line[x * 4 + 3] > 8) {
+      minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+    }
+    prev = line;
+  }
+  return [(maxX - minX + 1) / width, (maxY - minY + 1) / height];
+}
+
+test('PC 작업 표시줄용 작은 아이콘은 로고를 거의 꽉 채우고, 휴대폰 홈 화면은 여백 둔 192·512px를 고른다', () => {
+  // PC Chrome은 매니페스트 아이콘을 모두 받아 작업 표시줄·창 아이콘(24~48px)에 작은 크기를 쓴다. 192px를 줄이면
+  // 로고가 아이콘 폭의 약 59%라 다른 앱보다 작아 보인다. 휴대폰은 런처 이상 크기(hdpi 72px 이상)에 가장 가까운
+  // 큰 아이콘을 고르므로 64px 이하만 PC용으로 두면 휴대폰 홈 화면 모습(사용자 결정)은 그대로다.
+  for (const icon of manifest.icons) {
+    const size = Number(icon.sizes.split('x')[0]);
+    const [w, h] = logoCover(icon.src.split('?')[0]);
+    if (size >= 192) assert.ok(w > 0.5 && w < 0.65 && h > 0.5 && h < 0.65, `${icon.sizes}: 휴대폰용 여백 유지 (${w}, ${h})`);
+    else {
+      assert.ok(size <= 64, `${icon.sizes}: 휴대폰 런처 크기(72px 이상)보다 작아야 휴대폰이 고르지 않는다`);
+      assert.ok(w >= 0.85 && h >= 0.85, `${icon.sizes}: PC 작은 아이콘은 로고가 꽉 찬다 (${w}, ${h})`);
+    }
   }
 });
 
