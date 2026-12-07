@@ -119,7 +119,7 @@ function holdingsProfit(items,fx){
   if(missingFx)tip.push("환율 없음 · 달러 종목 합산 제외");
   else if(hasUsd)tip.push(`달러 종목은 현재 환율 ${nf2.format(fx)}원으로 환산 · 환차손익 제외`);
   const amount=profitAmount(profit),rate=cost>0?profit/cost*100:null;
-  return {count,eligible,missingFx,amount,rate,amountText:profitSigned(amount),rateText:profitRate(rate),amountTone:profitColor(amount),rateTone:profitColor(rate),tip:tip.join(" · ")};
+  return {count,eligible,missingFx,cost,amount,rate,amountText:profitSigned(amount),rateText:profitRate(rate),amountTone:profitColor(amount),rateTone:profitColor(rate),tip:tip.join(" · ")};
 }
 function holdingsProfitLine(items,fx){
   const t=holdingsProfit(items,fx);if(!t)return "";
