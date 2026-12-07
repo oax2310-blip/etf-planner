@@ -315,5 +315,11 @@ test('푸시 알림 아이콘은 홈 화면 아이콘과 따로 둔 투명 바�
   assert.equal(pngSize(file), '192x192');
   const data = fs.readFileSync(path.join(root, file));
   assert.equal(data[25], 6, `${file}: 투명도(RGBA) PNG`);
-  assert.ok(!manifest.icons.some(icon => icon.src === file), '홈 화면 설치 아이콘으로는 쓰지 않는다');
+  const base = new URL('https://oax2310-blip.github.io/etf-planner/manifest.webmanifest');
+  const pushIcon = new URL(file, base);
+  // 같은 파일은 버전 쿼리나 조각이 달라도 설치용으로 쓰지 않는다.
+  assert.ok(!manifest.icons.some(icon => {
+    const url = new URL(icon.src, base);
+    return url.origin === pushIcon.origin && url.pathname === pushIcon.pathname;
+  }), '홈 화면 설치 아이콘으로는 쓰지 않는다');
 });
