@@ -269,7 +269,7 @@ test('fitSide는 좁은 화면·숨겨진 목록과 관련 없는 전환에서 �
 });
 
 // 확장자·선언 크기만 맞고 실제 PNG가 없거나 잘린 경우도 잡는다. 외부 이미지 라이브러리를 쓰지 않는다.
-function pngSize(file) {
+function readPng(file) {
   assert.match(file, /^icons\/[\w-]+\.png$/);
   const data = fs.readFileSync(path.join(root, file));
   assert.equal(data.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', file);
@@ -277,19 +277,27 @@ function pngSize(file) {
   const compressed = [];
   let end = false;
   for (let pos = 8; pos < data.length;) {
+    assert.ok(pos + 12 <= data.length, `${file}: 잘린 PNG 청크`);
     const size = data.readUInt32BE(pos), type = data.toString('ascii', pos + 4, pos + 8);
-    assert.ok(pos + size + 12 <= data.length, `${file}: 잘린 ${type}`);
-    if (type === 'IDAT') compressed.push(data.subarray(pos + 8, pos + 8 + size));
-    pos += size + 12;
+    const payloadEnd = pos + 8 + size;
+    assert.ok(payloadEnd + 4 <= data.length, `${file}: 잘린 ${type}`);
+    assert.equal(zlib.crc32(data.subarray(pos + 4, payloadEnd)), data.readUInt32BE(payloadEnd), `${file}: ${type} CRC`);
+    if (type === 'IDAT') compressed.push(data.subarray(pos + 8, payloadEnd));
+    pos = payloadEnd + 4;
     if (type === 'IEND') { end = true; assert.equal(pos, data.length); }
   }
   assert.ok(end, `${file}: IEND`);
-  assert.ok(zlib.inflateSync(Buffer.concat(compressed)).length > 0, `${file}: 픽셀 데이터`);
-  return `${data.readUInt32BE(16)}x${data.readUInt32BE(20)}`;
+  const raw = zlib.inflateSync(Buffer.concat(compressed));
+  assert.ok(raw.length > 0, `${file}: 픽셀 데이터`);
+  return {data, raw, width: data.readUInt32BE(16), height: data.readUInt32BE(20)};
+}
+function pngSize(file) {
+  const {width, height} = readPng(file);
+  return `${width}x${height}`;
 }
 
 test('매니페스트와 Apple Touch 아이콘이 실제 크기의 투명 PNG를 읽고, 매니페스트 PNG 주소는 내용과 일치한다', () => {
-  const files = [['icons/planner-192.png', '192x192'], ['icons/planner-512.png', '512x512']];
+  const files = ['32x32', '48x48', '64x64', '192x192', '512x512'].map(size => [`icons/planner-${size.split('x')[0]}.png`, size]);
   assert.equal(manifest.icons.length, files.length);
   for (const [file, size] of files) {
     const icon = manifest.icons.find(icon => icon.sizes === size);
@@ -302,6 +310,47 @@ test('매니페스트와 Apple Touch 아이콘이 실제 크기의 투명 PNG를
   for (const [file, size] of [...files, ['icons/apple-touch-icon.png', '180x180']]) {
     assert.equal(pngSize(file), size);
     assert.equal(fs.readFileSync(path.join(root, file))[25], 6, `${file}: 투명도(RGBA) PNG`);
+  }
+});
+
+// 8비트 RGBA·비인터레이스 PNG에서 로고(알파 > 8)의 가로·세로 비율과 픽셀 면적, 투명 배경을 잰다.
+function logoCover(file) {
+  const {data, raw, width, height} = readPng(file);
+  assert.deepEqual([data[24], data[25], data[28]], [8, 6, 0], `${file}: 8비트 RGBA 비인터레이스`);
+  const stride = width * 4;
+  assert.equal(raw.length, (stride + 1) * height, `${file}: 스캔라인 길이`);
+  let prev = Buffer.alloc(stride), minX = width, minY = height, maxX = -1, maxY = -1;
+  let logo = 0, background = 0;
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)], line = Buffer.from(raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1)));
+    assert.ok(filter <= 4, `${file}: 잘못된 PNG 필터 (행 ${y}, ${filter})`);
+    for (let i = 0; i < stride; i++) {
+      const a = i >= 4 ? line[i - 4] : 0, b = prev[i], c = i >= 4 ? prev[i - 4] : 0;
+      const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+      line[i] = (line[i] + [0, a, b, (a + b) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][filter]) & 255;
+    }
+    for (let x = 0; x < width; x++) {
+      const alpha = line[x * 4 + 3];
+      if (alpha === 0) background++;
+      if (alpha <= 8) continue;
+      logo++;
+      minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+    }
+    prev = line;
+  }
+  return {w: (maxX - minX + 1) / width, h: (maxY - minY + 1) / height, area: logo / (width * height), background: background / (width * height)};
+}
+
+test('작은 아이콘은 로고를 거의 채우고, 192·512px 원본은 투명 여백을 유지한다', () => {
+  // 파일의 그림과 여백을 검사한다. 설치 시 어느 크기를 고를지는 브라우저·설치 경로의 판단이다.
+  for (const icon of manifest.icons) {
+    const file = icon.src.split('?')[0], size = Number(icon.sizes.split('x')[0]);
+    const {w, h, area, background} = logoCover(file);
+    assert.ok(background >= 0.1, `${file}: 완전히 투명한 배경 면적 10% (${background})`);
+    // 정상 5종의 채움은 약 24~62%. 끝점 두 점만으로 영역 검사를 통과하지 않도록 면적도 본다.
+    assert.ok(area >= 0.1, `${file}: 최소 로고 픽셀 면적 10% (${area})`);
+    if (size >= 192) assert.ok(w > 0.5 && w < 0.65 && h > 0.5 && h < 0.65, `${icon.sizes}: 큰 아이콘의 투명 여백 유지 (${w}, ${h})`);
+    else assert.ok(w >= 0.85 && h >= 0.85, `${icon.sizes}: 작은 아이콘의 로고 채움 (${w}, ${h})`);
   }
 });
 
