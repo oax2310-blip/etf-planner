@@ -593,6 +593,25 @@ test('분할 손절 표는 분할매도 회차표로 그리고, 부분 체결·�
   assert.match(html,/completed-fold-empty">모든 회차의 손절이 완료되었습니다/);
 });
 
+test('알림이 도달 중 접힌 달러선물 표를 열면 시세가 되돌아가도 다시 접지 않는다',()=>{
+  for(const kind of ['cuts','buys']){
+    const ctx=load(),box={open:true,addEventListener(){}};
+    const view=vm.runInContext(`futureTableState.${kind}`,ctx);
+    // 새 도달의 자동 열림은 되돌림 시 기존처럼 닫힌다.
+    assert.equal(ctx.futureTableOpen(kind,'1'),true);
+    ctx.bindFutureTable(kind,box,'1');box.ontoggle();
+    assert.equal(ctx.futureTableOpen(kind,''),false);
+    assert.equal(ctx.futureTableOpen(kind,'1'),true);
+    // 사용자가 접은 뒤, 알림이 같은 도달 중 열어 둔 상태를 실제 toggle로 전달한다.
+    box.open=false;box.ontoggle();assert.equal(ctx.futureTableOpen(kind,'1'),false);
+    view.open=true;box.open=true;box.ontoggle();
+    assert.equal(ctx.futureTableOpen(kind,''),true);
+    // 이후 사용자가 접을 때까지 유지한다.
+    ctx.bindFutureTable(kind,box,'');box.open=false;box.ontoggle();
+    assert.equal(ctx.futureTableOpen(kind,''),false);
+  }
+});
+
 test('재매수 뒤에도 남은 손절 표·입력·도달 표시를 유지하고 보유 카드와 접힌 줄에 재손절을 안내한다',()=>{
   const ctx=load(),els={};
   const el=id=>els[id]||(els[id]={innerHTML:'',open:true,classList:{toggle(){}},setAttribute(){},querySelector:()=>({textContent:'',addEventListener(){}}),addEventListener(){}});

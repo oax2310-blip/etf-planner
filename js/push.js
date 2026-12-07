@@ -49,7 +49,7 @@ function pushAlertDestination(target){
       // 목록의 legacy-N은 발송 당시 순번이다. 유일한 옛 단일 기록만 순번에 의존하지 않는다.
       if(target.ruleId&&!record.id&&Array.isArray(state.rebuy?.items))return null;
       if(target.ruleId&&record.id&&rebuyById(rebuyRecords,record.id)!==record)return null;
-      return {tab:kind,rebuyRecord:record};
+      return {tab:kind,rebuyRecord:record,rebuyRule:target.ruleId.slice(`trade:rebuy:${matches[0].key}:`.length)};
     }
     if(kind==="futures"){
       const futureRebuy=target.ruleId?target.ruleId.startsWith("trade:future-rebuy:"):/손절|재매수/.test(target.line),f=state.futures;
@@ -78,7 +78,7 @@ function openPushAlertFromHash(){
   openTab(tab==="plans"||tab==="rebuy"||hasBuys?state.tab:tab||state.tab);return true;
 }
 // render 전에는 대상 선택만 준비한다. 재귀 render나 DOM 유무만으로 이동을 완료하지 않는다.
-// 알림은 미완료 회차에만 오므로 완료 회차 접기는 사용자가 둔 상태 그대로 둔다. 달러선물 손절만 접힌 한 줄에 회차가 없어 펼친다.
+// 달러선물은 접힌 한 줄에 회차표가 없으므로 섹션을 먼저 펼친다. 안쪽 표·회차는 렌더 후 찾는다.
 function applyPendingPushAlert(){
   if(!pendingPushTarget)return false;
   const found=pushAlertDestination(pendingPushTarget);if(!found)return false;
@@ -101,13 +101,73 @@ function pushAllowsAlertCardVisit(kind){
   if(found.tab==="futures")return kind===(found.futureRebuy?"future-rebuy":"future");
   return false;
 }
-function pushAlertNode(found){
+// 옛 알림은 발송기가 쓰는 기준선·단계·종료가격 문구만 재매수 표로 보낸다.
+const pushRebuyBuyLabel=/^(?:달러선물 )?재매수 (?:[1-9]\d*(?:선|분봉|시간선|시선|일선|주선|개월선|월선|달선|단계)|종료가격)(?: [1-9]\d*차)?$/;
+// 인덱스만으로는 지난 월물·같은 자리에 놓인 다른 단계를 구별할 수 없다. 표 종류보다 줄 강조를 더 엄격하게 판정한다.
+function pushFutureRebuyAlertRow(target,kind,i,t=0){
+  const f=state.futures;
+  if(priceMonth(f,priceData)!==target.ticker)return false;
+  if(kind==="cuts"){
+    const label=/^달러선물 손절 ([1-9]\d*)회$/.exec(target.line);
+    if(!label)return false;
+    const cut=futureCutPlan(f).find(c=>c.k-1===i); // 재손절의 화면 배열은 이전 회차를 담지 않는다.
+    return !!cut&&Number(label[1])===(cut.round??cut.k);
+  }
+  if(!pushRebuyBuyLabel.test(target.line))return false; // 자리 번호뿐이라 단계 이름을 대조할 수 없으면 표까지만
+  const stage=futureRebuyStages(futureRebuyOf(f))[i];if(!stage)return false;
+  const name=stage.rebuyEnd?"종료가격":tradeStageName(stage.name,stage.directRebuy?stage.directRound-1:i);
+  return target.line===`달러선물 재매수 ${name}${t?` ${t+1}차`:""}`;
+}
+// 알림 규칙의 회차 번호는 화면의 데이터 속성과 같은 인덱스다. 현재 확인할 수 있는 줄이 없으면 표까지만 연다.
+function pushRebuyAlertTable(found,target){
+  const future=found.futureRebuy, suffix=future?target.ruleId.slice("trade:future-rebuy:".length):found.rebuyRule;
+  if(target.ruleId){
+    if(suffix==="breakdown")return {kind:"cuts"};
+    const cut=/^cut:(\d+)$/.exec(suffix);
+    if(cut)return {kind:"cuts",row:!future||pushFutureRebuyAlertRow(target,"cuts",Number(cut[1]))?cut[1]:null};
+    const buy=(future?/^buy:(stage):(\d+)(?::([2-9]|[1-9]\d+))?$/:/^buy:([^:]+):(\d+)(?::([2-9]|[1-9]\d+))?$/).exec(suffix);
+    if(!buy)return null;
+    const i=Number(buy[2]),t=buy[3]?Number(buy[3])-1:0;
+    // ETF 단계 이름도 일치해야 지난 알림으로 같은 인덱스의 다른 단계를 강조하지 않는다.
+    const stageMatches=()=>{
+      try{return stagesOf(found.rebuyRecord)[i]?.name===decodeURIComponent(buy[1]);}
+      catch{return false;}
+    };
+    return {kind:"buys",row:(future?pushFutureRebuyAlertRow(target,"buys",i,t):stageMatches())?`${buy[2]}:${t}`:null};
+  }
+  const line=target.line;
+  const cut=(future?/^달러선물 손절 ([1-9]\d*)회$/:/^재매수 손절 ([1-9]\d*)회$/).exec(line);
+  // 옛 달러선물 문자 회차는 재손절 뒤 새로 매긴 번호일 수 있으므로 표까지만 이동한다.
+  if(cut)return {kind:"cuts",row:future?null:String(Number(cut[1])-1)};
+  if(line===(future?"달러선물 신저점 손절 시작":"재매수 신저점 이탈"))return {kind:"cuts"};
+  return pushRebuyBuyLabel.test(line)?{kind:"buys"}:null;
+}
+function pushRebuyAlertNode(found,target,fallback){
+  const dest=pushRebuyAlertTable(found,target);
+  if(!dest)return fallback;
+  const {kind,row}=dest,future=found.futureRebuy,cut=kind==="cuts";
+  const table=$(future?(cut?"frCuts":"frBuys"):(cut?"rCuts":"rBuys"));
+  if(!table?.isConnected)return null;
+  const r=found.rebuyRecord,fold=r?rebuyFolds.get(r.id||r):null;
+  const view=future?futureTableState[kind]:fold?.tables?.[kind];
+  if(view)view.open=true;
+  table.open=true;
+  const attr=future?(cut?"data-fcut":"data-fbuy"):(cut?"data-cut":"data-tranche-done");
+  const input=row?table.querySelector(`[${attr}="${row}"]`):null;
+  const line=input&&!input.disabled?input.closest(".purchase-row:not(.done)"):null;
+  if(line&&fold&&!fold.rest&&line.closest("#rebuyCutRest[hidden]")){
+    fold.rest=true;render();return null;
+  }
+  return line?.getClientRects().length?line:table;
+}
+function pushAlertNode(found,target){
   if(found.ruleId)return [...$$("[data-alert-rule]")].find(x=>x.dataset.alertRule===found.ruleId);
   if(found.planRecord&&typeof selected==="function"&&found.planRecord!==selected())return null;
   if(found.buyRecord&&typeof purchasePlanner==="object"&&typeof purchasePlanner.picked==="function"&&found.buyRecord!==purchasePlanner.picked())return null;
   if(found.itemId)return [...$$("[data-purchase-item]")].find(x=>x.dataset.purchaseItem===found.itemId);
   if(found.rebuyRecord&&found.rebuyRecord!==rebuyPick())return null;
-  return $(found.tab==="plans"?"planMain":found.tab==="rebuy"?"rebuyMain":found.futureRebuy?"futureRebuyPanel":"futureBuyCard");
+  const root=$(found.tab==="plans"?"planMain":found.tab==="rebuy"?"rebuyMain":found.futureRebuy?"futureRebuyPanel":"futureBuyCard");
+  return found.futureRebuy||found.rebuyRecord?pushRebuyAlertNode(found,target,root):root;
 }
 // 렌더링·페이지 로딩·폰트·화면 복귀를 기다리고 실제 표시되는 요소에서만 완료한다. 시간 기반 재시도는 없다.
 function schedulePendingPushAlert(){
@@ -121,7 +181,7 @@ function schedulePendingPushAlert(){
   pushAlertFrame=requestAnimationFrame(()=>{
     pushAlertFrame=0;if(pendingPushTarget!==target||document.hidden)return;
     const found=pushAlertDestination(target);if(!found||state.tab!==found.tab)return;
-    const node=pushAlertNode(found);if(!node?.isConnected)return;
+    const node=pushAlertNode(found,target);if(!node?.isConnected)return;
     if(found.ruleId){
       closeAlertEditor();renderPushSetup();
       const details=node.closest("details");if(details)details.open=true;
