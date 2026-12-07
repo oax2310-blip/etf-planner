@@ -132,6 +132,20 @@ const {splitPreview, applySplit, appendSplitLog} = (()=>{
           fields(item,changes,b,where,["price"],["sourceShares"],basis);
           fields(item,changes,b,where,[],["shares","plannedShares","qty","plannedQty"],bt);
           fields(item,changes,b,where,["tradePrice","execPrice"],[],buyTicker(it,b,key));
+          const snapshot=b.completionSnapshot;
+          if(typeof externalData==="object"&&externalData.purchaseCompletion(snapshot)){
+            snapshot[1].forEach((row,i)=>{
+              if(!match(row[1]))return;
+              const path=[...where,"completionSnapshot",1,i];
+              const qty=round(row[3]*opt.to/opt.from,6);
+              change(item,changes,row,path,3,"qty",row[1]);
+              // 0주로 내림된 보유는 평단을 쓰지 않는다. 적용 단위와 0주 규칙을 함께 유지한다.
+              if(row[3]>0&&qty===0&&row[4]!==null)changes.push({path:[...path,4],kind:"price",before:row[4],after:null});
+              else if(row[4]>0&&round(row[4]*opt.from/opt.to,4)===0)
+                changes.push({path:[...path,4],kind:"price",before:row[4],after:null});
+              else change(item,changes,row,path,4,"price",row[1]);
+            });
+          }
         };
         if(recorded)trade(item,key,"분할매수 체결",visit);else visit(target);
       }
@@ -269,7 +283,7 @@ const {splitPreview, applySplit, appendSplitLog} = (()=>{
     if(JSON.stringify(expected)!==JSON.stringify(shown))throw Error("미리보기 이후 기록이 변경되었습니다. 다시 확인하세요.");
     if(!object(selection)||["groups","items","trades"].some(k=>selection[k]!==undefined&&(!object(selection[k])||Object.values(selection[k]).some(v=>typeof v!=="boolean"))))throw Error("분할 적용 선택을 확인하세요.");
     const result={plannerData:copy(plannerData),assetsDoc:copy(assetsDoc),changedFields:0,plannerChanged:false,assetsChanged:false,plannerTrades:[],assetsTrades:[]};
-    const written=new Set(),plannerTrades=new Set(),assetsTrades=new Set();
+    const written=new Set(),plannerTrades=new Set(),assetsTrades=new Set(),snapshots=new Set();
     for(const item of expected.items){
       if(selection.groups?.[item.group]===false||selection.items?.[item.key]===false)continue;
       const write=(c,tradeKey)=>{
@@ -279,7 +293,13 @@ const {splitPreview, applySplit, appendSplitLog} = (()=>{
           if(!at||!Object.hasOwn(at,key))throw Error("분할 적용 경로를 확인하세요.");at=at[key];
         }
         const last=c.path.at(-1);if(!at||!Object.hasOwn(at,last)||at[last]!==c.before)throw Error("분할 적용 칸을 확인하세요.");
-        at[last]=c.after;written.add(id);result.changedFields++;result[item.document==="planner"?"plannerChanged":"assetsChanged"]=true;
+        at[last]=c.after;
+        if(item.document==="assets"&&c.path.at(-4)==="completionSnapshot"){
+          let snapshot=result.assetsDoc;
+          for(const key of c.path.slice(0,-3))snapshot=snapshot[key];
+          snapshots.add(snapshot);
+        }
+        written.add(id);result.changedFields++;result[item.document==="planner"?"plannerChanged":"assetsChanged"]=true;
         if(tradeKey)(item.document==="planner"?plannerTrades:assetsTrades).add(tradeKey);
       };
       for(const c of item.changes)write(c,null);
@@ -287,6 +307,11 @@ const {splitPreview, applySplit, appendSplitLog} = (()=>{
         if(selection.trades?.[t.key]===false)continue;
         for(const c of t.changes)write(c,t.key);
       }
+    }
+    for(const snapshot of snapshots){
+      // 원장과 완료 시점 보유의 적용 선택이 다를 수 있다. 실제 보정한 묶음에만 단위 근거를 남긴다.
+      const unit=`${expected.ticker}:${expected.exDate}:${expected.from}:${expected.to}`;
+      snapshot[2]=[...list(snapshot[2]),unit].slice(-200);
     }
     result.plannerTrades=[...plannerTrades];result.assetsTrades=[...assetsTrades];
     return result;

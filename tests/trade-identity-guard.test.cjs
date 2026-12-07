@@ -5498,3 +5498,72 @@ test('4차: 옛 단일 ETF와 새 목록이 충돌하면 선택한 ETF와 다른
     assert.deepEqual(readPair(h)[0].rebuy,selected);
   }
 });
+
+test('완료 평단은 Records ref 충돌을 재시도해도 회차·원장과 한 자산 파일 안에서 게시한다',async()=>{
+  const init=makePlanHarness({realStorage:true,alloc:testAllocation([{...testAsset('acct','111111',1),averagePrice:10000,
+    buyPlan:{stages:[{id:'s',price:10000,shares:1}]}}])});
+  const base=readPair(init),server=gitRecords(base);
+  const local=plain(base);const a=local[1].allocation,it=a.groups[0].items[0],at='2026-12-07T13:00:00.000Z';
+  const photo=[at,[['acct','111111','KRW',2,10000]]],key='buy:acct:s';
+  it.shares=2;Object.assign(it.buyPlan.stages[0],{done:true,actual:1,completionSnapshot:photo});
+  a.trades={[key]:{at,qty:1,price:10000,value:1,items:[{id:'acct',shares:1,execPrice:10000}]}};
+  const h=makePlanHarness({realStorage:true,storage:makeStorage({
+    [plannerTradeKey]:JSON.stringify(local[0]),[assetTradeKey]:JSON.stringify(local[1]),
+  })});
+  vm.runInContext(loadFile('purchase-history.js'),h.ctx);
+  connectRecords(h,server,base);
+  server.beforeRef=()=>{
+    server.beforeRef=null;const concurrent=plain(base[1]);concurrent.ledger={years:[{year:2026}]};
+    server.change({[recordsFiles[1]]:concurrent});
+  };
+  await h.ctx.syncNow();
+  assert.equal(server.requests.filter(x=>x.method==='PATCH').length,2);
+  assert.equal(server.published.length,1);
+  const posted=server.record(recordsFiles[1]);
+  assert.deepEqual(posted.allocation.groups[0].items[0].buyPlan.stages[0].completionSnapshot,photo);
+  assert.equal(posted.allocation.trades[key].qty,1);
+  assert.deepEqual(posted.ledger,{years:[{year:2026,accounts:[],months:[]}]});
+  assert.deepEqual(readPair(h)[1],posted);
+});
+
+test('다른 기기의 완료 이후 이전 원장 가격 정정이 선택되면 기존 완료 점은 승계하지 않는다',async()=>{
+  const init=makePlanHarness({realStorage:true,alloc:testAllocation([{...testAsset('acct','111111',2),averagePrice:11000,
+    buyPlan:{stages:[{id:'s',price:12000,shares:1,done:true,actual:1.2}]}}])});
+  const base=readPair(init),a=base[1].allocation,it=a.groups[0].items[0];
+  const at='2026-12-07T14:00:00.000Z',key='buy:acct:s';
+  a.trades={[key]:{at,qty:1,price:12000,value:1.2,items:[{id:'acct',shares:1,execPrice:12000}]}};
+  it.buyPlan.stages[0].completionSnapshot=[at,[['acct','111111','KRW',2,11000]]];
+  const left=plain(base),right=plain(base);
+  left[1].allocation.groups[0].items[0].note='메모 수정';
+  // 필드를 모르는 이전 앱에서 체결가만 바꾼 경우도 과거 점을 보존하지 않는다.
+  right[1].allocation.groups[0].items[0].buyPlan.stages[0].execPrice=9000;
+  right[1].allocation.trades[key].items[0].execPrice=9000;
+  const r=await syncAssetOnly(left,right,base,ctx=>vm.runInContext(loadFile('purchase-history.js'),ctx));
+  assert.equal(r.status.state,'done');
+  const posted=r.server.record(recordsFiles[1]),saved=posted.allocation.groups[0].items[0];
+  assert.equal(saved.buyPlan.stages[0].completionSnapshot,undefined);
+  assert.equal(saved.buyPlan.stages[0].execPrice,9000);
+  assert.equal(saved.note,'메모 수정');
+});
+
+test('새 완료점과 다른 기기의 금액 보유·신규 연결 계좌가 충돌하면 과거점만 숨긴다',async()=>{
+  for(const change of ['amount','linked','unrelated']){
+    const init=makePlanHarness({realStorage:true,alloc:testAllocation([
+      {...testAsset('acct','111111',1),averagePrice:10000,buyPlan:{stages:[{id:'s',price:10000,shares:1}]}},
+      {id:'amount',ticker:'111111',amount:0},
+    ])});
+    const base=readPair(init),left=plain(base),right=plain(base);
+    const item=pair=>pair[1].allocation.groups[0].items[0],at='2026-12-07T14:00:00.000Z';
+    item(left).shares=2;
+    item(left).buyPlan.stages[0].done=true;
+    item(left).buyPlan.stages[0].completionSnapshot=[at,[['acct','111111','KRW',2,10000],['amount','111111','KRW',0,null]]];
+    if(change==='amount')right[1].allocation.groups[0].items[1].amount=5;
+    else right[1].allocation.groups[0].items.push({id:'added',ticker:change==='linked'?'111111':'222222',shares:5,averagePrice:9000});
+    const {server,status}=await syncAssetOnly(left,right,base,ctx=>vm.runInContext(loadFile('purchase-history.js'),ctx));
+    assert.equal(status.state,'done',change);
+    const posted=server.record(recordsFiles[1]),saved=posted.allocation.groups[0].items[0],stage=saved.buyPlan.stages[0];
+    assert.equal(saved.shares,2,change);assert.equal(stage.done,true,change);
+    assert.equal(!!stage.completionSnapshot,change==='unrelated',change);
+    assert.equal(posted.allocation.groups[0].items[change==='amount'?1:2][change==='amount'?'amount':'shares'],5,change);
+  }
+});

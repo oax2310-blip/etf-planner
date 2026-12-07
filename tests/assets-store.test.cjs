@@ -22,7 +22,7 @@ function setup(initial,fetcher,shared){
       }
       return r;
     }};
-  const code=['js/repo-security.js','js/gold-estimate.js','js/ma-ladder.js','js/split-auto.js','js/data-validation.js','js/assets-calc.js','js/price-collection.js','js/assets-store.js'].map(f=>fs.readFileSync(path.join(root,f),'utf8')).join('\n');
+  const code=['js/repo-security.js','js/gold-estimate.js','js/ma-ladder.js','js/split-auto.js','js/data-validation.js','js/assets-calc.js','js/price-collection.js','js/purchase-history.js','js/assets-store.js'].map(f=>fs.readFileSync(path.join(root,f),'utf8')).join('\n');
   const store=vm.runInNewContext(`${code}\nassetStore`,context);
   return {store,storage,context,collection,leave,event:(key=KEY)=>listeners.get('storage')?.({key}),pageshow:persisted=>listeners.get('pageshow')?.({persisted})};
 }
@@ -827,4 +827,34 @@ test('공유 자산의 선택 대기·오류는 예약이 남아도 이동을 �
   assert.equal(finished,false);release();await work;await leaving;
   assert.equal(failed.h.store.status.state,'error');assert.ok(failed.h.store.status.timer);
   assert.equal(failed.handler.pending(),false);assert.equal(failed.server.puts.length,0);
+});
+
+test('완료 평단과 원장은 동기화 SHA 재시도·다시 읽기에서 함께 유지되며 정정으로 지운 점은 돌아오지 않는다',async()=>{
+  const {h,server,handler}=assetLeaveHarness();await h.store.sync();
+  const it=()=>h.store.doc.allocation.groups[0].items[0];
+  const key='buy:a:snapshot';
+  const at='2026-12-07T15:00:00.000Z',completionSnapshot=[at,[['a','TEST','USD',2,100]]];
+  it().shares=2;it().averagePrice=100;
+  it().buyPlan={stages:[{id:'snapshot',done:true,price:100,shares:2,completionSnapshot}]};
+  h.store.doc.allocation.trades={[key]:{at,qty:2,price:100,items:[{id:'a',shares:2,execPrice:100}]}};
+  assert.equal(h.store.saveSection('allocation'),true);
+  server.onPut=()=>{server.doc.ledger={years:[]};server.version++;};
+  await handler.flush();
+  assert.equal(server.puts.length,2);
+  const plan=()=>server.doc.allocation.groups[0].items[0].buyPlan;
+  assert.deepEqual(plan().stages[0].completionSnapshot,completionSnapshot);
+  assert.equal(server.doc.allocation.trades[key].at,at);
+  const reload=setup(null,null,h.storage);
+  assert.deepEqual(clone(reload.store.doc.allocation.groups[0].items[0].buyPlan),plan());
+  const corrected=it().buyPlan.stages[0];corrected.execPrice=95;
+  delete corrected.completionSnapshot;
+  h.store.doc.allocation.trades[key].items[0].execPrice=95;
+  assert.equal(h.store.saveSection('allocation'),true);
+  server.onPut=()=>{server.doc.allocation.groups[0].items[0].buyPlan.stages[0].note='다른 기기 메모';server.version++;};
+  await handler.flush();
+  assert.equal(server.puts.length,4);
+  assert.equal(plan().stages[0].execPrice,95);
+  assert.equal(plan().stages[0].note,'다른 기기 메모');
+  assert.equal(plan().stages[0].completionSnapshot,undefined);
+  assert.equal(server.doc.allocation.trades[key].items[0].execPrice,95);
 });

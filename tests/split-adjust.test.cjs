@@ -440,3 +440,31 @@ test('splitLog의 타입·범위·길이·날짜·불리언 오류를 거부하�
   }
   const data={...planner(),splitLog:[log({id:'synthetic-private-value',ticker:'bad ticker'})]};assert.throws(()=>api.externalData.planner(data),e=>!e.message.includes('synthetic-private-value'));
 });
+
+test('완료 당시 실제 ETF의 수량·평단만 체결 선택에 맞춰 분할하며 계좌 이동과 UTC 완료 시각은 무관하다',()=>{
+  const at='2026-02-01T15:00:00.000Z',completionSnapshot=[at,[['gone','TEST','KRW',12,90],['i','TESTALT','USD',3,45]]];
+  const make=()=>assets([{id:'i',ticker:'TESTALT',shares:3,buyPlan:{stages:[{id:'s',price:50,shares:1,done:true,completionSnapshot:plain(completionSnapshot)}],buys:{end:{price:60,shares:2,plannedShares:2,completionSnapshot:plain(completionSnapshot)}}}}]);
+  const r=run(planner(),make()),item=r.assetsDoc.allocation.groups[0].items[0];
+  const [stage]=item.buyPlan.stages;
+  assert.deepEqual(plain(stage.completionSnapshot),[at,[['gone','TEST','KRW',36,30],['i','TESTALT','USD',3,45]],['TEST:2026-02-03:1:3']]);
+  assert.deepEqual(plain(item.buyPlan.buys.end.completionSnapshot),plain(stage.completionSnapshot));
+  assert.equal(stage.shares,1);assert.equal(stage.price,50);
+  assert.ok(r.assetsTrades.includes('buy:i:s'));
+  const skipped=run(planner(),make(),opt,{trades:{'buy:i:s':false}}).assetsDoc.allocation.groups[0].items[0].buyPlan;
+  assert.deepEqual(plain(skipped.stages[0].completionSnapshot),completionSnapshot);
+  assert.deepEqual(plain(skipped.buys.end.completionSnapshot),plain(stage.completionSnapshot));
+  assert.doesNotThrow(()=>api.externalData.assets(r.assetsDoc));
+});
+
+test('옵션 완료 기록의 검증은 실제 UTC 시각·수량·평단·계좌 중복을 검사하고 이전 백업은 만들지 않는다',()=>{
+  const old=assets([{id:'i',ticker:'TEST',buyPlan:{stages:[{id:'s',done:true,price:50,shares:1}]}}]);
+  const before=JSON.stringify(old);assert.doesNotThrow(()=>api.externalData.assets(old));assert.equal(JSON.stringify(old),before);
+  const valid=['2026-02-01T15:00:00.000Z',[['i','TEST','USD',0,null]]];
+  for(const snapshot of [valid,null,['2026-02-30T15:00:00.000Z',valid[1]],
+    [valid[0],[['i','TEST','USD','2',90]]],[valid[0],[['i','TEST','USD',0,90]]],
+    [valid[0],[['i','TEST','USD',2,-90]]],[valid[0],[...valid[1],...valid[1]]],[valid[0],[['i','TEST','EUR',2,90]]]]){
+    const next=plain(old);next.allocation.groups[0].items[0].buyPlan.stages[0].completionSnapshot=snapshot;
+    if(snapshot===valid)assert.doesNotThrow(()=>api.externalData.assets(next));
+    else assert.throws(()=>api.externalData.assets(next),/completionSnapshot/);
+  }
+});

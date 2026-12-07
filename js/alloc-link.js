@@ -240,10 +240,11 @@ function redrawTrade(result,draw){
 }
 // 같은 반영 연산을 사본에서 한 번만 수행한다. 출처 콜백은 검증 후 호출하고,
 // 계좌 객체와 매수 계획을 바꾸지 않은 채 검증한 반영 필드와 원장 키만 옮긴다.
-function editTrade(a,keys,trade,{ids=[],mode,commit,saveSource=false,operation,committedKey,replaceReflection=false}){
+function editTrade(a,keys,trade,{ids=[],mode,commit,saveSource=false,operation,committedKey,afterApply,replaceReflection=false}){
   if(!tradeAccountsSafe(a,keys,ids))return false;
   if(!a){
     if(commit&&!commit())return false;
+    afterApply?.(a);
     return !saveSource||savedAllocation();
   }
   const selected=new Set(keys),affected=new Set(ids);
@@ -275,6 +276,7 @@ function editTrade(a,keys,trade,{ids=[],mode,commit,saveSource=false,operation,c
     if(entry){if(!a.trades)a.trades={};a.trades[target]=entry;}
   }
   if(a.trades&&!Object.keys(a.trades).length)delete a.trades;
+  afterApply?.(a);
   return result?.save||saveSource?savedAllocation(result?.show):true;
 }
 function applyDraft(a,key, o, picks){
@@ -373,6 +375,7 @@ function commitCheck(o,picks){
     const a=allocOf();
     if(!picks.length&&!(o.picks&&!o.saveSource&&a?.trades?.[o.key])){
       if(!o.commit())return false;
+      o.afterApply?.(a);
       return !o.saveSource||savedAllocation();
     }
     // 옛 무명 카드는 출처가 최초 저장 시 명시적 키가 될 수 있다.
@@ -380,7 +383,7 @@ function commitCheck(o,picks){
     return editTrade(a,[o.key],o.trade,{ids:picks.map(p=>p.id),mode:picks.length?"apply":"undo",
       saveSource:o.saveSource,commit:()=>{key=o.commit();return key;},
       operation:draft=>picks.length?applyDraft(draft,o.key,o,picks):undoDraft(draft,o.key,o.trade),
-      committedKey:()=>key,replaceReflection:o.replaceReflection===true});
+      committedKey:()=>key,afterApply:o.afterApply,replaceReflection:o.replaceReflection===true});
   });
 }
 // 창 닫기: picks가 배열이면(반영·반영 안 함) 체크(commit)하고 고른 계좌에 반영(빈 배열이면 체크만), null이면(취소·닫기·Esc) 체크하지 않고 다시 그린다.
@@ -926,13 +929,13 @@ function forget(keys,label,commit=()=>true,trade){
   });
 }
 // 수량·가격·금액 정정은 이미 반영한 양을 같은 비율로 맞춘다.
-function rescale(key,trade,saveSource=false,commit,previousQty){
+function rescale(key,trade,saveSource=false,commit,previousQty,afterApply){
   return saveTrade(!!commit&&!saveSource,()=>{
     const a=allocOf(),existing=a?.trades?.[key];
     const adjusted=existing&&(commit||saveSource&&key.startsWith("buy:"))&&typeof linkedRecords==="object"&&typeof state==="object"
       ?linkedRecords.tradeEditInAssets({planner:state,assets:{allocation:a}},key,trade):trade;
     if(!adjusted){toast("기존 체결의 분할 단위를 확인할 수 없습니다.");return false;}
-    return editTrade(a,[key],adjusted,{mode:"rescale",commit,saveSource,operation:draft=>{
+    return editTrade(a,[key],adjusted,{mode:"rescale",commit,saveSource,afterApply,operation:draft=>{
       const entry=draft.trades?.[key];if(!entry)return {};
       const snapshot=buyAverageBefore(draft,key),before=JSON.stringify(entry);
       if(entry.qty==null&&previousQty>0)entry.qty=previousQty;
@@ -958,7 +961,7 @@ function shift(o,commit){
   const a=allocOf();
   return editTrade(a,[o.key],o.trade,{ids:a?.trades?.[o.key]?[o.targetId]:[],
     mode:plus(o.total?.qty)||plus(o.total?.value)?"shift":"undo",
-    commit,saveSource:o.saveSource,operation:draft=>shiftDraft(draft,o)});
+    commit,saveSource:o.saveSource,afterApply:o.afterApply,operation:draft=>shiftDraft(draft,o)});
 }
 function shiftDraft(a,o){
   const rec=a.trades?.[o.key];if(!rec)return {};
