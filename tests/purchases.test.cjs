@@ -5090,6 +5090,28 @@ test('곡선 후속: 다른 선이 강조돼도 일부만 완료한 다회차 �
   assert.equal(JSON.stringify(r.doc),before);
 });
 
+test('곡선 후속: 마지막 미완료 다회차 묶음의 칩 평단은 전역 최종 평단과 구분한다',()=>{
+  const r=setup({budget:100,price:9500,end:null,names:['25일선','80일선','32주선'],
+    ma:{'25일선':10000,'80일선':12000,'32주선':15000}});
+  r.item.averagePrice=8000;
+  r.item.buyPlan.buys={
+    '25일선:0':{price:10000,actual:2,plannedActual:4,shares:2,plannedShares:4},
+    '32주선:0':{price:15000,actual:1.5,shares:1,plannedShares:1,next:null}
+  };
+  r.render();
+  const open=r.inputs('[data-purchase-buy]').filter(x=>!x.checked).map(x=>x.dataset.key);
+  assert.deepEqual(open,['25일선:0','80일선:0','80일선:1','80일선:2']);
+  const before=JSON.stringify(r.doc);
+  assert.equal(curveAverage(r),12285,'전역 최종 평단은 80일선 3차까지 포함한다');
+  const chip=r.input('[data-curve-pick="1"]');
+  assert.match(chip.getAttribute('aria-label'),/^80일 기준가 보기/);
+  chip.onclick();
+  assert.match(r.html(),/class="bp-tip[^"]*"[^>]*><b>₩12000<\/b>/);
+  assert.equal(curveTipAverage(r),10842,'칩은 대표 회차인 80일선 1차까지의 평단을 표시한다');
+  assert.equal(curveAverage(r),12285,'칩을 골라도 전역 최종 평단은 그대로다');
+  assert.equal(JSON.stringify(r.doc),before);
+});
+
 test('곡선 후속: 다른 티커 단서가 없어도 0주로 내림된 환산 원장의 정확 수량을 인식한다',()=>{
   const r=setup({currency:'USD',manual:true,fx:1000,price:120});
   r.item.averagePrice=80;
