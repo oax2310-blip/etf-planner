@@ -1,5 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
+const {createHash} = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
@@ -9,6 +10,8 @@ const root = path.join(__dirname, '..');
 const pages = ['index.html', 'assets.html', 'valuation.html'];
 const read = name => fs.readFileSync(path.join(root, name), 'utf8');
 const manifest = JSON.parse(read('manifest.webmanifest'));
+// 파일 바이트가 달라지면 주소도 자동 테스트에서 요구하는 값으로 달라져야 한다.
+const versioned = file => `${file}?v=${createHash('sha256').update(fs.readFileSync(path.join(root, file))).digest('hex').slice(0, 12)}`;
 const tags = (html, tag) => [...html.matchAll(new RegExp(`<${tag}\\b[^>]*>`, 'g'))]
   .map(([text]) => Object.fromEntries([...text.matchAll(/([\w-]+)="([^"]*)"/g)].map(([, key, value]) => [key, value])));
 
@@ -70,13 +73,11 @@ test('프로젝트 하위 경로에서도 세 화면·알림 링크는 앱 안�
 });
 
 test('세 화면 모두 CSP가 허용한 같은 설치 정보를 읽고 iOS 앱 모드를 제공한다', () => {
-  const manifestHrefs = new Set();
   for (const name of pages) {
     const html = read(name), links = tags(html, 'link'), metas = tags(html, 'meta');
     const manifestLinks = links.filter(tag => tag.rel === 'manifest');
     assert.equal(manifestLinks.length, 1, name);
-    assert.match(manifestLinks[0].href, /^manifest\.webmanifest\?v=\d+$/, name);
-    manifestHrefs.add(manifestLinks[0].href);
+    assert.equal(manifestLinks[0].href, versioned('manifest.webmanifest'), `${name}: 매니페스트 내용과 주소 버전 일치`);
     const policy = Object.fromEntries(metas.find(tag => tag['http-equiv'] === 'Content-Security-Policy').content
       .split(';').map(s => s.trim().split(/\s+/)).map(([key, ...values]) => [key, values]));
     assert.deepEqual(policy['manifest-src'], ["'self'"], `${name}: 기본 차단 CSP에서 설치 정보만 같은 출처로 허용`);
@@ -86,7 +87,16 @@ test('세 화면 모두 CSP가 허용한 같은 설치 정보를 읽고 iOS 앱 
     assert.deepEqual(metas.filter(tag => tag.name === 'apple-mobile-web-app-status-bar-style').map(tag => tag.content), ['default'], `${name}: 상태 막대와 본문이 겹치지 않음`);
     assert.deepEqual(links.filter(tag => tag.rel === 'apple-touch-icon').map(tag => [tag.href, tag.sizes]), [['icons/apple-touch-icon.png', '180x180']], name);
   }
-  assert.equal(manifestHrefs.size, 1, '세 화면이 같은 매니페스트 버전을 읽는다');
+});
+
+test('세 화면의 탭 아이콘 주소는 같은 SVG 내용 버전을 읽는다', () => {
+  // 탭 아이콘은 설치 앱의 매니페스트 아이콘과 별개다.
+  for (const name of pages) {
+    const icons = tags(read(name), 'link').filter(tag => tag.rel === 'icon');
+    assert.equal(icons.length, 1, name);
+    assert.equal(icons[0].type, 'image/svg+xml', name);
+    assert.equal(icons[0].href, versioned('push-icon.svg'), name);
+  }
 });
 
 for (const name of pages) test(`안전 영역: ${name}은 카메라 영역까지 viewport를 확장한다`, () => {
@@ -278,18 +288,21 @@ function pngSize(file) {
   return `${data.readUInt32BE(16)}x${data.readUInt32BE(20)}`;
 }
 
-test('Android 설치용 192·512px와 iOS용 180px 아이콘의 실제 PNG가 존재한다', () => {
-  for (const size of ['192x192', '512x512']) {
-    const icon = manifest.icons.find(icon => icon.sizes === size && icon.purpose.split(' ').includes('any'));
+test('매니페스트와 Apple Touch 아이콘이 실제 크기의 투명 PNG를 읽고, 매니페스트 PNG 주소는 내용과 일치한다', () => {
+  const files = [['icons/planner-192.png', '192x192'], ['icons/planner-512.png', '512x512']];
+  assert.equal(manifest.icons.length, files.length);
+  for (const [file, size] of files) {
+    const icon = manifest.icons.find(icon => icon.sizes === size);
     assert.ok(icon, size);
+    assert.equal(icon.src, versioned(file), file);
     assert.equal(icon.type, 'image/png');
-    assert.equal(pngSize(icon.src), size);
+    // 투명 로고의 바탕은 브라우저·런처가 채우므로 maskable로 선언하지 않는다.
+    assert.equal(icon.purpose, 'any');
   }
-  // 사용자 결정: 홈 화면 아이콘도 투명 바탕 로고. maskable은 꽉 찬 바탕이 필요하므로 선언하지 않는다(바탕은 기기·런처가 채움).
-  assert.ok(!manifest.icons.some(icon => icon.purpose.split(' ').includes('maskable')), '투명 아이콘을 maskable로 선언하지 않는다');
-  assert.equal(pngSize('icons/apple-touch-icon.png'), '180x180');
-  for (const file of [...manifest.icons.map(icon => icon.src), 'icons/apple-touch-icon.png'])
+  for (const [file, size] of [...files, ['icons/apple-touch-icon.png', '180x180']]) {
+    assert.equal(pngSize(file), size);
     assert.equal(fs.readFileSync(path.join(root, file))[25], 6, `${file}: 투명도(RGBA) PNG`);
+  }
 });
 
 test('푸시 알림 아이콘은 홈 화면 아이콘과 따로 둔 투명 바탕 192px PNG다', () => {
@@ -302,5 +315,11 @@ test('푸시 알림 아이콘은 홈 화면 아이콘과 따로 둔 투명 바�
   assert.equal(pngSize(file), '192x192');
   const data = fs.readFileSync(path.join(root, file));
   assert.equal(data[25], 6, `${file}: 투명도(RGBA) PNG`);
-  assert.ok(!manifest.icons.some(icon => icon.src === file), '홈 화면 설치 아이콘으로는 쓰지 않는다');
+  const base = new URL('https://oax2310-blip.github.io/etf-planner/manifest.webmanifest');
+  const pushIcon = new URL(file, base);
+  // 같은 파일은 버전 쿼리나 조각이 달라도 설치용으로 쓰지 않는다.
+  assert.ok(!manifest.icons.some(icon => {
+    const url = new URL(icon.src, base);
+    return url.origin === pushIcon.origin && url.pathname === pushIcon.pathname;
+  }), '홈 화면 설치 아이콘으로는 쓰지 않는다');
 });
