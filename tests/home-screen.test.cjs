@@ -297,7 +297,7 @@ function pngSize(file) {
 }
 
 test('매니페스트와 Apple Touch 아이콘이 실제 크기의 투명 PNG를 읽고, 매니페스트 PNG 주소는 내용과 일치한다', () => {
-  const files = ['32x32', '48x48', '64x64', '192x192', '512x512'].map(size => [`icons/planner-${size.split('x')[0]}.png`, size]);
+  const files = ['32x32', '48x48', '64x64', '192x192', '512x512', '1024x1024'].map(size => [`icons/planner-${size.split('x')[0]}.png`, size]);
   assert.equal(manifest.icons.length, files.length);
   for (const [file, size] of files) {
     const icon = manifest.icons.find(icon => icon.sizes === size);
@@ -341,17 +341,25 @@ function logoCover(file) {
   return {w: (maxX - minX + 1) / width, h: (maxY - minY + 1) / height, area: logo / (width * height), background: background / (width * height)};
 }
 
-test('작은 아이콘은 로고를 거의 채우고, 192·512px 원본은 투명 여백을 유지한다', () => {
-  // 파일의 그림과 여백을 검사한다. 설치 시 어느 크기를 고를지는 브라우저·설치 경로의 판단이다.
+test('PC용 32·48·64·1024px는 로고를 거의 채우고, 휴대폰용 192·512px는 투명 여백을 유지한다', () => {
+  // PC Chrome은 설치할 때 1024px(최대 1024)에 가장 가까운 아이콘 하나를 신뢰 아이콘으로 골라 창·작업 표시줄
+  // 크기(32~256px)로 줄여 쓴다(chromium trusted_icon_filter.cc, WebAppIconManager::FindIconMatchBigger).
+  // 512px가 가장 크면 여백 있는 로고(약 59%)가 작게 보이므로 로고를 채운 1024px를 둔다. Android는 런처(약 192px)·
+  // 스플래시(128dp, 최대 512px) 크기 이상에서 가장 작은 아이콘을 골라 192·512px 모습이 그대로다.
   for (const icon of manifest.icons) {
     const file = icon.src.split('?')[0], size = Number(icon.sizes.split('x')[0]);
     const {w, h, area, background} = logoCover(file);
     assert.ok(background >= 0.1, `${file}: 완전히 투명한 배경 면적 10% (${background})`);
-    // 정상 5종의 채움은 약 24~62%. 끝점 두 점만으로 영역 검사를 통과하지 않도록 면적도 본다.
+    // 정상 6종의 채움은 약 24~62%. 끝점 두 점만으로 영역 검사를 통과하지 않도록 면적도 본다.
     assert.ok(area >= 0.1, `${file}: 최소 로고 픽셀 면적 10% (${area})`);
-    if (size >= 192) assert.ok(w > 0.5 && w < 0.65 && h > 0.5 && h < 0.65, `${icon.sizes}: 큰 아이콘의 투명 여백 유지 (${w}, ${h})`);
-    else assert.ok(w >= 0.85 && h >= 0.85, `${icon.sizes}: 작은 아이콘의 로고 채움 (${w}, ${h})`);
+    if (size >= 192 && size <= 512) assert.ok(w > 0.5 && w < 0.65 && h > 0.5 && h < 0.65, `${icon.sizes}: 휴대폰용 아이콘의 투명 여백 유지 (${w}, ${h})`);
+    else assert.ok(w >= 0.85 && h >= 0.85, `${icon.sizes}: PC용 아이콘의 로고 채움 (${w}, ${h})`);
   }
+  // PC 신뢰 아이콘 선택: 1024px 이하에서 가장 큰 아이콘이 로고를 채운 PC용이어야 한다.
+  const sizes = manifest.icons.map(icon => Number(icon.sizes.split('x')[0]));
+  const largest = Math.max(...sizes.filter(size => size <= 1024));
+  assert.equal(largest, 1024, 'PC Chrome이 고르는 가장 큰 아이콘은 1024px');
+  assert.ok(!sizes.some(size => size > 512 && size !== 1024), '512px보다 큰 아이콘은 PC용 1024px 하나뿐');
 });
 
 test('푸시 알림 아이콘은 홈 화면 아이콘과 따로 둔 투명 바탕 192px PNG다', () => {
