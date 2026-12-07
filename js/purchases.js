@@ -550,6 +550,48 @@ function purchaseNativeAverage(accounts,it,cur,now){
   }
   return shares>0?{shares,avg}:null;
 }
+// 점선 글자용 십진 분수만 따로 계산한다. 원본 숫자의 가장 짧은 십진값을 손실 없이 읽고,
+// 경계 근처라고 값을 올리지 않는다. Number 계산·좌표·저장에는 이 값을 쓰지 않는다.
+const curveDecimal=(()=>{
+  const abs=n=>n<0n?-n:n,limit=1n<<4096n;
+  function ratio(n,d){
+    if(!d)return null;
+    if(d<0n){n=-n;d=-d;}
+    let a=abs(n),b=d;while(b){[a,b]=[b,a%b];}
+    n/=a;d/=a;
+    // 긴 원장에 서로 다른 분모가 계속 쌓여도 브라우저 작업량을 제한한다.
+    // 초과하면 해당 표시만 기존 Number 절삭으로 돌아간다.
+    return abs(n)<limit&&d<limit?[n,d]:null;
+  }
+  function read(v){
+    const value=finite(v);if(value===null)return null;
+    const [m,e="0"]=String(value).split("e"),places=(m.split(".")[1]?.length??0)-Number(e),n=BigInt(m.replace(".",""));
+    return places>0?[n,10n**BigInt(places)]:[n*10n**BigInt(-places),1n];
+  }
+  const op=fn=>(a,b)=>a&&b?fn(...a,...b):null;
+  return {read,zero:[0n,1n],
+    add:op((a,b,c,d)=>ratio(a*d+b*c,b*d)),sub:op((a,b,c,d)=>ratio(a*d-b*c,b*d)),
+    mul:op((a,b,c,d)=>ratio(a*c,b*d)),div:op((a,b,c,d)=>ratio(a*d,b*c))};
+})();
+function purchaseCurveAccount(it,fx){
+  const p=itemProfit(it,prices,fx),{read,mul}=curveDecimal,exactShares=read(p.shares??0),quote=read(p.q?.close);
+  return {ticker:linkTicker(assetTradeTicker(it)),shares:p.shares??0,avg:p.shares>0?p.averagePrice:null,
+    quote:p.currentPriceKRW??p.q?.close??null,currency:p.currency,quoteCurrency:p.q?.currency,
+    rate:p.currency==="USD"?plus(fx):p.currency==="KRW"?1:null,
+    exactShares,exactCost:mul(exactShares,read(p.averagePrice)),exactQuote:p.fx?mul(quote,read(p.fx)):quote};
+}
+// 환산 수량 = 전체 원화 평가액 ÷ 계획 종목의 원화 현재가. 원가 ÷ 환산 수량은
+// 완료 차트 수익률 역산과 같은 식이며, 같은 종목·통화·시세일 때는 실제 수량을 쓴다.
+function purchaseCurveBasis(accounts,native,now,rate){
+  const {read,zero,add,mul,div}=curveDecimal;let cost=zero,qty=zero;
+  for(const a of accounts){
+    const fx=read(a.rate),shares=a.exactShares;
+    cost=add(cost,mul(a.exactCost,fx));
+    qty=add(qty,native?shares:mul(mul(shares,a.exactQuote),fx));
+  }
+  return {cost,qty:native||!accounts.length?qty:div(qty,mul(read(now),read(rate)))};
+}
+
 // 보유 포함 예상 평단(화면 전용): 완료 차트와 같은 합산 수익률로 현재 보유를 계획 종목 가격축에 놓는다.
 // 원화 매입금액÷환산 평단(원/주)으로 보유 환산 수량을 시작하고, 회차마다 남은 원화 예정액÷원화 기준가만 더한다.
 // 완료·부분 체결의 체결분을 다시 더하지 않는다. 남은 회차만 현재 보유에 더하고 지난 지점의 값은 원장으로 따로 복원한다.
@@ -566,11 +608,12 @@ function purchaseAverages({rows,items,it,sum,now,cur,fx,trades,plan}){
     return {reason:"연결 계좌의 현재 시세를 확인하세요."};
   }
   if(holding.length&&checkedBase===null)return {reason:"계획 종목의 현재 시세를 확인하세요."};
-  const native=checkedBase===null?null:purchaseNativeAverage(holding.map(account=>{
-    const p=itemProfit(account,prices,fx);
-    return {ticker:linkTicker(assetTradeTicker(account)),currency:p.currency,quote:p.currentPriceKRW??p.q?.close,shares:p.shares,avg:p.averagePrice};
-  }),it,cur,now);
+  const {read,add,sub,mul,div}=curveDecimal,exactRate=read(rate);
+  const accounts=holding.map(account=>purchaseCurveAccount(account,fx));
+  const native=checkedBase===null?null:purchaseNativeAverage(accounts,it,cur,now);
   const base=native?.avg??checkedBase;
+  let {cost:exactCost,qty:exactQty}=purchaseCurveBasis(accounts,native,now,rate);
+  const exactAverage=()=>div(div(exactCost,exactQty),exactRate),exactNow=exactAverage(),exactAt=[];
   const tracksElsewhere=r=>{
     if(r.tradeTicker||!r.recorded)return otherCode(it,r.tradeTicker||assetTradeTicker(r.tradeItem));
     const reflected=trades?.[r.key]?.items;
@@ -581,24 +624,37 @@ function purchaseAverages({rows,items,it,sum,now,cur,fx,trades,plan}){
   const converted=holding.some(account=>otherCode(it,assetTradeTicker(account)))||rows.some(r=>!r.done&&tracksElsewhere(r));
   let cost=sum?.cost??0,qty=native?.shares??(base===null?0:cost/(base*rate)),added=false;const at=[];
   for(const r of rows){
-    if(r.done){at.push(null);continue;}
+    if(r.done){at.push(null);exactAt.push(null);continue;}
     if(!(r.price>0))return {reason:"남은 회차의 기준가를 확인하세요."};
     if(r.recorded&&!(r.shares>0))return {reason:"남은 수량을 계산하려면 체결 수량을 입력하세요."};
     if(r.plannedShares===null)return {reason:"남은 회차의 수량 또는 예상 금액을 확인하세요."};
     const left=Math.max(0,r.plannedShares-(r.shares||0));
+    const exactLeft=sub(read(r.plannedShares),read(r.shares||0)),exactPrice=mul(read(r.price),exactRate);
     if(left>0)added=true;
     if(left>0&&!tracksElsewhere(r)){
       // 같은 종목은 회차표의 남은 수량 그대로다. 옛 원화 예산·환율로 수량을 역산하지 않는다.
       cost+=left*r.price*rate;qty+=left;
+      exactCost=add(exactCost,mul(exactLeft,exactPrice));exactQty=add(exactQty,exactLeft);
     }else if(left>0){
-      const amount=r.recorded?(r.stage&&plus(r.stage.actual)===null?r.amount:r.actual*left/r.shares):r.fill?.actual??(r.amount>0?r.amount:left*r.price*rate/1e4);
+      const oldStage=r.recorded&&r.stage&&plus(r.stage.actual)===null?r.stage:null;
+      const amount=r.recorded?(oldStage?r.amount:r.actual*left/r.shares):r.fill?.actual??(r.amount>0?r.amount:left*r.price*rate/1e4);
       if(!(amount>0)||!Number.isFinite(amount))return {reason:"남은 회차의 예상 금액을 확인하세요."};
       cost+=amount*1e4;qty+=amount*1e4/(r.price*rate);
+      let exactAmount;
+      if(r.recorded){
+        // 실제액이 없는 옛 직접 입력은 purchaseStageRemaining과 같은 원본 수량을 쓴다(원장 수량으로 대체하지 않음).
+        exactAmount=oldStage?div(mul(read(oldStage.amount),sub(read(r.plannedShares),read(finite(oldStage.shares)||0))),read(r.plannedShares)):
+          div(mul(read(r.actual),exactLeft),read(r.shares));
+      }else{
+        exactAmount=r.fill?.actual!=null||r.amount>0?read(amount):div(mul(exactLeft,exactPrice),read(1e4));
+      }
+      const exactWon=mul(exactAmount,read(1e4));
+      exactCost=add(exactCost,exactWon);exactQty=add(exactQty,div(exactWon,exactPrice));
     }
-    at.push(added?cost/qty/rate:base);
+    at.push(added?cost/qty/rate:base);exactAt.push(added?exactAverage():exactNow);
   }
-  const past=purchaseAverageHistory(rows,items,it,plan,trades,now,cur,fx);
-  return {at,end:added?cost/qty/rate:base,now:base,converted,...past};
+  const {past,pastExact}=purchaseAverageHistory(rows,items,it,plan,trades,now,cur,fx);
+  return {at,end:added?cost/qty/rate:base,now:base,converted,past,exact:{at:exactAt,end:added?exactAverage():exactNow,now:exactNow,past:pastExact}};
 }
 // 옛 원장에 계좌 몫이 없으면 연결 여부만 원본 키·종목으로 확인한다. 실제 수량을 짐작하지 않는다.
 function purchaseMissingTradeLinked(key,codes){
@@ -625,12 +681,10 @@ function purchaseAverageHistory(rows,items,it,plan,trades,now,cur,fx){
   const done=rows.filter(r=>r.done), unavailable={past:null};
   if(!done.length)return {past:new Map()};
   if(!(now>0)||!trades)return unavailable;
-  const accounts=new Map();
+  const accounts=new Map(),{read,sub,mul,div}=curveDecimal;
   for(const it of items){
     if(!it.id||accounts.has(it.id))return unavailable;
-    const p=itemProfit(it,prices,fx), rate=p.currency==="USD"?plus(fx):p.currency==="KRW"?1:null;
-    accounts.set(it.id,{ticker:linkTicker(assetTradeTicker(it)),shares:p.shares??0,avg:p.shares>0?p.averagePrice:null,
-      quote:p.currentPriceKRW??p.q?.close??null,currency:p.currency,quoteCurrency:p.q?.currency,rate});
+    accounts.set(it.id,purchaseCurveAccount(it,fx));
   }
   const completed=new Map(done.map(r=>[r.key,r])),rowByKey=new Map(rows.map(r=>[r.key,r]));
   if(completed.size!==done.length)return unavailable;
@@ -659,7 +713,7 @@ function purchaseAverageHistory(rows,items,it,plan,trades,now,cur,fx){
   }
   events.sort((a,b)=>b.at-a.at);
   if(events.some((e,i)=>i>0&&e.at===events[i-1].at))return unavailable; // 같은 시각의 선후·체결 직후 상태는 알 수 없다.
-  const values=new Map();
+  const values=new Map(),exactValues=new Map();
   for(const {key,rec,parts,buy} of events){
     if(completed.has(key)){
       let cost=0,profit=0,count=0;const holdings=[];
@@ -668,9 +722,12 @@ function purchaseAverageHistory(rows,items,it,plan,trades,now,cur,fx){
         if(!(a.avg>0&&a.quote>0&&a.rate>0))return unavailable;
         cost+=a.shares*a.avg*a.rate;profit+=(a.quote-a.avg)*a.shares*a.rate;count++;holdings.push(a);
       }
-      const avg=purchaseNativeAverage(holdings,it,cur,now)?.avg??purchaseChartData.averagePrice(now,{count,eligible:count,rate:profit/cost*100});
+      const native=purchaseNativeAverage(holdings,it,cur,now);
+      const avg=native?.avg??purchaseChartData.averagePrice(now,{count,eligible:count,rate:profit/cost*100});
       if(avg===null)return unavailable;
       values.set(key,avg);
+      const rate=cur==="USD"?plus(fx):1,exact=purchaseCurveBasis(holdings,native,now,rate);
+      exactValues.set(key,div(div(exact.cost,exact.qty),read(rate)));
     }
     const source=rowByKey.get(key);
     const fill=source?(source.line?purchaseBuys(plan)[source.line.key]:source.stage):null;
@@ -688,14 +745,21 @@ function purchaseAverageHistory(rows,items,it,plan,trades,now,cur,fx){
       if(!price||!currency||a.currency!==currency||!(a.avg>0))return unavailable;
       const before=a.shares-delta, basis=buy?(a.shares*a.avg-delta*price)/before:a.avg;
       if(!(before>1e-10&&basis>0)||!Number.isFinite(basis)||!Number.isFinite(before))return unavailable;
-      a.shares=before;a.avg=basis;
+      const exactDelta=read(delta),exactBefore=sub(a.exactShares,exactDelta);
+      a.exactCost=buy?sub(a.exactCost,mul(exactDelta,read(price))):mul(a.exactCost,div(exactBefore,a.exactShares));
+      a.exactShares=exactBefore;a.shares=before;a.avg=basis;
     }
   }
-  return values.size===done.length?{past:values}:unavailable;
+  return values.size===done.length?{past:values,pastExact:exactValues}:unavailable;
 }
 // 표시에서만 원 미만·센트 미만을 버린다. 계산과 좌표에서는 자르지 않는다.
-function purchaseCurveAverageText(value,currency){
+function purchaseCurveAverageText(value,currency,exact){
   const places=currency==="USD"?2:0;
+  if(exact&&exact[0]>=0n){
+    const scale=places?100n:1n,units=exact[0]*scale/exact[1];
+    if(units<=(1n<<51n))return priceText(Number(units)/Number(scale),currency);
+    return places?`$${(units/scale).toLocaleString("en-US")}.${String(units%scale).padStart(2,"0")}`:`${units.toLocaleString("ko-KR")}원`;
+  }
   // 값 자체의 가장 짧은 십진 표현을 자른다. 먼저 100을 곱하면 센트 경계가 반올림되어 바뀔 수 있다.
   const [mantissa,exponent="0"]=String(value).split("e"),[whole,fraction=""]=mantissa.split(".");
   const end=whole.length+Number(exponent)+places,digits=whole+fraction;
@@ -709,7 +773,7 @@ function purchaseCurveAverageText(value,currency){
 // 위 자리의 HTML 말풍선(z-index 1)은 곡선 SVG(z-index 2) 아래에 놓이고, 곡선 모양으로 자른 카드 배경의 불투명 면에 겹친 부분이 가려진다.
 // 옆·아래 자리의 말풍선(z-index 3)은 곡선 SVG 위에 놓인다.
 function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,isWarn,groupDone,pick,plotW,fallback}){
-  const groups=[],avgPt=v=>purchaseCurveAverageText(v,cur);
+  const groups=[],avgPt=(v,exact)=>purchaseCurveAverageText(v,cur,exact);
   rows.forEach((r,i)=>{const key=r.line?(r.line.key==="end"?"end":r.line.line):`#${i}`;let gr=groups.at(-1);if(!gr||gr.key!==key)groups.push(gr={key,rows:[],idx:[]});gr.rows.push(r);gr.idx.push(i);});
   const pts=groups.map(gr=>{const k=gr.rows.indexOf(focus),j=k>=0&&gr.rows[k].price>0?k:gr.rows.findIndex(r=>r.price>0);return j<0?null:{gr,row:gr.rows[j],i:gr.idx[j],focus:j===k};}).filter(Boolean); // 강조 회차도 기준가가 있을 때만 점
   if(pts.length<2)return "";
@@ -735,7 +799,7 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,isWar
   // 계획 순서와 체결 순서가 다르면 주 곡선·칩은 그대로 두고 점선만 실제 체결→현재→예정 순서로 배치한다.
   const reordered=forecast.some((p,k)=>k>0&&p.x<=forecast[k-1].x);
   if(reordered)forecast.forEach((p,k)=>{p.x=L+(W-L-R)*k/(forecast.length-1);});
-  const avgOf=p=>p.row.done?avg?.past?.get(p.row.key)??null:(p.gr.idx.includes(future.at(-1)?.i)?avg?.end:avg?.at?.[p.i])??null;
+  const avgOf=(p,values=avg)=>p.row.done?values?.past?.get(p.row.key)??null:(p.gr.idx.includes(future.at(-1)?.i)?values?.end:values?.at?.[p.i])??null;
   const vals=[...pts.map(p=>p.row.price),...forecast.map(p=>p.v),present?now:null].filter(v=>v>0),lo=Math.min(...vals),hi=Math.max(...vals),flat=!(hi-lo>Math.abs(hi)*1e-9);
   const Y=v=>flat?(TOP+BOT)/2:BOT-(BOT-TOP)*(v-lo)/(hi-lo);
   const ctrl=(list,k,monotone=false)=>{
@@ -757,14 +821,14 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,isWar
   const cutK=ai>=0?ai:pts.reduce((b,p,k)=>groupDone(p.gr.rows)?k:b,-1),fc=cutK<0?0:cutK/(n-1)*100;
   // 표식: 칩을 고르면 회차 기준가, 아니면 평단과 같은 현재 x. 평단이 없는 경우 기존 기준가 곡선 위 현재가를 찾는다.
   const mk=(()=>{
-    if(sel!==null)return {x:main[sel].x,y:main[sel].y,k:sel,price:pts[sel].row.price,avg:avgOf(pts[sel]),tone:toneOf(sel)};
-    const base=ai>=0?ai:n-1,avgNow=avg?.now??avgOf(pts[base]),tone=complete?"mint":warn?"warn":"blue";
-    if(present&&now>0)return {x:present.x,y:Y(now),k:null,price:now,avg:avg.now,tone};
-    if(!(now>0))return {x:main[base].x,y:main[base].y,k:base,price:pts[base].row.price,avg:avgNow,tone:toneOf(base)};
+    if(sel!==null)return {x:main[sel].x,y:main[sel].y,k:sel,price:pts[sel].row.price,avg:avgOf(pts[sel]),exact:avgOf(pts[sel],avg?.exact),tone:toneOf(sel)};
+    const base=ai>=0?ai:n-1,avgNow=avg?.now??avgOf(pts[base]),exact=avg?.now>0?avg.exact?.now:avgOf(pts[base],avg?.exact),tone=complete?"mint":warn?"warn":"blue";
+    if(present&&now>0)return {x:present.x,y:Y(now),k:null,price:now,avg:avg.now,exact,tone};
+    if(!(now>0))return {x:main[base].x,y:main[base].y,k:base,price:pts[base].row.price,avg:avgNow,exact,tone:toneOf(base)};
     const ty=Y(now);let best=null;
     for(let k=0;k<n-1;k++){const q=ctrl(main,k);let prev=at(q,0);for(let i=1;i<=48;i++){const cur=at(q,i/48);if((prev.y-ty)*(cur.y-ty)<=0){const t=prev.y===cur.y?0:(ty-prev.y)/(cur.y-prev.y),x=prev.x+(cur.x-prev.x)*t,d=Math.abs(k+.5-base);if(!best||d<best.d)best={x,y:ty,d};break;}prev=cur;}}
-    if(best){const k=main.findIndex(p=>Math.abs(p.x-best.x)<.5);return {x:best.x,y:best.y,k:k>=0?k:null,price:now,avg:avgNow,tone};}
-    const k=pts.reduce((b,p,i)=>Math.abs(p.row.price-now)<Math.abs(pts[b].row.price-now)?i:b,0);return {x:main[k].x,y:main[k].y,k,price:now,avg:avgNow,tone};
+    if(best){const k=main.findIndex(p=>Math.abs(p.x-best.x)<.5);return {x:best.x,y:best.y,k:k>=0?k:null,price:now,avg:avgNow,exact,tone};}
+    const k=pts.reduce((b,p,i)=>Math.abs(p.row.price-now)<Math.abs(pts[b].row.price-now)?i:b,0);return {x:main[k].x,y:main[k].y,k,price:now,avg:avgNow,exact,tone};
   })();
   const st=(o,c,a=1)=>`<stop offset="${Math.max(0,Math.min(100,o)).toFixed(1)}%" style="stop-color:${c};stop-opacity:${a}"/>`; // 색은 style(CSS)로 넣어 var()를 모든 브라우저가 읽게 한다
   const stroke=complete?st(0,"var(--bpc-mint)")+st(100,"var(--bpc-mint)"):ai<0?(cutK<0?st(0,"var(--bpc-blue)")+st(100,"var(--bpc-blue)"):st(0,"var(--bpc-mint)")+st(fc,"var(--bpc-mint)")+st(fc+6,"var(--bpc-blue)")+st(100,"var(--bpc-blue)")):warn?st(0,"var(--bpc-mint)")+st(fa-14,"var(--bpc-mint)")+st(fa-5,"var(--bpc-orange)")+st(fa+5,"var(--bpc-orange)")+st(fa+12,"var(--bpc-blue)")+st(100,"var(--bpc-blue)"):st(0,"var(--bpc-mint)")+st(fa,"var(--bpc-mint)")+st(fa+6,"var(--bpc-blue)")+st(100,"var(--bpc-blue)");
@@ -790,7 +854,7 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,isWar
     const a=mid(start,first),b=mid(first,second),c=mid(second,end),left=mid(a,b),right=mid(b,c),center=mid(left,right);
     return curveHits([start,a,left,center],box,depth+1)||curveHits([center,right,c,end],box,depth+1);
   }
-  const priceText=rowPt(mk.price),avgText=mk.avg>0?`${avg.converted?"환산 ":""}${avgPt(mk.avg)}`:"",tw=Math.max(textW(priceText)*1.07,textW(avgText)*.95)+24,th=avgText?37:24;
+  const priceText=rowPt(mk.price),avgText=mk.avg>0?`${avg.converted?"환산 ":""}${avgPt(mk.avg,mk.exact)}`:"",tw=Math.max(textW(priceText)*1.07,textW(avgText)*.95)+24,th=avgText?37:24;
   const align=mk.k===0||mk.x-tw/2<0?"l":mk.k===n-1||mk.x+tw/2>W?"r":"c",tl=align==="l"?mk.x-16:align==="r"?mk.x+16-tw:mk.x-tw/2,place=(()=>{ // 말풍선 자리: 위 → 옆(오른쪽 절반이면 왼쪽 옆부터) → 반대 옆 → 아래. 카드 위 여백 안에서 제목과 겹치지 않는 첫 자리
       const up=["up",[tl,mk.y-17-th,tl+tw,mk.y-12]],sl=["sl",[mk.x-16-tw,mk.y-th/2,mk.x-16,mk.y+th/2]],sr=["sr",[mk.x+16,mk.y-th/2,mk.x+16+tw,mk.y+th/2]],down=["down",[tl,mk.y+12,tl+tw,mk.y+17+th]];
       return [up,...(mk.x>W/2?[sl,sr]:[sr,sl]),down].find(([,b])=>b[1]>=tipTop&&b[0]>=-4&&b[2]<=W+4&&(!titleBox||!hit(b,titleBox)))??down;})(),tipBox=place[1],haloBox=[mk.x-12,mk.y-12,mk.x+12,mk.y+12];
@@ -829,10 +893,10 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,isWar
   const sy=mk.k===0?undefined:placeLabel([[main[0].y-12,-1]],startBox);
   const ey=mk.k===n-1?undefined:placeLabel([flip?[lastP.y+22,1]:[lastP.y-12,-1]],endBox);
   let marks="";
-  let avgCaption=avg?.end>0?`<p class="bp-average-note">${avg.converted?"환산 ":""}최종 평단(보유 포함) <b>${escA(avgPt(avg.end))}</b></p>`:"";
+  let avgCaption=avg?.end>0?`<p class="bp-average-note">${avg.converted?"환산 ":""}최종 평단(보유 포함) <b>${escA(avgPt(avg.end,avg.exact?.end))}</b></p>`:"";
   if(sy!==undefined)marks+=txt(2,sy,escA(startText),"bp-t mint","start");
   if(ey!==undefined)marks+=txt(W,ey,escA(endText),`bp-t ${complete?"mint":"blue"}`,"end");
-  if(avgEnd){const e=avgEnd,finText=`최종 ${avgPt(avg.end)}`,above=[e.y-11,-1],below=[Math.min(e.y+25,H-3),1];
+  if(avgEnd){const e=avgEnd,finText=`최종 ${avgPt(avg.end,avg.exact?.end)}`,above=[e.y-11,-1],below=[Math.min(e.y+25,H-3),1];
     const fy=placeLabel(flip?[above,below]:[below,above],labelBox(W-textW(finText),W),
       b=>clear(b)&&(sy===undefined||!hit(b,startBox(sy)))&&(ey===undefined||!hit(b,endBox(ey))));
     if(fy!==undefined)avgCaption=`<p class="bp-average-note">보유 포함 예상 평단${avg.converted?" · 환산":""}</p>`;

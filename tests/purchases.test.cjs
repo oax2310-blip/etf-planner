@@ -3239,6 +3239,87 @@ test('동일 코드 여러 계좌의 정확한 센트 평단이 수익률 역산
   r.input('[data-curve-pick="1"]').onclick();assert.equal(curveTipAverage(r),100.18);
 });
 
+test('곡선의 현재·최종 평단은 가중 합산의 정확한 센트 경계만 보존한다',()=>{
+  for(const [second,shown] of [[100.07,100.04],[100.06999999999998,100.03]]){
+    const r=setup({manual:true,currency:'USD',price:120,fx:1000});
+    Object.assign(r.item,{shares:1,averagePrice:100.01});
+    r.doc.allocation.groups[0].items.push({id:'b',ticker:'AAA',name:'가상 둘째 계좌',shares:1,averagePrice:second});
+    r.item.buyPlan.stages=[{id:'first',price:100,shares:1,actual:10,done:true},{id:'next',price:105,shares:1,actual:10.5,done:true}];
+    const saved=JSON.stringify(r.doc);r.render();
+    assert.equal(curveTipAverage(r),shown);assert.equal(curveAverage(r),shown);
+    assert.match(r.html(),new RegExp('최종 \\$'+shown.toFixed(2).replace('.','\\.')));
+    assert.equal(JSON.stringify(r.doc),saved);
+  }
+});
+
+test('곡선 예정 회차의 잔량 평단은 원·센트 근소한 미달과 정확한 경계를 구분한다',()=>{
+  for(const [currency,market,avg,basis,next,shown] of [
+    ['USD',120,100.01,100.07,100.04,100.04],
+    ['USD',120,100.01,100.06999999999998,100.04,100.03],
+    ['KRW',10000,7999.1,8000.9,8000,8000],
+    ['KRW',10000,7999.1,8000.899999999999,8000,7999]
+  ]){
+    const r=setup({manual:true,currency,price:market,fx:1473.83});
+    Object.assign(r.item,{shares:1,averagePrice:avg});
+    r.item.buyPlan.stages=[{id:'first',price:basis,shares:1},{id:'next',price:next,shares:1}];
+    r.render();assert.equal(curveAverage(r),shown);
+    r.input('[data-curve-pick="0"]').onclick();assert.equal(curveTipAverage(r),shown);
+  }
+});
+
+test('곡선 과거 평단은 이후 체결 원가 역재생에서도 정확한 센트만 복구한다',()=>{
+  for(const [later,shown] of [[100.07,100.04],[100.07000000000002,100.03]]){
+    const r=setup({manual:true,currency:'USD',price:120,fx:1000});
+    Object.assign(r.item,{shares:3,averagePrice:100.05});
+    r.item.buyPlan.stages=[{id:'first',price:100,shares:1,actual:10,done:true},{id:'next',price:105,shares:1}];
+    r.doc.allocation.trades={
+      'buy:a:first':{at:'2026-01-01T12:00:00Z',price:100,items:[{id:'a',shares:1}]},
+      'rebuy:x:0':{at:'2026-01-02T12:00:00Z',price:later,items:[{id:'a',shares:1}]}
+    };
+    r.render();r.input('[data-curve-pick="0"]').onclick();
+    assert.equal(curveTipAverage(r),shown);
+  }
+});
+
+test('곡선 역재생의 매도는 수량과 비례 원가를 되돌려 이전 센트 경계를 보존한다',()=>{
+  const r=setup({manual:true,currency:'USD',price:120,fx:1000});
+  Object.assign(r.item,{shares:3,averagePrice:100.05});
+  r.item.buyPlan.stages=[{id:'first',price:100,shares:1,actual:10,done:true},{id:'next',price:105,shares:1}];
+  r.doc.allocation.trades={
+    'buy:a:first':{at:'2026-01-01T12:00:00Z',price:100,items:[{id:'a',shares:1}]},
+    'rebuy:x:0':{at:'2026-01-02T12:00:00Z',price:100.06,items:[{id:'a',shares:2}]},
+    'sell:x:0':{at:'2026-01-03T12:00:00Z',price:140,items:[{id:'a',shares:-1}]}
+  };
+  r.render();r.input('[data-curve-pick="0"]').onclick();assert.equal(curveTipAverage(r),100.04);
+});
+
+test('곡선 환산 평단도 수익률 역산과 잔량 환산을 거친 정확한 센트만 보존한다',()=>{
+  for(const [avg,shown] of [[10004,100.04],[10003.999999999998,100.03]]){
+    const r=setup({manual:true,currency:'USD',price:120,tracking:true,trackingPrice:12000,fx:1000});
+    Object.assign(r.item,{shares:10,averagePrice:avg});
+    r.item.buyPlan.stages=[{id:'first',price:100.04,shares:2,actual:2,done:true},{id:'next',price:100.04,amount:1.2}];
+    r.doc.allocation.trades={'buy:a:first':{at:'2026-01-01T12:00:00Z',price:100.04,items:[{id:'a',shares:2,converted:true,execPrice:10000}]}};
+    r.render();assert.equal(curveTipAverage(r),shown);assert.equal(curveAverage(r),shown);
+    r.input('[data-curve-pick="0"]').onclick();assert.equal(curveTipAverage(r),shown);
+  }
+});
+
+test('옛 추적 ETF 부분 체결의 표시와 좌표는 같은 저장 잔량 예산을 쓴다',()=>{
+  const r=setup({manual:true,currency:'USD',price:120,tracking:true,trackingPrice:20000,fx:1000});
+  Object.assign(r.item,{shares:10,averagePrice:18000});
+  r.item.buyPlan.stages=[
+    {id:'first',price:100,plannedShares:10,amount:10,partial:true,tradeTicker:'222222',tradeCurrency:'KRW',tradePrice:20000},
+    {id:'next',price:120,amount:4}
+  ];
+  r.doc.allocation.trades={'buy:a:first':{at:'2026-01-02T12:00:00Z',qty:4,value:4,price:100,items:[{id:'a',shares:4,converted:true}]}};
+  r.render();
+  assert.equal(curveAverage(r),106.66,'옛 직접 기록은 실제액과 원본 체결수량이 없으면 기존 저장 예정액으로 잔량 예산을 계산');
+  assert.match(r.html(),/<path d="[^"]+62\.7" class="bp-avg"/);
+  r.item.buyPlan.stages[0].shares=4;
+  r.render();assert.equal(curveAverage(r),107.69);
+  assert.match(r.html(),/<path d="[^"]+59\.5" class="bp-avg"/);
+});
+
 test('동일 종목만 수량으로 더하고 다른 ETF 회차의 실행 예정액 환산은 유지한다',()=>{
   const r=setup({currency:'USD',manual:true,tracking:true,trackingPrice:20000,fx:1000,price:120});
   Object.assign(r.item,{shares:10,averagePrice:18000});
@@ -3274,7 +3355,7 @@ test('돌파 부분 체결의 같은 코드 잔여 수량과 기준가가 예정
 });
 
 test('계좌 몫이 없는 옛 원장은 정확히 연결된 재매수 원장만 복원에서 보류한다',()=>{
-  const r=setup({manual:true,price:11000});Object.assign(r.item,{shares:14,averagePrice:147200/14});
+  const r=setup({manual:true,price:11000});Object.assign(r.item,{shares:14,averagePrice:10514.5});
   r.item.buyPlan.stages=[{id:'first',price:8000,shares:2,actual:1.6,done:true},{id:'next',price:12000,shares:4,amount:4.8}];
   const trade={at:'2026-01-03T12:00:00Z',price:16000,qty:2,value:3.2,items:null};
   const key='rebuy:sample:1:0';
