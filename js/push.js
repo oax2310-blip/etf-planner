@@ -109,7 +109,7 @@ function pushFutureRebuyAlertRow(target,kind,i,t=0){
   if(priceMonth(f,priceData)!==target.ticker)return false;
   if(kind==="cuts"){
     const label=/^달러선물 손절 ([1-9]\d*)회$/.exec(target.line);
-    if(!label)return true;
+    if(!label)return false;
     const cut=futureCutPlan(f).find(c=>c.k-1===i); // 재손절의 화면 배열은 이전 회차를 담지 않는다.
     return !!cut&&Number(label[1])===(cut.round??cut.k);
   }

@@ -210,7 +210,9 @@ for(const [side,rule,table,other,attr,key] of [
   ['손절','trade:future-rebuy:cut:1','frCuts','frBuys','data-fcut','1'],
   ['재매수','trade:future-rebuy:buy:stage:3:2','frBuys','frCuts','data-fbuy','3:1'],
 ])test(`달러선물 ${side} 알림은 현재 도달하지 않은 접힌 표를 열고 그 회차로 이동한다`,()=>{
-  const p=page({futures:{positions:[{month:'202612',contracts:1}],levels:[],rebuy:{currentPrice:1350,stages:[{name:'25선'},{name:'32선'},{name:'42선'},{name:'60선'}]}}}),before=p.records();
+  const p=page({futures:{positions:[{month:'202612',contracts:8}],levels:[],
+    rebuy:{currentPrice:1450,lowPrice:1400,floorPrice:1300,contracts:8,steps:2,sellPct:100,
+      stages:[{name:'25선'},{name:'32선'},{name:'42선'},{name:'60선'}]}}}),before=p.records();
   for(const file of ['js/prices.js','js/trade-alerts.js'])vm.runInContext(source(file),p.ctx);
   linkAlertRow(p,p.nodes[table],attr,key);
   const kind=table==='frCuts'?'cuts':'buys',otherKind=kind==='cuts'?'buys':'cuts';
@@ -219,7 +221,7 @@ for(const [side,rule,table,other,attr,key] of [
   p.nodes[other].open=p.ctx.futureTableState[otherKind].open=otherOpen;
   // 복귀 뒤 다시 그릴 때까지는 표와 화면 초점을 건드리지 않는다.
   p.ctx.document.hidden=true;
-  p.open({ticker:'202612',ruleId:rule,line:kind==='cuts'?'알림 문구보다 ruleId 우선':'달러선물 재매수 60선 2차'});
+  p.open({ticker:'202612',ruleId:rule,line:kind==='cuts'?'달러선물 손절 2회':'달러선물 재매수 60선 2차'});
   assert.equal(p.nodes[table].open,false);assert.deepEqual(p.calls.focused,[]);
   p.ctx.document.hidden=false;p.ctx.render();p.flush();
   assert.equal(p.nodes[table].open,true);assert.equal(p.nodes[other].open,otherOpen);
@@ -268,6 +270,21 @@ test('같은 월물의 다른 달러선물 단계·재손절 표시 번호를 �
     assert.equal(p.nodes[table].open,true);
     assert.deepEqual(p.calls.focused,[expected],line);
   }
+});
+
+for(const [index,cuts,cutRestart] of [
+  [0,[],undefined],
+  [2,[{contracts:2,price:1430,targetPrice:1430},{contracts:2,price:1410,targetPrice:1410}],{at:2,rebought:0}],
+])for(const line of ['', '문구 없음', '달러선물 손절 0회'])test(`달러선물 손절 문구가 잘못되면 표까지만 이동한다: cut:${index} / ${JSON.stringify(line)}`,()=>{
+  const p=page({futures:{positions:[{month:'202612',contracts:8}],levels:[],
+    rebuy:{lowPrice:1400,floorPrice:1300,contracts:8,steps:2,sellPct:100,cuts,cutRestart}}}),before=p.records();
+  for(const file of ['js/prices.js','js/trade-alerts.js'])vm.runInContext(source(file),p.ctx);
+  linkAlertRow(p,p.nodes.frCuts,'data-fcut',String(index));
+  p.open({ticker:'202612',ruleId:`trade:future-rebuy:cut:${index}`,line});
+  assert.equal(p.nodes.frCuts.open,true);
+  assert.equal(p.nodes.frBuys.open,false);
+  assert.deepEqual(p.calls.focused,['frCuts']);
+  assert.equal(p.records(),before);
 });
 
 test('재손절의 발송 규칙은 앞선 기록 수만큼 밀린 실제 손절 줄을 강조한다',()=>{
