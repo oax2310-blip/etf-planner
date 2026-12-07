@@ -89,6 +89,22 @@ test('세 화면 모두 CSP가 허용한 같은 설치 정보를 읽고 iOS 앱 
   assert.equal(manifestHrefs.size, 1, '세 화면이 같은 매니페스트 버전을 읽는다');
 });
 
+test('세 화면의 탭 아이콘은 버전을 붙인 같은 새 로고 주소를 읽는다', () => {
+  // 브라우저는 탭 아이콘을 주소별로 따로 보관해 PC 설치 앱 제목 표시줄에 쓴다. 옛 로고(남색 사각형)를 담던
+  // 버전 없는 주소는 앱을 지우고 다시 설치해도 옛 그림이 남으므로, 그림을 바꾸면 ?v=를 올린다.
+  const hrefs = new Set();
+  for (const name of pages) {
+    const icons = tags(read(name), 'link').filter(tag => tag.rel === 'icon');
+    assert.equal(icons.length, 1, name);
+    assert.equal(icons[0].type, 'image/svg+xml', name);
+    const version = icons[0].href.match(/^push-icon\.svg\?v=(\d+)$/);
+    assert.ok(version && Number(version[1]) >= 2, `${name}: 옛 로고가 남은 버전 없는 주소를 쓰지 않음 (${icons[0].href})`);
+    hrefs.add(icons[0].href);
+  }
+  assert.equal(hrefs.size, 1, '세 화면이 같은 탭 아이콘 주소를 읽는다');
+  assert.ok(!read('push-icon.svg').includes('#3d55e0'), '탭 아이콘 파일은 옛 남색 바탕 로고가 아니다');
+});
+
 for (const name of pages) test(`안전 영역: ${name}은 카메라 영역까지 viewport를 확장한다`, () => {
   const viewport = tags(read(name), 'meta').filter(tag => tag.name === 'viewport');
   assert.equal(viewport.length, 1, name);
