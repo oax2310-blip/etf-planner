@@ -419,8 +419,9 @@
 .price-chart-average.unavailable{top:4px;transform:none;color:var(--text-2)}
 .price-chart-average.unavailable i{display:none}
 .price-chart-dates{display:flex;justify-content:space-between;padding-top:3px;color:var(--text-3);font-size:11px;line-height:15px}
-.price-chart-fallback{margin:0;color:var(--text-2);font-size:12px;line-height:1.4;word-break:keep-all}
-.bp-sum>.price-chart-fallback{margin-top:9px}
+.price-chart-fallback,.bp-average-note{margin:0;color:var(--text-2);font-size:12px;line-height:1.4;word-break:keep-all}
+.bp-sum>.price-chart-fallback,.bp-sum>.bp-average-note{margin-top:9px}
+.bp-chart>.bp-average-note{margin-top:6px}
 @media(max-width:700px){.bp .card.bp-sum{padding-left:16px;padding-right:16px}.bp-now{font-size:29px}}
 :root[data-theme=dark] .bp-memo{background:rgba(255,255,255,.03);border-color:rgba(255,255,255,.07)}:root[data-theme=dark] .bp-memo-text{color:#8c96a8}
 .bp-acc-ctrl[hidden]{display:none}
