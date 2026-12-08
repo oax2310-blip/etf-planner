@@ -1955,7 +1955,8 @@ test('9차: 앞 회차의 소수 예약은 대상 회차 입력 전의 근거만
 
 function priorReservationSale(mode){
   const {p,ctx,api,isa,pension,prices,fill,link}=accountSale();
-  p.stages=3;p.checked=[false,false,false];p.holdings[0].shares=6;
+  p.stages=mode==='fraction-chain'?4:3;p.checked=Array(p.stages).fill(false);p.holdings[0].shares=p.stages*2;
+  if(mode==='fraction-chain')pension.shares=92;
   const third={...isa,id:'third',ticker:'333333'};
   ctx.assetStore.doc.allocation.groups.push({id:'third-group',name:'예시 세 번째 계좌',items:[third]});
   prices.stocks['333333']={...prices.stocks['111111'],close:20000};
@@ -1985,14 +1986,22 @@ function priorReservationSale(mode){
     assert.deepEqual(Array.from(ctx.state.splitLog[0].assetsTrades),[]);
   }else if(mode==='integer')assert.deepEqual([reserved.plannedQty,reserved.qty],[30,1]);
   else if(mode==='actual-fraction')assert.deepEqual([reserved.plannedQty,reserved.qty],[30,0.333333]);
+  else if(mode==='fraction-chain')assert.deepEqual([reserved.plannedQty,reserved.qty],[9.142857,0.142857]);
   else assert.deepEqual([reserved.plannedQty,reserved.qty],[mode.startsWith('fractional-')?13.428571:12.857143,0.142857]);
   fillGroup(2,1,6);tr(2).at='2026-12-04T10:00:00Z';
   const original=get().fills[2];
   if(mode.startsWith('fractional-'))assert.equal(Number(original.execution.plannedQty.toFixed(6)),81.571429);
-  else if(mode!=='actual-fraction')assert.equal(original.execution.plannedQty,mode==='zero'?36:mode==='integer'?83:81);
+  else if(mode!=='actual-fraction'&&mode!=='fraction-chain')assert.equal(original.execution.plannedQty,mode==='zero'?36:mode==='integer'?83:81);
   assert.equal(original.qty,original.plannedQty*(7/original.execution.plannedQty));
-  if(mode!=='fraction')step('111111','05',7,1);
-  step('222222','06',7,1);
+  if(mode==='fraction-chain'){
+    assert.deepEqual(Array.from(original.execution.rows,r=>[Number(r.plannedQty.toFixed(6)),r.qty]),[[4.857143,1],[44.142857,6]]);
+    fillGroup(3,0,6);tr(3).at='2026-12-05T10:00:00Z';
+    assert.deepEqual(Array.from(get().fills[3].execution.rows,r=>[r.plannedQty,r.qty]),[[0,0],[47.857143,6]]);
+    step('111111','06',7,1);step('222222','07',7,1);
+  }else{
+    if(mode!=='fraction')step('111111','05',7,1);
+    step('222222','06',7,1);
+  }
   const alloc=ctx.assetStore.doc.allocation;
   if(mode.endsWith('-late')){
     const account=alloc.groups[1].items[0],base=account.base;
@@ -2049,5 +2058,37 @@ test('11차: 소수 예약과 같은 순차 배정에서 나올 수 있는 예�
     api.recordPlanQuantity(p,0,0,()=>{});
     assert.equal(held(),100);
     assert.equal(sibling(),same);
+  }
+});
+
+test('연쇄 소수 예약: 4회차의 최초 배정은 먼저 체결한 3회차의 소수 예약을 재생한다',()=>{
+  for(const corrupt of [null,2,3]){
+    const {ctx,p,api,tr}=priorReservationSale('fraction-chain');
+    if(corrupt!==null){
+      const row=p.fills[corrupt],{qty,plannedQty}=row.execution;
+      const altered=corrupt===2?row.qty+0.000001:row.plannedQty*(qty/plannedQty);
+      assert.notEqual(altered,row.qty);
+      row.qty=altered;
+    }
+    delete p.fills[0].execution.qty;
+    assert.doesNotThrow(()=>vm.runInContext('externalData.planner(state);externalData.assets(assetStore.doc);linkedRecords.assertPaired({planner:state,assets:assetStore.doc})',ctx));
+    const doc=()=>ctx.assetStore.doc.allocation;
+    const held=()=>doc().groups[2].items[0].shares;
+    const siblings=()=>JSON.stringify([p.fills[1],p.fills[2],p.fills[3],tr(1),tr(2),tr(3)]);
+    const before=JSON.stringify([p,doc()]),same=siblings();
+    assert.equal(held(),85);
+    assert.equal(api.planQuantityProgress(p,0).amount,15);
+    assert.equal(JSON.stringify([p,doc()]),before,'조회 불변');
+    api.recordPlanQuantity(p,0,10,()=>{});
+    assert.equal(held(),corrupt===null?90:85);
+    if(corrupt===null){
+      assert.equal(tr(0).qty,10);
+      assert.equal(api.sharesLeft(p),6.09895611);
+    }else assert.equal(JSON.stringify([p,doc()]),before,'정정 거절 시 원본 불변');
+    assert.equal(siblings(),same);
+    api.recordPlanQuantity(p,0,0,()=>{});
+    assert.equal(held(),100);
+    assert.equal(tr(0),undefined);
+    assert.equal(siblings(),same);
   }
 });

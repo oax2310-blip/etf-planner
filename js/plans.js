@@ -604,7 +604,6 @@ function planGroupPreviousRange([lo,hi],from,to){
   return [lower<=0n?0n:(lower+d-1n)/d,((2n*hi+1n)*f)/d];
 }
 const planGroupFirstWhole=rail=>(rail[0]+planGroupMicros-1n)/planGroupMicros;
-const planGroupHasWhole=rail=>planGroupFirstWhole(rail)<=rail[1]/planGroupMicros;
 function planGroupRatioAtInput(rows,source){
   let plannedLo=0n,plannedHi=0n,actual=0n;
   for(const r of rows){
@@ -676,22 +675,46 @@ function planGroupQuantityAt(value,ticker,key,recordedAt,at,log,side,planned){
   if(origin===null||planGroupForwardPlan(origin,path,log)?.current[0]!==current[0])return null;
   return planGroupForwardPlan(origin,path.filter(j=>Date.parse(log[j].appliedAt)<at),log)?.n??null;
 }
-function planGroupRecordedBefore(p,key,at,log,rows){
+// 선행 통합 회차도 자체 최초 입력 시점에서 생산자를 재생한다. 후보 전체가 같은 예약으로 이어질 때만 쓴다.
+function planGroupPriorReservations(p,i,key,recordedAt,at,log,history){
+  const rows=planGroupExecutionRows(p.fills[i].execution);
+  const candidates=planGroupReplayPlans(p,key,recordedAt,log,rows,history);
+  let projected;
+  for(const candidate of candidates){
+    const quantities=candidate.map(plan=>{
+      const next=[...plan.before].find(([n])=>Date.parse(log[n].appliedAt)>=at);
+      return (next?next[1]:plan.current)?.[0]??null;
+    });
+    if(quantities.some((n,j)=>n===null||projected&&n!==projected[j]))return null;
+    projected=quantities;
+  }
+  return projected?new Map(rows.map((r,j)=>[r.id,planGroupMicroNumber(projected[j])])):null;
+}
+function planGroupRecordedBefore(p,key,at,log,rows,history){
   const trades=planSaleAssets()?.trades||{},accounts=new Map(rows.map(r=>[r.id,r.ticker])),past=[],open=[];
   for(let i=0;i<p.stages;i++){
     const k=`sell:${p.id}:${i}`,t=Date.parse(trades[k]?.at);
     if(k===key||!p.fills?.[i]&&!p.checked?.[i]&&!trades[k]||t>at){open.push(i);continue;}
     if(!Number.isFinite(t)||t===at)return null;
-    const side=p.fills?.[i]?.execution?"planner":"assets";
+    const execution=p.fills?.[i]?.execution,side=execution?"planner":"assets";
+    const prior=[];
     for(const r of planRecordedSaleRows(p,i)){
       if(!accounts.has(r.targetId))continue;
       const ticker=planTicker(r.ticker||assetTradeTicker(uniquePlanSaleItem(r.targetId)?.it));
       if(!ticker||ticker!==accounts.get(r.targetId))return null;
       const plannedQty=planGroupQuantityAt(r.plannedQty,ticker,k,t,at,log,side,true);
       const qty=planGroupQuantityAt(r.qty,ticker,k,t,at,log,side,false);
-      if(plannedQty===null||qty===null||qty>plannedQty)return null;
-      past.push({targetId:r.targetId,plannedQty,qty});
+      if(qty===null)return null;
+      prior.push({targetId:r.targetId,plannedQty,qty});
     }
+    if(execution?.group&&prior.some(r=>r.plannedQty===null)){
+      const reservations=planGroupPriorReservations(p,i,k,t,at,log,history);
+      if(!reservations)return null;
+      // 같은 시점의 계좌별 배정 전체를 사용한다. 개별 역산값과 재생 후보를 섞지 않는다.
+      for(const r of prior)r.plannedQty=reservations.get(r.targetId)??null;
+    }
+    if(prior.some(r=>r.plannedQty===null||r.qty>r.plannedQty))return null;
+    past.push(...prior);
   }
   return {past,open};
 }
@@ -782,8 +805,12 @@ function planGroupHoldingAt(row,at,log,key){
   return out.size?[...out]:null;
 }
 // 최초 배정의 실제 입력값으로 같은 분배 함수를 돌린다. 결과 행 전체가 현재 예정량을 재현해야 한다.
-function planGroupReplayPlans(p,key,at,log,rows){
-  const inputs=planGroupRecordedBefore(p,key,at,log,rows);
+function planGroupReplayPlans(p,key,at,log,rows,history){
+  if(history.has(key))return history.get(key);
+  // 지목한 회차보다 먼저 입력된 회차만 재귀적으로 읽고, 한 정정에서 같은 회차는 한 번만 재생한다.
+  history.set(key,[]);
+  if(rows.some(r=>!r.ticker||!r.planned||!r.actual))return [];
+  const inputs=planGroupRecordedBefore(p,key,at,log,rows,history);
   if(!inputs)return [];
   const index=Number(key.slice(key.lastIndexOf(":")+1)),paths=[],options=[];
   let combinations=1;
@@ -802,14 +829,16 @@ function planGroupReplayPlans(p,key,at,log,rows){
     });
     const replay=planDistributeLinkedSale(p,holdings,inputs.past,inputs.open).rows.map((r,j)=>{
       const initial=r.planned[index],forward=planGroupForwardPlan(initial,paths[j],log);
-      return forward?.current[0]===rows[j].planned[0]?forward.before:null;
+      return forward?.current[0]===rows[j].planned[0]?forward:null;
     });
     if(replay.every(Boolean)){
-      const fingerprint=replay.map(map=>[...map.values()].map(range=>range[0].toString()).join(",")).join(";");
+      const fingerprint=replay.map(plan=>[...plan.before.values()].map(range=>range[0].toString()).join(",")).join(";");
       plans.set(fingerprint,replay);
     }
   }
-  return [...plans.values()];
+  const candidates=[...plans.values()];
+  history.set(key,candidates);
+  return candidates;
 }
 function planGroupWholePlan(rows,key,at,log){
   const projected=[];
@@ -824,11 +853,14 @@ function planGroupWholePlan(rows,key,at,log){
   }
   return projected;
 }
-function planGroupShareBasisAtInput(p,key,rec,row){
-  const rows=row.execution.rows.map(r=>({
+function planGroupExecutionRows(execution){
+  return execution.rows.map(r=>({
     id:r.targetId,ticker:planTicker(r.ticker||assetTradeTicker(uniquePlanSaleItem(r.targetId)?.it)),
     unit:r.unit,price:r.price,currency:r.currency,fx:r.fx,planned:planGroupMicroRange(r.plannedQty,true),actual:planGroupMicroRange(r.qty)
   }));
+}
+function planGroupShareBasisAtInput(p,key,rec,row,history){
+  const rows=planGroupExecutionRows(row.execution);
   if(rows.some(r=>!r.planned||!r.actual))return false;
   const source={planned:[row.plannedQty,row.plannedQty],actual:[row.qty,row.qty]};
   // 현재도 계좌별 정수 입력과 기준 비율을 모두 증명해야 한다.
@@ -838,7 +870,7 @@ function planGroupShareBasisAtInput(p,key,rec,row){
   for(const r of rows){if(!byTicker.has(r.ticker))byTicker.set(r.ticker,[]);byTicker.get(r.ticker).push(r);}
   // 정수 기원이 확정되지 않으면 실제 배정 생산자가 만들어 낸 예정량 후보만 쓴다.
   const whole=planGroupWholePlan(rows,key,at,log);
-  const plans=whole?[whole]:planGroupReplayPlans(p,key,at,log,rows);
+  const plans=whole?[whole]:planGroupReplayPlans(p,key,at,log,rows,history).map(candidate=>candidate.map(plan=>plan.before));
   if(!plans.length)return false;
   const previous=([lo,hi],scale)=>[Math.max(0,(lo-0.5e-6)*scale),(hi+0.5e-6)*scale];
   let basisChanged=false;
@@ -868,14 +900,14 @@ function planGroupShareBasisAtInput(p,key,rec,row){
   }
   return false;
 }
-function planSiblingShareBasisMatches(p,i,row){
+function planSiblingShareBasisMatches(p,i,row,history){
   const e=row.execution;
   if(!e)return planSiblingLedgerMatches(p,i,row,null,null);
   const totals=planSiblingExecutionTotals(p,i,e);
   if(!totals||totals.actual>0&&row.plannedQty===0||!planSiblingLedgerMatches(p,i,row,e,totals))return false;
   if(totals.planned===0)return e.group&&row.qty===row.plannedQty; // 통합 실행의 0주 회차 완료 규칙
   const key=`sell:${p.id}:${i}`,rec=planSaleAssets()?.trades?.[key];
-  if(e.group)return planGroupShareBasisAtInput(p,key,rec,row);
+  if(e.group)return planGroupShareBasisAtInput(p,key,rec,row,history);
   const scale=totals.actual/totals.planned,expected=row.plannedQty*totals.actual/totals.planned;
   if(row.qty===expected||row.qty===row.plannedQty*scale||
      totals.actual===totals.planned&&row.qty===row.plannedQty)return true;
@@ -891,6 +923,7 @@ function planRecoveredShareBudget(p,i,target){
   const digits=planHoldingDigits(p),holdings=p.holdings.map(h=>planStoredNumber(h.shares)??0);
   const budget=digits?saleShares(holdings.reduce((n,x)=>n+x,0),p,digits):holdings.reduce((n,q)=>n+saleShares(q,p),0);
   let total=target;
+  const history=new Map();
   for(let j=0;j<p.stages;j++){
     if(j===i)continue;
     const row=planSaleFill(p,j);
@@ -899,7 +932,7 @@ function planRecoveredShareBudget(p,i,target){
       if(!planSiblingLedgerMatches(p,j,progress,null,null))return false;
       total+=progress.target??0;continue;
     }
-    if(row.plannedQty===null||row.qty===null||row.qty>row.plannedQty||!planSiblingShareBasisMatches(p,j,row))return false;
+    if(row.plannedQty===null||row.qty===null||row.qty>row.plannedQty||!planSiblingShareBasisMatches(p,j,row,history))return false;
     total+=row.plannedQty;
   }
   return Number.isFinite(total)&&Number(total.toFixed(8))<=budget;
