@@ -716,6 +716,54 @@ test('원장 합계 수량·금액이 없는 옛 단일 ETF도 검증된 주수�
   assert.equal(alloc.trades,undefined);assert.equal(isa.shares,100);
 });
 
+test('옛 ETF 정정은 원장 주수와 저장된 기준 예정·누적 값이 맞을 때만 기준 기록을 다시 쓴다',()=>{
+  for(const mode of ['missing-source','wrong-source','missing-source-price','outer-price-missing-and-stage','strings-source','value-plan','missing-outer','wrong-outer','over-holdings','missing-prices','missing-prices-and-stage','wrong-price','no-actual-price','missing-value-target']){
+    const {p,ctx,api,alloc,isa,prices,fill,link}=accountSale(),key='sell:sale:0';
+    prices.stocks['111111'].close=20000;
+    const byValue=['value-plan','missing-value-target'].includes(mode);
+    if(byValue)Object.assign(p,{holdings:[],valueKrw:60,valueBase:100});
+    fill(0,15);assert.equal(p.checked[0],true,mode);
+    const old=p.fills[0],e=old.execution;
+    delete e.qty;
+    if(mode==='missing-source'||mode==='value-plan')delete e.sourceQty;
+    if(mode==='wrong-source')e.sourceQty=20;
+    if(mode==='missing-source-price')delete e.sourcePrice;
+    if(mode==='strings-source'){old.plannedQty='2';old.qty='2';old.price='100';}
+    if(mode==='missing-outer')delete old.plannedQty;
+    if(mode==='wrong-outer')old.qty=1;
+    if(mode==='over-holdings'){old.plannedQty=20;old.qty=20;}
+    if(['missing-prices','missing-prices-and-stage'].includes(mode)){delete e.sourcePrice;delete old.price;}
+    if(['outer-price-missing-and-stage','missing-prices-and-stage'].includes(mode)){delete old.price;p.startPrice=null;}
+    if(mode==='wrong-price')e.sourcePrice=110;
+    if(mode==='no-actual-price')delete e.price;
+    if(mode==='missing-value-target')delete old.plannedValue;
+    assert.doesNotThrow(()=>vm.runInContext('externalData.planner(state);externalData.assets(assetStore.doc)',ctx),mode);
+    ctx.allocLink=link;
+    const before=JSON.stringify([p,alloc]);
+    const progress=api.planQuantityProgress(p,0),html=api.planSaleRow(p,0);
+    assert.equal(progress.amount,15,mode);assert.match(html,/class="purchase-qty">15주<\/div>/,mode);
+    assert.equal(JSON.stringify([p,alloc]),before,mode);
+    const allowed=['missing-source','wrong-source','missing-source-price','outer-price-missing-and-stage','strings-source','value-plan'].includes(mode);
+    if(allowed){
+      assert.match(html,/data-sale-filled="0"/,mode);assert.doesNotMatch(html,/data-sale-filled="0"[^>]* disabled/,mode);
+      fill(0,10);
+      assert.equal(p.fills[0].price,100,mode);assert.equal(p.fills[0].execution.sourcePrice,100,mode);
+      if(byValue){
+        assert.equal(p.fills[0].plannedValue,30,mode);assert.equal(p.fills[0].value,20,mode);
+      }else{
+        assert.equal(p.fills[0].plannedQty,2,mode);assert.equal(p.fills[0].qty,20/15,mode);
+        assert.equal(p.fills[0].execution.sourceQty,2,mode);assert.equal(api.sharesLeft(p),2.66666667,mode);
+      }
+      assert.equal(alloc.trades[key].items[0].shares,-10,mode);assert.equal(isa.shares,90,mode);
+    }else{
+      assert.match(html,/수량 정정 불가/,mode);assert.doesNotMatch(html,/data-sale-filled="0"/,mode);
+      assert.match(html,/data-stage="0" checked aria-label/,mode);
+      fill(0,10);assert.equal(JSON.stringify([p,alloc]),before,mode);
+    }
+    fill(0,0);assert.equal(p.fills,undefined,mode);assert.equal(alloc.trades,undefined,mode);assert.equal(isa.shares,100,mode);
+  }
+});
+
 test('옛 단일 ETF의 문자열 주수는 조회만으로 바뀌지 않고 완료·누적 입력·취소에 쓰인다',()=>{
   for(const [target,amount] of [['15','1'],['15',1],[15,'1']]){
     const {p,ctx,api,isa,alloc,fill,prices}=accountSale(),key='sell:sale:0';
