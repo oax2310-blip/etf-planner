@@ -264,13 +264,12 @@ function planStoredNumber(value){
   const n=Number(value);
   return Number.isFinite(n)&&n>=0?n:null;
 }
-// BTC의 계획·체결 값은 조회 시 한 번 숫자로 해석한다. 체크·편집·예약이
-// 같은 기준을 쓰되, 원본 fills와 실제 ETF 단위의 execution은 그대로 보존한다.
+// 기준 주수는 진행·잔여량·정정 검증에서 같은 읽기 전용 숫자 사본을 쓴다.
+// BTC의 예약용 금액도 여기서 해석하며, 원본과 실제 ETF 실행은 그대로 둔다.
 function planSaleFill(p,i){
-  const fill=p.fills?.[i];
-  if(!fill||!isBitcoinTicker(p.ticker))return fill;
+  const fill=p.fills?.[i];if(!fill)return fill;
   return {...fill,plannedQty:planStoredNumber(fill.plannedQty),qty:planStoredNumber(fill.qty),
-    plannedValue:planStoredNumber(fill.plannedValue),value:planStoredNumber(fill.value)};
+    ...(isBitcoinTicker(p.ticker)?{plannedValue:planStoredNumber(fill.plannedValue),value:planStoredNumber(fill.value)}:{})};
 }
 function btcHistoricalRatio(value,price,rate){
   value=planStoredNumber(value);price=planStoredNumber(price);rate=planStoredNumber(rate);
@@ -481,6 +480,43 @@ function planSaleExecution(p,i){
   const converted=same?source.target:budget!==null&&price>0?Math.floor(budget/price+1e-9):null,plannedQty=converted!==null&&held!==null?Math.min(converted,held):null;
   return {targetId:p.sellTargetId,ticker:found?assetTradeTicker(found.it):"",account:found?.g.name||"삭제된 계좌",name:found?.it.name||"삭제된 종목",price:q?.close??null,currency:q?.currency||"KRW",asOf:q?.asOf||"",manual:!!q?.manual,stale:!!q?.stale,fx,sourceQty:source.target,sourcePrice:source.trade.price,referencePrice,referenceAsOf:reference?.asOf||"",plannedQty,qty:0,capped:converted!==null&&plannedQty<converted};
 }
+// 통합 회차는 계좌별 실제 주수의 합계를 쓴다. 단일 실행과 달리 여러 ETF 단위를 하나의 행으로 해석하지 않는다.
+function planSiblingExecutionTotals(p,i,e){
+  if(!e.group){const x=planStoredEtfExecution(p,i,e);return {planned:x.plannedQty,actual:x.qty};}
+  if(!Array.isArray(e.rows)||!e.rows.length)return null;
+  const ids=new Set();let planned=0,actual=0;
+  for(const row of e.rows){
+    const a=planStoredNumber(row?.qty),b=planStoredNumber(row?.plannedQty),id=row?.targetId;
+    if(a===null||b===null||a>b||typeof id!=="string"||!id.trim()||ids.has(id))return null;
+    ids.add(id);planned+=b;actual+=a;
+  }
+  // 분할 적용이 저장하는 실제 실행 합계는 수량 6자리다.
+  if(Number(planned.toFixed(6))!==planStoredNumber(e.plannedQty)||
+     Number(actual.toFixed(6))!==planStoredNumber(e.qty))return null;
+  return {planned,actual};
+}
+// 직접 행에서도 같은 회차에 실제 차감 원장이 있으면 0주/대기라고 가정할 수 없다.
+function planSiblingHasAppliedSale(p,i){
+  const rec=planSaleAssets()?.trades?.[`sell:${p.id}:${i}`];
+  return planStoredNumber(rec?.qty)>0||Array.isArray(rec?.items)&&rec.items.some(row=>finite(row?.shares)<0||finite(row?.amount)<0);
+}
+function planSiblingShareBasisMatches(p,i,row){
+  if(!row.execution)return row.qty>0||!planSiblingHasAppliedSale(p,i); // 직접 수량 행은 이미 기준 단위다.
+  const e=row.execution,totals=planSiblingExecutionTotals(p,i,e);
+  if(!totals||totals.actual===null||totals.planned===null||totals.actual>totals.planned)return false;
+  if(totals.actual>0&&row.plannedQty===0||totals.actual===0&&planSiblingHasAppliedSale(p,i))return false;
+  if(totals.planned===0)return e.group&&row.qty===row.plannedQty; // 통합 실행의 0주 회차 완료 규칙
+  const scale=totals.actual/totals.planned;
+  const expected=e.group?row.plannedQty*scale:row.plannedQty*totals.actual/totals.planned;
+  if(row.qty===expected||row.qty===row.plannedQty*scale||
+     totals.actual===totals.planned&&row.qty===row.plannedQty)return true;
+  // 기준 종목 분할로 예정·누적이 각각 6자리에서 반올림된 오차만 인정한다.
+  const key=`sell:${p.id}:${i}`,at=Date.parse(planSaleAssets()?.trades?.[key]?.at);
+  const roundedBySplit=(state.splitLog||[]).some(s=>s&&!s.dismissed&&s.planner&&linkTicker(s.ticker)===planTicker(p.ticker)&&
+    Array.isArray(s.plannerTrades)&&s.plannerTrades.includes(key)&&Number.isFinite(Date.parse(s.appliedAt))&&!(Date.parse(s.appliedAt)<at));
+  return roundedBySplit&&row.qty===Number(row.qty.toFixed(6))&&row.plannedQty===Number(row.plannedQty.toFixed(6))&&
+    Math.abs(row.qty-expected)<=(1+scale)*0.5e-6+Number.EPSILON*Math.max(1,expected);
+}
 // 보유 수량은 계획 전체가 공유한다. 옛 고정 회차와 아직 열려 있는 회차를 같은 기준 단위로 센다.
 function planRecoveredShareBudget(p,i,target){
   const digits=planHoldingDigits(p),holdings=p.holdings.map(h=>planStoredNumber(h.shares)??0);
@@ -488,11 +524,14 @@ function planRecoveredShareBudget(p,i,target){
   let total=target;
   for(let j=0;j<p.stages;j++){
     if(j===i)continue;
-    const row=p.fills?.[j];
-    if(!row){total+=planTrade(p,j).qty??0;continue;}
-    const planned=planStoredNumber(row.plannedQty),actual=planStoredNumber(row.qty);
-    if(planned===null||actual===null||actual>planned)return false;
-    total+=planned;
+    const row=planSaleFill(p,j);
+    if(!row){ // 대기 및 옛 체크-only
+      const progress=planStageProgress(p,j);
+      if(!progress.qty&&planSiblingHasAppliedSale(p,j))return false;
+      total+=progress.target??0;continue;
+    }
+    if(row.plannedQty===null||row.qty===null||row.qty>row.plannedQty||!planSiblingShareBasisMatches(p,j,row))return false;
+    total+=row.plannedQty;
   }
   return Number.isFinite(total)&&Number(total.toFixed(8))<=budget;
 }

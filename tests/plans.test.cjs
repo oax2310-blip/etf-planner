@@ -793,6 +793,62 @@ test('옛 ETF 기준 보유 검증은 다른 회차의 예정과 실제 기록�
   }
 });
 
+test('복원 정정과 잔여량은 다른 회차의 같은 기준 수량을 검증·합산한다',()=>{
+  const modes=['outer-zero','actual-zero','strings','direct-zero','direct-partial','legacy-check','untouched',
+    'group-strings','group-zero','group-wrong-total','direct-zero-ledger','hidden-execution-ledger','open-ledger','split-rounded','split-unproven','split-zero'];
+  for(const mode of modes){
+    const {p,ctx,api,alloc,isa,prices,fill,link}=accountSale();
+    prices.stocks['111111'].close=20000;fill(0,15);
+    const direct=['direct-zero','direct-partial','legacy-check','untouched','group-zero'].includes(mode);
+    if(!direct)fill(1,13);
+    const first=p.fills[0];delete first.execution.qty;
+    if(mode==='direct-zero'){p.checked[1]=true;p.fills[1]={price:90,plannedQty:0,qty:0};}
+    if(mode==='direct-partial')p.fills[1]={price:90,plannedQty:'2',qty:'1'};
+    if(mode==='legacy-check')p.checked[1]=true;
+    if(mode==='group-zero'){
+      p.checked[1]=true;p.fills[1]={price:90,plannedQty:0,qty:0,execution:{group:true,plannedQty:0,qty:0,rows:[{targetId:isa.id,plannedQty:0,qty:0}]}};
+    }
+    const other=p.fills[1];
+    if(mode==='outer-zero'){first.plannedQty=4;first.qty=4;other.plannedQty=0;other.qty=0;}
+    if(mode==='actual-zero')other.qty=0;
+    if(mode==='direct-zero-ledger'){first.plannedQty=4;first.qty=4;p.fills[1]={price:90,plannedQty:0,qty:0};}
+    if(mode==='hidden-execution-ledger'){other.execution.qty=0;other.qty=0;}
+    if(mode==='open-ledger')delete p.fills[1];
+    if(mode==='strings'||mode==='group-strings'){other.plannedQty='2';other.qty='1.7333333333333334';}
+    if(mode.startsWith('group-')&&mode!=='group-zero'){
+      if(mode==='group-wrong-total')other.qty=1.6; // 행 합계와 맞아도 실행 헤더가 다르면 증거가 아니다.
+      other.execution={group:true,sourcePrice:90,plannedQty:15,qty:13,rows:[
+        {targetId:isa.id,plannedQty:10,qty:8},{targetId:'pension-etf',plannedQty:5,qty:mode==='group-wrong-total'?4:5}
+      ]};
+    }
+    if(mode.startsWith('split-')){
+      other.qty=mode==='split-zero'?0:1.733333;
+      if(mode!=='split-unproven')ctx.state.splitLog=[{id:'split-sibling',ticker:'AAA',from:3,to:2,exDate:'2026-10-09',
+        appliedAt:'2099-01-01T00:00:00Z',planner:true,assets:false,plannerTrades:['sell:sale:1'],assetsTrades:[]}];
+    }
+    assert.doesNotThrow(()=>vm.runInContext('externalData.planner(state);externalData.assets(assetStore.doc)',ctx),mode);
+    ctx.allocLink=link;
+    const before=JSON.stringify([p,alloc]),otherBefore=JSON.stringify(p.fills?.[1]);
+    assert.equal(api.planQuantityProgress(p,0).amount,15,mode);
+    assert.equal(JSON.stringify([p,alloc]),before,mode);
+    const blocked=['outer-zero','actual-zero','group-wrong-total','direct-zero-ledger','hidden-execution-ledger','open-ledger','split-unproven','split-zero'].includes(mode);
+    if(blocked)assert.match(api.planSaleRow(p,0),/수량 정정 불가/,mode);
+    fill(0,10);
+    if(blocked)assert.equal(JSON.stringify([p,alloc]),before,mode);
+    else{
+      assert.equal(p.fills[0].qty,20/15,mode);
+      const left={strings:0.93333333,'group-strings':0.93333333,'split-rounded':0.93333367,
+        'direct-zero':2.66666667,'group-zero':2.66666667,'direct-partial':1.66666667,'legacy-check':0.66666667,untouched:2.66666667};
+      assert.equal(api.sharesLeft(p),left[mode],mode);
+      assert.equal(isa.shares,direct?90:77,mode);
+    }
+    assert.equal(JSON.stringify(p.fills?.[1]),otherBefore,mode+' 원본 표현 유지');
+    fill(0,0);
+    assert.equal(p.fills?.[0],undefined,mode);assert.equal(alloc.trades?.['sell:sale:0'],undefined,mode);
+    assert.equal(isa.shares,direct?100:87,mode);
+  }
+});
+
 test('옛 BTC 평가액 ETF 정정은 당시 근거로 정확한 예약을 유지하고 중복 sourceQty를 쓰지 않는다',()=>{
   for(const mode of ['wrong-source','no-fixed-rate','exact-boundary']){
     const {p,ctx,api,alloc,isa,prices,fill,link}=accountSale(),key='sell:sale:0',edge=mode==='exact-boundary';
