@@ -656,6 +656,49 @@ test('옛 완료 ETF의 정상 금액 원장은 합계 없이도 원본 불변 �
   fill(0,0);assert.equal(isa.amount,20);assert.equal(alloc.trades,undefined);assert.equal(p.fills,undefined);
 });
 
+test('옛 완료 ETF 금액 원장은 실제 증감과 별개로 실행의 정정 근거를 검증한다',()=>{
+  for(const mode of ['correct','wrong-value','negative-value','wrong-price','missing-value','missing-all','different-delta','locked-usd-fx']){
+    const {p,ctx,api,alloc,isa,prices,fill,link}=accountSale(),key='sell:sale:0';
+    delete isa.shares;isa.amount=200;prices.stocks['111111'].close=20000;
+    if(mode==='different-delta')isa.base=10000;
+    if(mode==='locked-usd-fx'){
+      isa.ticker='OTHER';prices.stocks.OTHER={kind:'해외',close:20,asOf:'2026-10-08'};
+      p.fx=1000;prices.fx.close=1000;p.holdings=[{shares:6}];
+    }
+    ctx.allocLink.check=o=>{
+      const k=o.commit();assert.equal(k,key);
+      api.applyTrade(alloc,prices,k,{...o.trade,ticker:o.ticker},o.label,[{id:isa.id,unit:'amount',n:o.trade.value,qty:o.trade.qty}]);
+    };
+    fill(0,15);
+    assert.equal(p.checked[0],true,mode);
+    const rec=alloc.trades[key],scaled=mode==='different-delta';
+    assert.equal(rec.value,30,mode);assert.equal(rec.items[0].amount,scaled?-15:-30,mode);
+    assert.equal(isa.amount,scaled?185:170,mode);
+    delete p.fills[0].execution.qty;
+    if(mode==='wrong-value')rec.value=15;
+    if(mode==='negative-value')rec.value=-30;
+    if(mode==='wrong-price'){delete rec.value;rec.price=10000;}
+    if(mode==='missing-value')delete rec.value;
+    if(mode==='missing-all'){delete rec.qty;delete rec.value;delete rec.price;}
+    if(mode==='locked-usd-fx')p.fx=1200;
+    assert.doesNotThrow(()=>vm.runInContext('externalData.planner(state);externalData.assets(assetStore.doc)',ctx),mode);
+    ctx.allocLink=link;
+    const before=JSON.stringify([p,alloc]),unknown=['wrong-value','negative-value','wrong-price'].includes(mode);
+    assert.equal(api.planQuantityProgress(p,0).amount,unknown?null:15,mode);
+    assert.match(api.planSaleRow(p,0),unknown?/수량 미확인/:/15주/);
+    assert.equal(JSON.stringify([p,alloc]),before,mode);
+    fill(0,10);
+    if(!unknown){
+      assert.equal(p.fills[0].execution.qty,10);assert.equal(alloc.trades[key].items[0].qty,10);
+      assert.equal(alloc.trades[key].items[0].amount,scaled?-10:-20,mode);
+      assert.equal(isa.amount,scaled?190:180,mode);
+    }
+    fill(0,0);
+    if(unknown)assert.equal(JSON.stringify([p,alloc]),before,mode);
+    else{assert.equal(isa.amount,200,mode);assert.equal(alloc.trades,undefined);assert.equal(p.fills,undefined);}
+  }
+});
+
 test('원장 합계 수량·금액이 없는 옛 단일 ETF도 검증된 주수로 정정하고 취소한다',()=>{
   const {p,ctx,api,alloc,isa,prices,fill,link}=accountSale(),key='sell:sale:0';
   prices.stocks['111111'].close=20000;fill(0,15);

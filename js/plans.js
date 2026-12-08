@@ -337,6 +337,17 @@ function planLinkedSaleItems(p){
   return planSaleItems().filter(({it})=>linkTicker(it.ticker)===ticker||linkTicker(assetTradeTicker(it))===ticker)
     .sort((a,b)=>(priority.get(a.it.id)??priority.size)-(priority.get(b.it.id)??priority.size));
 }
+// 원장의 체결 환산액 단위는 만원. 계좌에 실제 반영된 amount 증감과는 별개다.
+const planEtfExecutionValue = (e,n) => Number((n*e.price*(e.currency==="USD"?e.fx:1)/1e4).toFixed(8));
+function planEtfAmountBasis(e,rec,qty){
+  const price=planStoredNumber(e.price),fx=e.currency==="USD"?planStoredNumber(e.fx):1;
+  if(!(price>0)||!(fx>0)||!["USD","KRW"].includes(e.currency))return false;
+  const value=planEtfExecutionValue(e,qty);
+  // rescaleTrade는 금액 비율 → 주수×가격 비율 → 주수 비율 순서로 사용한다.
+  // 합계가 없으면 검증된 주수로 이어가되, 저장된 값이 있으면 당시 실행 기준과 일치해야 한다.
+  return Number.isFinite(value)&&value>0&&(rec.value==null||planStoredNumber(rec.value)===value)&&
+    (rec.price==null||planStoredNumber(rec.price)===price);
+}
 // 옛 단일 ETF 완료 기록에 수량이 없으면 같은 회차·실제 계좌·종목의 매도 원장만 근거로 삼는다.
 function planCompletedEtfQty(p,i,e){
   if(!p.checked?.[i]||!planTradeKeyReadable(p)||!(e.plannedQty>0)||typeof e.targetId!=="string"||!e.targetId.trim())return null;
@@ -354,7 +365,8 @@ function planCompletedEtfQty(p,i,e){
   const qty=shares!==null&&shares>=0&&row.amount==null&&row.qty==null&&Number.isSafeInteger(row.shares)&&row.shares<0?-row.shares:
     shares===null&&amount!==null&&amount>=0&&row.shares==null&&Number.isFinite(row.amount)&&row.amount<0?planStoredNumber(row.qty):null;
   if(row.exact!=null&&finite(row.exact)!==(shares!==null?row.shares:row.amount))return null;
-  return Number.isSafeInteger(qty)&&qty>0&&qty<=e.plannedQty&&(rec.qty==null||planStoredNumber(rec.qty)===qty)?qty:null;
+  if(!Number.isSafeInteger(qty)||qty<=0||qty>e.plannedQty||rec.qty!=null&&planStoredNumber(rec.qty)!==qty)return null;
+  return shares!==null||planEtfAmountBasis(e,rec,qty)?qty:null;
 }
 function planStoredEtfExecution(p,i,stored){
   const execution={...stored,plannedQty:planStoredNumber(stored.plannedQty),qty:planStoredNumber(stored.qty),recorded:true};
@@ -479,7 +491,7 @@ function recordPlanExecution(p,i,n,redraw){
   if(!e||e.qty===null||!Number.isSafeInteger(n)||n<0||n>0&&!(e.sourcePrice>0)||e.plannedQty===null||n>e.plannedQty)return redraw();
   if(n===0)return cancelPlanFill(p,i,key,redraw);
   if(!uniquePlanSaleItem(e.targetId))return redraw();
-  const source=planStageProgress(p,i),rate=e.currency==="USD"?e.fx:1,trade={sign:-1,qty:n,price:e.price,currency:e.currency,value:Number((n*e.price*rate/1e4).toFixed(8))};
+  const source=planStageProgress(p,i),trade={sign:-1,qty:n,price:e.price,currency:e.currency,value:planEtfExecutionValue(e,n)};
   const fill={price:e.sourcePrice,...(source.byValue?{plannedValue:source.target,value:source.target*n/e.plannedQty}:{plannedQty:e.sourceQty,qty:e.sourceQty*n/e.plannedQty}),execution:{...e,qty:n}};delete fill.execution.recorded;
   const snapshot=JSON.stringify(p);
   const commit=()=>{if(!livePlanTrade(p,snapshot))return false;p.fills={...(p.fills||{}),[i]:fill};p.checked[i]=n>=e.plannedQty;save();return key;};
