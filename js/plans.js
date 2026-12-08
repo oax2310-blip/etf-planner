@@ -109,21 +109,24 @@ function planLink(fn, ...args){
 // 옛 checked-only 행은 저장된 수량이 없으므로 읽을 때에만 그때의 8자리 배분을 재현한다.
 const oldBtcSaleQty = (p,i) => Number(p.holdings.reduce((n,h)=>n+sharesAt(saleShares(h.shares,p,8),i,p.stages,8),0).toFixed(8));
 function btcSaleStageQty(p,i){
-  if(p.fills?.[i]?.plannedQty!=null)return p.fills[i].plannedQty;
-  if(p.checked?.[i])return oldBtcSaleQty(p,i);
+  const storedQty=j=>p.fills?.[j]?.plannedQty??(p.checked?.[j]?oldBtcSaleQty(p,j):null);
+  const saved=storedQty(i);if(saved!==null)return saved;
   const sats=p.holdings.reduce((n,h)=>n+btcSatoshis(h.shares||0),0);
-  if(!Number.isSafeInteger(sats)||sats<=0)return 0;
-  const digits=planShareDigits(p),scale=10**digits;
+  return btcDistributedStageQty(p,i,btcSaleUnits(sats,p,1e8),storedQty);
+}
+function btcDistributedStageQty(p,i,saleSats,storedQty){
+  const digits=planShareDigits(p),scale=10**digits,satsPerUnit=1e8/scale;
   const open=[];let reserved=0;
   for(let j=0;j<p.stages;j++){
-    if(p.fills?.[j]?.plannedQty!=null)reserved+=btcSatoshis(p.fills[j].plannedQty);
-    else if(p.checked?.[j])reserved+=btcSatoshis(oldBtcSaleQty(p,j));
-    else open.push(j);
+    const saved=storedQty(j);
+    if(saved===null)open.push(j);
+    else reserved+=btcSatoshis(saved);
   }
-  // 이미 체결된 행의 예정량(잔량 포함)을 예약하고 미체결 행만 재배분한다.
-  const units=btcSaleUnits(sats,p,scale,reserved);
-  // 이전 배정이 총량을 만족하면 기존 회차별 분포를 유지한다.
-  const total=btcSaleUnits(sats,p,scale)/scale, defaultUnits=open.reduce((n,j)=>n+Math.round(sharesAt(total,j,p.stages,digits)*scale),0);
+  // 옛 예정량(부분 체결 잔량 포함)을 먼저 예약하고, 남은 총량을 최소 단위로 내린 뒤 미체결 행에만 배정한다.
+  if(!Number.isSafeInteger(reserved)||reserved<0)return 0;
+  const units=Math.floor(Math.max(0,saleSats-reserved)/satsPerUnit);
+  // 보전되는 경우에는 기존 분포를 유지해, 체크 순서만으로 다른 회차가 달라지지 않게 한다.
+  const total=Math.floor(saleSats/satsPerUnit)/scale,defaultUnits=open.reduce((n,j)=>n+Math.round(sharesAt(total,j,p.stages,digits)*scale),0);
   return defaultUnits===units?sharesAt(total,i,p.stages,digits):sharesAt(units/scale,open.indexOf(i),open.length,digits);
 }
 const planTrade = (p, i) => { const price=stagePrice(p,i), btc=isBitcoinTicker(p.ticker),valueOnly=p.valueKrw!=null&&!p.holdings.length;
@@ -184,7 +187,7 @@ function recordPlanFill(p,i,n,redraw=renderPlans,quantity=null){
   const r=planStageProgress(p,i),key=`sell:${p.id}:${i}`;
   if(!Number.isFinite(n)||n<0||n>0&&!(r.trade.price>0)||!quantity&&n>(r.target||0)||!r.byValue&&n>0&&!validPlanFillShares(p,r,n))return redraw();
   if(n===0&&!quantity?.qty)return cancelPlanFill(p,i,key,redraw);
-  const fill={price:r.trade.price,...(r.byValue?{plannedValue:r.target,value:n,...(quantity?{plannedQty:quantity.target,qty:quantity.qty}:{})}:{plannedQty:r.target,qty:n})},trade={...r.trade,...(r.byValue?{value:n,...(quantity?{qty:quantity.qty}:{})}:{qty:n})};
+  const fill={price:r.trade.price,...(r.byValue?{plannedValue:quantity?.plannedValue??r.target,value:n,...(quantity?{plannedQty:quantity.target,qty:quantity.qty}:{})}:{plannedQty:r.target,qty:n})},trade={...r.trade,...(r.byValue?{value:n,...(quantity?{qty:quantity.qty}:{})}:{qty:n})};
   const snapshot=JSON.stringify(p);
   const commit=()=>{if(!livePlanTrade(p,snapshot)||i>=p.stages)return false;p.fills={...(p.fills||{}),[i]:fill};p.checked[i]=quantity?quantity.qty>=quantity.target:n>=r.target;save();return key;};
   if(r.recorded){
@@ -195,11 +198,11 @@ function recordPlanFill(p,i,n,redraw=renderPlans,quantity=null){
 }
 // 체결 입력은 수량만. 평가액만 있는 옛 계획도 회차 가격·환율로 계획 주수를 내림해 표시하고, 금액은 수량에서 자동 계산한다.
 // 추종 ETF 환산(referenceOnly)은 기준 ETF 수량의 소수부를 유지하고, 실제 ETF 주수를 계산할 때만 내림한다.
-// 회차 금액과 원가 양쪽의 회차 가격은 상쇄된다. 저장된 평가액·기준가·환율의 10진 값을
-// 직접 나눠, 정확히 단위 경계에 걸친 금액을 부동소수점 때문에 한 단위 더 내리지 않는다.
-function btcValueStageQty(p,rate,scale){
-  const factors=[p.valueKrw,planSalePct(p),100,scale,p.stages,valueBasis(p),rate].map(Number);
-  if(!factors.every(n=>Number.isFinite(n)&&n>0))return 0;
+// 평가액 전체를 기준가와 환율로 환산한다. 10진수 비율로 계산해 정확한 배정 단위 경계를 잃지 않는다.
+// 전체 잔량 표시에서만 올림해 1 사토시 미만의 양수도 0과 구분한다(매도 배정에는 쓰지 않는다).
+function btcValueSaleSats(p,rate,pct=planSalePct(p),roundUp=false){
+  const factors=[p.valueKrw,pct,100,1e8,valueBasis(p),rate].map(Number);
+  if(!factors.every(n=>Number.isFinite(n)&&n>0))return null;
   let top=1n,bottom=1n,places=0;
   factors.forEach((n,i)=>{
     const [m,e=0]=String(n).split("e"),decimals=(m.split(".")[1]?.length||0)-Number(e),digits=BigInt(m.replace(".",""));
@@ -207,16 +210,28 @@ function btcValueStageQty(p,rate,scale){
   });
   if(places>0)top*=10n**BigInt(places);
   if(places<0)bottom*=10n**BigInt(-places);
-  const units=Number(top/bottom);
-  return Number.isSafeInteger(units)?units/scale:0;
+  const sats=Number(roundUp?(top+bottom-1n)/bottom:top/bottom);
+  return Number.isSafeInteger(sats)?sats:null;
+}
+const planSaleRate = p => p.currency==="USD"?Number(p.fx):1;
+function btcValueStageQty(p,i,rate){
+  const sats=btcValueSaleSats(p,rate);
+  if(sats===null)return null;
+  const storedQty=j=>{
+    if(!p.fills?.[j]&&!p.checked?.[j])return null;
+    // 기록이 있는 회차는 아래의 옛 8자리 경로만 사용하므로 재배분으로 다시 들어오지 않는다.
+    const row=planSourceQuantityProgress(p,j);
+    return Math.max(row.target??0,row.amount??0);
+  };
+  return btcDistributedStageQty(p,i,sats,storedQty);
 }
 function planSourceQuantityProgress(p,i,referenceOnly=false){
   const r=planStageProgress(p,i);if(!r.byValue)return r;
-  const scale=10**(r.recorded?planHoldingDigits(p):planShareDigits(p)),rate=p.currency==="USD"?Number(p.fx):1,price=r.trade.price,cost=price*rate;
+  const scale=10**(r.recorded?planHoldingDigits(p):planShareDigits(p)),rate=planSaleRate(p),price=r.trade.price,cost=price*rate;
   const rec=planTradeKeyReadable(p)&&typeof assetStore==="object"?assetStore.doc?.allocation?.trades?.[`sell:${p.id}:${i}`]:null,items=Array.isArray(rec?.items)?rec.items:[];
   const applied=Number.isFinite(rec?.qty)?rec.qty:items.length&&items.every(e=>Number.isFinite(e.shares))?Math.abs(items.reduce((n,e)=>n+e.shares,0)):null;
   const target=p.fills?.[i]?.plannedQty??(cost>0?referenceOnly?r.target*1e4/cost
-    :isBitcoinTicker(p.ticker)&&!r.recorded?btcValueStageQty(p,rate,scale):Math.floor(r.target*1e4/cost*scale+1e-9)/scale:null);
+    :isBitcoinTicker(p.ticker)&&!r.recorded?btcValueStageQty(p,i,rate):Math.floor(r.target*1e4/cost*scale+1e-9)/scale:null);
   const amount=p.fills?.[i]?.qty??applied??(cost>0?Math.round(r.amount*1e4/cost*scale)/scale:0);
   return {...r,byValue:false,target,amount,remaining:target===null?null:Number(Math.max(0,target-amount).toFixed(8))};
 }
@@ -368,8 +383,8 @@ function recordPlanQuantity(p,i,n,redraw=renderPlans){
   if(p.sellAccountId&&!p.sellTargetId&&!planStageProgress(p,i).recorded)return redraw();
   const raw=planStageProgress(p,i);if(!raw.byValue)return recordPlanFill(p,i,n,redraw);
   const r=planQuantityProgress(p,i);if(!Number.isFinite(n)||n<0||r.target===null||n>r.target||n>0&&!validPlanFillShares(p,r,n))return redraw();
-  const value=Number((n*r.trade.price*(p.currency==="USD"?p.fx:1)/1e4).toFixed(8));
-  return recordPlanFill(p,i,value,redraw,{qty:n,target:r.target,previousQty:r.amount});
+  const valueAt=qty=>Number((qty*r.trade.price*planSaleRate(p)/1e4).toFixed(8));
+  return recordPlanFill(p,i,valueAt(n),redraw,{qty:n,target:r.target,previousQty:r.amount,...(isBitcoinTicker(p.ticker)&&!r.recorded?{plannedValue:valueAt(r.target)}:{})});
 }
 // 도달 = 완료 전 회차 중 현재가(통화가 맞는 계획 종목 시세)가 회차 기준가에 닿은 회차(종료가 시작보다 높으면 현재가 ≥ 기준가, 아니면 ≤ — trade-alerts.js 알림 방향과 같음).
 // 계획 진행 카드(띠·칩·범례)와 회차표가 같은 기준을 쓴다. 회차표는 체결 기록이 없는 도달 회차만 줄 강조·회차 번호 아래·상태 칸에 '도달'로 보이고 부분 체결 회차는 부분 체결로 둔다.
@@ -464,15 +479,15 @@ function planSaleAccountView(p){
 // 전액매도 시점 표식: 종료 기준선 없이 하락률로 만든 계획(planEndPct)에만 계획 진행 카드의 다음 회차 줄 아래에 재매수 '손절 도달 기준'과 같은 한 줄로 보인다.
 // 현재가가 시작 기준가 이하이면 전액매도 시점, 종료가 이하이면 하락 끝 도달. 현재가(통화가 맞는 계획 종목 시세)만 쓰며 시세가 없거나 지난 시세·조회 실패이면 판단하지 않는다.
 // 휴대폰 알림은 첫 매도(1회)·회차 알림을 그대로 쓴다. 화면을 그려도 어떤 값도 저장하지 않는다.
-function planFullSellState(p){
+function planFullSellState(p,planStatus){
   const pct=planEndPct(p);if(pct===null)return null;
   const start=Number(p.startPrice)>0?Number(p.startPrice):null,end=Number(p.endPrice)>0?Number(p.endPrice):null,px=planQuote(p.ticker,p.currency),cur=Number(px?.close)>0?Number(px.close):null,old=!!px&&(px.stale||priceOld(px));
   const finished=p.checked.length>0&&p.checked.every(Boolean),ok=start!==null&&end!==null&&cur!==null&&!old&&!finished,bottom=ok&&cur<=end,due=ok&&cur<=start;
   return {pct,start,end,due,
-    label:start===null||end===null?"기준가 대기":finished?"전액매도 완료":cur===null?"시세 대기":old?"지난 시세":bottom?"하락 끝 도달":due?"전액매도 시점":"대기"};
+    label:start===null||end===null?"기준가 대기":finished?(isBitcoinTicker(p.ticker)&&planStatus==="계획 매도 완료"?planStatus:"전액매도 완료"):cur===null?"시세 대기":old?"지난 시세":bottom?"하락 끝 도달":due?"전액매도 시점":"대기"};
 }
-function planFullSellMark(p){
-  const f=planFullSellState(p);if(!f)return "";
+function planFullSellMark(p,status){
+  const f=planFullSellState(p,status);if(!f)return "";
   const P=v=>v===null?"—":priceText(v,p.currency),hit=f.due;
   return `<div class="cut-milestones full-sell-mark" id="fullSellMark"><dl><div${hit?' class="due"':""}><dt>전액 매도<small>100%</small></dt><dd><strong>${f.end===null?"기준가 대기":`−${decimal.format(f.pct)}% · ${P(f.end)}`}</strong><small>시작 ${P(f.start)} · ${esc(p.stages)}회 분할 · <span class="full-sell-state${hit?" due":""}">${esc(f.label)}</span></small></dd></div></dl></div>`;
 }
@@ -562,7 +577,7 @@ function planTrackCard(p,{status,value,valueTitle,startText,fxAuto,px,label}){
   const fx=usd?`<label class="metric-edit fx-edit" title="${esc(fxAuto)}환율 — 눌러서 수정">환율 <input id="planFx" type="text" inputmode="decimal" autocomplete="off" data-money data-money-min="0" data-money-step="any" aria-label="달러/원 환율" value="${esc(moneyInputText(p.fx))}">${PENCIL}</label>`:"";
   const dense=p.stages>120?" tight":p.stages>60?" dense":"";
   return `<section class="card buy-track sale-track" aria-label="${esc(label)}"><div class="buy-track-cells${at<0?"":" with-now"}${dense}" role="img" aria-label="${esc(p.stages)}회 중 ${done}회 매도 완료${now!==null?`, 현재 ${pt(now)}`:""}">${rows.map(x=>(x.i===at?nowTag:"")+cell(x)).join("")}${at===rows.length?nowTag:""}</div>
-    <div class="buy-track-row">${ends[0]}${main}${ends[1]}</div><p class="sale-track-sub"${valueTitle}>${value}</p>${notes.map(t=>`<p class="buy-track-note">${esc(t)}</p>`).join("")}${legend?`<div class="buy-track-legend">${legend}</div>`:""}${planFullSellMark(p)}${fx?`<div class="buy-wait-alert sale-track-foot">${fx}</div>`:""}</section>`;
+    <div class="buy-track-row">${ends[0]}${main}${ends[1]}</div><p class="sale-track-sub"${valueTitle}>${value}</p>${notes.map(t=>`<p class="buy-track-note">${esc(t)}</p>`).join("")}${legend?`<div class="buy-track-legend">${legend}</div>`:""}${planFullSellMark(p,status)}${fx?`<div class="buy-wait-alert sale-track-foot">${fx}</div>`:""}</section>`;
 }
 function renderPlans(){
   const list=$("planList"), pencil=PENCIL;
@@ -593,13 +608,19 @@ function renderPlans(){
   const done=p.checked.filter(Boolean).length, shares=p.holdings.reduce((s,h)=>s+Number(h.shares||0),0), ready=stagePrice(p,0)!=null;
   const completedOpen=openCompletedSales.has(p.id);
   const linkedSchedule=planLinkedSaleSchedule(p),linkedHeld=linkedSchedule?.rows.reduce((n,r)=>n+(r.held||0),0);
-  const left=sharesLeft(p),started=done>0||Object.keys(p.fills||{}).length>0, pct=planSalePct(p), status=done===p.stages?pct<100||linkedHeld>0||isBitcoinTicker(p.ticker)&&left>0?"계획 매도 완료":"전량 매도 완료":started?"진행 중":ready?"시작 전":"기준가 대기";
+  const left=sharesLeft(p),started=done>0||Object.keys(p.fills||{}).length>0, pct=planSalePct(p);
   const startText=!(p.startPrice>0)?"":p.currency==="USD"&&Number.isInteger(Math.round(p.startPrice*1e6)/1e4)?Number(p.startPrice).toFixed(2):String(p.startPrice); // 달러는 소수 둘째 자리까지면 $80.00처럼
   const saleRows=Array.from({length:p.stages},(_,i)=>planSaleRowInfo(p,i)),lastDone=saleRows.filter(x=>x.r.done).at(-1),sellers=planSaleSellers(saleRows);
+  const btcValueOnly=isBitcoinTicker(p.ticker)&&p.valueKrw!=null&&!p.holdings.length;
+  const btcEstimate=btcValueOnly&&!saleRows.some(x=>x.r.execution||x.r.pendingAccount)?btcValueSaleSats(p,planSaleRate(p),100,true):null;
+  const btcSold=btcEstimate===null?0:saleRows.reduce((n,x)=>n+btcSatoshis(x.r.amount),0);
+  const btcLeft=btcEstimate===null?null:Math.max(0,btcEstimate-btcSold)/1e8;
+  const notFullySold=pct<100||linkedHeld>0||isBitcoinTicker(p.ticker)&&(left>0||btcValueOnly&&(btcLeft!==0||!(btcSold>0)));
+  const status=done===p.stages?notFullySold?"계획 매도 완료":"전량 매도 완료":started?"진행 중":ready?"시작 전":"기준가 대기";
   const px=planQuote(p.ticker,p.currency); // 시세: 기준일은 제목 위에 작게, 현재 가격은 제목 아래 공통 시세 줄 맨 앞에
   const fxe=planFxQuote(p), fxAuto=fxe&&p.auto?.fx===p.fx&&p.fx===priceRound(fxe.close,2)?`현물 USD/KRW(시세 ${fxe.asOf}${fxe.stale?" · 마지막 조회 실패":""}${priceOld(fxe)?" · 지난 시세":""})로 자동 · `:""; // 달러 계획 환율(prices.js)
   const worth=shares?planWorth(left,px?.close,p.currency,p.fx):null; // 평가액: 남은 수량 × 현재가(× 환율), 수량 없이 평가액만 넣은 계획은 그 값
-  const value = linkedSchedule?`${linkedSchedule.rows.filter(r=>r.held||r.sold).length}개 보유 항목 · ${linkedSchedule.rows.some(r=>r.held===null)?"보유량 확인 필요":`현재 ${won.format(linkedHeld)}주 보유`}`:shares ? `${started?`매도 ${planQuantity(Number((shares-left).toFixed(8)),p)} · 남은 ${planQuantity(left,p)}`:`${planQuantity(shares,p)} 보유`}${worth!=null?` · 평가액 ₩${won.format(worth)}만원`:""}` : p.valueKrw!=null?`평가액 ₩${won.format(p.valueKrw)}만원`:"보유 수량 미입력";
+  const value = linkedSchedule?`${linkedSchedule.rows.filter(r=>r.held||r.sold).length}개 보유 항목 · ${linkedSchedule.rows.some(r=>r.held===null)?"보유량 확인 필요":`현재 ${won.format(linkedHeld)}주 보유`}`:shares ? `${started?`매도 ${planQuantity(Number((shares-left).toFixed(8)),p)} · 남은 ${planQuantity(left,p)}`:`${planQuantity(shares,p)} 보유`}${worth!=null?` · 평가액 ₩${won.format(worth)}만원`:""}` : p.valueKrw!=null?`평가액 ₩${won.format(p.valueKrw)}만원${started&&btcLeft!==null?` · 예상 잔량 ${planQuantity(btcLeft,p)}`:""}`:"보유 수량 미입력";
   const head=stockNames.titleParts(planShownName(p)); // 이름 끝 괄호는 제목 꼬리표로(규칙은 stock-names.js titleParts)
   main.innerHTML=`<div class="heading plan-heading"><div><div class="eyebrow">${esc(p.ticker)}${px?` · ${priceStamp(px)}`:""}</div><div class="title-row"><h1>${esc(head.main)}${head.tag?` <span class="title-tag">${esc(head.tag)}</span>`:""}</h1><button class="btn icon-btn" id="editPlan" type="button" aria-label="계획 수정" title="계획 수정">${pencil}</button></div>${tradeQuoteLine({now:px&&Number(px.close)>0?priceText(Number(px.close),p.currency):"",state:planEndPct(p)?`시작 기준가부터 ${decimal.format(planEndPct(p))}% 하락까지`:`${esc(movingLineText(p.startLabel))} 이탈 후 ${esc(movingLineText(p.endLabel))}까지`,round:`${planEndPct(p)?"보유 전량 ":pct<100?`보유의 ${pct}%를 `:""}${esc(p.stages)}회 분할매도`})}${planLink("line",planTicker(p.ticker))}</div></div>${px?priceWarning(px,esc(p.ticker)):""}
     ${planSaleAccountView(p)}
@@ -631,7 +652,7 @@ function renderPlans(){
         // 새 BTC 0수량 체크와 수량 없이 저장된 옛 체크를 구별한다. 기존 fills 형식을 그대로 사용한다.
         if(isBitcoinTicker(p.ticker)&&!r.recorded){
           const source=planStageProgress(p,i);
-          p.fills={...(p.fills||{}),[i]:{plannedQty:0,qty:0,price:r.trade.price,...(source.byValue?{plannedValue:source.target,value:0}:{})}};
+          p.fills={...(p.fills||{}),[i]:{plannedQty:0,qty:0,price:r.trade.price,...(source.byValue?{plannedValue:0,value:0}:{})}};
         }
         p.checked[i]=true;save();return key;}});});
   onEdit("#planMain [data-sale-filled]",(v,el)=>{const i=Number(el.dataset.saleFilled),n=String(v).trim()===""?NaN:Number(v),r=planQuantityProgress(p,i);

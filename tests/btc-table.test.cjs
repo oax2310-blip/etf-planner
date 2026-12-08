@@ -100,11 +100,66 @@ test('평가액만 있는 BTC 계획의 새 0 수량 완료는 옛 8자리 체�
   assert.equal(p.checked[0],true);
 });
 test('평가액 BTC 계획은 정확히 0.0001인 회차를 0으로 깎지 않고 미만은 올리지 않는다',()=>{
-  for(const [valueKrw,expected] of [[0.3,0.0001],[0.29999999999999993,0]]){
+  for(const [valueKrw,expected] of [[0.3,[0.0001,0.0001,0.0001]],[0.29999999999999993,[0.0001,0.0001,0]]]){
     const p=btc({holdings:[],valueKrw,valueBase:10000,startPrice:10000,endPrice:9000,stages:3,checked:[false,false,false]}),t=load(p);
     const targets=Array.from(t.get('state.plans[0].checked.map((_,i)=>planQuantityProgress(state.plans[0],i).target)'));
-    assert.deepEqual(targets,[expected,expected,expected]);
+    assert.deepEqual(targets,expected);
   }
+});
+test('평가액 BTC 10만원의 30회 배정은 0.0016 BTC이며 실제 체결 후 잔량과 알림을 반영한다',()=>{
+  const p=btc({holdings:[],valueKrw:10,valueBase:60000,endPct:16.66667,notify:{start:true,sales:true}}),t=load(p);
+  const targets=()=>Array.from(t.get('state.plans[0].checked.map((_,i)=>planQuantityProgress(state.plans[0],i).target)'));
+  const alerts=()=>t.get('buildTradeAlertRules(state,null).length');
+  const before=targets();
+  assert.equal(before.filter(q=>q===0.0001).length,16);
+  assert.equal(before.filter(q=>q===0).length,14);
+  assert.equal(alerts(),30);
+  const zero=before.indexOf(0);
+  t.check(zero);
+  assert.equal(p.fills[zero].qty,0);
+  assert.deepEqual(targets(),before);
+  assert.equal(alerts(),29);
+  before.forEach((_q,i)=>{if(i!==zero)t.check(i);});
+  assert.equal(Object.values(p.fills).reduce((n,r)=>n+Math.round(r.qty*1e8),0),160000);
+  assert.ok(Object.values(p.fills).some(r=>r.value>0));
+  assert.ok(Object.values(p.fills).every(r=>r.plannedValue===r.value));
+  assert.match(t.draw(),/계획 매도 완료/);
+  assert.doesNotMatch(t.draw(),/전량 매도 완료/);
+  assert.match(t.draw(),/예상 잔량 0\.0001 미만 BTC/);
+  assert.match(t.draw(),/class="full-sell-state">계획 매도 완료<\/span>/);
+  assert.doesNotMatch(t.draw(),/전액매도 완료/);
+  assert.equal(alerts(),0);
+  t.check(0,false);assert.equal(p.fills[0],undefined);assert.equal(alerts(),1);
+  assert.equal(targets()[0],0.0001);
+});
+test('평가액 BTC 절반 매도는 환산 보유의 절반을 내림해 8회만 수량을 배정한다',()=>{
+  const p=btc({holdings:[],valueKrw:10,valueBase:60000,salePct:50}),t=load(p);
+  const targets=Array.from(t.get('state.plans[0].checked.map((_,i)=>planQuantityProgress(state.plans[0],i).target)'));
+  assert.equal(targets.filter(q=>q===0.0001).length,8);
+  assert.equal(targets.filter(q=>q===0).length,22);
+});
+test('평가액 BTC의 옛 8자리 부분 체결을 고정하고 잔량만 네 자리로 배분한다',()=>{
+  const p=btc({holdings:[],valueKrw:10,valueBase:60000,fills:{0:{plannedQty:0.00005555,qty:0.00003123,plannedValue:0.3333,value:0.18738,price:60000}}}),before=JSON.stringify(p),t=load(p);
+  const targets=Array.from(t.get('state.plans[0].checked.map((_,i)=>planQuantityProgress(state.plans[0],i).target)'));
+  assert.equal(targets[0],0.00005555);
+  assert.equal(targets.slice(1).filter(q=>q===0.0001).length,16);
+  assert.match(t.row(0),/남은<\/small>0\.0001 미만/);
+  assert.equal(JSON.stringify(p),before);
+  t.check(0);assert.equal(p.fills[0].qty,0.00005555);assert.equal(p.fills[0].price,60000);assert.equal(p.fills[0].plannedValue,0.3333);
+  t.check(0,false);assert.equal(p.fills,undefined);
+});
+test('평가액 BTC 총량이 정확히 단위 경계면 옛 예정량을 먼저 예약해 초과 배정을 막는다',()=>{
+  const p=btc({holdings:[],valueKrw:9.6,valueBase:60000,fills:{0:{plannedQty:0.00005555,qty:0.00003123,plannedValue:0.3333,value:0.18738,price:60000}}}),t=load(p);
+  const targets=Array.from(t.get('state.plans[0].checked.map((_,i)=>planQuantityProgress(state.plans[0],i).target)'));
+  assert.equal(targets[0],0.00005555);
+  assert.equal(targets.slice(1).filter(q=>q===0.0001).length,15);
+  assert.ok(targets.reduce((a,b)=>a+b,0)<=0.0016);
+});
+test('배정할 BTC가 없어서 전부 0으로 체크해도 전량 매도 완료라고 표시하지 않는다',()=>{
+  const p=btc({holdings:[],valueKrw:0.01,valueBase:60000,stages:2,checked:[false,false]}),t=load(p);
+  t.check(0);t.check(1);
+  assert.match(t.draw(),/계획 매도 완료/);
+  assert.doesNotMatch(t.draw(),/전량 매도 완료/);
 });
 test('이전 BTC 보유가 여러 줄이면 각 줄이 아니라 계획 보유 합계에 비중을 적용한다',()=>{
   const p=btc({holdings:[{name:'가상 A',shares:0.00019},{name:'가상 B',shares:0.00019}],salePct:60}),t=load(p);
