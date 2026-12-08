@@ -57,7 +57,7 @@ const repoSecurity=(()=>{
     return repo;
   }
   // 두 Records 파일의 Git 요청에는 연결된 데이터 PAT만 사용한다.
-  function recordsRequest(cfg,method,path,body,signal){
+  function assertRecordsRequest(cfg,method,path){
     assertDataRepo(cfg.repo);
     const token=localStorage.getItem("etf-planner-github-token");
     if(!token||token!==cfg.token||token===localStorage.getItem(tokenKey)||cfg.repo!==localStorage.getItem("etf-planner-data-repo")?.trim()||cfg.current?.()===false){
@@ -65,6 +65,9 @@ const repoSecurity=(()=>{
     }
     const allowed={GET:/^(?:|\/git\/ref\/heads\/[A-Za-z0-9._%/-]+|\/git\/(?:commits|trees|blobs)\/[0-9a-f]{40,64})$/,POST:/^\/git\/(?:blobs|trees|commits)$/,PATCH:/^\/git\/refs\/heads\/[A-Za-z0-9._%/-]+$/};
     if(!allowed[method]?.test(path)||path.includes(".."))throw Error("기록 동기화 요청 경로를 확인할 수 없습니다.");
+  }
+  function recordsRequest(cfg,method,path,body,signal){
+    assertRecordsRequest(cfg,method,path);
     return dataRequest(cfg,`/repos/${cfg.repo}${path}`,{method,redirect:"error",signal,...(body===undefined?{}:{headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})});
   }
   const decodeBase64Text=text=>new TextDecoder().decode(Uint8Array.from(atob(text.replace(/\s/g,"")),c=>c.charCodeAt(0)));
@@ -83,5 +86,5 @@ const repoSecurity=(()=>{
     if(token===cfg.token)throw Error("데이터 토큰과 즉시수집 토큰은 서로 달라야 합니다.");
     return {repo:collector,token};
   }
-  return {collector,defaultData,tokenKey,repoKey,assertDataRepo,dataRequest,checkPrivateDataRepo,recordsRequest,decodeBase64Text,assertTokens,requestConfig};
+  return {collector,defaultData,tokenKey,repoKey,assertDataRepo,dataRequest,checkPrivateDataRepo,assertRecordsRequest,recordsRequest,decodeBase64Text,assertTokens,requestConfig};
 })();

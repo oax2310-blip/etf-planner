@@ -5567,3 +5567,64 @@ test('새 완료점과 다른 기기의 금액 보유·신규 연결 계좌가 �
     assert.equal(posted.allocation.groups[0].items[change==='amount'?1:2][change==='amount'?'amount':'shares'],5,change);
   }
 });
+
+for(const route of ['allocation','linked'])test(`4차: 전송 전 최신 문서 검증 실패 뒤 첫 ${route} 체결은 보류되지 않는다`,async()=>{
+  const h=makeStorageSale(),base=readPair(h),server=gitRecords(base);
+  connectRecords(h,server,base);
+  const changed=plain(base[0]);changed.plans[0].name='합성 게시 대상 변경';
+  const pubKey='etf-planner-linked-trade:publication';
+  const revKey='etf-planner-linked-trade:revision';
+  const revision=h.storage.getItem(revKey);
+  h.ctx.injectOrdinarySave=()=>{
+    h.assetStore.doc.allocation.groups[0].items[0].note='합성 메모';
+    assert.equal(h.assetStore.saveSection('allocation'),true,'일반 로컬 기록만 변경');
+    assert.equal(h.storage.getItem(revKey),revision);
+    delete h.ctx.injectOrdinarySave;
+  };
+  h.ctx.nextFixture=changed;
+  const pending=vm.runInContext(`(()=>{
+    const original=tradeStorage.request;
+    tradeStorage.request=(send,options)=>{
+      if(options?.write)globalThis.injectOrdinarySave?.();
+      return original(send,options);
+    };
+    return recordsSync.run({repo:"owner/fixture",token:"가짜 데이터"},recordsSync.stamp(),()=>({planner:nextFixture}),()=>true)
+        .finally(()=>{tradeStorage.request=original;});
+  })()`,h.ctx);
+  await assert.rejects(pending,e=>e.stale===true);
+  assert.equal(server.requests.filter(x=>x.method==='PATCH').length,0,'실제 Records ref 요청이 전송되기 전 반려');
+  assert.equal(h.storage.getItem(pubKey),null,'사전 비교는 미확정 표식이나 실패 세대를 남기지 않음');
+  if(route==='linked'){
+    await cancelSale(h);
+    assert.deepEqual(saleStorageOutcome(h),[0,20,false]);
+  }else{
+    assert.equal(await h.assetStore.saveAllocationTrade(()=>{
+      h.assetStore.doc.allocation.groups[0].items[0].shares=11;
+      return h.assetStore.saveSection('allocation');
+    }),true);
+    assert.equal(saleStorageOutcome(h)[1],11);
+  }
+});
+
+for(const change of ['connection','token'])test(`4차: Records ${change}가 전송 전에 바뀌면 대기 체결에 실패 세대를 전달하지 않는다`,async()=>{
+  const h=makeStorageSale(),base=readPair(h),server=gitRecords(base);
+  connectRecords(h,server,base);
+  const changed=plain(base[0]);changed.plans[0].name='합성 게시 대상 변경';
+  h.ctx.nextFixture=changed;h.ctx.isCurrent=true;
+  h.ctx.invalidateFixture=()=>{
+    if(change==='connection')h.ctx.isCurrent=false;
+    else h.storage.setItem('etf-planner-github-token','새 합성 토큰');
+  };
+  const pending=vm.runInContext(`(()=>{
+    const original=tradeStorage.request;
+    tradeStorage.request=(send,options)=>{
+      if(options?.write)invalidateFixture();
+      return original(send,options);
+    };
+    return recordsSync.run({repo:"owner/fixture",token:"가짜 데이터",current:()=>isCurrent},recordsSync.stamp(),()=>({planner:nextFixture}),()=>true)
+        .finally(()=>{tradeStorage.request=original;});
+  })()`,h.ctx);
+  await assert.rejects(pending,/현재 연결된 데이터 저장소와 데이터 전용 토큰/);
+  assert.equal(server.requests.filter(x=>x.method==='PATCH').length,0);
+  assert.equal(h.storage.getItem('etf-planner-linked-trade:publication'),null);
+});

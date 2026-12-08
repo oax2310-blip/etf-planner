@@ -269,3 +269,101 @@ test('a malformed local publication fence defers once and then permits a fresh e
     assert.equal(h.edits(),1);
   }
 });
+
+const publicationKey='etf-planner-linked-trade:publication';
+const sendRecord=h=>vm.runInContext(`signal=>repoSecurity.dataRequest(
+  {repo:"example/private-records",token:"synthetic"}, "/repos/example/private-records/git/refs/heads/main", {method:"PATCH",signal})`,h.ctx);
+function startRejectedPublisher(h,kind){
+  let reply,deny,sent=false;
+  h.ctx.fetch=()=>{sent=true;return new Promise((resolve,reject)=>{reply=resolve;deny=reject;});};
+  const send=sendRecord(h);
+  const request=h.trade.request(kind==='stale-after-send'?async()=>{
+    sent=true;return new Promise((_,reject)=>{deny=()=>reject(Object.assign(Error(kind),{stale:true}));});
+  }:send,{write:true});
+  const expected={401:/GitHub 토큰이 맞지/,403:/토큰 권한이 부족/,network:/네트워크 연결/, 'stale-after-send':/stale-after-send/};
+  const done=assert.rejects(request,error=>kind==='timeout'?h.trade.isDeferred(error):expected[kind].test(error.message));
+  return {done,sent:()=>sent,fail(){
+    if(kind==='timeout')h.advance(30000);
+    else if(kind==='401'||kind==='403')reply(new Response(null,{status:Number(kind)}));
+    else deny(new TypeError("synthetic network drop"));
+  }};
+}
+for(const kind of ['timeout','401','403','network','stale-after-send'])test(`published reject (${kind}) without an editor: the first new save succeeds`,async()=>{
+  const a=fixture(),p=startRejectedPublisher(a,kind);
+  await tick();assert.equal(p.sent(),true);
+  p.fail();await p.done;
+  const b=a.tab();
+  assert.equal(await b.save(),true);
+  const actual=JSON.parse(a.storage.get(publicationKey));
+  assert.equal(actual[0],null);assert.equal(typeof actual[1],'string');
+  assert.deepEqual(b.callbacks,[]);
+  assert.equal(b.store.localSaveFailed,false);
+});
+for(const kind of ['timeout','network'])test(`published reject (${kind}): both waiting tabs defer, first new save succeeds`,async()=>{
+  const a=fixture(),b=a.tab(),c=a.tab(),p=startRejectedPublisher(a,kind);
+  await tick();a.advance(650);
+  const bSave=b.save(),cSave=c.save();await tick();
+  if(kind==='timeout')a.advance(29350);else p.fail();
+  await p.done;
+  await a.release();assert.equal(await bSave,false);
+  await a.release();assert.equal(await cSave,false);
+  assert.equal(b.edits()+c.edits(),0);
+  assert.equal(await b.save(),true);
+});
+
+test('synchronous preflight rejection neither fences the request nor defers a queued edit',async()=>{
+  const a=fixture(),b=a.tab();
+  let calls=0,validated=false;
+  a.hold();
+  const denied=assert.rejects(a.trade.request(()=>{calls++;},{write:true,beforeSend(){
+    validated=true;assert.equal(a.storage.has(publicationKey),false);
+    throw Object.assign(Error('stale preflight'),{stale:true});
+  }}),e=>e.stale===true);
+  const waiting=b.save();await tick();
+  await a.release();await denied;
+  assert.equal(validated,true);
+  assert.equal(calls,0);
+  assert.equal(a.storage.has(publicationKey),false);
+  await a.release();assert.equal(await waiting,true);
+  assert.equal(b.callbacks.some(x=>x[0]==='deferred'),false);
+});
+
+test('if failing to settle a rejected send leaves an active fence, late editors still defer',async()=>{
+  const a=fixture(),p=startRejectedPublisher(a,'network'),set=a.ctx.localStorage.setItem;
+  await tick();
+  a.ctx.localStorage.setItem=(k,v)=>{if(k===publicationKey)throw Error('synthetic settlement denial');return set(k,v);};
+  p.fail();await p.done;
+  assert.ok(JSON.parse(a.storage.get(publicationKey))[0]);
+  const b=a.tab();
+  assert.equal(await b.save(),false);
+  assert.equal(await b.save(),true);
+});
+
+test('an editor that timed out before its publisher does not require the next explicit edit to promote the failure',async()=>{
+  const a=fixture(),b=a.tab();
+  a.hold();
+  const p=startRejectedPublisher(a,'timeout');
+  const expired=b.save();await tick();
+  a.advance(1000);
+  const release=a.release();await tick();assert.equal(p.sent(),true);
+  a.advance(29000);assert.equal(await expired,false);
+  a.advance(1000);await p.done;await release;
+  await a.release();
+  assert.equal(b.edits(),0);
+  const fresh=a.tab();
+  assert.equal(await fresh.save(),true);
+  assert.deepEqual(fresh.callbacks,[]);
+});
+
+for(const status of [408,502])test(`ambiguous HTTP ${status} defers old editors without consuming the next explicit input`,async()=>{
+  const a=fixture(),b=a.tab();
+  let reply;
+  a.ctx.fetch=()=>new Promise(resolve=>{reply=resolve;});
+  const publication=a.trade.request(sendRecord(a),{write:true});
+  await tick();const waiting=b.save();await tick();
+  reply(new Response(null,{status}));
+  assert.equal((await publication).status,status);
+  await a.release();assert.equal(await waiting,false);
+  assert.equal(b.edits(),0);
+  assert.equal(await b.save(),true);
+});

@@ -264,8 +264,10 @@ function checkPlannerStorage(expected){
 }
 async function gh(path,options={},expected){
   const cfg={repo:sync.repo,token:sync.token};
-  const send=signal=>{if(sync.repo!==cfg.repo||sync.token!==cfg.token)throw Error("동기화 연결이 바뀌었습니다.");return repoSecurity.dataRequest(cfg,path,signal?{...options,signal}:options);};
-  return plannerTradeStorage?plannerTradeStorage.request(send,{expected,write:options.method==="PUT"}):send();
+  const beforeSend=()=>{if(sync.repo!==cfg.repo||sync.token!==cfg.token)throw Error("동기화 연결이 바뀌었습니다.");};
+  const send=signal=>repoSecurity.dataRequest(cfg,path,signal?{...options,signal}:options);
+  if(plannerTradeStorage)return plannerTradeStorage.request(send,{expected,write:options.method==="PUT",beforeSend});
+  beforeSend();return send();
 }
 // 업로드 전 비공개 저장소인지 확인하고 공개 저장소면 거부한다.
 async function checkRepo(expected){

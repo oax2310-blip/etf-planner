@@ -102,10 +102,18 @@ const tradeStorage = (()=>{
         const error=deferredError();controller.abort(error);reject(error);
       },timeout);
     });
-    return Promise.race([Promise.resolve().then(()=>send(controller.signal)),expired]).then(response=>{
-      // 409·422를 포함해 응답을 받았으면 미확정 게시가 아니다. 정리 실패 자체는 안전 쪽으로 처리한다.
-      try{writePublication(null,failed);}catch{}
-      return response;
+    // 잠금을 놓기 전에 이 시도를 끝낸다. 이전 대기자는 실패 세대가 바뀌어 보류되고,
+    // 결과가 불명확하다는 안내 뒤의 새 입력은 이미 확정된 세대를 기준으로 시작한다.
+    // 표식 갱신이 실패하면 active를 남겨 닫힌 탭과 같은 보수적 경로를 쓴다.
+    const settle=generation=>{try{writePublication(null,generation);}catch{}};
+    const sending=new Promise(resolve=>resolve(send(controller.signal)));
+    return Promise.race([sending,expired]).then(response=>{
+      // 408·5xx 응답은 게시가 적용되지 않았음을 보증하지 않는다. 409·422 같은
+      // 확정 충돌과 성공 응답은 더 앞의 실패 세대를 그대로 보존한다.
+      const status=response?.status,unknown=status===408||status>=500&&status<=599;
+      settle(unknown?attempt:failed);return response;
+    },error=>{
+      settle(attempt);throw error;
     }).finally(()=>clearTimeout(timer));
   }
   function read(name){
@@ -177,12 +185,20 @@ const tradeStorage = (()=>{
     return revision();
   }
   // 같은 기록을 읽어 판단한 요청만 잠금 안에서 발송한다. PUT은 응답까지 잠금을 유지한다.
-  async function request(send,{expected=revision(),write=false}={}){
-    const result=await run(()=>{
-      if(write)requireExclusive();
+  async function request(send,{expected=revision(),write=false,beforeSend}={}){
+    const start=()=>{
       if(pending())throw Error(message);
       if(revision()!==expected)throw Object.assign(Error("다른 탭의 체결 기록이 바뀌었습니다."),{stale:true});
+      // 보호 표식을 남기기 전에 검증하고 같은 실행 순서에서 전송까지 시작한다.
+      beforeSend?.();
       return write?publish(send):{response:send()};
+    };
+    const result=await run(()=>{
+      if(!write)return start();
+      requireExclusive();
+      // Web Lock은 이 Promise가 끝날 때까지 보유한다. 네트워크 호출은 동기 작업의
+      // 잠금 재사용 구역 밖에서 시작하며, 검증과 전송 사이의 별도 비동기 단계는 없다.
+      return Promise.resolve().then(start);
     });
     if(result===false)throw Error(message);
     return write?result:result.response;

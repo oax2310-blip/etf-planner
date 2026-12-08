@@ -15,9 +15,12 @@ const recordsSync=(()=>{
     for(let i=0;i<bytes.length;i+=0x8000)chunks.push(String.fromCharCode(...bytes.subarray(i,i+0x8000)));
     return btoa(chunks.join(""));
   };
-  const request=(cfg,expected,method,path,body,write=false)=>tradeStorage.request(signal=>{
-    verify(expected);return repoSecurity.recordsRequest(cfg,method,path,body,signal);
-  },{expected:expected[0],write});
+  const request=(cfg,expected,method,path,body,write=false)=>
+    tradeStorage.request(signal=>repoSecurity.recordsRequest(cfg,method,path,body,signal),
+      {expected:expected[0],write,beforeSend:()=>{
+        verify(expected);
+        if(write)repoSecurity.assertRecordsRequest(cfg,method,path);
+      }});
   async function json(cfg,expected,method,path,body){
     const response=await request(cfg,expected,method,path,body);
     if(!response.ok)throw Error(`기록 동기화 실패 (${response.status})`);
