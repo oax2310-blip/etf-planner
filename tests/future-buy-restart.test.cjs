@@ -14,7 +14,7 @@ const fixture=()=>({plans:[],actions:{},futures:{
     {slot:1,price:1310,completed:false,priceOverride:1309,notify:false}]},
     {days:32,unit:'일선',price:1330,contracts:0,tranches:[]}]
 }});
-function harness({enabled=true,initial=fixture()}={}){
+function harness({initial=fixture()}={}){
   const disk=new Map([[KEY,JSON.stringify(initial)]]),elements=new Map(),errors=[];
   let queue=null,failKey=null,now=Date.now(),lastTimer=0;
   const timers=new Map(),advance=ms=>{now+=ms;for(const [id,item] of timers)if(item.at<=now){timers.delete(id);item.fn();}};
@@ -43,9 +43,7 @@ function harness({enabled=true,initial=fixture()}={}){
     moneyInputText:value=>String(value??''),moneyInputValidate:()=>true
   });
   for(const file of sources)vm.runInContext(read(file),context,{filename:file});
-  const plan=read('futures-plan.js');
-  if(enabled)assert.match(plan,/const futureBuyRestartEnabled=false;/,'출시 전 기본값은 비활성');
-  vm.runInContext(enabled?plan.replace('const futureBuyRestartEnabled=false;', 'const futureBuyRestartEnabled=true;'):plan,context,{filename:'futures-plan.js'});
+  vm.runInContext(read('futures-plan.js'),context,{filename:'futures-plan.js'});
   const run=script=>vm.runInContext(script,context);
   return {run,context,disk,element,errors,timers,advance,open:()=>run('openFuturePlanDialog()'),fail:k=>{failKey=k;},hold:()=>{queue=[];},
     release:()=>{const q=queue;queue=null;for(const f of q)f();}};
@@ -142,19 +140,18 @@ test('열어 둔 창에서 시세만 달라지면 원본을 바꾸지 않고 새
   assert.equal(f.rebuy.currentPrice,1325,'재시작 때 손절 시세도 쓰지 않는다');
 });
 
-test('계획 창 비활성 또는 옛 회차 진입 차단, 켠 기능에서 자동 모드 확인 문구',()=>{
-  const off=harness({enabled:false});off.open();
-  assert.doesNotMatch(off.element('futurePlanDialog').innerHTML,/id="futurePlanRestart"/);
-  assert.equal(intent(off).save(),false,'비활성 상태에서는 직접 저장 경로도 막는다');
+test('출시 기본값으로 계획 창에서 새로 시작을 열고, 옛 회차가 있으면 버튼 대신 안내를 보인다',()=>{
+  const h=harness();
+  assert.equal(h.run('futureBuyRestartEnabled'),true);
   const old=fixture();delete old.futures.levels[0].tranches[0].mergedMonth;
   const blocked=harness({initial:old});blocked.open();
   assert.match(blocked.element('futurePlanDialog').innerHTML,/월물 밖 매수 기록/);
   assert.doesNotMatch(blocked.element('futurePlanDialog').innerHTML,/id="futurePlanRestart"/);
-  const enabled=harness();enabled.open();
-  assert.match(enabled.element('futurePlanDialog').innerHTML,/id="futurePlanRestart"/);
-  enabled.element('futurePlanRestart').onclick();
-  assert.match(enabled.element('futurePlanDialog').innerHTML,/기존 보유 계약·단순평균가·정산손익·손절 계획/);
-  assert.match(enabled.element('futurePlanDialog').innerHTML,/1계약이면 종료가에 배정됩니다/);
+  h.open();
+  assert.match(h.element('futurePlanDialog').innerHTML,/id="futurePlanRestart"/);
+  h.element('futurePlanRestart').onclick();
+  assert.match(h.element('futurePlanDialog').innerHTML,/기존 보유 계약·단순평균가·정산손익·손절 계획/);
+  assert.match(h.element('futurePlanDialog').innerHTML,/1계약이면 종료가에 배정됩니다/);
 });
 
 test('확인 창 저장은 실제 핸들러에서 중복 제출을 막고 닫힌 초안은 확정하지 않는다',async()=>{
@@ -240,9 +237,9 @@ test('오래된 일반 편집 창은 storage 이벤트 없이 다른 탭에서 �
 });
 
 test('일반 편집과 새로 시작 모두 잠금 대기가 30초를 넘으면 나중에 저장하지 않는다',async()=>{
-  for(const enabled of [false,true]){
-    const h=harness({enabled});h.open();h.run('renderFutures=()=>{}');
-    if(enabled)h.element('futurePlanRestart').onclick();else h.run('futurePlanDraft.levels[0].price+=50');
+  for(const restart of [false,true]){
+    const h=harness();h.open();h.run('renderFutures=()=>{}');
+    if(restart)h.element('futurePlanRestart').onclick();else h.run('futurePlanDraft.levels[0].price+=50');
     const form=h.element('futurePlanForm'),dialog=h.element('futurePlanDialog'),before=h.disk.get(KEY);
     h.hold();form.onsubmit({preventDefault(){}});await new Promise(setImmediate);
     assert.equal(h.element('futurePlanBody').inert,true);
@@ -261,9 +258,9 @@ test('일반 편집과 새로 시작 모두 잠금 대기가 30초를 넘으면 
 });
 
 test('잠금 대기 중 취소하면 잠금이 풀려도 일반 편집과 새로 시작을 저장하지 않는다',async()=>{
-  for(const enabled of [false,true]){
-    const h=harness({enabled});h.open();h.run('renderFutures=()=>{}');
-    if(enabled)h.element('futurePlanRestart').onclick();else h.run('futurePlanDraft.levels[0].price+=50');
+  for(const restart of [false,true]){
+    const h=harness();h.open();h.run('renderFutures=()=>{}');
+    if(restart)h.element('futurePlanRestart').onclick();else h.run('futurePlanDraft.levels[0].price+=50');
     const form=h.element('futurePlanForm'),dialog=h.element('futurePlanDialog'),before=h.disk.get(KEY);
     h.hold();form.onsubmit({preventDefault(){}});await new Promise(setImmediate);
     const cancel=h.element('cancelFuturePlan');
