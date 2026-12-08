@@ -10,10 +10,24 @@ function btcSaleDecimal(n){
   const [m,e=0]=String(n).split("e");
   return [BigInt(m.replace(".","")),(m.split(".")[1]?.length||0)-Number(e)];
 }
+function btcDecimalRatio(value){
+  const [n,places]=btcSaleDecimal(value);
+  return places<0?[n*10n**BigInt(-places),1n]:[n,10n**BigInt(places)];
+}
+function btcSaleGcd(a,b){
+  while(b)[a,b]=[b,a%b];
+  return a;
+}
 function btcReservedSats(fractions){
-  const parts=fractions.map(btcSaleDecimal),places=Math.max(8,...parts.map(([,p])=>p));
-  const satsScale=10n**BigInt(places-8),total=parts.reduce((n,[v,p])=>n+v*10n**BigInt(places-p),0n);
-  return Number((total+satsScale-1n)/satsScale);
+  let n=0n,d=1n;
+  for(const value of fractions){
+    const [v,q]=Array.isArray(value)?value:btcDecimalRatio(value);
+    const common=btcSaleGcd(d,q);
+    n=n*(q/common)+v*(d/common);d=d/common*q;
+    const factor=btcSaleGcd(n,d);
+    n/=factor;d/=factor;
+  }
+  return Number((n*100000000n+d-1n)/d);
 }
 const btcSaleDisplay = shares => Math.floor(btcSatoshis(shares)/(1e8*btcSaleUnit))/10**btcSaleDigits;
 const btcSaleFormat = new Intl.NumberFormat("ko-KR",{maximumFractionDigits:btcSaleDigits});
@@ -129,6 +143,7 @@ function btcDistributedStageQty(p,i,saleSats,storedQty){
   for(let j=0;j<p.stages;j++){
     const saved=storedQty(j);
     if(saved===null)open.push(j);
+    else if(Array.isArray(saved))fractions.push(saved);
     else {
       const sats=btcSatoshis(saved);
       if(Number.isFinite(saved)&&saved>0&&sats/1e8!==saved)fractions.push(saved);
@@ -234,34 +249,51 @@ function btcValueStageQty(p,i,rate){
   if(sats===null)return null;
   const storedQty=j=>{
     if(!p.fills?.[j]&&!p.checked?.[j])return null;
-    // 기록 회차에서 기준 BTC 수량만 읽는다. 실제 ETF 잔량은 planQuantityProgress의 별도 값이다.
+    const fill=p.fills?.[j];
+    // 옛 실행은 표시용 Number를 거치지 않고 정확한 기준 비율로 예약한다.
+    if(fill?.execution)return btcExecutionSourceProgress(p,planStageProgress(p,j),fill,rate,true);
     const row=planSourceQuantityProgress(p,j);
     return Math.max(row.target??0,row.amount??0);
   };
   return btcDistributedStageQty(p,i,sats,storedQty);
 }
-// 당시 금액을 기준 수량으로 복원한다. 나눗셈 전 10진 근거를 유지하고,
-// 사토시 절삭은 하지 않아 여러 회차의 옛 예약량을 합할 때 경계를 지킨다.
-function btcHistoricalQty(value,price,rate){
-  if(![value,price,rate].every(Number.isFinite)||value<0||price<=0||rate<=0)return null;
-  if(value===0)return 0;
-  const [amount,a]=btcSaleDecimal(value),[basis,b]=btcSaleDecimal(price),[fx,c]=btcSaleDecimal(rate);
-  const places=40,shift=places+4+b+c-a;
-  const scaled=shift>=0?amount*10n**BigInt(shift)/(basis*fx):amount/(basis*fx*10n**BigInt(-shift));
-  const qty=Number(`${scaled}e-${places}`);
-  return Number.isFinite(qty)?qty||Number.MIN_VALUE:null;
+// 백업 검증이 허용한 숫자 문자열은 읽을 때만 해석하고 원본 기록은 바꾸지 않는다.
+function btcOldNumber(value){
+  if(typeof value!=="number"&&(typeof value!=="string"||!value.trim()))return null;
+  const n=Number(value);
+  return Number.isFinite(n)&&n>=0?n:null;
 }
-// 옛 ETF 실행은 기준 BTC와 실제 ETF 주수를 따로 둔다. 충분한 기록이 있으면
-// 현재 계획 환율 대신 당시 기준량과 실제 체결 비율만 사용한다.
-function btcExecutionSourceProgress(p,r,fill,rate){
+function btcHistoricalRatio(value,price,rate){
+  value=btcOldNumber(value);price=btcOldNumber(price);rate=btcOldNumber(rate);
+  if(value===null||!(price>0)||!(rate>0))return null;
+  const [amount,a]=btcSaleDecimal(value),[basis,b]=btcSaleDecimal(price),[fx,c]=btcSaleDecimal(rate),shift=4+b+c-a;
+  return shift>=0?[amount*10n**BigInt(shift),basis*fx]:[amount,basis*fx*10n**BigInt(-shift)];
+}
+function btcDisplayRatio(ratio){
+  if(!ratio)return null;
+  const [n,d]=ratio;
+  const qty=Number(`${n*10n**40n/d}e-40`);
+  return Number.isFinite(qty)?qty||(n>0n?Number.MIN_VALUE:0):null;
+}
+// 옛 실행은 기준 BTC와 실제 ETF 주수를 따로 둔다. 현재 계획 환율은 당시 환율이 없는 경우에만 쓴다.
+function btcExecutionSourceProgress(p,r,fill,rate,reserveOnly=false){
   const e=fill.execution,originalRate=p.currency==="USD"?positivePlanFx(e.fx):1;
   const basis=plus(e.sourcePrice)??r.trade.price,historicalRate=originalRate??rate;
-  const target=fill.plannedQty??e.sourceQty??btcHistoricalQty(r.target,basis,historicalRate);
-  const ratio=Number.isFinite(e.qty)&&e.qty>=0&&plus(e.plannedQty)!==null?Math.min(1,e.qty/e.plannedQty):null;
-  const estimated=Math.round((btcHistoricalQty(r.amount,basis,historicalRate)??0)*1e8)/1e8;
+  const storedTarget=btcOldNumber(fill.plannedQty)??btcOldNumber(e.sourceQty),storedAmount=btcOldNumber(fill.qty);
+  const exact=storedTarget===null?btcHistoricalRatio(r.target,basis,historicalRate):null;
+  if(reserveOnly&&exact){
+    if(storedAmount!==null){
+      const [n,d]=btcDecimalRatio(storedAmount);
+      if(n*exact[1]>exact[0]*d)return storedAmount;
+    }
+    return exact;
+  }
+  const target=storedTarget??btcDisplayRatio(exact),n=btcOldNumber(e.qty),q=btcOldNumber(e.plannedQty);
+  const ratio=n!==null&&q>0?Math.min(1,n/q):null;
+  const estimated=Math.round((btcDisplayRatio(btcHistoricalRatio(r.amount,basis,historicalRate))??0)*1e8)/1e8;
   // 실제 체결 비율이 없는 옛 스냅샷은 기록된 예정량을 넘어 추정하지 않는다.
-  const amount=fill.qty??(target===null?estimated:ratio===null?Math.min(target,estimated):target*ratio);
-  return planProgressInSource(r,target,amount);
+  const amount=storedAmount??(target===null?estimated:ratio===null?Math.min(target,estimated):target*ratio);
+  return reserveOnly?Math.max(target??0,amount):planProgressInSource(r,target,amount);
 }
 function planProgressInSource(r,target,amount){
   return {...r,byValue:false,target,amount,remaining:target===null?null:Number(Math.max(0,target-amount).toFixed(8))};

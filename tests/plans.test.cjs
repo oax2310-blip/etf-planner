@@ -669,6 +669,33 @@ test('옛 ETF 기준량을 당시 금액으로 복원할 때 사토시 미만도
   p.fills[0].plannedValue=0.6;assert.equal(sum(),15);
 });
 
+function legacyBtcValueReservation(stages, plannedValues){
+  const r=accountSale(),{p,ctx,api}=r;
+  Object.assign(p,{ticker:'BTC-USD',holdings:[],valueKrw:9.6,valueBase:60000,startPrice:60000,endPrice:50000,fx:1000,stages,checked:Array.from({length:stages},(_,i)=>i<plannedValues.length)});
+  delete p.sellAccountId;delete p.sellTargetId;
+  p.fills=Object.fromEntries(plannedValues.map((plannedValue,i)=>[i,{plannedValue,value:plannedValue,price:60000,execution:{sourcePrice:60000,fx:1000,plannedQty:3,qty:3,ticker:'111111'}}]));
+  const saved=JSON.stringify(p),sum=()=>Array.from({length:stages-plannedValues.length},(_,i)=>api.planQuantityProgress(p,i+plannedValues.length).target).reduce((n,q)=>n+Math.round(q*1e4),0);
+  assert.doesNotThrow(()=>vm.runInContext('externalData.planner(state)',ctx));
+  return {...r,saved,sum};
+}
+test('옛 ETF 백업의 숫자 문자열은 숫자 금액과 같은 단위로 예약한다',()=>{
+  for(const plannedValue of ['0.6',0.6]){
+    const r=legacyBtcValueReservation(4,[plannedValue]);
+    r.p.checked[0]=false;r.p.fills[0].execution.qty=1;
+    r.p.fills[0].value=typeof plannedValue==='string'?'0.2':0.2;
+    const before=JSON.stringify(r.p);
+    assert.equal(r.sum(),15);
+    assert.equal(JSON.stringify(r.p),before,'읽는 동안 백업 표현을 바꾸지 않는다');
+  }
+});
+test('옛 ETF 예약량은 정확한 분수로 합쳐 실제 경계를 넘을 때만 배정을 줄인다',()=>{
+  const r=legacyBtcValueReservation(8,Array(6).fill(0.1));
+  assert.equal(r.sum(),15,'1/60000 BTC 여섯 개는 정확히 0.0001');
+  assert.equal(JSON.stringify(r.p),r.saved);
+  r.p.fills[0].plannedValue='0.10000000000000002';
+  assert.equal(r.sum(),14,'정확한 합계가 경계를 넘으면 배정 단위를 하나 줄인다');
+});
+
 test('옛 ETF 기준 예정량의 사토시 미만은 합친 뒤 배정 경계를 판단한다',()=>{
   const {p,api}=accountSale();
   Object.assign(p,{ticker:'BTC-USD',holdings:[],valueKrw:9.6,valueBase:60000,startPrice:60000,endPrice:50000,fx:1000,stages:4,checked:[false,false,false,false]});
