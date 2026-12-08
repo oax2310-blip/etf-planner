@@ -816,6 +816,10 @@ test('복원 정정과 잔여량은 다른 회차의 같은 기준 수량을 검
     if(mode==='open-ledger')delete p.fills[1];
     if(mode==='strings'||mode==='group-strings'){other.plannedQty='2';other.qty='1.7333333333333334';}
     if(mode.startsWith('group-')&&mode!=='group-zero'){
+      // 통합 실행의 각 계좌 원장이 따로 남는다. 총액과 총 주수만 같은 대조는 별도로 검증한다.
+      const rec=alloc.trades['sell:sale:1'];
+      rec.items=[{id:isa.id,shares:-8},{id:'pension-etf',shares:-5}];
+      isa.shares+=5;alloc.groups[1].items[0].shares-=5;
       if(mode==='group-wrong-total')other.qty=1.6; // 행 합계와 맞아도 실행 헤더가 다르면 증거가 아니다.
       other.execution={group:true,sourcePrice:90,plannedQty:15,qty:13,rows:[
         {targetId:isa.id,plannedQty:10,qty:8},{targetId:'pension-etf',plannedQty:5,qty:mode==='group-wrong-total'?4:5}
@@ -840,12 +844,12 @@ test('복원 정정과 잔여량은 다른 회차의 같은 기준 수량을 검
       const left={strings:0.93333333,'group-strings':0.93333333,'split-rounded':0.93333367,
         'direct-zero':2.66666667,'group-zero':2.66666667,'direct-partial':1.66666667,'legacy-check':0.66666667,untouched:2.66666667};
       assert.equal(api.sharesLeft(p),left[mode],mode);
-      assert.equal(isa.shares,direct?90:77,mode);
+      assert.equal(isa.shares,direct?90:mode==='group-strings'?82:77,mode);
     }
     assert.equal(JSON.stringify(p.fills?.[1]),otherBefore,mode+' 원본 표현 유지');
     fill(0,0);
     assert.equal(p.fills?.[0],undefined,mode);assert.equal(alloc.trades?.['sell:sale:0'],undefined,mode);
-    assert.equal(isa.shares,direct?100:87,mode);
+    assert.equal(isa.shares,direct?100:mode.startsWith('group-')?92:87,mode);
   }
 });
 
@@ -1599,5 +1603,100 @@ test('통합매도 원본도 새 계좌의 이후 매수가 있으면 기록하�
       assert.equal(writes.length,assetWrites);
       assert.equal(r.writes.length,sourceWrites);
     }
+  }
+});
+test('6차: 다른 회차의 양수 실행과 반영 원장이 맞지 않으면 복원 정정만 막는다',()=>{
+  for(const mode of ['single-conflict','direct-conflict']){
+    const {p,ctx,api,alloc,isa,prices,fill,link}=accountSale(),key='sell:sale:0';
+    prices.stocks['111111'].close=20000;fill(0,15);fill(1,13);
+    delete p.fills[0].execution.qty;
+    if(mode==='single-conflict'){p.fills[1].execution.qty=1;p.fills[1].qty=2/15;}
+    else p.fills[1]={price:90,plannedQty:2,qty:1};
+    assert.doesNotThrow(()=>vm.runInContext('externalData.planner(state);externalData.assets(assetStore.doc)',ctx),mode);
+    ctx.allocLink=link;
+    const before=JSON.stringify([p,alloc]);
+    fill(0,10);
+    assert.equal(api.planQuantityProgress(p,0).amount,15,mode);
+    assert.match(api.planSaleRow(p,0),/수량 정정 불가/,mode);
+    assert.equal(isa.shares,72,mode);
+    assert.equal(JSON.stringify([p,alloc]),before,mode);
+    fill(0,0);
+    assert.equal(p.fills[0],undefined,mode);
+    assert.equal(alloc.trades[key],undefined,mode);
+    assert.equal(alloc.trades['sell:sale:1'].items[0].shares,-13,mode);
+    assert.equal(isa.shares,87,mode);
+  }
+});
+
+test('6차: 같은 회차 원장을 직접·단일·통합 체결 각각의 단위로 검증한다',()=>{
+  for(const mode of ['direct-match','direct-converted','direct-split','direct-wrong-split','single-fake-row-qty','single-zero-ledger','single-amount','single-split','single-wrong-split',
+    'group-matched','group-per-account-conflict','group-split','group-wrong-split','group-missing','group-rounded-zero']){
+    const {p,ctx,api,alloc,isa,pension,prices,fill,link}=accountSale(),otherKey='sell:sale:1';
+    prices.stocks['111111'].close=20000;fill(0,15);
+    ctx.allocLink=link;
+    delete p.fills[0].execution.qty;
+    const native={id:'native',ticker:'AAA',shares:100};
+    alloc.groups[1].items.push(native);
+    const rec=()=>alloc.trades[otherKey];
+    const shares=(it,n)=>api.applyTrade(alloc,prices,otherKey,{sign:-1,qty:n,price:20000},'예시 매도',
+      [{id:it.id,unit:'shares',n}]);
+    if(mode.startsWith('direct-')){
+      const split=mode.endsWith('-split');
+      if(mode==='direct-converted'){
+        Object.assign(native,{ticker:'AAA',tradeTicker:'333333'});
+        api.applyTrade(alloc,prices,otherKey,{sign:-1,ticker:'AAA',qty:2,price:90},'직접 환산 예시',
+          [{id:native.id,unit:'shares',n:13}]);
+        assert.equal(rec().items[0].converted,true);
+      }else shares(native,2);
+      rec().price=split?45:90;
+      p.fills[1]={price:90,plannedQty:'2',qty:split?'1':'2'};
+      p.checked[1]=!split;
+    }else if(mode.startsWith('single-')){
+      if(mode==='single-amount'){pension.amount=200;delete pension.shares;}
+      p.sellTargetId=pension.id;p.sellAccountId='pension';
+      const n=mode==='single-amount'?13:12,planned=20;
+      p.fills[1]={price:90,plannedQty:2,qty:2*n/planned,execution:{targetId:pension.id,ticker:'222222',
+        price:15000,currency:'KRW',plannedQty:planned,qty:n,sourcePrice:90}};
+      if(mode==='single-amount')api.applyTrade(alloc,prices,otherKey,{sign:-1,qty:n,price:15000,value:19.5},'금액 예시',
+        [{id:pension.id,unit:'amount',n:19.5,qty:n}]);
+      else {
+        shares(pension,mode==='single-fake-row-qty'?13:n);
+        if(mode==='single-fake-row-qty'){rec().qty=n;rec().items[0].qty=n;}
+        if(mode==='single-zero-ledger'){p.fills[1].execution.qty=0;p.fills[1].qty=0;}
+        if(mode.endsWith('-split')){p.fills[1].execution.qty=n/2;p.fills[1].execution.plannedQty=planned/2;rec().price=15000;p.fills[1].execution.price=30000;}
+      }
+    }else{
+      const r=mode==='group-rounded-zero'?7:5,q=8;
+      api.applyTrade(alloc,prices,otherKey,{sign:-1,qty:q+r,price:20000},'통합 예시',[
+        {id:isa.id,unit:'shares',n:q},{id:pension.id,unit:'shares',n:mode==='group-rounded-zero'?0:r}
+      ]);
+      if(mode==='group-rounded-zero')rec().items.push({id:pension.id,shares:0,qty:r});
+      if(mode==='group-per-account-conflict'){rec().items[0].shares=-7;rec().items[1].shares=-6;}
+      if(mode==='group-missing')delete alloc.trades[otherKey];
+      const first=mode.endsWith('-split')?q/2:q,firstTarget=mode.endsWith('-split')?5:10;
+      p.fills[1]={price:90,plannedQty:2,qty:2*((first+r)/(firstTarget+10)),execution:{
+        group:true,sourcePrice:90,plannedQty:firstTarget+10,qty:first+r,rows:[
+        {targetId:isa.id,ticker:'111111',unit:'shares',plannedQty:firstTarget,qty:first},
+        {targetId:pension.id,ticker:'222222',unit:'shares',plannedQty:10,qty:r}
+      ]}};
+    }
+    vm.runInContext(fs.readFileSync(path.join(__dirname,'../js/linked-records.js'),'utf8'),ctx);
+    if(mode.endsWith('-split')){
+      const ticker=mode.startsWith('direct-')?'AAA':mode.startsWith('group-')?'111111':'222222';
+      const to=1,from=mode.includes('wrong')?3:2;
+      ctx.state.splitLog=[{id:'scoped-split',ticker,from,to,exDate:'2026-12-08',appliedAt:'2099-01-01T00:00:00Z',
+        planner:true,assets:false,plannerTrades:[otherKey],assetsTrades:[]}];
+    }
+    const before=JSON.stringify([p,alloc]),other=JSON.stringify(p.fills[1]);
+    assert.equal(api.planQuantityProgress(p,0).amount,15,mode);
+    assert.equal(JSON.stringify([p,alloc]),before,mode);
+    fill(0,10);
+    if(mode.includes('conflict')||mode.includes('wrong')||mode==='group-missing'||mode==='single-fake-row-qty'||mode==='single-zero-ledger'){
+      assert.equal(JSON.stringify([p,alloc]),before,mode);
+      assert.match(api.planSaleRow(p,0),/수량 정정 불가/,mode);
+    }else assert.equal(p.fills[0].execution.qty,10,mode);
+    assert.equal(JSON.stringify(p.fills[1]),other,mode);
+    fill(0,0);
+    assert.equal(p.fills[0],undefined,mode);
   }
 });
