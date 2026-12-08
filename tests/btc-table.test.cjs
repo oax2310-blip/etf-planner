@@ -8,12 +8,12 @@ const vm=require('node:vm');
 const read=f=>fs.readFileSync(path.join(__dirname,'../js',f),'utf8');
 const today=new Date().toISOString().slice(0,10);
 function load(plan){
-  const els={},handlers={};
+  const els={},handlers={},checks=plan.checked.map((checked,i)=>({checked,dataset:{stage:String(i)}}));
   const el=id=>els[id]??={id,value:'',dataset:{},style:{},innerHTML:'',textContent:'',events:{},addEventListener(kind,handler){this.events[kind]=handler;},
     getAttribute(){return null;},setCustomValidity(){},querySelectorAll:()=>[],querySelector:()=>el('inner'),classList:{toggle(){}},close(){},showModal(){},focus(){},append(){}};
   const form=el('planForm'),fields={endLabel:Object.assign(el('field:endLabel'),{value:''})};
   form.elements=fields;form.reset=()=>{fields.endLabel.value='';};
-  const ctx=vm.createContext({$:el,$$:()=>[],addEventListener(){},save(){},render(){},onEdit:(sel,set)=>{handlers[sel]=set;},alert(){},
+  const ctx=vm.createContext({$:el,$$:sel=>sel==="#planMain [data-stage]"?checks:[],addEventListener(){},save(){},render(){},onEdit:(sel,set)=>{handlers[sel]=set;},alert(){},
     document:{addEventListener(){},querySelectorAll:()=>[],createRange:()=>({selectNodeContents(){},getBoundingClientRect:()=>({width:0})}),createElement:()=>({value:'',dataset:{},setAttribute(){},append(){},focus(){}})},
     state:{plans:[plan],futures:{positions:[]},selectedPlan:plan.id},PENCIL:'',memoCount:()=>'',id:()=>'p1',
     won:new Intl.NumberFormat('ko-KR',{maximumFractionDigits:0}),decimal:new Intl.NumberFormat('ko-KR',{maximumFractionDigits:1}),usd:new Intl.NumberFormat('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}),
@@ -22,37 +22,103 @@ function load(plan){
     priceData:{updatedAt:new Date().toISOString(),stocks:{'BTC-USD':{kind:'코인',asOf:today,close:61000,ma:{'80일선':55555.55}},AAA:{kind:'해외',asOf:today,close:610,ma:{}}},futures:{}}});
   for(const f of ['money-input.js','ma-ladder.js','prices.js','assets-calc.js','stock-names.js','item-search.js','rebuy.js','trade-alerts.js','plans.js'])vm.runInContext(read(f),ctx);
   const draw=()=>{ctx.renderPlans();return els.planMain.innerHTML;};
-  return {ctx,draw,row:i=>(draw().match(/<div class="purchase-row[^"]*"><label class="check"[\s\S]*?(?=<div class="purchase-row|<\/div><\/section>)/g)||[])[i]||'',
+  return {ctx,draw,check:(i,checked=true)=>{draw();checks[i].checked=checked;checks[i].onchange();},
+    get:(expression)=>vm.runInContext(expression,ctx),row:i=>(draw().match(/<div class="purchase-row[^"]*"><label class="check"[\s\S]*?(?=<div class="purchase-row|<\/div><\/section>)/g)||[])[i]||'',
     fill:(i,v)=>{draw();handlers['#planMain [data-sale-filled]'](v,{dataset:{saleFilled:String(i)}});}};
 }
-// 0.0108402 BTC를 30회로 → 회차마다 0.00036134 BTC
+// 합성 보유 0.0108402 BTC를 30회로: 옛 배정은 0.00036134, 새 배정은 0.0003 또는 0.0004.
 const btc=(extra={})=>({id:'btc',title:'가상 비트코인',ticker:'BTC-USD',currency:'USD',fx:1000,startLabel:'직접',endLabel:'직접',startPrice:60000,endPrice:50000,stages:30,checked:Array(30).fill(false),holdings:[{name:'가상 비트코인',shares:0.0108402}],note:'',...extra});
 
-test('비트코인 회차표는 매도·체결을 한 칸(머리 BTC)에 쌓고 수량은 BTC 소수 그대로, 기준가 칸은 센트 없이 보이며 기록은 바꾸지 않는다',()=>{
+test('비트코인 회차표는 매도·체결을 한 칸(머리 BTC)에 쌓고 수량은 BTC 네 자리까지, 기준가 칸은 센트 없이 보이며 기록은 바꾸지 않는다',()=>{
   const p=btc(),before=JSON.stringify(p),{draw,row}=load(p),html=draw();
   assert.match(html,/sale-table hide-completed no-alert btc" id="saleTable"/);
   assert.match(html,/<div class="purchase-table-head"><span>회차<\/span><span>기준가<\/span><span>매도 \/ 체결 <small>BTC<\/small><\/span><span>상태<\/span><\/div>/);
-  assert.match(row(0),/class="purchase-qty">0\.00036134<\/div><div class="purchase-fill"><input type="number" min="0" max="0\.00036134" step="0\.00000001" inputmode="decimal" data-sale-filled="0" value="0"/);
+  assert.match(row(0),/class="purchase-qty">0\.0004<\/div><div class="purchase-fill"><input type="number" min="0" max="0\.0004" step="0\.0001" inputmode="decimal" data-sale-filled="0" value="0"/);
   assert.match(row(0),/aria-label="1회 매도 누적 체결 수량 \(BTC\)"/);
   assert.match(row(1),/<span class="price">\$59,655<\/span><span class="krw">≈₩59655172\.41/,'기준가 칸은 센트를 빼고 반올림($59,655.17), 원화 환산은 원래 가격');
   assert.match(html,/<div class="sale-line-mark" role="note" aria-label="80일선 \$55,556 위치"><span><b>80일선<\/b>\$55,556<\/span><\/div>/,'이평선 줄도 센트 없이');
   assert.equal(JSON.stringify(p),before,'화면 표시만 바꾼다');
   const css=fs.readFileSync(path.join(__dirname,'../css/purchases.css'),'utf8');
-  assert.match(css,/\.purchase-table\.btc \.purchase-fill input\{width:86px;min-height:26px;padding:2px 5px;font-size:12px\}/,'입력칸은 BTC 소수 8자리만큼만');
+  assert.match(css,/\.purchase-table\.btc \.purchase-fill input\{width:86px;min-height:26px;padding:2px 5px;font-size:12px\}/,'BTC 입력칸 크기 유지');
 });
 
-test('부분 체결 회차는 수량 자리에 남은 BTC를 보이고 체결은 BTC 소수로 저장한다',()=>{
+test('BTC 분할매도는 비중을 적용한 뒤 내림하고, 정확히 배분하고, 보유 끝자리는 남긴다',()=>{
+  for(const [held,pct,total] of [[0.0108402,100,0.0108],[0.0108402,50,0.0054],[0.01086,100,0.0108],[0.00019,60,0.0001],[0.002,100,0.002]]){
+    const p=btc({holdings:[{name:'가상 비트코인',shares:held}],salePct:pct}),t=load(p);
+    const rows=Array.from(t.get('state.plans[0].checked.map((_,i)=>planStageProgress(state.plans[0],i).target)'));
+    assert.ok(rows.every(n=>n===Number(n.toFixed(4))));
+    assert.equal(rows.reduce((n,q)=>n+Math.round(q*1e4),0),total*1e4);
+    assert.ok(Math.max(...rows)-Math.min(...rows)<=0.000100000000001);
+    rows.forEach((q,i)=>{if(q)t.check(i);});
+    assert.equal(t.get('sharesLeft(state.plans[0])'),Number((held-total).toFixed(8)));
+    if(held===0.0108402&&pct===100){
+      assert.match(t.draw(),/계획 매도 완료/);assert.doesNotMatch(t.draw(),/전량 매도 완료/);
+      assert.match(t.draw(),/남은 0\.0001 미만 BTC/);
+    }
+  }
+});
+test('20개 최소 단위를 30회로 나눈 0 BTC 회차는 주식처럼 체크할 수 있고 그때부터 알림이 끝난다',()=>{
+  const p=btc({holdings:[{name:'가상 비트코인',shares:0.002}],notify:{start:true,sales:true}}),t=load(p);
+  const zero=t.get('state.plans[0].checked.findIndex((_,i)=>planStageProgress(state.plans[0],i).target===0)');
+  assert.ok(zero>=0);
+  assert.match(t.row(zero),/class="purchase-qty">0<\/div>/);
+  assert.match(t.row(zero),/class="status">대기<\/div>/);
+  const rule=()=>t.get(`buildTradeAlertRules(state,null).some(rule=>rule.id==='trade:plan:btc:${zero}')`);
+  assert.equal(rule(),true);
+  t.fill(zero,'0.0001');assert.equal(p.checked[zero],false);
+  t.check(zero);assert.equal(p.checked[zero],true);assert.equal(p.fills[zero].qty,0);assert.equal(rule(),false);
+  assert.equal(t.get('sharesLeft(state.plans[0])'),0.002);
+  t.check(zero,false);assert.equal(p.checked[zero],false);assert.equal(rule(),true);
+});
+test('새 누적 체결은 네 자리 단위만 입력하고 부분 체결 잔량을 표시한다',()=>{
   const p=btc(),{row,fill}=load(p);
-  fill(0,'0.00012');assert.equal(p.fills[0].qty,0.00012);assert.equal(p.checked[0],false);
-  assert.match(row(0),/<small>부분 체결<\/small>[\s\S]*class="purchase-qty"><small class="qty-left">남은<\/small>0\.00024134<\/div>[\s\S]*value="0\.00012"/);
-  for(const v of ['0.00036135','0.000361345','-1'])fill(0,v);assert.equal(p.fills[0].qty,0.00012,'회차 수량 초과·1 sat 미만·음수는 거절');
-  fill(0,'0.00036134');assert.equal(p.fills[0].qty,0.00036134);assert.equal(p.checked[0],true);
-  assert.match(row(0),/class="purchase-qty">0\.00036134<\/div>/);
+  fill(0,'0.00012');assert.equal(p.fills,undefined);
+  fill(0,'0.0001');assert.equal(p.fills[0].qty,0.0001);assert.equal(p.checked[0],false);
+  assert.match(row(0),/<small>부분 체결<\/small>[\s\S]*class="purchase-qty"><small class="qty-left">남은<\/small>0\.0003<\/div>[\s\S]*value="0\.0001"/);
+  for(const v of ['0.0005','0.00036134','-1'])fill(0,v);assert.equal(p.fills[0].qty,0.0001);
+  fill(0,'0.0004');assert.equal(p.fills[0].qty,0.0004);assert.equal(p.checked[0],true);
   fill(0,'0');assert.equal(p.fills,undefined);assert.equal(p.checked[0],false);
-  const css=fs.readFileSync(path.join(__dirname,'../css/purchases.css'),'utf8');
-  assert.match(css,/\.purchase-table\.btc \.purchase-row \.purchase-round\{display:contents\}\.purchase-table\.btc \.purchase-round small\{grid-column:1\/-1;white-space:nowrap\}/,'회차 칸의 부분 체결은 체크칸 밑부터 한 줄');
 });
-
+test('옛 8자리 부분 체결은 그대로 보존하고 미만 잔량도 체크로 끝까지 체결한다',()=>{
+  const p=btc({fills:{0:{plannedQty:0.00036134,qty:0.00032134,price:59700}}}),before=JSON.stringify(p),t=load(p);
+  assert.match(t.row(0),/남은<\/small>0\.0001 미만<\/div>[\s\S]*value="0\.0003"/);
+  assert.match(t.draw(),/0\.0003 BTC 매도, 0\.0001 미만 BTC 남음/);
+  assert.equal(JSON.stringify(p),before);
+  t.fill(0,'0.0003');assert.equal(JSON.stringify(p),before,'화면에 절삭 표시된 값을 다시 제출해도 원본 유지');
+  t.fill(0,'0.00032134');assert.equal(p.fills[0].qty,0.00032134);
+  t.check(0);assert.equal(p.fills[0].qty,0.00036134);assert.equal(p.fills[0].plannedQty,0.00036134);assert.equal(p.fills[0].price,59700);
+  assert.match(t.row(0),/class="purchase-qty">0\.0003<\/div>/);
+  t.check(0,false);assert.equal(p.fills,undefined);
+});
+test('평가액만 있는 BTC 계획의 새 0 수량 완료는 옛 8자리 체결로 재해석되지 않는다',()=>{
+  const p=btc({holdings:[],valueKrw:0.1,valueBase:60000,stages:2,checked:[false,false]}),t=load(p);
+  assert.equal(t.get('planQuantityProgress(state.plans[0],0).target'),0);
+  t.check(0);
+  assert.equal(t.get('planQuantityProgress(state.plans[0],0).amount'),0);
+  assert.equal(t.get('planQuantityProgress(state.plans[0],0).target'),0);
+  assert.equal(p.fills[0].value,0);
+  assert.equal(p.checked[0],true);
+});
+test('평가액 BTC 계획은 정확히 0.0001인 회차를 0으로 깎지 않고 미만은 올리지 않는다',()=>{
+  for(const [valueKrw,expected] of [[0.3,0.0001],[0.29999999999999993,0]]){
+    const p=btc({holdings:[],valueKrw,valueBase:10000,startPrice:10000,endPrice:9000,stages:3,checked:[false,false,false]}),t=load(p);
+    const targets=Array.from(t.get('state.plans[0].checked.map((_,i)=>planQuantityProgress(state.plans[0],i).target)'));
+    assert.deepEqual(targets,[expected,expected,expected]);
+  }
+});
+test('이전 BTC 보유가 여러 줄이면 각 줄이 아니라 계획 보유 합계에 비중을 적용한다',()=>{
+  const p=btc({holdings:[{name:'가상 A',shares:0.00019},{name:'가상 B',shares:0.00019}],salePct:60}),t=load(p);
+  const rows=Array.from(t.get('state.plans[0].checked.map((_,i)=>planStageProgress(state.plans[0],i).target)'));
+  assert.equal(rows.reduce((n,q)=>n+Math.round(q*1e4),0),2);
+});
+test('옛 체크만 있는 완료 회차의 수량을 보존하고 새 회차까지 합쳐 보유량을 넘지 않는다',()=>{
+  const p=btc();p.checked[0]=true;const t=load(p),before=JSON.stringify(p);
+  assert.equal(t.get('planStageProgress(state.plans[0],0).qty'),0.00036134);
+  assert.equal(JSON.stringify(p),before);
+  const rows=Array.from(t.get('state.plans[0].checked.map((_,i)=>planStageProgress(state.plans[0],i).target)'));
+  assert.equal(rows.slice(1).reduce((n,q)=>n+Math.round(q*1e4),0),104);
+  assert.ok(rows.reduce((n,q)=>n+q,0)<=0.0108402);
+});
 test('주식 회차표와 진행 카드 등 다른 표시는 그대로',()=>{
   const p=btc({id:'stock',ticker:'AAA',startPrice:600,endPrice:500,holdings:[{name:'가상 ETF',shares:60}]}),{draw,row,fill}=load(p);
   assert.doesNotMatch(draw(),/ btc"|qty-left|매도 \/ 체결/);
@@ -60,8 +126,8 @@ test('주식 회차표와 진행 카드 등 다른 표시는 그대로',()=>{
   assert.match(row(1),/<span class="price[^"]*">\$596\.551724137931<\/span>/,'주식 기준가는 원래 표시(priceText) 그대로');
   assert.match(row(0),/class="purchase-qty">2주<\/div>[\s\S]*max="2" step="1" inputmode="numeric" data-sale-filled="0" value="0"/);
   fill(0,'1');assert.equal(p.fills[0].qty,1);
-  const t=load(btc());t.fill(0,'0.00012');
-  assert.match(t.draw(),/0\.00012 BTC 매도, 0\.00024134 BTC 남음/,'진행 카드는 단위까지 그대로');
+  const t=load(btc());t.fill(0,'0.0001');
+  assert.match(t.draw(),/0\.0001 BTC 매도, 0\.0003 BTC 남음/,'진행 카드는 단위까지 그대로');
 });
 
 test('비트코인 진행 카드의 현재가·끝 기준가·다음 회차는 회차표처럼 센트 없이, 첫 매도 기준가 입력칸과 주식 카드는 그대로',()=>{

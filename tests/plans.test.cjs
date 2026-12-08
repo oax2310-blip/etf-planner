@@ -478,8 +478,8 @@ test('완료 체크의 남은 비트코인 수량을 정확히 빼고 전량 완
   assert.equal(api.sharesLeft(p),0.01234567);
   p.checked[1]=true;assert.equal(api.sharesLeft(p),0.00823045);
   p.checked.fill(true);assert.equal(api.sharesLeft(p),0);
-  assert.equal(api.planQuantity(0.00000001,p),'0.00000001 BTC');
-  assert.equal(api.planQuantity(0.01234567,p),'0.01234567 BTC');
+  assert.equal(api.planQuantity(0.00000001,p),'0.0001 미만 BTC');
+  assert.equal(api.planQuantity(0.01234567,p),'0.0123 BTC');
   assert.equal(api.planQuantity(12,{ticker:'BTC'}),'12주');
 });
 
@@ -519,7 +519,7 @@ test('매도 비중은 보유 수량을 최소 단위로 내림해 그만큼만 
   for(const v of [0,-5,101,33.5,'abc',null])assert.equal(api.planSalePct({salePct:v}),100,'잘못된 값은 전량으로 본다');
   assert.equal(api.saleShares(15,{ticker:'AAA',salePct:50}),7,'주식은 정한 비중보다 더 팔지 않게 내림');
   assert.equal(api.saleShares(15,{ticker:'AAA'}),15);
-  assert.equal(api.saleShares(0.01234567,{ticker:'BTC-USD',salePct:50}),0.00617283);
+  assert.equal(api.saleShares(0.01234567,{ticker:'BTC-USD',salePct:50}),0.0061);
   const p={ticker:'AAA',salePct:50,holdings:[{shares:15}],stages:3,checked:[false,false,false]};
   assert.deepEqual(Array.from({length:3},(_,i)=>api.sharesAt(api.saleShares(15,p),i,3)),[3,2,2]);
   p.checked.fill(true);assert.equal(api.sharesLeft(p),8,'계획을 다 끝내도 매도하지 않은 수량은 남는다');
@@ -553,7 +553,7 @@ test('자산 배분 연동: 회차 체결은 매도 비중을 적용한 회차 �
   assert.deepEqual(plain(api.planTrade(shares,0)),{sign:-1,qty:2,price:300,currency:'KRW',value:null},'10주의 50% = 5주를 3회로(2·2·1)');
   assert.deepEqual(plain(api.planTrade(shares,2)),{sign:-1,qty:1,price:200,currency:'KRW',value:null});
   const btc={ticker:'BTC-USD',currency:'USD',holdings:[{shares:0.01234567}],stages:3,startPrice:60000,endPrice:50000,checked:[false,false,false]};
-  assert.equal(api.planTrade(btc,1).qty,0.00411522);
+  assert.equal(api.planTrade(btc,1).qty,0.0041);
   const value={ticker:'SOXX',currency:'USD',holdings:[],valueKrw:300,valueBase:100,stages:3,startPrice:100,endPrice:80,checked:[false,false,false]};
   assert.deepEqual(plain(api.planTrade(value,2)),{sign:-1,qty:null,price:80,currency:'USD',value:80},'300만원 ÷ 3회 × 80/100');
   let committed=0,drawn=0;
@@ -673,12 +673,26 @@ test('분할매도: 부분 체결 뒤 가격이 바뀌어도 원래 주문 수�
   assert.equal(api.planStageProgress(small,1).target,0,'수량 0주 회차와 보유량 미입력은 구분');
 });
 
-test('분할매도: 비트코인 부분 체결·잔량·취소를 소수점 8자리로 정확히 처리한다',()=>{
+test('분할매도: 비트코인 네 자리 체결·잔량·취소를 자산 배분에 정확히 처리한다',()=>{
   const {api,p,it,fill}=partialSale({bitcoin:true});fill(0.007);
   assert.equal(it.shares,0.013);assert.equal(api.sharesLeft(p),0.013);assert.equal(api.planStageProgress(p,0).remaining,0.003);
-  fill(0.007000001);assert.equal(it.shares,0.013,'최소 단위보다 작은 수량은 거부');
+  fill(0.00701);assert.equal(it.shares,0.013,'최소 단위보다 작은 수량은 거부');
   fill(0.01);assert.equal(it.shares,0.01);assert.equal(p.checked[0],true);
   fill(0);assert.equal(it.shares,0.02);
+});
+
+test('분할매도: 옛 BTC 잔량 완료와 취소를 사토시 단위로 자산 배분에 반영한다',()=>{
+  const {api,p,it,alloc,prices,fillQuantity}=partialSale({bitcoin:true});
+  p.fills={0:{plannedQty:0.01004321,qty:0.01001321,price:10000}};
+  api.applyTrade(alloc,prices,'sell:sale:0',{sign:-1,qty:0.01001321,price:10000,currency:'KRW'},'가상 매도',[{id:it.id,unit:'shares',n:0.01001321}]);
+  assert.equal(it.shares,0.00998679);
+  fillQuantity(0.01004321);
+  assert.equal(it.shares,0.00995679);
+  assert.equal(alloc.trades['sell:sale:0'].qty,0.01004321);
+  assert.equal(p.checked[0],true);
+  fillQuantity(0);
+  assert.equal(it.shares,0.02);
+  assert.equal(p.fills,undefined);
 });
 
 test('분할매도: 평가액만 있는 계획도 부분 체결액과 남은 금액을 분리한다',()=>{
