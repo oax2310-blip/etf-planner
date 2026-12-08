@@ -53,7 +53,12 @@ function pushAlertDestination(target){
     }
     if(kind==="futures"){
       const futureRebuy=target.ruleId?target.ruleId.startsWith("trade:future-rebuy:"):/손절|재매수/.test(target.line),f=state.futures;
-      if(futureRebuy?f?.rebuy:(f?.positions||[]).some(p=>Number(p.contracts)>0)||(f?.levels||[]).some(l=>Number(l.price)>0||Number(l.contracts)>0))return {tab:kind,futureRebuy};
+      const epoch=typeof futureBuyAlertEpoch==="function"?futureBuyAlertEpoch(f):"";
+      const futureBuyHistory=!futureRebuy&&(epoch?
+        !target.ruleId.startsWith("trade:future:")||!target.ruleId.endsWith(`:epoch:${epoch}`):
+        target.ruleId.startsWith("trade:future:")&&target.ruleId.includes(":epoch:"));
+      if(futureRebuy?f?.rebuy:(f?.positions||[]).some(p=>Number(p.contracts)>0)||(f?.levels||[]).some(l=>Number(l.price)>0||Number(l.contracts)>0)||
+        futureBuyHistory&&f?.buyPlanArchive?.length)return {tab:kind,futureRebuy,futureBuyHistory};
     }
     return null;
   };
@@ -89,6 +94,8 @@ function applyPendingPushAlert(){
   if(found.rebuyRecord)selectRebuyCard(found.rebuyRecord);
   if(found.futureRebuy)futureRebuyExpanded=true;
   openTab(found.tab,false);
+  // 지난 매수 알림을 열어도 현재 카드 방문으로 다른 세대의 알림을 읽음 처리하지 않는다.
+  if(found.futureBuyHistory&&typeof holdAlertCardVisits==="function")holdAlertCardVisits("future");
   return true;
 }
 function pushAllowsAlertCardVisit(kind){
@@ -98,7 +105,7 @@ function pushAllowsAlertCardVisit(kind){
   if(found.planRecord)return kind==="plan"&&(typeof selected==="function"?found.planRecord===selected():found.planId===state.selectedPlan);
   if(found.buyRecord)return kind==="buy"&&(typeof purchasePlanner==="object"&&typeof purchasePlanner.picked==="function"?found.buyRecord===purchasePlanner.picked():true);
   if(found.rebuyRecord)return kind==="rebuy"&&found.rebuyRecord===rebuyPick();
-  if(found.tab==="futures")return kind===(found.futureRebuy?"future-rebuy":"future");
+  if(found.tab==="futures")return !found.futureBuyHistory&&kind===(found.futureRebuy?"future-rebuy":"future");
   return false;
 }
 // 옛 알림은 발송기가 쓰는 기준선·단계·종료가격 문구만 재매수 표로 보낸다.
@@ -167,6 +174,7 @@ function pushAlertNode(found,target){
   if(found.itemId)return [...$$("[data-purchase-item]")].find(x=>x.dataset.purchaseItem===found.itemId);
   if(found.rebuyRecord&&found.rebuyRecord!==rebuyPick())return null;
   const root=$(found.tab==="plans"?"planMain":found.tab==="rebuy"?"rebuyMain":found.futureRebuy?"futureRebuyPanel":"futureBuyCard");
+  if(found.futureBuyHistory)return $("futureBuyArchive")||root;
   return found.futureRebuy||found.rebuyRecord?pushRebuyAlertNode(found,target,root):root;
 }
 // 렌더링·페이지 로딩·폰트·화면 복귀를 기다리고 실제 표시되는 요소에서만 완료한다. 시간 기반 재시도는 없다.

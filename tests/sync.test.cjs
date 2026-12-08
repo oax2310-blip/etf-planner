@@ -2020,3 +2020,101 @@ test('4차: 실제 JSON 복원에서 items 생략·null인 옛 ETF는 stopEpoch�
     assert.equal(h.items.get('test-state'),raw);
   }
 });
+
+const restartSyncRead=source=>JSON.parse(JSON.stringify(source));
+function restartSyncFixtures(action){
+  const base={...empty(),futures:{positions:[{month:'202612',contracts:1,settlementPrice:1300}],
+    baselinePnl:5000,buyPlan:{startLine:'25일선',endPrice:1330,contracts:2,units:['일선']},
+    levels:[{days:25,unit:'일선',price:1300,contracts:2,tranches:[
+      {slot:0,completed:true,price:1300,executionPrice:1300,mergedMonth:'202612'},
+      {slot:1,completed:false,price:1310}]}]}};
+  function restarted(id){
+    const doc=structuredClone(base),f=doc.futures;
+    f.buyPlanArchive=[{id,archivedAt:'2026-12-08T08:30:00Z',buyPlan:structuredClone(f.buyPlan),
+      rounds:[{line:'25일선',slot:0,executionPrice:1300,mergedMonth:'202612'}]}];
+    f.buyPlanEpoch=id;f.buyPlan.contracts=1;
+    f.levels[0].contracts=1;f.levels[0].tranches=[{slot:0,completed:false,price:1330}];
+    return doc;
+  }
+  const changed=action==='both'?restarted('remote-epoch'):structuredClone(base),f=changed.futures;
+  if(action==='fill'){
+    Object.assign(f.levels[0].tranches[1],{completed:true,executionPrice:1310,mergedMonth:'202612'});
+    f.positions=[{month:'202612',contracts:2,settlementPrice:1305}];
+  }else if(action==='uncheck'){
+    f.levels[0].tranches[0]={slot:0,completed:false,price:1300};f.positions=[];
+  }else if(action==='cut'){
+    f.positions=[];f.baselinePnl=-45000;
+    f.rebuy={cuts:[{contracts:1,price:1295,month:'202612',settlementPrice:1300}]};
+  }else if(action==='roll'){
+    f.positions[0].month='202701';f.positions[0].settlementPrice=1302;f.baselinePnl=3000;
+  }
+  return {base,local:restarted('local-epoch'),changed};
+}
+
+test('달러선물 재시작 충돌: 두 기기에서 활성 회차·보유·손절·보관을 섞지 않는다',async()=>{
+  for(const action of ['fill','uncheck','cut','roll','restart-only','both'])for(const reverse of [false,true]){
+    const {base,local:restarted,changed}=restartSyncFixtures(action);
+    const [local,remote]=reverse?[changed,restarted]:[restarted,changed];
+    const installed=action==='restart-only'?restarted:action==='both'?remote:changed;
+    const rejected=action==='both'?local:restarted;
+    // 달러선물과 독립인 다른 계획/알림은 보통 병합 규칙을 계속 사용한다.
+    local.plans=[{id:'other-plan',note:'로컬'}];
+    remote.alerts={rules:[{id:'example-alert',ticker:'AAA',period:25,unit:'일선'}]};
+    const h=harness({local,remote,base:snap(base),stored:{'test-state':JSON.stringify(local)}});
+    await h.restored();
+    assert.equal(h.elements.get('conflictDialog')?.open,undefined,action);
+    assert.deepEqual(h.remoteData().futures,installed.futures,action);
+    assert.deepEqual(JSON.parse(h.items.get('test-state')).futures,installed.futures,action);
+    assert.deepEqual(h.remoteData().plans,local.plans);assert.deepEqual(h.remoteData().alerts,remote.alerts);
+    const recovery=JSON.parse(h.items.get('etf-planner-sync-recovery')||'[]');
+    const notice=vm.runInContext('futureBuyRestartNotice',h.context);
+    if(action==='restart-only'){
+      assert.equal(recovery.length,0);assert.equal(notice,'');
+    }else{
+      assert.equal(recovery.length,1);assert.deepEqual(recovery[0].futures,rejected.futures);
+      assert.match(notice,/새로 시작을 취소했습니다/);
+    }
+  }
+});
+
+test('달러선물 재시작 충돌: 같은 기기 탭에서 양방향으로 기존 세대 체결·복구본을 남긴다',()=>{
+  for(const action of ['fill','uncheck','cut','restart-only','both'])for(const reverse of [false,true])for(const method of ['absorb','save']){
+    const {base,local:restarted,changed}=restartSyncFixtures(action),[local,disk]=reverse?[changed,restarted]:[restarted,changed];
+    disk.actions={buyNote:'다른 탭의 메모'};
+    const installed=action==='restart-only'?restarted:action==='both'?disk:changed;
+    const h=harness({local:base,connect:false,stored:{'test-state':JSON.stringify(base)}});
+    const notice=()=>vm.runInContext('futureBuyRestartNotice',h.context);
+    h.context.state=structuredClone(local);h.items.set('test-state',JSON.stringify(disk));
+    vm.runInContext(method==='absorb'?'absorbPlanner()':'save()',h.context);
+    assert.deepEqual(restartSyncRead(h.context.state.futures),installed.futures,`${action} ${reverse} ${method}`);
+    assert.deepEqual(JSON.parse(h.items.get('test-state')).futures,installed.futures);
+    const backups=JSON.parse(h.items.get('etf-planner-sync-recovery')||'[]');
+    if(action==='restart-only'){assert.equal(backups.length,0);assert.equal(notice(),'');}
+    else{
+      assert.equal(backups.length,1);assert.deepEqual(backups[0].futures,(action==='both'?local:restarted).futures);
+      assert.match(notice(),/새로 시작을 취소했습니다/);
+    }
+  }
+});
+
+test('옛 JSON 전체 복원은 달러선물 보관 이력 대체를 확인하고 기존 이력을 복구본에 남긴다',async()=>{
+  const {base,local}=restartSyncFixtures('fill'),h=harness({local,connect:false,stored:{'test-state':JSON.stringify(local)}});
+  let message='';h.context.confirm=text=>(message=text,true);h.context.alert=()=>{};
+  await h.elements.get('importInput').onchange({target:{files:[{text:async()=>JSON.stringify(base)}],value:'example.json'}});
+  assert.match(message,/보관 이력이 없으면 화면에서 사라집니다/);
+  assert.equal(h.context.state.futures.buyPlanArchive,undefined);
+  assert.deepEqual(JSON.parse(h.items.get('etf-planner-sync-recovery'))[0].futures,local.futures);
+});
+
+test('달러선물 재시작 충돌: 복구본 쓰기 실패 시 옛 원본·재시작 기록을 덮어쓰지 않는다',async()=>{
+  const {base,local,changed}=restartSyncFixtures('fill');
+  const h=harness({local:base,connect:false,stored:{'test-state':JSON.stringify(base)}});
+  h.context.state=structuredClone(local);h.items.set('test-state',JSON.stringify(changed));
+  const restore=failStorageWrites(h,['etf-planner-sync-recovery']);
+  assert.equal(vm.runInContext('save()',h.context),false);
+  assert.deepEqual(restartSyncRead(h.context.state.futures),local.futures);
+  assert.deepEqual(JSON.parse(h.items.get('test-state')).futures,changed.futures);
+  restore();assert.equal(vm.runInContext('save()',h.context),true);
+  assert.deepEqual(restartSyncRead(h.context.state.futures),changed.futures);
+  assert.deepEqual(JSON.parse(h.items.get('etf-planner-sync-recovery'))[0].futures,local.futures);
+});

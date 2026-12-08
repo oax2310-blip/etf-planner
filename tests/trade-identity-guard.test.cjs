@@ -5628,3 +5628,51 @@ for(const change of ['connection','token'])test(`4차: Records ${change}가 전�
   assert.equal(server.requests.filter(x=>x.method==='PATCH').length,0);
   assert.equal(h.storage.getItem('etf-planner-linked-trade:publication'),null);
 });
+
+test('달러선물 재시작 충돌은 자산 일괄 게시와 함께 처리해도 옛 세대 체결 전체를 보존한다',async()=>{
+  for(const action of ['fill','cancel','cut','restart-only','both'])for(const reverse of [false,true]){
+    const seed=makeStorageSale(),[base,assets]=readPair(seed);
+    Object.assign(base.futures,{
+      positions:[{month:'202612',contracts:1,settlementPrice:1300}],baselinePnl:5000,
+      levels:[{days:25,unit:'일선',price:1300,contracts:2,tranches:[
+        {slot:0,completed:true,price:1300,executionPrice:1300,mergedMonth:'202612'},
+        {slot:1,completed:false,price:1310}]}],
+      buyPlan:{startLine:'25일선',endPrice:1330,contracts:2,units:['일선']},
+    });
+    function restart(id){
+      const doc=structuredClone(base),f=doc.futures;
+      f.buyPlanArchive=[{id,archivedAt:'2026-12-08T08:30:00Z',rounds:[{line:'25일선',slot:0,executionPrice:1300,mergedMonth:'202612'}]}];
+      f.buyPlanEpoch=id;f.buyPlan.contracts=1;
+      f.levels[0].contracts=1;f.levels[0].tranches=[{slot:0,completed:false,price:1330}];
+      return doc;
+    }
+    const restarted=restart('restart-left'),updated=action==='both'?restart('restart-right'):structuredClone(base);
+    if(action==='fill'){
+      updated.futures.positions[0]={month:'202612',contracts:2,settlementPrice:1305};
+      Object.assign(updated.futures.levels[0].tranches[1],{completed:true,executionPrice:1310,mergedMonth:'202612'});
+    }else if(action==='cancel'){
+      updated.futures.positions=[];updated.futures.levels[0].tranches[0]={slot:0,completed:false,price:1300};
+    }else if(action==='cut'){
+      updated.futures.positions=[];updated.futures.baselinePnl=-45000;
+      updated.futures.rebuy={cuts:[{contracts:1,price:1295,month:'202612',settlementPrice:1300}]};
+    }
+    const [local,remote]=reverse?[updated,restarted]:[restarted,updated],winner=action==='restart-only'?restarted:action==='both'?remote:updated;
+    const server=gitRecords([remote,assets]);
+    const h=makeStorageSale(true,makeStorage({[plannerTradeKey]:JSON.stringify(local),[assetTradeKey]:JSON.stringify(assets)}));
+    connectRecords(h,server,[base,assets]);
+    await h.ctx.syncNow();
+    const [p,a]=recordsFiles.map(server.record),localF=readPair(h)[0].futures;
+    // 불러오기에서 공통 이동평균선만 덧붙일 수 있다. 첫 줄과 나머지 달러선물 원본은 똑같아야 한다.
+    for(const actual of [p.futures,localF])
+      assert.deepEqual({...actual,levels:actual.levels.slice(0,1)},winner.futures,`${action} ${reverse}`);
+    assert.deepEqual(a,assets);assert.notEqual(h.nodes.conflictDialog?.open,true);
+    const backup=JSON.parse(h.storage.getItem('etf-planner-sync-recovery')||'[]');
+    if(action==='restart-only')assert.equal(backup.length,0);
+    else{
+      assert.equal(backup.length,1);
+      const archived=backup[0].futures;
+      assert.deepEqual({...archived,levels:archived.levels.slice(0,1)},(action==='both'?local:restarted).futures);
+      assert.match(runTrade(h,'futureBuyRestartNotice'),/새로 시작을 취소했습니다/);
+    }
+  }
+});

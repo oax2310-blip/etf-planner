@@ -5,6 +5,8 @@ const tradeNotify = obj => obj?.notify&&typeof obj.notify==="object"&&!Array.isA
 function tradePlanEnabled(p,i){const n=tradeNotify(p);return i===0?n.start===true:typeof n.saleOverrides?.[i]==="boolean"?n.saleOverrides[i]:n.sales===true;}
 function tradeLevelEnabled(f,l){return typeof l?.notify==="boolean"?l.notify:tradeNotify(f).levels===true;}
 function tradeFutureTrancheEnabled(f,l,t){return typeof t?.notify==="boolean"?t.notify:tradeLevelEnabled(f,l);}
+// 분할매수를 새로 시작한 기록만 세대로 구분한다. 옛 규칙의 ID·서명과 손절/재매수는 그대로 둔다.
+function futureBuyAlertEpoch(f){const epoch=f?.buyPlanEpoch;return typeof epoch==="string"&&epoch.length>0&&epoch.length<=80&&!/[^A-Za-z0-9._-]/.test(epoch)?epoch:"";}
 function tradeRebuyEnabled(r,kind,i){
   const n=tradeNotify(r);
   if(kind==="buys"){const s=stagesOf(r)[i];return typeof s?.notify==="boolean"?s.notify:n.buys===true;}
@@ -154,6 +156,10 @@ function buildTradeAlertRules(data,priceDoc,quiet=false){
     }
   }
   const f=d.futures,month=priceMonth(f,prices);
+  const buyEpoch=futureBuyAlertEpoch(f);
+  const addFutureBuy=(id,label,price,condition,basis,on)=>add(
+    buyEpoch?id+`:epoch:${buyEpoch}`:id,month,label,price,condition,
+    buyEpoch?[...basis,["buyPlanEpoch",buyEpoch]]:basis,"futures","달러선물",on,f.notify);
   const maEndPlan=f?.buyPlan?.endLine?futureAutoBuyPlan(f):null;
   if(f&&month)for(const [i,l] of (Array.isArray(f.levels)?f.levels:[]).entries()){
     if(maEndPlan?.error||maEndPlan?.waiting)continue;
@@ -168,7 +174,7 @@ function buildTradeAlertRules(data,priceDoc,quiet=false){
         const slot=futureTrancheSlot(l,t,ti),price=Number(t.price),key=`${slot}:${price}`;
         if(seen.has(key))return;seen.add(key);
         const manual=futureFixedBuyPrice(l,t);
-        add(`trade:future:${i}${slot?`:${slot+1}`:""}${manual?`:manual:${manual}`:""}`,month,`달러선물 ${name}${line&&slot?` ${slot+1}차`:""}`,price,"up",["up",name,slot,f.buyPlan.startLine,f.buyPlan.endLine,manual],"futures","달러선물",on,f.notify);
+        addFutureBuy(`trade:future:${i}${slot?`:${slot+1}`:""}${manual?`:manual:${manual}`:""}`,`달러선물 ${name}${line&&slot?` ${slot+1}차`:""}`,price,"up",["up",name,slot,f.buyPlan.startLine,f.buyPlan.endLine,manual],on);
       });
       each(true);if(quiet)each(false);
       continue;
@@ -188,7 +194,7 @@ function buildTradeAlertRules(data,priceDoc,quiet=false){
       else if(tradeLevelEnabled(f,l))groups.set(price,{on:true,manual:false});
       for(const [value,group] of groups){
         const basis=group.manual?[direction,name,t,"manual",value]:[direction,...basisOf(l),...(t?[t,...basisOf(next.level)]:[])];
-        add(`trade:future:${i}${t?`:${t+1}`:""}${group.manual?`:manual:${value}`:""}`,month,`달러선물 ${name}${t?` ${t+1}차`:""}`,value,direction,basis,"futures","달러선물",group.on,f.notify);
+        addFutureBuy(`trade:future:${i}${t?`:${t+1}`:""}${group.manual?`:manual:${value}`:""}`,`달러선물 ${name}${t?` ${t+1}차`:""}`,value,direction,basis,group.on);
       }
     }
   }

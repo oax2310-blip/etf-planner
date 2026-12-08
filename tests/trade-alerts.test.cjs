@@ -100,6 +100,35 @@ const futurePlan=(extra={})=>({positions:[{month:'202612',contracts:1}],levels:[
   {days:25,price:1400,contracts:3,tranches:[0,1,2].map(slot=>({slot,price:1400+slot*10,completed:false}))},
   {days:32,price:1430,contracts:0,tranches:[],notify:false},
 ],...extra});
+test('달러선물 분할매수 세대는 일반·이동평균 종료의 ID와 서명만 바꾸고 손절/재매수는 유지한다',()=>{
+  for(const buyPlan of [undefined,{startLine:'25일선',endLine:'42일선',endPrice:1440,contracts:3,units:['일선']}]){
+    const ctx=load(),f=futurePlan({buyPlan,notify:{levels:true},rebuy:{
+      stopEpoch:'example-stop',lowPrice:1300,floorPrice:1250,contracts:2,sellPct:100,steps:2,
+      cuts:[],stages:[{name:'25일선',price:1301}],notify:{breakdown:true,cuts:true,buys:true},
+    }});
+    Object.assign(f.levels[0].tranches[1],{price:1415,priceOverride:1415});
+    const get=()=>plain(ctx.buildTradeAlertRules({futures:f},null,true));
+    const legacy=get(),expectedId='trade:future:0:2:manual:1415';
+    assert.ok(legacy.some(rule=>rule.id===expectedId&&rule.targetPrice===1415));
+    assert.ok(legacy.some(rule=>rule.id.startsWith('trade:future-rebuy:')));
+    for(const invalid of [undefined,0,[],':old','epoch\n','a'.repeat(81)]){
+      f.buyPlanEpoch=invalid;
+      assert.deepEqual(get(),legacy);
+    }
+    for(const epoch of ['first-epoch','second_epoch']){
+      f.buyPlanEpoch=epoch;
+      f.buyPlanArchive=[{id:epoch,rounds:[{line:'25일선',slot:0,executionPrice:1400,mergedMonth:'202612'}]}];
+      const before=JSON.stringify(f);
+      assert.deepEqual(get(),legacy.map(rule=>rule.id.startsWith('trade:future:')?{
+        ...rule,id:rule.id+':epoch:'+epoch,
+        revision:JSON.stringify([...JSON.parse(rule.revision),['buyPlanEpoch',epoch]]),
+      }:rule));
+      assert.equal(JSON.stringify(f),before);
+    }
+    f.levels[0].tranches[1].completed=true;
+    assert.ok(!get().some(rule=>rule.id.startsWith(expectedId)));
+  }
+});
 test('달러선물 회차별 선택은 기존 기준선·전체 설정을 따르고 읽을 때 필드를 만들지 않는다',()=>{
   const ctx=load(),f=futurePlan(),l=f.levels[0],t=l.tranches[0],before=JSON.stringify(f);
   assert.equal(ctx.tradeFutureTrancheEnabled(f,l,t),false);

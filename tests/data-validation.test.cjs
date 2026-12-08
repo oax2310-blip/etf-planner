@@ -282,3 +282,24 @@ test('선택적 onAt은 다섯 종류의 외부 기록에서 유효한 시간대
     plan.notify.onAt=onAt;
   }
 });
+
+test('달러선물 보관·세대는 구조를 검증하되 정상 기록·옛 백업은 읽을 때 고치지 않는다',()=>{
+  const round={line:'25일선',slot:0,executionPrice:1300,mergedMonth:'202612'};
+  const sample=()=>({id:'sample',archivedAt:'2026-12-08T08:30:00Z',buyPlan:{startLine:'25일선',endPrice:1340,contracts:4,units:['일선']},rounds:[{...round}]});
+  const old=planner();validate.planner(old);assert.equal(Object.hasOwn(old.futures,'buyPlanArchive'),false);
+  const data=planner();Object.assign(data.futures,{buyPlanEpoch:'sample',buyPlanArchive:[sample()]});
+  const before=JSON.stringify(data);assert.equal(validate.planner(data),data);assert.equal(JSON.stringify(data),before);
+  for(const mutate of [
+    f=>f.buyPlanEpoch='other',f=>f.buyPlanEpoch='a:epoch:b',f=>delete f.buyPlanArchive,
+    f=>f.buyPlanArchive.push(sample()),f=>f.buyPlanArchive[0].archivedAt='2026-02-30T08:30:00Z',
+    f=>f.buyPlanArchive[0].rounds[0].mergedMonth='202613',f=>f.buyPlanArchive[0].rounds[0].executionPrice='1300',
+    f=>f.buyPlanArchive[0].rounds[0].slot=3,f=>f.buyPlanArchive[0].rounds[0].line=' ',
+    f=>f.buyPlanArchive[0].rounds=Array(8001).fill(round),
+    f=>f.buyPlanArchive=Array.from({length:101},(_,i)=>({...sample(),id:i?String(i):'sample'})),
+  ]){
+    const copy=JSON.parse(before);mutate(copy.futures);
+    const original=JSON.stringify(copy);
+    assert.throws(()=>validate.planner(copy),/futures\.buyPlan(?:Archive|Epoch)/);
+    assert.equal(JSON.stringify(copy),original);
+  }
+});
