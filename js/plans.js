@@ -4,7 +4,8 @@ const sharesAt = (shares, stage, stages, digits=0) => { const scale=10**digits, 
 const btcSaleDigits = 4;
 const planShareDigits = p => isBitcoinTicker(p.ticker)?btcSaleDigits:0;
 const planHoldingDigits = p => isBitcoinTicker(p.ticker)?8:0;
-const btcSaleUnit = 10**-btcSaleDigits;
+// 0.0001을 step 속성에 그대로 내보내도록 정수 배율로 나눈다.
+const btcSaleUnit = 1 / 10**btcSaleDigits;
 const btcSatoshis = shares => Math.round(Number(shares)*1e8);
 function btcSaleDecimal(n){
   const [m,e=0]=String(n).split("e");
@@ -29,7 +30,7 @@ function btcReservedSats(fractions){
   }
   return Number((n*100000000n+d-1n)/d);
 }
-const btcSaleDisplay = shares => Math.floor(btcSatoshis(shares)/(1e8*btcSaleUnit))/10**btcSaleDigits;
+const btcSaleDisplay = shares => Math.floor(btcSatoshis(shares)/(1e8 / 10**btcSaleDigits))/10**btcSaleDigits;
 const btcSaleFormat = new Intl.NumberFormat("ko-KR",{maximumFractionDigits:btcSaleDigits});
 const btcSaleQuantity = shares => shares>0&&btcSaleDisplay(shares)===0?"0.0001 미만":btcSaleFormat.format(btcSaleDisplay(shares));
 const fractionalQuantity = new Intl.NumberFormat("ko-KR",{maximumFractionDigits:8});

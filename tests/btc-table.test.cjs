@@ -29,6 +29,14 @@ function load(plan){
 // 합성 보유 0.0108402 BTC를 30회로: 옛 배정은 0.00036134, 새 배정은 0.0003 또는 0.0004.
 const btc=(extra={})=>({id:'btc',title:'가상 비트코인',ticker:'BTC-USD',currency:'USD',fx:1000,startLabel:'직접',endLabel:'직접',startPrice:60000,endPrice:50000,stages:30,checked:Array(30).fill(false),holdings:[{name:'가상 비트코인',shares:0.0108402}],note:'',...extra});
 
+test('BTC 매도 입력 단위는 숫자와 HTML 문자열 모두 정확히 0.0001이다',()=>{
+  const {get}=load(btc());
+  assert.equal(get('btcSaleUnit'),0.0001);
+  assert.equal(get('String(btcSaleUnit)'),'0.0001');
+  assert.equal(get('btcSaleDisplay(0.00009999)'),0);
+  assert.equal(get('btcSaleDisplay(0.0001)'),0.0001);
+});
+
 test('비트코인 회차표는 매도·체결을 한 칸(머리 BTC)에 쌓고 수량은 BTC 네 자리까지, 기준가 칸은 센트 없이 보이며 기록은 바꾸지 않는다',()=>{
   const p=btc(),before=JSON.stringify(p),{draw,row}=load(p),html=draw();
   assert.match(html,/sale-table hide-completed no-alert btc" id="saleTable"/);
