@@ -110,12 +110,14 @@ const orderedPlannerFutures=f=>JSON.stringify(f,(_,v)=>v&&typeof v==="object"&&!
 // 기록에 남은 자동값으로 기존 시세 반영 함수를 재생한다. 전체 결과가 같을 때만 시세 갱신으로 인정한다.
 function replayPlannerFuturesQuotes(source,observed){
   const next=copyPlannerFutures(source);
-  const replay=(f,mark,ma,close)=>{
+  const replay=(f,mark,ma,close,spotMa)=>{
     if(typeof mark?.at!=="string"||!Number.isFinite(Date.parse(mark.at)))return;
     const prices={updatedAt:mark.at};
     const month=priceMonth(f,prices);
     if(!month)return;
-    prices.futures={[month]:{asOf:new Date(mark.at).toISOString().slice(0,10),ma,close}};
+    const asOf=new Date(mark.at).toISOString().slice(0,10);
+    prices.futures={[month]:{asOf,ma,close}};
+    if(spotMa)prices.fx={USDKRW:{kind:"현물환율",asOf,close:Object.values(spotMa)[0],ma:spotMa}};
     fillPrices({plans:[],futures:f},prices);
   };
   const ma={};
@@ -124,11 +126,20 @@ function replayPlannerFuturesQuotes(source,observed){
     if(name&&Number.isFinite(v)&&v>0)ma[name]=v;
   }
   const endLine=next.buyPlan?.endLine,end=observed.auto?.[`buyPlanEnd:${endLine}`];
-  if(endLine&&endLine===observed.buyPlan?.endLine&&Number.isFinite(end)&&end>0)ma[endLine]=end;
+  const endKey=autoKey(endLine);
+  let spotMa;
+  if(endKey&&endLine===observed.buyPlan?.endLine&&Number.isFinite(end)&&end>0){
+    // 월봉 종료값은 현물로 보충할 수 있다. 같은 이름의 회차 표식과 다르면 그 회차 표식은
+    // 이전 선물 시세다. 이를 다시 넣지 않아야 실제 현물 보충과 같은 경로로 종료값만 바뀐다.
+    if(endKey.endsWith("개월선")&&observed.auto?.[endKey]!==end){
+      delete ma[endKey];
+      spotMa={[endKey]:end};
+    }else ma[endKey]=end;
+  }
   const {rebuy,...plan}=next;
   // 보유가 0이면 마지막 손절 월물로 MA를 고른다. 그 월물 정보만 계획 쪽 재생에 넘긴다.
   if(rebuy?.cuts)plan.rebuy={cuts:rebuy.cuts};
-  replay(plan,observed.auto,ma);
+  replay(plan,observed.auto,ma,undefined,spotMa);
   if(rebuy){
     const marks=observed.rebuy?.auto, rebuyMa={};
     const floor=maKey(rebuy.floorLine),floorPrice=marks?.floorPrice;

@@ -2178,3 +2178,63 @@ test('달러선물 재시작은 보유 0·마지막 손절 월물의 이동평�
   assert.equal(actual.futureRestartDiscarded,undefined);
   assert.deepEqual(restartSyncRead(actual.value.futures),restartSyncRead(expected.futures));
 });
+
+test('달러선물 재시작: 종료 2개월선만 현물로 보충한 시세는 탭·원격에서 보관과 재시작을 유지한다',async()=>{
+  for(const retained of [false,true])for(const reverse of [false,true])for(const route of ['tab-save','tab-absorb','remote']){
+    const {base,local}=restartSyncFixtures('restart-only');
+    for(const {futures:f} of [base,local]){
+      f.positions=[];
+      f.rebuy={cuts:[{month:'202612',contracts:1,price:1250,settlementPrice:1280}]};
+      Object.assign(f.buyPlan,{endLine:'2개월선',endPrice:1350,units:['일선','개월선']});
+      f.levels.push({days:2,unit:'개월선',price:1350,contracts:0,tranches:[]});
+      if(retained)f.auto={at:'2026-12-07T01:00:00Z','2개월선':1350,'buyPlanEnd:2개월선':1350};
+    }
+    const writer=harness({local:base,connect:false}),make=doc=>{
+      writer.context.spotFixture={doc:structuredClone(doc),prices:{updatedAt:'2026-12-08T01:00:00Z',
+        futures:{'202612':{asOf:'2026-12-08',close:1303,ma:{'25일선':1304}}},
+        fx:{USDKRW:{kind:'현물환율',asOf:'2026-12-08',close:1370,ma:{},closes:{M:[1350,1370]}}}}};
+      assert.equal(vm.runInContext('fillPrices(spotFixture.doc,spotFixture.prices)',writer.context),true);
+      return restartSyncRead(writer.context.spotFixture.doc);
+    };
+    const quote=make(base),expected=make(local),label=`${route} ${reverse} ${retained}`;
+    assert.equal(quote.futures.levels.find(l=>l.days===2&&l.unit==='개월선'&&!l.planEnd).price,1350,label);
+    assert.equal(quote.futures.buyPlan.endPrice,1360,label);
+    const [mine,theirs]=reverse?[quote,local]:[local,quote],remote=route==='remote',initial=remote?mine:base;
+    const h=harness({local:initial,connect:remote,remote:theirs,base:snap(base),stored:{'test-state':JSON.stringify(initial)}});
+    if(remote){
+      await h.restored();
+      assert.deepEqual(h.remoteData().futures,expected.futures,label);
+    }else{
+      h.context.state=structuredClone(mine);h.items.set('test-state',JSON.stringify(theirs));
+      vm.runInContext(route==='tab-save'?'save()':'absorbPlanner()',h.context);
+    }
+    assert.deepEqual(restartSyncRead(h.context.state.futures),expected.futures,label);
+    assert.equal(h.items.has('etf-planner-sync-recovery'),false,label);
+    assert.equal(vm.runInContext('futureBuyRestartNotice',h.context),'',label);
+  }
+});
+
+test('달러선물 재시작: 선물 자체의 월선·시선 종료값은 같은 이름의 회차 시세도 갱신한다',()=>{
+  for(const [endLine,unit] of [['2개월선','개월선'],['60선','선']]){
+    const {base,local}=restartSyncFixtures('restart-only');
+    for(const {futures:f} of [base,local]){
+      f.buyPlan={...f.buyPlan,endLine,endPrice:1350,units:['선','일선','개월선'],
+        ...(unit==='선'?{startLine:'25선'}:{})};
+      f.levels.push({days:parseInt(endLine),unit,price:1350,contracts:0,tranches:[]});
+      if(unit==='선')f.levels.push({days:25,unit,price:1304,contracts:0,tranches:[]});
+    }
+    const h=harness({local,connect:false}),quoted=structuredClone(base),expected=structuredClone(local);
+    h.context.values={base,local,quoted,expected,prices:{updatedAt:'2026-12-08T01:00:00Z',
+      futures:{'202612':{asOf:'2026-12-08',close:1303,ma:{[endLine]:1365,'25일선':1304}}},
+      fx:{USDKRW:{kind:'현물환율',asOf:'2026-12-08',close:1370,ma:{'2개월선':1370}}}}};
+    const actual=vm.runInContext(`(()=>{
+      const {base,local,quoted,expected,prices}=values;
+      fillPrices(quoted,prices);fillPrices(expected,prices);
+      return mergePlannerFutures(local,quoted,base);
+    })()`,h.context);
+    assert.equal(quoted.futures.levels.find(l=>l.days===parseInt(endLine)&&l.unit===unit&&!l.planEnd).price,1365);
+    assert.equal(quoted.futures.buyPlan.endPrice,1365);
+    assert.equal(actual.futureRestartDiscarded,undefined);
+    assert.deepEqual(restartSyncRead(actual.value.futures),restartSyncRead(expected.futures));
+  }
+});
