@@ -9,7 +9,7 @@ const visibleText=html=>html.replace(/<[^>]*>/g,'');
 const roundedWon=value=>`${Math.round(value).toLocaleString('ko-KR')}원`;
 
 // 실제 렌더·입력 핸들러와 자산 반영 코드를 함께 실행한다. DOM은 입력값·이벤트를 담는 최소 대역이다.
-function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,manual=false,manualShares=8,manualAmount=8.9,ma=null,names=['25선'],wait=null,tracking=false,trackingPrice=10000,trackingCurrency='KRW',missingTracking=false,manualTrackingPrice=null,fx=1000,bitcoin=false,realStore=false,storageFailure=false,dismissed=null,cachedPrices=false,interactiveFocus=false,completionHistory=false,seed=null,snapshotWrites=null,locks=null}={}){
+function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,manual=false,manualShares=8,manualAmount=8.9,ma=null,names=['25선'],wait=null,tracking=false,trackingPrice=10000,trackingCurrency='KRW',missingTracking=false,manualTrackingPrice=null,fx=1000,bitcoin=false,realStore=false,storageFailure=false,dismissed=null,cachedPrices=false,interactiveFocus=false,completionHistory=false,seed=null,snapshotWrites=null,locks=null,changeOnDetach=false}={}){
   const ticker=bitcoin?'BTC-USD':currency==='USD'?'AAA':'111111',item={id:'a',name:'테스트 종목',ticker,shares:bitcoin?0.01:legacy?19:10,amount:0,
     buyPlan:wait?{wait:{line:wait},notify:{stages:true}}:manual?{stages:[{id:'s',price,...(manualShares===null?{}:{shares:manualShares}),amount:manualAmount}]}:{lines:{names,...(end===null?{}:{end}),budget}}};
   if(currency==='USD')item.buyPlan.currency='USD';
@@ -35,6 +35,13 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
     e.querySelector=selector=>selector==='[data-purchase-price-chart]'?chart:find(selector);
     let html='';Object.defineProperty(e,'innerHTML',{get:()=>html,set(value){
       html=value;htmlWrites++;
+      // Chromium의 입력 노드 제거 중 change/blur 순서를 따르는 선택적 DOM 대역.
+      const active=document.activeElement;
+      if(changeOnDetach&&e.id==='buysView'&&rendered.get(e)?.includes(active)){
+        document.activeElement=document.body;
+        if(active.value!==(active.attrs.value??''))active.onchange?.();
+        active.onblur?.();
+      }
       rendered.set(e,[...value.matchAll(/<(input|button)\b([^>]*)>/g)].map(match=>{
         const [,tag,attrs]=match;
         const node=element();if(interactiveFocus)node.tagName=tag.toUpperCase();node.checked=/(?:^|\s)checked(?:\s|$)/.test(attrs);node.disabled=/(?:^|\s)disabled(?:\s|$)/.test(attrs);
@@ -5721,4 +5728,108 @@ test('선행 완료를 기다리던 버튼은 사용자가 새 입력으로 이�
   assert.equal(r.element('purchaseDialog').open,undefined);
   assert.equal(r.ctx.document.activeElement,next);assert.equal(next.value,'1');
   assert.equal(JSON.parse(r.storage.get(completionAssetKey)).allocation.groups[0].items[0].shares,3);
+});
+
+for(const failure of [false,true])test(`Tab으로 확정한 두 수량은 선행 저장 ${failure?'실패 시 다음을 보류':'성공 뒤 순서대로 반영'}한다`,async()=>{
+  let held=false,release,writes=0;
+  const r=asyncCompletionSetup({locks:{request(_key,opts,fn){
+    if(!held)return Promise.resolve().then(()=>fn({}));
+    if(opts.ifAvailable)return Promise.resolve().then(()=>fn(null));
+    return new Promise((resolve,reject)=>{const job=()=>{try{resolve(fn({}));}catch(e){reject(e);}};if(!release)release=job;else{
+      const prior=release;release=()=>{prior();job();};
+    }});
+  }},snapshotWrites(k){if(k===completionAssetKey&&++writes===1&&failure)throw Error('synthetic quota');}});
+  r.ctx.AbortController=AbortController;r.initialize();held=true;
+  const first=focusCompletion(r,0,2);first.field.blur();
+  const second=focusCompletion(r,1,1);second.field.blur();
+  await flushedCompletion();assert.equal(typeof release,'function');
+  held=false;release();await first.saved();await second.saved();await flushedCompletion();
+  const disk=JSON.parse(r.storage.get(completionAssetKey)),it=disk.allocation.groups[0].items[0];
+  assert.equal(it.shares,failure?1:4);
+  assert.equal(writes,failure?1:2,'두 번째 저장은 성공 뒤에만 한 번 진행');
+  if(failure)assert.equal(disk.allocation.trades,undefined);
+  else{
+    assert.equal(it.buyPlan.stages[0].completionSnapshot[1][0][3],3);
+    assert.equal(it.buyPlan.stages[1].completionSnapshot[1][0][3],4);
+    assert.equal(disk.allocation.trades['buy:a:first'].qty,2);
+    assert.equal(disk.allocation.trades['buy:a:second'].qty,1);
+    assert.deepEqual(r.alerts,[]);
+  }
+});
+
+test('두 번째 확정값은 세 번째 초안의 입력 노드를 바꾸지 않고 저장한다',async()=>{
+  let held=false,release,writes=0;
+  const r=asyncCompletionSetup({changeOnDetach:true,locks:{request(_key,opts,fn){
+    if(!held)return Promise.resolve().then(()=>fn({}));
+    if(opts.ifAvailable)return Promise.resolve().then(()=>fn(null));
+    return new Promise(resolve=>{release=()=>resolve(fn({}));});
+  }},snapshotWrites(key){if(key===completionAssetKey)writes++;}});
+  r.ctx.AbortController=AbortController;r.initialize();held=true;
+  const first=focusCompletion(r,0,2);first.field.blur();
+  const second=focusCompletion(r,1,1);second.field.blur();
+  const third=focusCompletion(r,2,1);third.field.type="text";
+  await flushedCompletion();assert.equal(typeof release,'function');held=false;release();
+  await first.saved();await second.saved();await flushedCompletion();
+  const fresh=r.input('[data-purchase-shares][data-stage="2"]');
+  assert.equal(fresh,third.field);
+  assert.equal(r.ctx.document.activeElement,fresh);
+  assert.equal(fresh.value,'1');
+  assert.equal(writes,2,'DOM 교체가 보존한 세 번째 초안을 확정하지 않음');
+  third.field.blur();await third.saved();
+  const saved=JSON.parse(r.storage.get(completionAssetKey));
+  assert.equal(writes,3,'복원한 입력은 사용자가 칸을 나올 때 한 번만 확정');
+  assert.equal(saved.allocation.groups[0].items[0].shares,5);
+  assert.equal(saved.allocation.trades['buy:a:third'].qty,1);
+});
+
+test('연결 계좌 안내는 접으면 키보드 초점에서만, 펼치면 초점을 옮겨도 보인다',()=>{
+  const css='css/purchases.css',hint='.bp-acc-profit-description';
+  assert.equal(cssRule(css,hint).display,'none');
+  assert.equal(cssRule(css,'.bp-acc:has(.bp-acc-toggle:is(:focus-visible,[aria-expanded="true"]))+'+hint).display,'block');
+});
+
+for(const partial of ['소수점만','기존 수치 뒤 소수점'])test(`편집 중인 숫자 입력(${partial})은 직접 칸을 떠날 때까지 같은 노드를 유지한다`,async()=>{
+  let held=false,release,writes=0;
+  const r=asyncCompletionSetup({changeOnDetach:true,locks:{request(_key,opts,fn){
+    if(!held)return Promise.resolve().then(()=>fn({}));
+    if(opts.ifAvailable)return Promise.resolve().then(()=>fn(null));
+    return new Promise(resolve=>{release=()=>resolve(fn({}));});
+  }},snapshotWrites(k){if(k===completionAssetKey)writes++;}});
+  r.ctx.AbortController=AbortController;r.initialize();held=true;
+  const first=focusCompletion(r,0,2);first.field.blur();
+  const second=focusCompletion(r,1,1);second.field.blur();
+  const bad=partial==='소수점만',third=focusCompletion(r,2,bad?'':'0');
+  third.field.type='number';
+  third.field.validity={badInput:bad};
+  await flushedCompletion();held=false;release();await first.saved();await flushedCompletion();
+  assert.equal(r.input('[data-purchase-shares][data-stage="2"]'),third.field);
+  assert.equal(r.ctx.document.activeElement,third.field);
+  assert.equal(third.field.validity.badInput,bad);
+  assert.equal(await second.saved(),true);
+  assert.equal(writes,2,'진행 중인 숫자와 별개로 두 번째 확정은 이미 저장');
+  third.field.validity.badInput=false;
+  third.field.value='1';third.field.blur();assert.equal(await third.saved(),true);
+  const saved=JSON.parse(r.storage.get(completionAssetKey));
+  assert.equal(writes,3);
+  assert.deepEqual(Object.values(saved.allocation.trades).map(t=>t.qty),[2,1,1]);
+});
+
+test('한글 조합 중인 메모는 확인 전 글자와 입력 노드를 잠금 해제 뒤에도 유지한다',async()=>{
+  let held=false,release;
+  const r=asyncCompletionSetup({changeOnDetach:true,locks:{request(_key,opts,fn){
+    if(!held)return Promise.resolve().then(()=>fn({}));
+    if(opts.ifAvailable)return Promise.resolve().then(()=>fn(null));
+    return new Promise(resolve=>{release=()=>resolve(fn({}));});
+  }}});
+  r.ctx.AbortController=AbortController;r.initialize();held=true;
+  const first=focusCompletion(r,0,2);first.field.blur();
+  const second=focusCompletion(r,1,1);second.field.blur();
+  const memo=r.element('purchaseMemo');memo.tagName='TEXTAREA';r.element('buysView').append(memo);
+  memo.focus();memo.value='ㅎ';
+  await flushedCompletion();held=false;release();await first.saved();await flushedCompletion();
+  assert.equal(r.ctx.document.activeElement,memo);
+  assert.equal(await second.saved(),true);
+  assert.equal(memo.value,'ㅎ');
+  memo.value='한';
+  assert.equal(r.store.doc.allocation.groups[0].items[0].shares,4);
 });

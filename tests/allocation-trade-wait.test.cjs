@@ -10,44 +10,48 @@ const source=['trade-storage','repo-security','gold-estimate','ma-ladder','split
 const tick=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
 function fixture(){
   const original={version:1,allocation:{groups:[{id:'g',items:[{id:'a',ticker:'111111',shares:2}]}]}};
-  const raw=JSON.stringify(original),storage=new Map([[assetKey,raw]]), timers=new Map(), queued=[], callbacks=[], signals=[], probes=[];
-  const elements=new Map();
-  const el=id=>{
-    if(!elements.has(id))elements.set(id,{open:true,addEventListener(){}});
-    return elements.get(id);
-  };
-  let busy=false, pauseProbe=false, time=0, timerId=0, syncCalls=0;
+  const raw=JSON.stringify(original),storage=new Map([[assetKey,raw]]), timers=new Map(), queued=[], signals=[], probes=[];
+  let busy=false, pauseProbe=false, time=0, timerId=0;
   const run=fn=>{busy=true;return Promise.resolve().then(()=>fn({name:'trade'})).finally(()=>busy=false);};
-  const ctx={
-    document:{getElementById:el},sync:{},priceRefreshBusy:false,
-    recordsSync:{stamp:()=>[],base:()=>null,async run(){syncCalls++;}},
-    Date:class extends Date{static now(){return time;}},
-    setTimeout(fn,ms){timers.set(++timerId,{fn,at:time+ms});return timerId;},
-    clearTimeout:id=>timers.delete(id),
-    localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,String(v)),removeItem:k=>storage.delete(k)},
-    navigator:{locks:{request(_key,opts,fn){
-      if(opts.signal)signals.push(opts.signal);
-      if(!busy)return run(fn);
-      if(opts.ifAvailable){
-        if(pauseProbe)return new Promise(resolve=>probes.push(()=>resolve(fn(null))));
-        return Promise.resolve().then(()=>fn(null));
-      }
-      return new Promise((resolve,reject)=>queued.push(()=>run(fn).then(resolve,reject)));
-    }}},AbortController,crypto:require('node:crypto').webcrypto
-  };
-  const {store,trade,split}=vm.runInNewContext(source+'\n({store:assetStore,trade:tradeStorage,split:splitDialog})',ctx);
-  split.initialize();
-  const options={onWait:value=>callbacks.push(['wait',value]),onDeferred:()=>callbacks.push(['deferred'])};
-  let edits=0;
-  const save=()=>store.saveAllocationTrade(()=>{
-    edits++;
-    store.doc.allocation.groups[0].items[0].shares=3;
-    return store.saveSection('allocation');
-  },options);
-  return {store,trade,storage,ctx,raw,queued,callbacks,signals,save,split,el,syncCalls:()=>syncCalls,edits:()=>edits,
-    hold:()=>busy=true,release:async()=>{busy=false;if(queued.length)await queued.shift()();},
-    pauseProbe:()=>pauseProbe=true,resumeProbe:()=>probes.shift()(),
-    advance(ms){time+=ms;for(const [id,t] of [...timers])if(t.at<=time){timers.delete(id);t.fn();}}};
+  function tab(){
+    const callbacks=[], elements=new Map();
+    let syncCalls=0;
+    const el=id=>{
+      if(!elements.has(id))elements.set(id,{open:true,addEventListener(){}});
+      return elements.get(id);
+    };
+    const ctx={
+      document:{getElementById:el},sync:{},priceRefreshBusy:false,
+      recordsSync:{stamp:()=>[],base:()=>null,async run(){syncCalls++;}},
+      Date:class extends Date{static now(){return time;}},
+      setTimeout(fn,ms){timers.set(++timerId,{fn,at:time+ms});return timerId;},
+      clearTimeout:id=>timers.delete(id),
+      localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,String(v)),removeItem:k=>storage.delete(k)},
+      navigator:{locks:{request(_key,opts,fn){
+        if(opts.signal)signals.push(opts.signal);
+        if(!busy)return run(fn);
+        if(opts.ifAvailable){
+          if(pauseProbe)return new Promise(resolve=>probes.push(()=>resolve(fn(null))));
+          return Promise.resolve().then(()=>fn(null));
+        }
+        return new Promise((resolve,reject)=>queued.push(()=>run(fn).then(resolve,reject)));
+      }}},AbortController,crypto:require('node:crypto').webcrypto
+    };
+    const {store,trade,split}=vm.runInNewContext(source+'\n({store:assetStore,trade:tradeStorage,split:splitDialog})',ctx);
+    split.initialize();
+    const options={onWait:value=>callbacks.push(['wait',value]),onDeferred:()=>callbacks.push(['deferred'])};
+    let edits=0;
+    const save=()=>store.saveAllocationTrade(()=>{
+      edits++;
+      store.doc.allocation.groups[0].items[0].shares=3;
+      return store.saveSection('allocation');
+    },options);
+    return {store,trade,storage,ctx,raw,queued,callbacks,signals,save,split,el,syncCalls:()=>syncCalls,edits:()=>edits,
+      hold:()=>busy=true,release:async()=>{busy=false;if(queued.length)await queued.shift()();},
+      pauseProbe:()=>pauseProbe=true,resumeProbe:()=>probes.shift()(),
+      advance(ms){time+=ms;for(const [id,t] of [...timers])if(t.at<=time){timers.delete(id);t.fn();}},tab};
+  }
+  return tab();
 }
 
 test('queued allocation wait timeout aborts without executing even if an expired queued lock later calls back',async()=>{
@@ -149,4 +153,119 @@ test('publication fence is captured at submission even if the initial availabili
   assert.equal(h.edits(),0);
   assert.equal(h.store.localSaveFailed,false);
   assert.deepEqual(h.callbacks,[['wait',true],['wait',false],['deferred']]);
+});
+
+
+test('different-tab publisher still fences a queued editor when its own revision write is denied',async()=>{
+  const a=fixture(), b=a.tab(), set=a.ctx.localStorage.setItem;
+  a.ctx.localStorage.setItem=(key,value)=>{
+    if(key===revisionKey)throw Error('publisher-only marker denial');
+    set(key,value);
+  };
+  let signal;
+  const job=a.trade.request(s=>{signal=s;return new Promise(()=>{});},{write:true});
+  const timedOut=assert.rejects(job,error=>error.message===a.trade.deferred);
+  await tick();a.advance(650);
+  const save=b.save();await tick();
+  assert.deepEqual(b.callbacks,[['wait',true]]);
+  a.advance(29350);await timedOut;
+  assert.equal(signal.aborted,true);
+  assert.equal(a.storage.has(revisionKey),false);
+  await a.release();
+  assert.equal(await save,false);
+  assert.equal(b.edits(),0);
+  assert.equal(b.store.localSaveFailed,false);
+  assert.equal(b.storage.get(assetKey),b.raw);
+  assert.equal(await b.save(),true,'직접 다시 입력한 저장은 새로 진행한다');
+});
+
+test('successful 200 and confirmed 409/422 conflict responses do not defer an unchanged queued edit',async()=>{
+  const a=fixture(), b=a.tab();
+  for(const status of [200,409,422]){
+    a.hold();a.pauseProbe();
+    const save=b.save();await tick();
+    const job=a.trade.request(()=>({status}),{write:true});
+    await a.release();assert.equal((await job).status,status);
+    a.resumeProbe();await tick();
+    assert.equal(await save,true);
+  }
+  assert.equal(b.edits(),3);
+  assert.equal(b.callbacks.filter(value=>value[0]==='deferred').length,0);
+});
+
+test('a later successful publisher cannot clear the failure witnessed by an earlier queued edit',async()=>{
+  const a=fixture(), b=a.tab(), set=a.ctx.localStorage.setItem;
+  a.ctx.localStorage.setItem=(key,value)=>{
+    if(key===revisionKey)throw Error('synthetic revision write failure');
+    set(key,value);
+  };
+  const first=a.trade.request(()=>new Promise(()=>{}),{write:true});
+  const timedOut=assert.rejects(first,error=>error.message===a.trade.deferred);
+  await tick();a.advance(650);a.pauseProbe();
+  const save=b.save();await tick();
+  a.advance(29350);await timedOut;
+  assert.equal(a.storage.has(revisionKey),false);
+  await assert.rejects(a.trade.request(()=>{throw Error('publish connection lost');},{write:true}),/publish connection lost/);
+  assert.equal((await a.trade.request(()=>({status:409}),{write:true})).status,409);
+  assert.equal((await a.trade.request(()=>({status:422}),{write:true})).status,422);
+  a.resumeProbe();await tick();
+  assert.equal(await save,false);
+  assert.equal(b.edits(),0);
+  assert.equal(b.store.localSaveFailed,false);
+  assert.equal(await b.save(),true);
+});
+
+test('a lost cleanup stays conservative across reload, and failed fencing prevents starting a PUT',async()=>{
+  const publicationKey='etf-planner-linked-trade:publication', a=fixture();
+  const remove=a.ctx.localStorage.removeItem;
+  a.ctx.localStorage.removeItem=key=>{
+    if(key===publicationKey)throw Error('synthetic cleanup failure');
+    remove(key);
+  };
+  const result=await a.trade.request(()=>({status:200}),{write:true});
+  assert.equal(result.status,200);
+  const reloaded=a.tab();
+  assert.equal(await reloaded.save(),false);
+  assert.equal(reloaded.edits(),0);
+  assert.equal(reloaded.store.localSaveFailed,false);
+  assert.equal(await reloaded.save(),true);
+
+  const denied=fixture(), set=denied.ctx.localStorage.setItem;
+  denied.ctx.localStorage.setItem=(key,value)=>{
+    if(key===publicationKey)throw Error('synthetic fence write failure');
+    set(key,value);
+  };
+  let requests=0;
+  await assert.rejects(denied.trade.request(()=>{requests++;},{write:true}),error=>error.message===denied.trade.deferred);
+  assert.equal(requests,0);
+  assert.equal(await denied.tab().save(),true);
+});
+
+test('all already queued tabs defer even after the first one promotes the unresolved marker',async()=>{
+  const a=fixture(), b=a.tab(), c=a.tab(), set=a.ctx.localStorage.setItem;
+  a.ctx.localStorage.setItem=(key,value)=>{
+    if(key===revisionKey)throw Error('synthetic revision write failure');
+    set(key,value);
+  };
+  const job=a.trade.request(()=>new Promise(()=>{}),{write:true});
+  const timedOut=assert.rejects(job,error=>error.message===a.trade.deferred);
+  await tick();a.advance(650);
+  const bSave=b.save(),cSave=c.save();await tick();
+  a.advance(29350);await timedOut;
+  await a.release();assert.equal(await bSave,false);
+  await a.release();assert.equal(await cSave,false);
+  assert.equal(b.edits()+c.edits(),0);
+  assert.equal(await c.save(),true);
+});
+
+test('a malformed local publication fence defers once and then permits a fresh edit',async()=>{
+  for(const raw of ['{broken','{}','["",null]','[null,{}]']){
+    const h=fixture();
+    h.storage.set('etf-planner-linked-trade:publication',raw);
+    assert.equal(await h.save(),false);
+    assert.equal(h.edits(),0);
+    assert.equal(h.store.localSaveFailed,false);
+    assert.equal(await h.save(),true);
+    assert.equal(h.edits(),1);
+  }
 });

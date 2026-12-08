@@ -1,7 +1,7 @@
 // 플래너와 자산 원본을 쓰는 페이지는 같은 출처의 Web Lock을 사용한다.
 // 동기 함수끼리만 잠금을 재사용한다. 네트워크 응답을 기다리는 동안의 UI 입력은 줄을 선다.
 const tradeStorage = (()=>{
-  const key="etf-planner-linked-trade",revisionKey=key+":revision";
+  const key="etf-planner-linked-trade",revisionKey=key+":revision",publicationKey=key+":publication";
   const message="체결과 자산 배분을 함께 저장하지 못했습니다. 기록과 저장 공간을 확인한 뒤 다시 시도해 주세요.";
   const unavailable="이 화면에서 탭 간 저장 잠금을 얻을 수 없어 저장을 보류했습니다. 페이지를 새로고침하거나 다른 브라우저에서 다시 시도해 주세요.";
   const timeout=30000, deferred="동기화 응답이 늦어 체결 저장을 보류했습니다. 기록을 확인한 뒤 다시 입력해 주세요.";
@@ -15,6 +15,22 @@ const tradeStorage = (()=>{
   const revision=()=>localStorage.getItem(revisionKey);
   const id=()=>crypto.randomUUID?.()??Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,"0")).join("");
   const pending=()=>raw()!==null;
+  // 원본 기록과 무관한 기기 내부 표식이다. PUT 전에 미확정 표식을 남겨야
+  // 시간 초과 시 revision 쓰기가 실패하더라도 다른 탭이 오래 기다린 입력을 확정하지 않는다.
+  function publication(){
+    const raw=localStorage.getItem(publicationKey);
+    if(raw===null)return [null,null];
+    try{
+      const tokens=raw.length<=255?JSON.parse(raw):null;
+      if(Array.isArray(tokens)&&tokens.length===2&&tokens.every(x=>x===null||typeof x==="string"&&x.length>0&&x.length<=64))return tokens;
+    }catch{}
+    // 손상된 기기 표식도 결과가 확인되지 않은 게시로 처리하고 잠금 안에서만 넘긴다.
+    return ["invalid",null];
+  }
+  const writePublication=(active,failed)=>{
+    if(active||failed)localStorage.setItem(publicationKey,JSON.stringify([active,failed]));
+    else localStorage.removeItem(publicationKey);
+  };
   function execute(change){
     held=true;
     try{return change();}finally{held=false;}
@@ -44,11 +60,16 @@ const tradeStorage = (()=>{
   function requireExclusive(){if(!held)throw Error(unavailable);}
   function saveWhenReady(change,onWait){
     if(held)return change();
-    const failures=publishFailures, expected=revision(), error=deferredError(), deadline=Date.now()+timeout;
+    let expectedFailure,expected;
+    try{[,expectedFailure]=publication();expected=revision();}catch(error){return Promise.reject(error);}
+    const failures=publishFailures,error=deferredError(),deadline=Date.now()+timeout;
     const save=()=>{
       requireExclusive();
-      const current=revision();
-      if(Date.now()>=deadline||failures!==publishFailures||
+      const current=revision(), [active,failed]=publication();
+      // 잠금을 얻었는데 진행 중 표식이 남았다면 게시 결과를 입증할 수 없다.
+      // 실패 표식으로 옮겨 이미 제출된 입력은 모두 보류하고 다음 명시적 입력은 허용한다.
+      if(active){try{writePublication(null,active);}catch{}throw error;}
+      if(Date.now()>=deadline||failures!==publishFailures||failed!==expectedFailure||
         (current!==expected&&current?.startsWith("publish-timeout:")))throw error;
       return change();
     };
@@ -69,6 +90,8 @@ const tradeStorage = (()=>{
     return attempt?.then?attempt.then(wait):wait(attempt);
   }
   function publish(send){
+    const [unresolved,previousFailure]=publication(), attempt=id(), failed=unresolved||previousFailure;
+    try{writePublication(attempt,failed);}catch{throw deferredError();}
     const controller=new AbortController();
     let timer;
     const expired=new Promise((_,reject)=>{
@@ -79,7 +102,11 @@ const tradeStorage = (()=>{
         const error=deferredError();controller.abort(error);reject(error);
       },timeout);
     });
-    return Promise.race([Promise.resolve().then(()=>send(controller.signal)),expired]).finally(()=>clearTimeout(timer));
+    return Promise.race([Promise.resolve().then(()=>send(controller.signal)),expired]).then(response=>{
+      // 409·422를 포함해 응답을 받았으면 미확정 게시가 아니다. 정리 실패 자체는 안전 쪽으로 처리한다.
+      try{writePublication(null,failed);}catch{}
+      return response;
+    }).finally(()=>clearTimeout(timer));
   }
   function read(name){
     // 복구 표식이 없는 사이에 시작·종료한 체결도 revision으로 감지한다.
