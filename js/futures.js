@@ -41,7 +41,7 @@ function futurePositionFingerprint(f){
   const fill=x=>x?{contracts:x.contracts,price:x.price,targetPrice:x.targetPrice,execPrice:x.execPrice,month:x.month,settlementPrice:x.settlementPrice,legs:x.legs,manual:x.manual,done:x.done}:null;
   const completed=(f.levels||[]).flatMap((l,li)=>(l.tranches||[]).flatMap((t,ti)=>t.completed?[{li,ti,price:t.price,executionPrice:t.executionPrice,mergedMonth:t.mergedMonth,month:t.month}]:[]));
   const r=f.rebuy||{},buys=(r.stages||[]).flatMap((s,i)=>s.done?[{i,whole:fill(s)}]:s.buys?.some(Boolean)?[{i,buys:s.buys.map(fill)}]:[]);
-  return JSON.stringify({positions:f.positions,baselinePnl:f.baselinePnl,completed,cuts:(r.cuts||[]).map(fill),buys,returns:(r.returns||[]).filter(x=>x?.done).map(fill)});
+  return JSON.stringify({positions:f.positions,baselinePnl:f.baselinePnl,completed,buyPlanEpoch:f.buyPlanEpoch,buyPlanArchive:f.buyPlanArchive,cuts:(r.cuts||[]).map(fill),buys,returns:(r.returns||[]).filter(x=>x?.done).map(fill)});
 }
 function deleteFuturePosition(f,index){
   if(!Number.isInteger(index)||index<0||!f.positions[index])return null;
@@ -71,10 +71,11 @@ function openFuturePositionDelete(index){
   const f=state.futures,p=f.positions[index];if(!p)return;
   const before=futurePositionFingerprint(f),month=String(p.month),r=f.rebuy||{};
   const buys=(f.levels||[]).reduce((n,l)=>n+(l.tranches||[]).filter(t=>t.completed&&String(t.mergedMonth)===month).length,0);
+  const archivedBuys=futureArchivedBuyPlans(f).reduce((n,plan)=>n+plan.rounds.filter(t=>t.mergedMonth===month).length,0);
   const cuts=(r.cuts||[]).filter(c=>c&&(String(c.month)===month||c.legs?.some(l=>String(l.month)===month))).length;
   const rebuys=(r.stages||[]).reduce((n,s)=>n+(s.done?(String(s.month)===month?1:0):(s.buys||[]).filter(b=>b&&String(b.month)===month).length),0)+(r.returns||[]).filter(x=>x?.done&&String(x.month)===month).length;
-  const links=[buys?`매수 ${buys}회`:"",cuts?`손절 ${cuts}회`:"",rebuys?`재매수 ${rebuys}회`:""].filter(Boolean).join(" · "),dialog=$("futurePositionDeleteDialog");
-  dialog.innerHTML=`<div class="dialog-inner"><div class="dialog-head"><h2 id="futurePositionDeleteTitle">보유 월물을 삭제할까요?</h2></div><p class="sync-details"><b>${esc(month)} · ${esc(p.contracts)}계약</b>을 보유 수량·손익 계산에서 제외합니다.</p>${links?`<p class="warning">연결 기록: ${links}<br>완료 매수·손절·재매수 기록은 그대로 유지합니다.</p>`:""}<p class="hint">누적 정산손익은 바뀌지 않습니다. 삭제 후 실행 취소할 수 있지만 보유·체결 기록이 바뀌거나 새로고침하면 복구할 수 없습니다.</p><p class="future-position-error" id="futurePositionDeleteError" role="alert"></p><div class="dialog-foot"><button class="btn" id="cancelFuturePositionDelete" type="button" autofocus>취소</button><button class="btn danger" id="confirmFuturePositionDelete" type="button">보유 월물 삭제</button></div></div>`;
+  const links=[buys?`매수 ${buys}회`:"",archivedBuys?`과거 보관 매수 ${archivedBuys}회`:"",cuts?`손절 ${cuts}회`:"",rebuys?`재매수 ${rebuys}회`:""].filter(Boolean).join(" · "),dialog=$("futurePositionDeleteDialog");
+  dialog.innerHTML=`<div class="dialog-inner"><div class="dialog-head"><h2 id="futurePositionDeleteTitle">보유 월물을 삭제할까요?</h2></div><p class="sync-details"><b>${esc(month)} · ${esc(p.contracts)}계약</b>을 보유 수량·손익 계산에서 제외합니다.</p>${links?`<p class="warning">연결 기록: ${links}<br>완료·보관 매수와 손절·재매수 기록은 그대로 유지합니다.</p>`:""}<p class="hint">누적 정산손익은 바뀌지 않습니다. 삭제 후 실행 취소할 수 있지만 보유·체결 기록이 바뀌거나 새로고침하면 복구할 수 없습니다.</p><p class="future-position-error" id="futurePositionDeleteError" role="alert"></p><div class="dialog-foot"><button class="btn" id="cancelFuturePositionDelete" type="button" autofocus>취소</button><button class="btn danger" id="confirmFuturePositionDelete" type="button">보유 월물 삭제</button></div></div>`;
   $("cancelFuturePositionDelete").onclick=()=>dialog.close();
   $("confirmFuturePositionDelete").onclick=()=>{
     if(state.futures!==f||futurePositionFingerprint(f)!==before){$("futurePositionDeleteError").textContent="보유·체결 기록이 바뀌었습니다. 창을 닫고 다시 확인해 주세요.";$("confirmFuturePositionDelete").disabled=true;return;}
@@ -340,6 +341,23 @@ function futureBuyTable(f){
     ${f.buyPlan?.endLine&&auto?.error?`<p class="warning" role="alert">${esc(auto.error)}</p>`:""}<div class="future-buy-table${futureCompletedOpen?"":" hide-completed"}" id="futureBuyTable"><div class="future-buy-table-head"><span>기준선 · 회차</span><span>매수가 · 계약</span><span>월물</span></div>${completed?`<button class="completed-fold-bar" id="toggleCompletedFutureBuys" type="button" aria-expanded="${futureCompletedOpen}" aria-controls="futureBuyRows"><span>매수 완료 <b>${completed}계약</b></span><span class="completed-fold-action" data-completed-action>${futureCompletedOpen?"접기":"펼치기"}</span></button>`:""}<div id="futureBuyRows">${rows.map(row).join("")}</div>${done?'<div class="completed-fold-empty">모든 회차의 매수가 완료되었습니다.</div>':""}${!count?`<div class="empty"><h3>${auto?"매수 기준 대기":"매수 계획이 없습니다"}</h3><p>${auto?"시작선 시세가 채워지면 회차를 자동 배분합니다.":"계획 수정에서 시작·종료 기준과 총 계약 수를 입력하세요."}</p><button class="btn primary" type="button" id="startFuturePlan">계획 ${auto?"수정":"입력"}</button></div>`:""}</div>${planned?`<div class="future-buy-foot">목표 환율 ${target}원 기준 · 남은 ${planned-completed}계약</div>`:""}</section>`;
 }
 
+// 보관 체결은 읽기 전용이며, 활성 회차·보유·손절·알림의 입력으로 쓰지 않는다.
+function futureArchivedBuyPlans(f){return Array.isArray(f.buyPlanArchive)?f.buyPlanArchive.filter(x=>Array.isArray(x?.rounds)):[];}
+function futureBuyArchiveRows(plans){
+  return `<p class="hint">읽기 전용 기록이며 현재 보유 수량에 더하지 않습니다.</p>${[...plans].reverse().map(plan=>{
+    const date=new Date(plan.archivedAt);
+    const day=Number.isFinite(+date)?date.toLocaleDateString("ko-KR"):"날짜 미확인";
+    const start=plan.buyPlan?.startLine;
+    return `<section class="future-auto-preview"><div class="future-auto-preview-head"><strong>${esc(day)} 보관${start?` · ${esc(movingLineText(start))} 시작`:""}</strong><span>${plan.rounds.length}계약</span></div><div class="future-auto-preview-table">
+      <div class="future-auto-preview-row head"><span>기준선 · 회차</span><span>체결가</span><span>편입 월물</span></div>${plan.rounds.map(t=>`<div class="future-auto-preview-row"><span>${esc(movingLineText(t.line))} <small>${Number(t.slot)+1}차</small></span><span>${fmtPrice(t.executionPrice)}원</span><strong>${esc(t.mergedMonth)}</strong></div>`).join("")}</div></section>`;
+  }).join("")}`;
+}
+function futureBuyArchiveCard(plans,open){
+  if(!plans.length)return "";
+  const count=plans.reduce((n,plan)=>n+plan.rounds.length,0);
+  return `<details class="card future-position-settings" id="futureBuyArchive"${open?" open":""}><summary><strong>지난 매수 계획</strong><span>${plans.length}건 · ${count}계약</span></summary><div class="panel" id="futureBuyArchiveRows">${open?futureBuyArchiveRows(plans):""}</div></details>`;
+}
+
 // 월물교체는 계좌를 보고 보유 월물·단순평균가·누적 정산손익을 직접 수정(교체 실행 기능 없음).
 // rollSpread·lossPrice는 입력 때만 저장, 비우면 delete. 현재 근월물 시세는 화면 전용.
 // 누적 정산손익·스프레드는 음수가 흔해 '-'와 '.'이 있는 키패드(text + inputmode=numeric)를 쓴다. 삼성 키보드의 type=number 키패드에는 '-' 키가 없다.
@@ -353,7 +371,8 @@ function futureTargetSelect(f,fe){
 }
 function renderFutures(){
   const f=state.futures;refreshFutureBuyPrices(f);const s=futuresSummary(f),target=decimal.format(futureTargetOf(f)),near=nearestMonth(f),months=[...new Set(f.positions.map(p=>String(p.month)).filter(monthOk))].sort();
-  const open=id=>$(id)?.open?' open':"",positionOpen=open("futurePositions");
+  const open=id=>$(id)?.open?' open':"",positionOpen=open("futurePositions"),archivePlans=futureArchivedBuyPlans(f);
+  const restartNotice=typeof futureBuyRestartNotice==="string"?futureBuyRestartNotice:"";
   // 월물교체 장기 예상: 마우스 PC에서만 접기 없는 카드, 터치 기기는 접어 두고 펼침 상태를 유지한다(theme.js와 같은 기기 구분).
   // 목표 환율 기대수익(rollEstimate)과 확인 환율 손익(lossCheck, 손실 상쇄 비율)에 교체 이득을 더한 총손익을 연도별로 보인다.
   const desktop=typeof matchMedia==="function"&&matchMedia("(hover:hover) and (pointer:fine)").matches;
@@ -363,7 +382,9 @@ function renderFutures(){
   const rollHead=`<strong>월물교체 장기 예상</strong><span>스프레드 ${shown(roll.spread)}원 · 1년 ${roll.years[0].gain>0?"+":""}${money(roll.years[0].gain)}</span>`;
   const rollCard=desktop?`<section class="card future-roll" id="futureRollDetails"><div class="future-roll-head">${rollHead}</div>${rollBody}</section>`:`<details class="card future-roll" id="futureRollDetails"${open("futureRollDetails")}><summary class="future-roll-head">${rollHead}</summary>${rollBody}</details>`;
   const positions=`<details class="card future-position-settings" id="futurePositions"${positionOpen}><summary><strong>보유·계산 기준</strong><span>${s.posContracts}계약${near?` · 근월물 ${esc(near)}`:""}</span></summary><div class="panel future-panel"><div class="inline-fields future-target-fields"><label class="field"><span>목표 환율</span><input id="ftarget" type="text" inputmode="decimal" autocomplete="off" data-money data-money-step="0.1" value="${esc(moneyInputText(futureTargetOf(f)))}"></label><label class="field"><span>누적 정산손익 (원)</span><input id="fpnl" type="text" inputmode="numeric" autocomplete="off" data-money data-money-step="any" value="${esc(moneyInputText(f.baselinePnl))}"></label><label class="field future-target-line"><span>목표 환율 기준</span>${futureTargetSelect(f,fe)}</label></div><div class="future-panel-head" style="margin-top:18px"><h2>보유 월물</h2><button class="btn mini" id="addPosition" type="button">＋ 월물 추가</button></div><div class="positions">${f.positions.map((p,i)=>`<div class="position-row"><label>월물<input data-pos="${i}" data-key="month" value="${esc(p.month)}" inputmode="numeric" maxlength="6" required aria-describedby="futurePositionError${i}month"></label><label>계약 수<input data-pos="${i}" data-key="contracts" type="number" min="0" step="1" inputmode="numeric" required value="${esc(p.contracts)}" aria-describedby="futurePositionError${i}contracts"></label><label>단순평균가<input data-pos="${i}" data-key="settlementPrice" type="text" inputmode="decimal" autocomplete="off" data-money data-money-min="0" data-money-step="any" required value="${futureShown(p.settlementPrice)}" aria-describedby="futurePositionError${i}settlementPrice"></label><button class="remove" data-remove-pos="${i}" type="button" aria-label="${esc(p.month)} 보유 월물 삭제">삭제</button>${["month","contracts","settlementPrice"].map(key=>`<p class="future-position-error" id="futurePositionError${i}${key}" role="alert"></p>`).join("")}</div>`).join("")}</div></div></details>`;
-  $("futuresView").innerHTML=`<div class="future-top">${futureLadderHtml(f,fe)}${rollCard}</div>${futurePositionUndoNotice(f)}${positions}<div id="futureRebuyPanel" class="rebuy"></div>${s.legacyCount?`<div class="warning">월물 밖 매수 ${s.legacyCount}계약이 있습니다. 완료 회차를 펼쳐 체크를 풀고 월물을 지정한 뒤 다시 체크하면 보유 월물에 편입합니다. 이미 보유 월물에 직접 입력한 계약은 중복되지 않았는지 확인하세요.</div>`:""}${fe?priceWarning(fe,`달러선물 ${esc(near)}`):""}<datalist id="posMonths">${months.map(m=>`<option value="${m}">`).join("")}</datalist>${futureBuyTable(f)}<section class="card panel memo"><div class="memo-head"><h2>달러선물 메모</h2><span class="memo-count">${memoCount(f.note)}</span><button class="btn mini" id="fSave" type="button">저장</button></div><textarea id="fNote" maxlength="4000" aria-label="달러선물 메모">${esc(f.note||"")}</textarea></section>`;
+  $("futuresView").innerHTML=`${restartNotice?`<div class="warning" id="futureBuyRestartNotice" role="status">${esc(restartNotice)}</div>`:""}<div class="future-top">${futureLadderHtml(f,fe)}${rollCard}</div>${futurePositionUndoNotice(f)}${positions}<div id="futureRebuyPanel" class="rebuy"></div>${s.legacyCount?`<div class="warning">월물 밖 매수 ${s.legacyCount}계약이 있습니다. 완료 회차를 펼쳐 체크를 풀고 월물을 지정한 뒤 다시 체크하면 보유 월물에 편입합니다. 이미 보유 월물에 직접 입력한 계약은 중복되지 않았는지 확인하세요.</div>`:""}${fe?priceWarning(fe,`달러선물 ${esc(near)}`):""}<datalist id="posMonths">${months.map(m=>`<option value="${m}">`).join("")}</datalist>${futureBuyTable(f)}${futureBuyArchiveCard(archivePlans,open("futureBuyArchive"))}<section class="card panel memo"><div class="memo-head"><h2>달러선물 메모</h2><span class="memo-count">${memoCount(f.note)}</span><button class="btn mini" id="fSave" type="button">저장</button></div><textarea id="fNote" maxlength="4000" aria-label="달러선물 메모">${esc(f.note||"")}</textarea></section>`;
+  const archive=$("futureBuyArchive");
+  if(archive)archive.ontoggle=()=>{if(archive.open){const rows=$("futureBuyArchiveRows");if(!rows.childElementCount)rows.innerHTML=futureBuyArchiveRows(archivePlans);}};
   if(typeof bindTradeCardSwitch==="function")bindTradeCardSwitch("future",priceMonth(f,priceData),renderFutures);
   if(typeof visitAlertCard==="function")visitAlertCard("future",priceMonth(f,priceData));
   $("editFuturePlan").onclick=openFuturePlanDialog;if($("startFuturePlan"))$("startFuturePlan").onclick=openFuturePlanDialog;

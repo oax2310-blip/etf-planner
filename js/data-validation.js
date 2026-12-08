@@ -102,6 +102,42 @@ const externalData = (()=>{
       if(!v.planner&&!v.assets&&v.dismissed!==true)fail(p);
     });
   }
+  const futureBuyEpoch=v=>typeof v==="string"&&v.length>=1&&v.length<=80&&!/[^A-Za-z0-9._-]/.test(v);
+  function futureBuyArchive(f){
+    const path="futures.buyPlanArchive",epoch=f.buyPlanEpoch,archive=f.buyPlanArchive;
+    if(epoch===undefined&&archive===undefined)return;
+    if(!futureBuyEpoch(epoch))fail("futures.buyPlanEpoch");
+    if(!Array.isArray(archive)||!archive.length||archive.length>100)fail(path);
+    const ids=new Set();let rows=0;
+    for(const [i,item] of archive.entries()){
+      const p=`${path}[${i}]`;
+      record(item,p);
+      if(!futureBuyEpoch(item.id)||ids.has(item.id))fail(`${p}.id`);
+      ids.add(item.id);
+      if(item.previousEpoch!==undefined&&(!futureBuyEpoch(item.previousEpoch)||item.previousEpoch===item.id))fail(`${p}.previousEpoch`);
+      const at=item.archivedAt,date=new Date(typeof at==="string"?at:"");
+      if(typeof at!=="string"||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(at)||
+         !Number.isFinite(date.getTime())||date.toISOString()!==(at.includes(".")?at:at.replace("Z",".000Z")))fail(`${p}.archivedAt`);
+      if(item.buyPlan!==undefined){
+        const b=item.buyPlan,k=`${p}.buyPlan`;
+        record(b,k);
+        numbers(b,["endPrice","manualEndPrice"],k,0);numbers(b,["contracts"],k,1,100,true);
+        strings(b,["startLine","endLine"],k);
+        for(const key of ["startLine","endLine"])if(typeof b[key]==="string"&&b[key].length>32)fail(`${k}.${key}`);
+        if(b.units!==undefined&&(!Array.isArray(b.units)||b.units.length>4||new Set(b.units).size!==b.units.length||
+           b.units.some(unit=>!["선","일선","주선","개월선"].includes(unit))))fail(`${k}.units`);
+      }
+      if(!Array.isArray(item.rounds)||!item.rounds.length||(rows+=item.rounds.length)>8000)fail(`${p}.rounds`);
+      item.rounds.forEach((r,j)=>{
+        const q=`${p}.rounds[${j}]`;record(r,q);
+        if(typeof r.line!=="string"||!r.line.trim()||r.line.length>160)fail(`${q}.line`);
+        if(!Number.isInteger(r.slot)||r.slot<0||r.slot>2)fail(`${q}.slot`);
+        if(!Number.isFinite(r.executionPrice)||!(r.executionPrice>0))fail(`${q}.executionPrice`);
+        if(typeof r.mergedMonth!=="string"||r.mergedMonth.length!==6||!/^(?!0000)\d{4}(?:0[1-9]|1[0-2])$/.test(r.mergedMonth))fail(`${q}.mergedMonth`);
+      });
+    }
+    if(!ids.has(epoch))fail("futures.buyPlanEpoch");
+  }
   function planner(data){
     record(data,"플래너");tree(data);
     splitLog(data.splitLog);
@@ -118,7 +154,7 @@ const externalData = (()=>{
       recordMap(p.fills,`${path}.fills`,trade);child(p,"auto",path);child(p,"notify",path,notify);child(p,"fullSell",path,(v,k)=>{numbers(v,["price"],k,0);strings(v,["condition"],k);}); // 이전 전액매도 기준가 입력(현재 화면에서 쓰지 않음) 기록 호환
       list(p.sellPriority,`${path}.sellPriority`,(v,k)=>{if(typeof v!=="string")fail(k);});
     });
-    const f=data.futures;child(f,"notify","futures",notify);
+    const f=data.futures;child(f,"notify","futures",notify);futureBuyArchive(f);
     numbers(f,["targetPrice","baselinePnl","targetProfit","lossPrice","rollSpread"],"futures");strings(f,["note","targetLine"],"futures");
     records(f.positions,"futures.positions",(v,p)=>{trade(v,p);numbers(v,["contracts"],p,0);if(!absent(v.month)&&!["string","number"].includes(typeof v.month))fail(`${p}.month`);});
     records(f.levels,"futures.levels",(v,p)=>{trade(v,p);strings(v,["unit","label","name"],p);numbers(v,["days"],p,0,400,true);numbers(v,["contracts"],p,0,10000);records(v.tranches,`${p}.tranches`,trade);});

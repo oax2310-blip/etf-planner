@@ -198,6 +198,58 @@ test('달러선물 손절·재매수 알림은 접힌 손절 영역만 펼치며
   assert.equal(b.ctx.futureCompletedOpen,false,'완료 회차 접기는 그대로');assert.equal(b.ctx.futureRebuyExpanded,false);
 });
 
+test('지난 달러선물 세대의 알림은 보관이나 카드까지만 열고 현재 카드 방문을 만들지 않는다',()=>{
+  const target={ticker:'202612',line:'달러선물 25일선'};
+  for(const [id,archived,withArchive,node] of [
+    ['trade:future:0:epoch:current',false,true,'futureBuyCard'],
+    ['trade:future:0:epoch:previous',true,true,'futureBuyArchive'],
+    ['trade:future:0',true,true,'futureBuyArchive'],
+    ['',true,true,'futureBuyArchive'],
+    ['trade:future:0:epoch:previous',true,false,'futureBuyCard'],
+  ]){
+    const p=page({futures:{positions:[{month:'202612',contracts:1}],levels:[],buyPlanEpoch:'current'}});
+    vm.runInContext(source('js/trade-alerts.js'),p.ctx);
+    if(withArchive)p.nodes.futureBuyArchive=p.node('futureBuyArchive');
+    const holds=[];p.ctx.holdAlertCardVisits=kind=>holds.push(kind);
+    const before=p.records();p.open({...target,ruleId:id});
+    assert.deepEqual(p.calls.focused,[node]);
+    assert.deepEqual(holds,archived?['future']:[]);
+    assert.equal(p.records(),before);
+    assert.equal(p.ctx.location.hash,'#futures');
+  }
+});
+test('알림내역에서 지난 달러선물 알림을 열면 기존 내역만 읽고 새 세대의 잠금은 풀지 않는다',()=>{
+  const occurredAt=new Date().toISOString(),oldId='a'.repeat(64),newId='b'.repeat(64);
+  const oldRule='trade:future:0:epoch:previous',newRule='trade:future:0:epoch:current';
+  const event=(id,ruleId)=>({id,ruleId,ticker:'202612',line:'달러선물 25일선',trigger:'reach',body:'달러선물 · 1개 회차 · 현재 1400',occurredAt});
+  const p=page({
+    futures:{positions:[{month:'202612',contracts:1}],levels:[],buyPlanEpoch:'current'},
+    alertHistory:{items:[event(oldId,oldRule),event(newId,newRule)],deletedIds:[newId],deletedAt:{[newId]:occurredAt}},
+  });
+  const button={dataset:{openHistory:oldId}},query=p.ctx.document.querySelectorAll;
+  p.ctx.document.querySelectorAll=sel=>sel==='[data-open-history]'?[button]:query(sel);
+  p.ctx.document.getElementById=name=>p.nodes[name]??=p.node(name);
+  p.nodes.alertHistoryDialog={close(){}};
+  p.ctx.renderAlerts=()=>{};
+  for(const file of ['prices','trade-alerts','alert-history-store','alert-history'])vm.runInContext(source(`js/${file}.js`),p.ctx);
+  const before=p.records();
+  p.ctx.renderFutures=()=>p.ctx.visitAlertCard('future','202612');
+  p.ctx.renderAlertHistory();button.onclick();p.flush();
+  assert.deepEqual(p.calls.focused,['futureBuyArchive']);
+  assert.equal(p.records(),before);
+  const read=id=>p.state().alertHistory.items.find(item=>item.id===id)?.readAt;
+  assert.ok(read(oldId));
+  assert.equal(read(newId),undefined);
+  p.ctx.renderFutures();p.flush(); // 같은 화면의 후속 시세·동기화 렌더도 새 카드 방문이 아니다.
+  assert.equal(read(newId),undefined);
+  p.ctx.visitAlertCard('future-rebuy','202612');
+  assert.ok(vm.runInContext('alertHistoryVisits.has("future-rebuy:202612")',p.ctx),'지난 매수 방문 제한은 손절·재매수 카드에 적용하지 않는다');
+  p.ctx.leaveAlertCard('future-rebuy'); // 손절·재매수 접기 버튼이 호출하는 경로
+  p.ctx.renderFutures();p.flush();
+  assert.equal(read(newId),undefined,'다른 카드 접기는 이번 세대의 삭제된 미읽음 알림을 읽지 않는다');
+  p.tabs.find(x=>x.dataset.tab==='futures').onclick();p.flush();
+  assert.ok(read(newId),'사용자가 달러선물 탭을 직접 열면 기존 읽음 정책을 따른다');
+});
 function linkAlertRow(p,table,attr,value,{hidden=false,done=false}={}){
   const line=p.node('alert-row'),fold=p.node('fold');
   line.closest=sel=>sel==='#rebuyCutRest[hidden]'&&hidden?fold:sel==='details'?table:null;

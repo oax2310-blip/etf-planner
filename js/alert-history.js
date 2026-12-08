@@ -21,15 +21,15 @@ function saveAlertHistoryRead(){
   if(typeof scheduleSync==="function")scheduleSync(0);
 }
 function leaveAlertCard(kind){
-  alertCardVisitsHeld=false;
+  if(!kind||alertCardVisitsHeld===true||alertCardVisitsHeld===kind)alertCardVisitsHeld=false;
   if(kind&&typeof clearPushAlertTarget==="function")clearPushAlertTarget();
   if(kind)alertHistoryCards.delete(kind);else alertHistoryCards.clear();
 }
-// 잘못된 편입 주소로 앱을 시작하면 기존 탭을 표시하되, 다음 직접 방문까지 복원·동기화로 읽음을 만들지 않는다.
-function holdAlertCardVisits(){alertCardVisitsHeld=true;}
+// 잘못된 편입 주소는 방문 전체를, 지난 매수 세대 주소는 해당 매수 카드만 다음 직접 방문까지 읽음에서 제외한다.
+function holdAlertCardVisits(kind){alertCardVisitsHeld=kind||true;}
 function visitAlertCard(kind,ticker){
   ticker=String(ticker||"").trim().toUpperCase();
-  if(!/^[A-Z0-9][A-Z0-9.\/-]{0,11}$/.test(ticker)||document.hidden||alertCardVisitsHeld)return;
+  if(!/^[A-Z0-9][A-Z0-9.\/-]{0,11}$/.test(ticker)||document.hidden||alertCardVisitsHeld===true||alertCardVisitsHeld===kind)return;
   if(state.tab!==({plan:"plans",buy:"buys",future:"futures","future-rebuy":"futures",rebuy:"rebuy"})[kind])return;
   if(typeof pushAllowsAlertCardVisit==="function"&&!pushAllowsAlertCardVisit(kind))return;
   const key=`${kind}:${ticker}`;
