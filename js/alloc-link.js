@@ -229,7 +229,7 @@ function matchBuyAverage(a,key,before,trade){
 }
 const saveTrade=(paired,change)=>paired&&typeof saveLinkedTrade==="function"?saveLinkedTrade(change):change();
 const tradeToast=message=>typeof afterLinkedTrade==="function"?afterLinkedTrade(()=>toast(message)):toast(message);
-const saveCompletedAllocation=(atomic,change)=>atomic&&typeof assetStore.saveAllocationTrade==="function"?assetStore.saveAllocationTrade(change):change();
+const saveCompletedAllocation=(atomic,change)=>atomic&&typeof assetStore.saveAllocationTrade==="function"?assetStore.saveAllocationTrade(change,typeof atomic==="object"?atomic:undefined):change();
 function savedAllocation(show){
   const done=ok=>{
     if(ok===false)return false;

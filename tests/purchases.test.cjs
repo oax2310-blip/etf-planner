@@ -699,7 +699,7 @@ test('분할매수 계획 창의 기본 목표·다시 계산·미리보기는 �
   const other={id:'b',ticker:'111111',tradeTicker:'222222',amount:15};r.doc.allocation.groups[0].items.push(other);
   r.initialize();r.edit();assert.equal(r.form.lineTarget.value,'','상위 그룹 목표만 있으면 물려받지 않음');assert.match(r.element('lineTargetNote').innerHTML,/목표가 없습니다/);
   r.item.section='공통';other.section='공통';r.doc.allocation.groups[0].sections=[{name:'공통',target:40}];
-  r.edit();assert.equal(r.form.lineTarget.value,40,'소분류 목표를 읽기 전용으로 표시');assert.match(r.element('lineTargetNote').innerHTML,/소분류 목표.*assets\.html#alloc/);
+  r.element('purchaseDialog').close();r.edit();assert.equal(r.form.lineTarget.value,40,'소분류 목표를 읽기 전용으로 표시');assert.match(r.element('lineTargetNote').innerHTML,/소분류 목표.*assets\.html#alloc/);
   assert.match(r.element('purchasePicked').innerHTML,/선택 항목 10%.*전체 계좌 25%/);
   r.element('lineBudgetReset').onclick();assert.equal(r.form.lineBudget.value,'15');assert.match(r.element('lineBudgetNote').textContent,/전체 계좌 보유 25만원/);assert.match(r.element('linePreview').innerHTML,/15주/);
   r.submit();assert.equal(r.item.buyPlan.lines.budget,15);r.change('[data-purchase-buy]',true);
@@ -1277,7 +1277,7 @@ test('고가주 분할매수: 회차·미리보기·합계·알림을 종료선�
     assert.equal(r.rules().length,5);assert.match(r.html(),countText(0,5));assert.match(r.html(),/남은 <b>5주<\/b>/);
     assert.doesNotMatch(r.html(),/purchase-qty">0주<|· 매수 0주|1주를 살 수 없습니다/);assert.match(r.html(),/회차 간격을 넓혀/);
     r.edit();assert.equal(JSON.stringify(r.doc),before,'미리보기만으로 기록을 바꾸지 않는다');
-    assert.equal((r.html().match(/purchase-qty">1주</g)||[]).length,5);
+    r.element('purchaseDialog').close();assert.equal((r.html().match(/purchase-qty">1주</g)||[]).length,5);
     for(let i=0;i<keys.length;i++){
       const input=r.inputs('[data-purchase-buy]').find(x=>!x.checked);assert.equal(input.dataset.key,keys[i]);
       input.checked=true;input.onchange();
@@ -1742,12 +1742,12 @@ test('추종 ETF: 같은 이름·코드의 기존 보유 계좌가 여럿이어�
   const before=JSON.stringify(r.doc);r.render();assert.equal(JSON.stringify(r.doc),before,'대상 표시만으로 기존 보유 기록을 바꾸지 않음');
   r.edit();const target=()=>r.element('purchaseTargetInfo').innerHTML;
   assert.match(target(),/매수 반영 대상<\/b> 자산 배분 › 테스트 계좌 › 테스트 종목/);assert.match(target(),/현재 보유 <b[^>]*>10주<\/b> · 체결 주수를 더합니다/);
-  r.change('[data-purchase-buy-shares]',60);
+  r.element('purchaseDialog').close();r.change('[data-purchase-buy-shares]',60);
   assert.equal(r.item.shares,70);assert.deepEqual([other.shares,direct.shares,source.shares],[20,30,5]);
   assert.equal(r.doc.allocation.trades['buy:a:end'].items.length,1);assert.equal(r.doc.allocation.trades['buy:a:end'].items[0].id,'a');
   r.item.name='바뀐 종목 이름';r.doc.allocation.groups[0].items=[];r.doc.allocation.groups[1].items.push(r.item);r.render();
   r.edit();assert.match(target(),/매수 반영 대상<\/b> 자산 배분 › 다른 계좌 › 바뀐 종목 이름/);
-  r.change('[data-purchase-buy]',true);assert.equal(r.item.shares,100);assert.deepEqual([other.shares,direct.shares,source.shares],[20,30,5]);
+  r.element('purchaseDialog').close();r.change('[data-purchase-buy]',true);assert.equal(r.item.shares,100);assert.deepEqual([other.shares,direct.shares,source.shares],[20,30,5]);
   r.change('[data-purchase-buy]',false);assert.equal(r.item.shares,10);assert.deepEqual([other.shares,direct.shares,source.shares],[20,30,5]);assert.equal(r.doc.allocation.trades,undefined);
 });
 
@@ -1755,7 +1755,7 @@ test('추종 ETF: 금액으로 관리하는 기존 항목은 평가액을 표시
   const r=setup({currency:'USD',price:100,budget:135,tracking:true,trackingPrice:15000,fx:1350});
   delete r.item.shares;r.item.amount=100;r.item.base=15000;r.render();
   r.edit();assert.match(r.element('purchaseTargetInfo').innerHTML,/현재 평가액 <b>100만원<\/b> · 체결 금액을 더합니다/);
-  r.change('[data-purchase-buy-shares]',60);assert.equal(r.item.amount,190);assert.equal(r.item.shares,undefined);
+  r.element('purchaseDialog').close();r.change('[data-purchase-buy-shares]',60);assert.equal(r.item.amount,190);assert.equal(r.item.shares,undefined);
   assert.equal(r.doc.allocation.trades['buy:a:end'].items[0].amount,90);
   r.change('[data-purchase-buy]',true);assert.equal(r.item.amount,235);assert.equal(r.item.base,15000);
   r.change('[data-purchase-buy]',false);assert.equal(r.item.amount,100);assert.equal(r.item.shares,undefined);
@@ -5586,4 +5586,139 @@ test('완료 기록이 있는 계획 창은 저장 잠금을 기다릴 때 추�
   assert.equal(r.form.inert,false);
   assert.equal(dialog.open,false);
   assert.equal(JSON.parse(r.storage.get(completionAssetKey)).allocation.groups[0].items[0].buyPlan.note,'합성 메모');
+});
+
+function asyncCompletionSetup(extra={}){
+  return completionSetup({interactiveFocus:true,price:135,
+    locks:{request(_name,_options,fn){return Promise.resolve().then(()=>fn({}));}},...extra});
+}
+function focusCompletion(r,index,value){
+  const field=r.input(`[data-purchase-shares][data-stage="${index}"]`);
+  field.focus();field.value=String(value);
+  let saved;
+  field.blur=()=>{r.ctx.document.activeElement=r.ctx.document.body;saved=field.onchange();};
+  return {field,saved:()=>saved};
+}
+function tapCompletionAction(button,checkbox=false){
+  button.onpointerdown?.({button:0,preventDefault(){}});
+  if(checkbox){button.checked=true;return button.onchange();}
+  return button.onclick();
+}
+const flushedCompletion=()=>new Promise(resolve=>setImmediate(resolve));
+
+for(const path of ['memo','due','dialog','alert','checkbox'])test(`단일 탭 잠금: 첫 완료 blur 다음 ${path}는 새 기록에서 동작한다`,async()=>{
+  const r=asyncCompletionSetup();r.initialize();
+  const edit=r.element('purchaseMemoEdit');if(path==='memo'&&edit.dataset.purchaseMemo!==undefined)edit.onclick();
+  const selector={due:'[data-purchase-act][data-stage="1"]',dialog:'[data-purchase-edit]',alert:'[data-purchase-alert-all]',checkbox:'[data-purchase-done][data-stage="1"]'}[path];
+  const button=path==='memo'?r.element('savePurchaseNote'):r.input(selector);
+  assert.ok(button,path);
+  if(path==='memo')r.type(r.element('purchaseMemo'),'합성 연속 메모');
+  const first=focusCompletion(r,0,2);
+  // 체크박스·알림은 수정 전 코드에서 기본 초점 이동으로 먼저 blur된다.
+  if(!button.onpointerdown)first.field.blur();
+  const action=tapCompletionAction(button,path==='checkbox');
+  await first.saved();await action;await flushedCompletion();
+  if(path==='dialog'){
+    assert.equal(r.element('purchaseDialog').open,true);
+    r.form.note.value='합성 창 메모';assert.equal(await r.submit(),true);
+  }
+  const saved=JSON.parse(r.storage.get(completionAssetKey)),it=saved.allocation.groups[0].items[0];
+  assert.equal(it.shares,path==='due'||path==='checkbox'?4:3);
+  assert.equal(it.buyPlan.stages[0].done,true);
+  assert.equal(it.buyPlan.stages[0].completionSnapshot[1][0][3],3);
+  assert.equal(saved.allocation.trades['buy:a:first'].qty,2);
+  if(path==='memo'||path==='dialog')assert.equal(it.buyPlan.note,path==='memo'?'합성 연속 메모':'합성 창 메모');
+  if(path==='alert')assert.equal(it.buyPlan.notify.stages,true);
+  if(path==='due'||path==='checkbox'){
+    assert.equal(it.buyPlan.stages[1].done,true);
+    assert.equal(it.buyPlan.stages[1].completionSnapshot[1][0][3],4);
+    assert.equal(saved.allocation.trades['buy:a:second'].qty,1);
+  }
+  assert.deepEqual(r.alerts,[]);
+});
+
+for(const input of ['수량','메모'])test(`이미 켜진 쓰기 실패에서 다시 실패해도 편집 중인 ${input} DOM을 버리지 않고 다음 알림·메모를 저장한다`,async()=>{
+  let fail=true;
+  const r=asyncCompletionSetup({snapshotWrites(key){if(key===completionAssetKey&&fail)throw Error('synthetic write failure');}});
+  r.initialize();
+  const first=focusCompletion(r,0,2);first.field.blur();assert.equal(await first.saved(),false);
+  assert.equal(r.store.localSaveFailed,true);
+  const retry=focusCompletion(r,0,2);retry.field.blur();
+  const other=input==='메모'?r.element('purchaseMemo'):r.input('[data-purchase-shares][data-stage="1"]');
+  if(input==='메모')other.tagName='TEXTAREA';
+  other.focus();const renders=r.htmlWrites();
+  assert.equal(await retry.saved(),false);assert.equal(r.ctx.document.activeElement,other);
+  assert.equal(r.htmlWrites(),renders,'편집 중인 입력 DOM을 교체하지 않는다');
+  r.ctx.document.activeElement=r.ctx.document.body;fail=false;
+  await r.input('[data-purchase-alert-all]').onclick();await flushedCompletion();
+  assert.equal(r.store.localSaveFailed,false);
+  const edit=r.element('purchaseMemoEdit');if(edit.dataset.purchaseMemo!==undefined)edit.onclick();
+  r.type(r.element('purchaseMemo'),'복구한 합성 메모');
+  await r.element('savePurchaseNote').onclick();await flushedCompletion();
+  const it=JSON.parse(r.storage.get(completionAssetKey)).allocation.groups[0].items[0];
+  assert.equal(it.buyPlan.note,'복구한 합성 메모');
+  assert.equal(it.buyPlan.notify.stages,true);
+  assert.equal(it.shares,1);
+  assert.equal(it.buyPlan.stages[0].completionSnapshot,undefined);
+});
+
+test('계획 창 저장이 잠금 대기 30초를 넘으면 편집과 Esc가 풀리고 늦은 요청은 저장되지 않는다',async()=>{
+  let held=false,late,signal,expire;
+  const locks={request(_name,opts,fn){
+    if(!held)return Promise.resolve().then(()=>fn({}));
+    if(opts.ifAvailable)return Promise.resolve().then(()=>fn(null));
+    signal=opts.signal;
+    return new Promise((resolve,reject)=>{late=()=>{try{resolve(fn({}));}catch(error){reject(error);}};});
+  }};
+  const r=asyncCompletionSetup({locks});
+  r.ctx.AbortController=AbortController;
+  r.ctx.setTimeout=(fn,delay)=>{if(delay===30000)expire=fn;return 1;};
+  r.initialize();const fill=focusCompletion(r,0,2);fill.field.blur();assert.equal(await fill.saved(),true);
+  const before=r.storage.get(completionAssetKey);
+  r.edit();r.form.note.value='늦게 저장되면 안 되는 합성 메모';held=true;
+  const saving=r.submit(),dialog=r.element('purchaseDialog');
+  assert.equal(r.form.inert,true);assert.equal(dialog.attrs['aria-busy'],'true');
+  let cancelled=false;
+  const escape=()=>dialog.events.cancel({preventDefault(){cancelled=true;}});
+  escape();assert.equal(cancelled,true);
+  await flushedCompletion();
+  assert.equal(typeof expire,'function','잠금 대기에 실제 시간 제한이 예약되었다');
+  expire();assert.equal(await saving,false);
+  assert.equal(signal.aborted,true);
+  assert.equal(r.form.inert,false);assert.equal(dialog.attrs['aria-busy'],'false');
+  cancelled=false;escape();assert.equal(cancelled,false);
+  assert.equal(dialog.open,true);
+  assert.match(r.alerts.at(-1),/동기화 응답이 늦어 체결 저장을 보류/);
+  assert.equal(r.store.localSaveFailed,false);
+  held=false;late?.();await flushedCompletion();
+  assert.equal(r.storage.get(completionAssetKey),before);
+  r.form.note.value='다시 저장한 합성 메모';assert.equal(await r.submit(),true);
+  assert.equal(JSON.parse(r.storage.get(completionAssetKey)).allocation.groups[0].items[0].buyPlan.note,'다시 저장한 합성 메모');
+});
+
+test('선행 저장이 실패하면 대기 중 클릭을 실행하지 않으며 잠금 해제 뒤 먼저 시도한 체결·메모도 남지 않는다',async()=>{
+  const r=asyncCompletionSetup({snapshotWrites(key){if(key===completionAssetKey)throw Error('synthetic quota');}});
+  r.initialize();
+  const first=focusCompletion(r,0,2),action=tapCompletionAction(r.input('[data-purchase-edit]'));
+  assert.equal(await first.saved(),false);assert.equal(await action,false);
+  assert.equal(r.element('purchaseDialog').open,undefined);
+  assert.equal(JSON.parse(r.storage.get(completionAssetKey)).allocation.groups[0].items[0].shares,1);
+});
+
+test('선행 완료를 기다리던 버튼은 사용자가 새 입력으로 이동하면 그 뒤에 창을 열지 않는다',async()=>{
+  let held=false,release;
+  const r=asyncCompletionSetup({locks:{request(_key,options,fn){
+    if(!held)return Promise.resolve().then(()=>fn({}));
+    if(options.ifAvailable)return Promise.resolve().then(()=>fn(null));
+    return new Promise(resolve=>{release=()=>resolve(fn({}));});
+  }}});
+  r.ctx.AbortController=AbortController;r.initialize();held=true;
+  const first=focusCompletion(r,0,2),action=tapCompletionAction(r.input('[data-purchase-edit]'));
+  await flushedCompletion();assert.equal(typeof release,'function');
+  r.dispatch('pointerdown');
+  const next=r.input('[data-purchase-shares][data-stage="1"]');next.focus();next.value='1';
+  held=false;release();assert.equal(await first.saved(),true);assert.equal(await action,false);
+  assert.equal(r.element('purchaseDialog').open,undefined);
+  assert.equal(r.ctx.document.activeElement,next);assert.equal(next.value,'1');
+  assert.equal(JSON.parse(r.storage.get(completionAssetKey)).allocation.groups[0].items[0].shares,3);
 });

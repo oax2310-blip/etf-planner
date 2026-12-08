@@ -6,6 +6,11 @@ const tradeStorage = (()=>{
   const unavailable="이 화면에서 탭 간 저장 잠금을 얻을 수 없어 저장을 보류했습니다. 페이지를 새로고침하거나 다른 브라우저에서 다시 시도해 주세요.";
   const timeout=30000, deferred="동기화 응답이 늦어 체결 저장을 보류했습니다. 기록을 확인한 뒤 다시 입력해 주세요.";
   let held=false, publishFailures=0;
+  const deferredErrors=new WeakSet();
+  function deferredError(){
+    const error=Error(deferred);deferredErrors.add(error);return error;
+  }
+  const isDeferred=error=>deferredErrors.has(error);
   const raw=()=>localStorage.getItem(key);
   const revision=()=>localStorage.getItem(revisionKey);
   const id=()=>crypto.randomUUID?.()??Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,"0")).join("");
@@ -39,20 +44,24 @@ const tradeStorage = (()=>{
   function requireExclusive(){if(!held)throw Error(unavailable);}
   function saveWhenReady(change,onWait){
     if(held)return change();
-    const save=()=>{requireExclusive();return change();};
+    const failures=publishFailures, expected=revision(), error=deferredError(), deadline=Date.now()+timeout;
+    const save=()=>{
+      requireExclusive();
+      const current=revision();
+      if(Date.now()>=deadline||failures!==publishFailures||
+        (current!==expected&&current?.startsWith("publish-timeout:")))throw error;
+      return change();
+    };
     let attempt;
     try{attempt=run(()=>({value:save()}),true);}catch(error){return Promise.reject(error);}
     const wait=result=>{
       if(result!==false)return result.value;
-      const failures=publishFailures, expected=revision(), controller=new AbortController();
-      const error=Error(deferred), deadline=Date.now()+timeout;
+      const controller=new AbortController();
       let timer;
-      const expire=new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort(error);reject(error);},timeout);});
+      const expire=new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort(error);reject(error);},Math.max(0,deadline-Date.now()));});
       onWait(true);
       const queued=Promise.resolve().then(()=>run(()=>{
-        const current=revision();
-        if(controller.signal.aborted||Date.now()>=deadline||failures!==publishFailures||
-          (current!==expected&&current?.startsWith("publish-timeout:")))throw error;
+        if(controller.signal.aborted)throw error;
         return save();
       },false,controller.signal));
       return Promise.race([queued,expire]).finally(()=>{clearTimeout(timer);onWait(false);});
@@ -67,7 +76,7 @@ const tradeStorage = (()=>{
         publishFailures++;
         // 다른 탭에서 게시 응답을 기다린 입력도 늦게 실행하지 않는다.
         try{localStorage.setItem(revisionKey,`publish-timeout:${id()}`);}catch{}
-        const error=Error(deferred);controller.abort(error);reject(error);
+        const error=deferredError();controller.abort(error);reject(error);
       },timeout);
     });
     return Promise.race([Promise.resolve().then(()=>send(controller.signal)),expired]).finally(()=>clearTimeout(timer));
@@ -151,5 +160,5 @@ const tradeStorage = (()=>{
     if(result===false)throw Error(message);
     return write?result:result.response;
   }
-  return {key,message,unavailable,deferred,pending,revision,read,run,recover,commit,request,requireReady,saveWhenReady};
+  return {key,message,unavailable,deferred,pending,revision,read,run,recover,commit,request,requireReady,saveWhenReady,isDeferred};
 })();

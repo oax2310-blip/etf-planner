@@ -58,14 +58,11 @@ function stageTrade(change){
 }
 // 완료 입력은 잠금을 기다리는 동안 원본을 고치지 않는다. 입력·계좌·원장을
 // 검증한 동기 콜백을 한 번 실행한 뒤, 확정된 구역 한 개만 기기에 쓴다.
-function saveAllocationTrade(change){
-  const requested=doc,expected=JSON.stringify(doc),raw=lastRaw,revision=linkedStorage?.revision();
+function saveAllocationTrade(change,{onWait=()=>{},onDeferred=()=>{}}={}){
+  const requested=doc,expected=JSON.stringify(doc),raw=lastRaw;
   const failed=()=>{setLocalSaveFailed(true);return false;};
   const execute=()=>{
-    let current;
-    try{current=linkedStorage?.requireReady();}catch{return failed();}
-    // 게시가 시간 초과된 뒤 잠금을 얻은 입력을 늦게 확정하지 않는다(saveWhenReady와 같은 경계).
-    if(current!==revision&&current?.startsWith("publish-timeout:"))return failed();
+    try{linkedStorage?.requireReady();}catch{return failed();}
     if(doc!==requested||JSON.stringify(doc)!==expected||raw!==lastRaw||raw!==assetRaw()){
       absorbLocal();
       return false;
@@ -83,8 +80,14 @@ function saveAllocationTrade(change){
     draft.notices.forEach(show=>show());
     return true;
   };
-  const saved=withAssetStorage(execute);
-  return saved?.then?saved.catch(failed):saved;
+  const rejected=error=>{
+    if(!linkedStorage?.isDeferred(error))return failed();
+    onDeferred();return false;
+  };
+  try{
+    const saved=linkedStorage?linkedStorage.saveWhenReady(execute,onWait):execute();
+    return saved?.then?saved.catch(rejected):saved;
+  }catch(error){return rejected(error);}
 }
 function afterAllocationSave(show){
   if(tradeDraft?.notices)tradeDraft.notices.push(show);
