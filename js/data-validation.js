@@ -140,6 +140,25 @@ const externalData = (()=>{
     strings(data,["selectedPlan","selectedRebuy","tab"],"플래너");
     return data;
   }
+  // 완료 시각과 계좌 묶음을 한 값으로 검증한다. 누락된 옛 완료 기록에는 아무 값도 채우지 않는다.
+  function purchaseCompletion(value){
+    if(!Array.isArray(value)||![2,3].includes(value.length))return false;
+    const [at,rows,units]=value, seen=new Set(), positive=(n,zero=false)=>typeof n==="number"&&Number.isFinite(n)&&n<=Number.MAX_SAFE_INTEGER&&(zero?n>=0:n>0);
+    if(typeof at!=="string"||!/^(?!0000)\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(at)||!Number.isFinite(Date.parse(at))||new Date(at).toISOString()!==at||
+      !Array.isArray(rows)||!rows.length||rows.length>128)return false;
+    if(value.length===3&&(!Array.isArray(units)||!units.length||units.length>200||units.some(x=>{
+      if(typeof x!=="string"||!/^[A-Z0-9][A-Z0-9./-]{0,31}:(?!0000)\d{4}-\d\d-\d\d:[1-9]\d{0,3}:[1-9]\d{0,3}$/.test(x))return true;
+      const [,day,from,to]=x.split(":");return +from>1000||+to>1000||from===to||
+        !Number.isFinite(Date.parse(day))||new Date(day).toISOString().slice(0,10)!==day;
+    })))return false;
+    return rows.every(row=>{
+      if(!Array.isArray(row)||row.length!==5)return false;
+      const [id,ticker,currency,qty,avg]=row;
+      if(typeof id!=="string"||!id.trim()||id.length>128||seen.has(id)||typeof ticker!=="string"||!/^[A-Z0-9][A-Z0-9./-]{0,31}$/.test(ticker)||
+        !["KRW","USD"].includes(currency)||qty!==null&&!positive(qty,true)||avg!==null&&!positive(avg)||qty===0&&avg!==null)return false;
+      seen.add(id);return true;
+    });
+  }
   function assets(data){
     record(data,"자산");tree(data);
     child(data,"allocation","자산",(a,p)=>{
@@ -151,7 +170,12 @@ const externalData = (()=>{
         records(g.items,`${k}.items`,(v,q)=>{
           strings(v,["id","name","ticker","tradeTicker","section","note"],q);numbers(v,["target","amount","shares","base","tradePrice"],q);numbers(v,["averagePrice"],q,Number.MIN_VALUE);
           if(Object.hasOwn(v,"averageCurrency")&&v.averageCurrency!=="KRW")fail(`${q}.averageCurrency`);
-          child(v,"buyPlan",q,(b,t)=>{stages(b.stages,`${t}.stages`);recordMap(b.buys,`${t}.buys`,trade);child(b,"lines",t);child(b,"wait",t);child(b,"notify",t,notify);});
+          child(v,"buyPlan",q,(b,t)=>{
+            const completion=(fill,f)=>{if(Object.hasOwn(fill,"completionSnapshot")&&!purchaseCompletion(fill.completionSnapshot))fail(`${f}.completionSnapshot`);};
+            stages(b.stages,`${t}.stages`);records(b.stages,`${t}.stages`,completion);
+            recordMap(b.buys,`${t}.buys`,(fill,f)=>{trade(fill,f);completion(fill,f);});
+            child(b,"lines",t);child(b,"wait",t);child(b,"notify",t,notify);
+          });
         });
       });
       recordMap(a.trades,`${p}.trades`,(v,k)=>{
@@ -206,7 +230,7 @@ const externalData = (()=>{
     });
     return data;
   }
-  return {planner,assets};
+  return {planner,assets,purchaseCompletion};
 })();
 // 백업·복구 파일 이름 날짜(Asia/Seoul 기준 YYYY-MM-DD, 해석할 수 없는 시각은 빈 문자열).
 function backupFileDay(at){

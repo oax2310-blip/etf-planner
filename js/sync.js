@@ -264,8 +264,10 @@ function checkPlannerStorage(expected){
 }
 async function gh(path,options={},expected){
   const cfg={repo:sync.repo,token:sync.token};
-  const send=signal=>{if(sync.repo!==cfg.repo||sync.token!==cfg.token)throw Error("동기화 연결이 바뀌었습니다.");return repoSecurity.dataRequest(cfg,path,signal?{...options,signal}:options);};
-  return plannerTradeStorage?plannerTradeStorage.request(send,{expected,write:options.method==="PUT"}):send();
+  const beforeSend=()=>{if(sync.repo!==cfg.repo||sync.token!==cfg.token)throw Error("동기화 연결이 바뀌었습니다.");};
+  const send=signal=>repoSecurity.dataRequest(cfg,path,signal?{...options,signal}:options);
+  if(plannerTradeStorage)return plannerTradeStorage.request(send,{expected,write:options.method==="PUT",beforeSend});
+  beforeSend();return send();
 }
 // 업로드 전 비공개 저장소인지 확인하고 공개 저장소면 거부한다.
 async function checkRepo(expected){
@@ -528,7 +530,7 @@ function syncPlannerRecords(beforePriceCollection=false,skipPrices=false){
       const planner=JSON.parse(JSON.stringify(source)), choices=units.select(planner,side);
       const assetBasis=initialAssets?(side==="local"?R.assets:L.assets):B.assets;
       const linkedBasis=[L.assets,R.assets,B.assets].every(assets=>assets?.allocation);
-      assetMerge=mergeAssets(assetContent(L.assets),assetContent(R.assets),assetContent(assetBasis),linkedBasis?choices:undefined);
+      assetMerge=(typeof purchaseHistory==="object"?purchaseHistory.merge:mergeAssets)(assetContent(L.assets),assetContent(R.assets),assetContent(assetBasis),linkedBasis?choices:undefined);
       // 보유량을 대조할 기준이 없으면 선택한 반영 기록 전부가 들어 있는 한쪽 자산 배분만 쓴다.
       if(!linkedBasis&&choices.size){
         const sources=side?[side==="local"?L:R]:L.assets?.allocation?[L,R]:[R,L];

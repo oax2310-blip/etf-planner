@@ -229,8 +229,13 @@ function matchBuyAverage(a,key,before,trade){
 }
 const saveTrade=(paired,change)=>paired&&typeof saveLinkedTrade==="function"?saveLinkedTrade(change):change();
 const tradeToast=message=>typeof afterLinkedTrade==="function"?afterLinkedTrade(()=>toast(message)):toast(message);
+const saveCompletedAllocation=(atomic,change)=>atomic&&typeof assetStore.saveAllocationTrade==="function"?assetStore.saveAllocationTrade(change,typeof atomic==="object"?atomic:undefined):change();
 function savedAllocation(show){
-  const done=ok=>{if(ok===false)return false;show?.();return true;};
+  const done=ok=>{
+    if(ok===false)return false;
+    if(show){if(typeof assetStore.afterAllocationSave==="function")assetStore.afterAllocationSave(show);else show();}
+    return true;
+  };
   const saved=assetStore.saveSection("allocation");
   return saved?.then?saved.then(done):done(saved);
 }
@@ -240,10 +245,11 @@ function redrawTrade(result,draw){
 }
 // 같은 반영 연산을 사본에서 한 번만 수행한다. 출처 콜백은 검증 후 호출하고,
 // 계좌 객체와 매수 계획을 바꾸지 않은 채 검증한 반영 필드와 원장 키만 옮긴다.
-function editTrade(a,keys,trade,{ids=[],mode,commit,saveSource=false,operation,committedKey,replaceReflection=false}){
+function editTrade(a,keys,trade,{ids=[],mode,commit,saveSource=false,operation,committedKey,afterApply,replaceReflection=false}){
   if(!tradeAccountsSafe(a,keys,ids))return false;
   if(!a){
     if(commit&&!commit())return false;
+    afterApply?.(a);
     return !saveSource||savedAllocation();
   }
   const selected=new Set(keys),affected=new Set(ids);
@@ -275,6 +281,7 @@ function editTrade(a,keys,trade,{ids=[],mode,commit,saveSource=false,operation,c
     if(entry){if(!a.trades)a.trades={};a.trades[target]=entry;}
   }
   if(a.trades&&!Object.keys(a.trades).length)delete a.trades;
+  afterApply?.(a);
   return result?.save||saveSource?savedAllocation(result?.show):true;
 }
 function applyDraft(a,key, o, picks){
@@ -369,10 +376,11 @@ function pendingAccountsMatch(p,picks){
 }
 function commitCheck(o,picks){
   if(!tradeAccountsSafe(allocOf(),[o.key],picks.map(p=>p.id)))return false;
-  return saveTrade(!o.saveSource,()=>{
+  return saveTrade(!o.saveSource,()=>saveCompletedAllocation(o.atomic,()=>{
     const a=allocOf();
     if(!picks.length&&!(o.picks&&!o.saveSource&&a?.trades?.[o.key])){
       if(!o.commit())return false;
+      o.afterApply?.(a);
       return !o.saveSource||savedAllocation();
     }
     // 옛 무명 카드는 출처가 최초 저장 시 명시적 키가 될 수 있다.
@@ -380,8 +388,8 @@ function commitCheck(o,picks){
     return editTrade(a,[o.key],o.trade,{ids:picks.map(p=>p.id),mode:picks.length?"apply":"undo",
       saveSource:o.saveSource,commit:()=>{key=o.commit();return key;},
       operation:draft=>picks.length?applyDraft(draft,o.key,o,picks):undoDraft(draft,o.key,o.trade),
-      committedKey:()=>key,replaceReflection:o.replaceReflection===true});
-  });
+      committedKey:()=>key,afterApply:o.afterApply,replaceReflection:o.replaceReflection===true});
+  }));
 }
 // 창 닫기: picks가 배열이면(반영·반영 안 함) 체크(commit)하고 고른 계좌에 반영(빈 배열이면 체크만), null이면(취소·닫기·Esc) 체크하지 않고 다시 그린다.
 function finish(picks){
@@ -858,9 +866,9 @@ function undoDraft(a,key,trade){
   const average=matchBuyAverage(a,key,before,trade);
   return {save:true,show:()=>tradeToast(`자산 배분 되돌림 · ${rec.items.map(e=>allocItemById(a,e.id)?.name).filter(Boolean).slice(0,2).join(" · ")||rec.label}${average?" · 평균매수가 맞춤":""}`)};
 }
-function uncheck(key,trade,saveSource=false,commit){
-  return saveTrade(!!commit&&!saveSource,()=>editTrade(allocOf(),[key],trade,
-    {mode:"undo",saveSource,commit,operation:a=>undoDraft(a,key,trade)}));
+function uncheck(key,trade,saveSource=false,commit,atomic=false){
+  return saveTrade(!!commit&&!saveSource,()=>saveCompletedAllocation(atomic,()=>editTrade(allocOf(),[key],trade,
+    {mode:"undo",saveSource,commit,operation:a=>undoDraft(a,key,trade)})));
 }
 // 초기화의 기존 수량 되돌림 순서는 보존한다. 평균가만 별도 사본에서 최근 체결부터 풀어
 // 손절 복원분이 이전 매수의 실제 기준 수량에 섞이지 않게 한다. 두 순서의 최종 수량이 다르면 저장 전에 중지한다.
@@ -926,13 +934,13 @@ function forget(keys,label,commit=()=>true,trade){
   });
 }
 // 수량·가격·금액 정정은 이미 반영한 양을 같은 비율로 맞춘다.
-function rescale(key,trade,saveSource=false,commit,previousQty){
-  return saveTrade(!!commit&&!saveSource,()=>{
+function rescale(key,trade,saveSource=false,commit,previousQty,afterApply,atomic=false){
+  return saveTrade(!!commit&&!saveSource,()=>saveCompletedAllocation(atomic,()=>{
     const a=allocOf(),existing=a?.trades?.[key];
     const adjusted=existing&&(commit||saveSource&&key.startsWith("buy:"))&&typeof linkedRecords==="object"&&typeof state==="object"
       ?linkedRecords.tradeEditInAssets({planner:state,assets:{allocation:a}},key,trade):trade;
     if(!adjusted){toast("기존 체결의 분할 단위를 확인할 수 없습니다.");return false;}
-    return editTrade(a,[key],adjusted,{mode:"rescale",commit,saveSource,operation:draft=>{
+    return editTrade(a,[key],adjusted,{mode:"rescale",commit,saveSource,afterApply,operation:draft=>{
       const entry=draft.trades?.[key];if(!entry)return {};
       const snapshot=buyAverageBefore(draft,key),before=JSON.stringify(entry);
       if(entry.qty==null&&previousQty>0)entry.qty=previousQty;
@@ -941,25 +949,25 @@ function rescale(key,trade,saveSource=false,commit,previousQty){
       return {save:average||JSON.stringify(entry)!==before,show:rec||average?
         ()=>tradeToast(`자산 배분도 맞춤 · ${describe(rec||entry)}${average?" · 평균매수가 맞춤":""}`):null};
     }});
-  });
+  }));
 }
 // 체결가만 고칠 때는 자산 수량을 재반영하지 않는다.
-function reprice(key,trade,commit){
-  return editTrade(allocOf(),[key],trade,{mode:"price",commit,saveSource:true,operation:draft=>{
+function reprice(key,trade,commit,atomic=false){
+  return saveCompletedAllocation(atomic,()=>editTrade(allocOf(),[key],trade,{mode:"price",commit,saveSource:true,operation:draft=>{
     const average=matchBuyAverage(draft,key,buyAverageBefore(draft,key),trade);
     return {show:average?()=>toast("자산 배분도 맞춤 · 평균매수가 맞춤"):null};
-  }});
+  }}));
 }
 // 분할매수 기록 회차의 수량을 고치거나 취소할 때: 바뀐 양만 지금 매수 1순위 계좌(targetId)에 더하거나 뺀다(이어 사기·되팔기 모두 1순위 기준).
 // 처음 반영한 계좌는 그대로 두고, 반영 기록 items에는 계좌별로 실제 더한 양을 합쳐 둔다. 뺄 보유량이 모자라면 0까지만 빼고 알린다.
 // o = {key, ticker(회차 실제 코드), targetId, trade: 바뀐 양 {sign, qty, price, value, currency}, total: 새 누적 {qty, value}}. total이 0이면 기록을 지운다.
 // 반영 기록이 없으면(처음에 '반영 안 함') 자산 배분은 그대로 둔다.
-function shift(o,commit){
+function shift(o,commit){return saveCompletedAllocation(o.atomic,()=>{
   const a=allocOf();
   return editTrade(a,[o.key],o.trade,{ids:a?.trades?.[o.key]?[o.targetId]:[],
     mode:plus(o.total?.qty)||plus(o.total?.value)?"shift":"undo",
-    commit,saveSource:o.saveSource,operation:draft=>shiftDraft(draft,o)});
-}
+    commit,saveSource:o.saveSource,afterApply:o.afterApply,operation:draft=>shiftDraft(draft,o)});
+});}
 function shiftDraft(a,o){
   const rec=a.trades?.[o.key];if(!rec)return {};
   const before=buyAverageBefore(a,o.key);

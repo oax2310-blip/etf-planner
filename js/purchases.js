@@ -13,14 +13,31 @@ const setText=(obj,key,v)=>{const t=String(v??"").trim();if(t)obj[key]=t;else de
 let doc=assetStore.doc,prices=assetStore.prices,redrawLater=false,initialized=false,selectedPurchaseId=null,purchasePointerDown=false,purchaseEditRejected=false,purchaseAccountDeletingId=null,purchasePlansOpen=false,purchasePlanQuery="",purchasePlotW=325,purchasePlotFixing=false; // purchasePlotW: 곡선 그래프의 실제 폭(px, 렌더 뒤 잰 값) // purchasePlansOpen: 모바일 제목 ▾로 연 저장된 계획 목록(화면 상태)
 // 완료 회차는 기본 접기하되 표 순서의 마지막 완료 1개(last-done)는 체결가 수정을 위해 남긴다. 마지막 완료는 그릴 때마다 고르고, 종목별 펼침 상태도 자산·체결·동기화 기록에는 저장하지 않는다.
 let purchaseHandoff=null; // 저장을 기다리는 회차표 첫 터치(화면 상태)
-const purchaseTargetInputs=new WeakMap(); // 그릴 때의 목표 편집 대상과 계좌별 기준
 const purchaseRowInputs=new WeakMap(); // 그릴 때의 회차 근거. 다른 탭의 기록이 오면 새 입력과 대조한다.
-const rememberPurchaseSave=(x,result)=>{if(purchaseHandoff?.edit===x)purchaseHandoff.result=result;return result;};
-function rebindPurchaseHandoff(edit){
-  const handoff=purchaseHandoff;
-  if(handoff?.edit!==edit)return;
-  const next=handoff.destination();
-  handoff.rebound=next&&next.stamp===handoff.target?.stamp?next.record:null;
+let purchasePendingSave=null,purchaseActionRequest=null,purchaseActions=new Map();
+function trackPurchaseSave(result){
+  if(!result?.then)return result;
+  purchasePendingSave=result;
+  const clear=()=>{if(purchasePendingSave===result)purchasePendingSave=null;};
+  result.then(clear,clear);
+  return result;
+}
+const rememberPurchaseSave=(x,result)=>{if(purchaseHandoff?.edit===x)purchaseHandoff.result=result;return trackPurchaseSave(result);};
+// blur로 확정한 값은 같은 탭의 앞선 저장 뒤에 실행한다. 기다리는 중 새로 쓴
+// 값이나 브라우저 조합 문자열을 읽지 않도록 값은 change 이벤트에서 복사한다.
+function bindPurchaseInput(x,read,commit){
+  x.onchange=()=>{
+    if(x.dataset.escaping)return;
+    const value=read(),before=purchasePendingSave;
+    if(value===undefined)return rejectPurchaseEdit();
+    const apply=()=>commit(value);
+    const next=ok=>{
+      if(ok===false)return false;
+      if(assetStore.tradeCurrent?.()===false){assetStore.absorbLocal?.();alert("다른 화면에서 기록이 바뀌었습니다. 확인한 뒤 다시 입력해 주세요.");return rejectPurchaseEdit();}
+      return apply();
+    };
+    return rememberPurchaseSave(x,before?before.then(next,()=>false):apply());
+  };
 }
 let actPurchaseRow=null; // 가장 최근 renderPurchases의 [체결] 실행 함수(그 렌더의 rowData·fills를 쓴다)
 const openCompletedPurchases=new Set(),openPurchaseAccounts=new Set(),sortingPurchaseAccounts=new Set(),editingPurchaseMemos=new Set(),purchaseMemoDrafts=new Map(),purchaseCurvePick=new Map(); // 완료 회차 펼침·계좌 펼침·순서 바꾸기·메모 편집 열림·작성 중 메모는 화면 상태로만 둔다
@@ -45,8 +62,9 @@ function resolveOpenedPurchase(opened){
   return opened.raw&&JSON.stringify(candidate.it)===opened.raw?candidate:null;
 }
 const render=()=>renderPurchases(),saveSection=section=>assetStore.saveSection(section);
+const atomicPurchaseEdit=()=>typeof purchaseHistory==="object"&&purchaseHistory.hasCompletion(assetStore.doc.allocation);
 // 입력 거부는 이번 blur 뒤의 버튼 동작을 막는 화면 상태다. 저장·동기화 기록에는 넣지 않는다.
-const rejectPurchaseEdit=()=>{purchaseEditRejected=true;render();};
+const rejectPurchaseEdit=()=>{purchaseEditRejected=true;redrawIdle();return false;};
 // 반영 키는 계획이 아니라 종목 id로 만든다('buy:종목 id:회차 키'). 계획을 지우거나 새 계획의 회차를 처음 체크할 때 그 키로 남은 이전 계획의 기록은 자산 배분을 되돌리지 않고 지운다(실제 체결은 보유량에 남김).
 // 남겨 두면 같은 회차(예: 목표가 'end')를 새 계획에서 체크할 때 applyTrade가 이전 계획의 체결 수량을 먼저 빼서 보유량이 줄어든다.
 const dropTrades=match=>{const a=doc.allocation,t=a?.trades;if(!t||typeof t!=="object")return;for(const k of Object.keys(t))if(match(k))delete t[k];if(!Object.keys(t).length)delete a.trades;};
@@ -233,13 +251,43 @@ function focusedPurchaseEdit(){
   const active=document.activeElement;
   return active&&el("buysView").contains(active)&&["purchaseTarget","purchaseShares","purchaseBuyShares","purchaseExec"].some(key=>active.dataset?.[key]!==undefined)?active:null;
 }
-// 터치의 합성 click은 pointerup 타이머 뒤에 올 수 있다. 기본 초점 이동을 막고 click 안에서 blur 저장·검증을 마친 뒤 계좌 버튼·화살표 동작을 수행한다.
-// 입력을 거부했거나 체결 계좌를 고르는 창이 열렸으면 후속 동작은 멈춘다. 추가 창 열기·삭제 취소 경로도 미룬 표시를 마친다.
-function bindPurchaseAccountAction(button,action){
-  button.onpointerdown=e=>{if(!button.disabled&&e.button===0){purchasePointerDown=true;if(focusedPurchaseEdit())e.preventDefault();}};
-  button.onclick=()=>{if(button.disabled)return;purchasePointerDown=false;purchaseEditRejected=false;
-    try{focusedPurchaseEdit()?.blur();if(purchaseEditRejected||el("linkDialog")?.open)return;action();}
-    finally{if(redrawLater)render();}
+// 터치의 합성 click은 pointerup 타이머 뒤에 올 수 있다. blur 저장이 끝나기 전에는
+// 누른 동작을 실행하지 않는다. 복제 후에는 같은 카드·행이 있는 새 렌더의 동작만 쓴다.
+function bindPurchaseAccountAction(button,action,{checkbox=false,read=()=>undefined,row}={}){
+  const owner=purchaseSelection?.record,boundDoc=doc;
+  const key=JSON.stringify([button.id||button.getAttribute?.("id"),button.getAttribute?.("class"),button.dataset,row]);
+  const entry={button,action};
+  if(purchaseActions.has(key))purchaseActions.set(key,null);else purchaseActions.set(key,entry);
+  const press=checkbox?button.closest?.("label")||button:button;
+  press.onpointerdown=e=>{if(!button.disabled&&e.button===0){purchasePointerDown=true;if(focusedPurchaseEdit())e.preventDefault();}};
+  button[checkbox?"onchange":"onclick"]=()=>{
+    if(button.disabled)return;
+    purchasePointerDown=false;purchaseEditRejected=false;
+    const request={};purchaseActionRequest=request;
+    const value=read();
+    const allowed=()=>purchaseActionRequest===request&&!purchaseEditRejected&&state.tab==="buys"&&
+      !el("linkDialog")?.open&&!el("purchaseDialog")?.open&&!document.querySelector("dialog[open]");
+    const finish=(ok,waited)=>{
+      try{
+        if(ok===false||!allowed()||waited&&focusedPurchaseEdit())return false;
+        if(waited||boundDoc!==assetStore.doc){
+          doc=assetStore.doc;
+          const live=pickPurchase()?.it;
+          if(live!==owner&&(!owner?.id||!live||owner.id!==live.id||purchaseCardTicker(owner)!==purchaseCardTicker(live)||uniqueItem(owner.id)?.it!==live))return false;
+          render();
+          const next=purchaseActions.get(key);
+          if(!next||next.button.disabled)return false;
+          return trackPurchaseSave(next.action(value));
+        }
+        return trackPurchaseSave(action(value));
+      }finally{
+        if(purchaseActionRequest===request)purchaseActionRequest=null;
+        if(redrawLater)redrawIdle();
+      }
+    };
+    focusedPurchaseEdit()?.blur();
+    const pending=purchasePendingSave;
+    return pending?pending.then(ok=>finish(ok,true),()=>finish(false,true)):finish(undefined,false);
   };
 }
 // 가로 이동·핀치가 시작될 때 편집을 확정한다. 손가락을 떼기 전에는 플롯 DOM을 교체하지 않는다.
@@ -260,29 +308,24 @@ function bindPurchaseAccounts(it){
     el("purchaseAccountDeleteToggle")?.focus({preventScroll:true});
   });
   all("[data-purchase-target]").forEach(x=>{
-    purchaseTargetInputs.set(x,{record:it,stamp:purchaseTargetStamp(it)});
+    const openedStamp=purchaseTargetStamp(it);
     const placeholder=()=>x.placeholder||x.getAttribute?.("placeholder")||"";
     x.oninput=()=>{if(x.parentNode?.dataset)x.parentNode.dataset.value=x.value||placeholder();};
-    x.onchange=()=>{
-      if(x.dataset.escaping)return;
+    bindPurchaseInput(x,()=>{
       const value=x.value.trim(),n=Number(value);
-      if(x.validity&&!x.validity.valid||value!==""&&(!Number.isFinite(n)||n<0||n>100)){alert("목표 비중은 0~100 사이로 입력하세요.");return rejectPurchaseEdit();}
-      const current=findItemByRef(it);
-      if(!current?.it?.buyPlan||doc!==assetStore.doc){
-        // 다른 회차 체결로 문서가 복제돼도 대상 계획·목표 계좌가 그대로면 최신 입력으로 넘긴다.
-        const prior=purchaseTargetInputs.get(x),id=x.dataset.purchaseTarget;
-        render();
-        const fresh=[...all("[data-purchase-target]")].find(y=>y.dataset.purchaseTarget===id);
-        const next=purchaseTargetInputs.get(fresh);
-        if(!next||fresh===x||uniqueItem(id)?.it!==next.record||next.stamp!==prior?.stamp){
-          alert("편집 중 목표 비중이나 계획이 변경되었습니다. 새 기록을 확인한 뒤 다시 입력해 주세요.");
-          return rejectPurchaseEdit();
-        }
-        rebindPurchaseHandoff(x);
-        fresh.value=value;return rememberPurchaseSave(x,fresh.onchange());
+      if(x.validity&&!x.validity.valid||value!==""&&(!Number.isFinite(n)||n<0||n>100)){alert("목표 비중은 0~100 사이로 입력하세요.");return;}
+      return value;
+    },value=>{
+      doc=assetStore.doc;
+      const original=findItemByRef(it),current=original||uniqueItem(x.dataset.purchaseTarget),n=Number(value);
+      // 회차 체결로 문서가 복제돼도 대상 계획과 목표 계좌가 그대로면 같은 입력이다.
+      if(!current?.it?.buyPlan||!original&&purchaseTargetStamp(current.it)!==openedStamp){
+        alert("편집 중 목표 비중이나 계획이 변경되었습니다. 새 기록을 확인한 뒤 다시 입력해 주세요.");
+        return rejectPurchaseEdit();
       }
+      if(!original)refreshPurchaseHandoff(x);
       const {own,holder}=targetEditorState(current.it);if(!holder){rejectPurchaseEdit();return;}
-      if(value===""&&!own.length||value!==""&&own.length===1&&finite(holder.it.target)===n){render();return;}
+      if(value===""&&!own.length||value!==""&&own.length===1&&finite(holder.it.target)===n){redrawIdle();return;}
       if(own.length>1){
         const split=own.map(r=>`${itemName(r.it)} ${pc(finite(r.it.target))}`).join(", ");
         const splitGroups=new Set([...own,holder].map(r=>`${r.g.id}\u0000${r.it.section||""}`)).size>1;
@@ -292,10 +335,10 @@ function bindPurchaseAccounts(it){
       }
       if(value===""){for(const r of own)delete r.it.target;}
       else{holder.it.target=n;for(const r of own)if(r.it!==holder.it)delete r.it.target;}
-      const saved=rememberPurchaseSave(x,saveSection("allocation"));
-      if(saved===false){rejectPurchaseEdit();return false;}
-      render();return saved;
-    };
+      const saved=saveSection("allocation");
+      if(saved===false)return rejectPurchaseEdit();
+      redrawIdle();return saved;
+    });
     x.onkeydown=e=>{
       if(e.key==="Enter"){e.preventDefault();x.blur?.();}
       if(e.key==="Escape"){
@@ -592,6 +635,56 @@ function purchaseCurveBasis(accounts,native,now,rate){
   return {cost,qty:native||!accounts.length?qty:div(qty,mul(read(now),read(rate)))};
 }
 
+// 완료 시점의 수량·원가를 그대로 두고 지금 시세로 환산한다. 자동 시세가 없으면 같은 ID·실제 종목의
+// 현재 계좌에 있는 직접 입력 시세만 쓴다. 삭제·종목 변경·중복 ID가 있으면 다른 계좌의 직접 입력으로 대체하지 않는다.
+function purchaseHistoricalQuote(id,code){
+  const auto=assetQuote(prices,code),kind=purchaseQuoteKind(code);
+  if(auto&&(!kind||auto.kind===kind))return auto;
+  const account=uniqueItem(id)?.it;
+  if(linkTicker(assetTradeTicker(account))!==linkTicker(code))return null;
+  const quote=assetTradeQuote(prices,account);
+  if(!quote?.manual)return null;
+  // 체결 분할 선택은 계좌의 직접 시세 적용을 증명하지 않는다. 같은 코드의 분할보다 뒤에
+  // 입력한 시각이 확인되지 않으면 자동 시세가 올 때까지 혼합 단위의 완료점은 그리지 않는다.
+  const stamp=account.tradePriceAt,date=typeof stamp==="string"&&stamp.match(/^(\d{4}-\d\d-\d\d)T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/)?.[1];
+  const day=date&&Date.parse(date),manualAt=Number.isFinite(day)&&new Date(day).toISOString().slice(0,10)===date?Date.parse(stamp):NaN;
+  if(typeof state==="object"&&Array.isArray(state.splitLog)&&state.splitLog.some(row=>
+    !row?.dismissed&&linkTicker(row?.ticker)===linkTicker(code)&&!(manualAt>Date.parse(row.appliedAt))))return null;
+  return quote;
+}
+// 완료할 때 저장한 실제 계좌만 읽는다. 계좌를 옮기거나 지워도 현재 계좌에서 과거 수량을 다시 만들지 않는다.
+function purchaseHistoricalAverage(snapshot,it,cur,now,fx){
+  if(!externalData.purchaseCompletion(snapshot))return null;
+  const [at,positions,units=[]]=snapshot;
+  if(positions.some(row=>row[3]===null||row[3]>0&&row[4]===null))return null;
+  const holdings=positions.filter(row=>row[3]>0),ticker=linkTicker(it.ticker);
+  if(!holdings.length)return null;
+  // 분할 적용에서 이 완료 기록을 제외하면 옛 단위가 남는다. 옛 수량·평단으로 새 시세를 환산하지 않는다.
+  const required=new Map(), actual=new Set(holdings.map(([,code])=>linkTicker(code)));
+  for(const row of typeof state==="object"&&Array.isArray(state.splitLog)?state.splitLog:[]){
+    if(row?.dismissed||!actual.has(linkTicker(row?.ticker))||!(Date.parse(row.appliedAt)>=Date.parse(at)))continue;
+    const key=`${linkTicker(row.ticker)}:${row.exDate}:${row.from}:${row.to}`;
+    required.set(key,(required.get(key)||0)+1);
+  }
+  for(const key of units)if(required.has(key))required.set(key,required.get(key)-1);
+  if([...required.values()].some(n=>n>0))return null;
+  const {read,zero,add,mul,div}=curveDecimal;
+  const native=holdings.every(([,code,currency])=>linkTicker(code)===ticker&&currency===cur);
+  const planRate=native?1:cur==="USD"?plus(fx):1;
+  if(!planRate||!native&&!(now>0))return null;
+  let value=0,cost=0,quantity=zero,origin=zero;
+  for(const [id,code,currency,shares,average] of holdings){
+    const rate=native?1:currency==="USD"?plus(fx):1,q=native?null:purchaseHistoricalQuote(id,code);
+    const quote=native?1:q?.currency===currency?q.close:q?.currency==="USD"&&currency==="KRW"&&code==="BTC-USD"&&fx?q.close*fx:null;
+    if(!rate||!quote)return null;
+    value+=shares*quote*rate;cost+=shares*average*rate;
+    const exactQuote=native?read(1):q.currency===currency?read(q.close):mul(read(q.close),read(fx));
+    quantity=add(quantity,mul(mul(read(shares),exactQuote),read(rate)));
+    origin=add(origin,mul(mul(read(shares),read(average)),read(rate)));
+  }
+  const v=native?cost/value:now*cost/value,exact=mul(div(origin,quantity),read(native?1:now));
+  return v>0&&Number.isFinite(v)?{v,exact,at,converted:!native}:null;
+}
 // 보유 포함 예상 평단(화면 전용): 완료 차트와 같은 합산 수익률로 현재 보유를 계획 종목 가격축에 놓는다.
 // 원화 매입금액÷환산 평단(원/주)으로 보유 환산 수량을 시작하고, 회차마다 남은 원화 예정액÷원화 기준가만 더한다.
 // 이미 반영한 완료·부분 체결분은 다시 더하지 않는다.
@@ -680,7 +773,7 @@ function purchaseCurveAverageText(value,currency,exact,wholeDollar){
 // 회차 칩을 누르면 그 회차 기준가·예상 평단을 말풍선(숫자 2줄)으로 보인다. 같은 칩을 다시 누르거나 카드의 다른 곳을 누르면 기본으로 돌아간다(pick: 화면 상태).
 // 위 자리의 HTML 말풍선(z-index 1)은 곡선 SVG(z-index 2) 아래에 놓이고, 곡선 모양으로 자른 카드 배경의 불투명 면에 겹친 부분이 가려진다.
 // 옆·아래 자리의 말풍선(z-index 3)은 곡선 SVG 위에 놓인다.
-function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,wholeDollar,isWarn,groupDone,pick,plotW,fallback}){
+function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,wholeDollar,isWarn,groupDone,pick,plotW,fallback}){
   const groups=[],avgPt=(v,exact)=>purchaseCurveAverageText(v,cur,exact,wholeDollar);
   rows.forEach((r,i)=>{const key=r.line?(r.line.key==="end"?"end":r.line.line):`#${i}`;let gr=groups.at(-1);if(!gr||gr.key!==key)groups.push(gr={key,rows:[],idx:[]});gr.rows.push(r);gr.idx.push(i);});
   const pts=groups.map(gr=>{
@@ -703,14 +796,15 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,whole
     return X(k-1)+(X(k)-X(k-1))*(i-pts[k-1].i)/(pts[k].i-pts[k-1].i);
   };
   const future=avg?.at?rows.flatMap((r,i)=>!r.done&&avg.at[i]>0?[{x:rowX(i),v:avg.at[i],i}]:[]):[];
-  // 원장의 at은 첫 체결만 가리키고 수량은 누적된다. 완료 시점 자료가 없으면 옛 원장을 과거 평단으로 그리지 않는다.
+  // 회차 순서와 실제 완료 순서는 다를 수 있다. 과거 점은 회차에 붙이고, 순서를 가정한 선은 그리지 않는다.
+  const history=past.flatMap((p,i)=>p?[{...p,x:rowX(i),i}]:[]);
   const nextX=future[0]?.x??(W-4);
   // 다음 예정점 이전의 완료 칩을 지나서 점선을 시작한다. 완료가 뒤에 있는 계획도 회차 순서는 유지한다.
   const priorX=pts.reduce((x,p,k)=>p.row.done&&X(k)<nextX?X(k):x,0);
   const present=avg?.now>0?{x:(priorX+nextX)/2,v:avg.now}:null;
   const forecast=[...(present?[present]:[]),...future];
   const avgOf=(p,values=avg)=>p.row.done?null:values?.at?.[p.i]??null;
-  const vals=[...pts.map(p=>p.row.price),...forecast.map(p=>p.v),present?now:null].filter(v=>v>0),lo=Math.min(...vals),hi=Math.max(...vals),flat=!(hi-lo>Math.abs(hi)*1e-9);
+  const vals=[...pts.map(p=>p.row.price),...forecast.map(p=>p.v),...history.map(p=>p.v),present?now:null].filter(v=>v>0),lo=Math.min(...vals),hi=Math.max(...vals),flat=!(hi-lo>Math.abs(hi)*1e-9);
   const Y=v=>flat?(TOP+BOT)/2:BOT-(BOT-TOP)*(v-lo)/(hi-lo);
   const ctrl=(list,k,monotone=false)=>{
     const a=list[Math.max(0,k-1)],b=list[k],c=list[k+1],e=list[Math.min(list.length-1,k+2)];
@@ -731,7 +825,10 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,whole
   const cutK=ai>=0?ai:pts.reduce((b,p,k)=>groupDone(p.gr.rows)?k:b,-1),fc=cutK<0?0:cutK/(n-1)*100;
   // 표식: 칩을 고르면 회차 기준가, 아니면 평단과 같은 현재 x. 평단이 없는 경우 기존 기준가 곡선 위 현재가를 찾는다.
   const mk=(()=>{
-    if(sel!==null)return {x:main[sel].x,y:main[sel].y,k:sel,price:pts[sel].row.price,avg:avgOf(pts[sel]),exact:avgOf(pts[sel],avg?.exact),tone:toneOf(sel)};
+    if(sel!==null){
+      const p=pts[sel],historical=past[p.i];
+      return {x:main[sel].x,y:main[sel].y,k:sel,price:p.row.price,avg:historical?.v??avgOf(p),exact:historical?.exact??avgOf(p,avg?.exact),converted:historical?.converted,tone:toneOf(sel)};
+    }
     const base=ai>=0?ai:n-1,avgNow=avg?.now??avgOf(pts[base]),exact=avg?.now>0?avg.exact?.now:avgOf(pts[base],avg?.exact),tone=complete?"mint":warn?"warn":"blue";
     if(present&&now>0)return {x:present.x,y:Y(now),k:null,price:now,avg:avg.now,exact,tone};
     if(!(now>0))return {x:main[base].x,y:main[base].y,k:base,price:pts[base].row.price,avg:avgNow,exact,tone:toneOf(base)};
@@ -751,7 +848,7 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,whole
   const textW=t=>[...t].reduce((w,ch)=>w+(/[가-힣]/.test(ch)?12:/[,.]/.test(ch)?3.6:7.2),0),hit=(a,b)=>a[0]<b[2]&&b[0]<a[2]&&a[1]<b[3]&&b[1]<a[3];
   // 현재가의 말풍선은 현재 보유 평단이다. 아직 살 분량이 들어간 곡선 위에 다른 값을 가리키는 점을 얹지 않는다.
   const avgMark=present&&present.x!==avgEnd?.x?{x:present.x,y:Y(present.v)}:null;
-  const dotBoxes=[avgEnd,avgMark].filter(Boolean).map(({x,y})=>[x-3.6,y-3.6,x+3.6,y+3.6]);
+  const dotBoxes=[avgEnd,avgMark].filter(Boolean).concat(history.map(p=>({x:p.x,y:Y(p.v)}))).map(({x,y})=>[x-3.6,y-3.6,x+3.6,y+3.6]);
   const curves=(avgD?[main,avgPts]:[main]).flatMap(list=>list.slice(1).map((_,k)=>ctrl(list,k,list===avgPts)));
   const mid=(a,b)=>({x:(a.x+b.x)/2,y:(a.y+b.y)/2});
   // 베지어 곡선은 제어점의 범위 안에 있다. 글자 상자와 만나는 부분만 나눠 좁혀 간다.
@@ -764,7 +861,7 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,whole
     const a=mid(start,first),b=mid(first,second),c=mid(second,end),left=mid(a,b),right=mid(b,c),center=mid(left,right);
     return curveHits([start,a,left,center],box,depth+1)||curveHits([center,right,c,end],box,depth+1);
   }
-  const priceText=rowPt(mk.price),avgText=mk.avg>0?`${avg.converted?"환산 ":""}${avgPt(mk.avg,mk.exact)}`:"",tw=Math.max(textW(priceText)*1.07,textW(avgText)*.95)+24,th=avgText?37:24;
+  const priceText=rowPt(mk.price),avgText=mk.avg>0?`${(mk.converted??avg.converted)?"환산 ":""}${avgPt(mk.avg,mk.exact)}`:"",tw=Math.max(textW(priceText)*1.07,textW(avgText)*.95)+24,th=avgText?37:24;
   const align=mk.k===0||mk.x-tw/2<0?"l":mk.k===n-1||mk.x+tw/2>W?"r":"c",tl=align==="l"?mk.x-16:align==="r"?mk.x+16-tw:mk.x-tw/2,place=(()=>{ // 말풍선 자리: 위 → 옆(오른쪽 절반이면 왼쪽 옆부터) → 반대 옆 → 아래. 카드 위 여백 안에서 제목과 겹치지 않는 첫 자리
       const up=["up",[tl,mk.y-17-th,tl+tw,mk.y-12]],sl=["sl",[mk.x-16-tw,mk.y-th/2,mk.x-16,mk.y+th/2]],sr=["sr",[mk.x+16,mk.y-th/2,mk.x+16+tw,mk.y+th/2]],down=["down",[tl,mk.y+12,tl+tw,mk.y+17+th]];
       return [up,...(mk.x>W/2?[sl,sr]:[sr,sl]),down].find(([,b])=>b[1]>=tipTop&&b[0]>=-4&&b[2]<=W+4&&(!titleBox||!hit(b,titleBox)))??down;})(),tipBox=place[1],haloBox=[mk.x-12,mk.y-12,mk.x+12,mk.y+12];
@@ -811,6 +908,7 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,whole
       b=>clear(b)&&(sy===undefined||!hit(b,startBox(sy)))&&(ey===undefined||!hit(b,endBox(ey))));
     if(fy!==undefined)avgCaption=`<p class="bp-average-note">보유 포함 예상 평단${avg.converted?" · 환산":""}</p>`;
     marks+=`<circle cx="${f(e.x)}" cy="${f(e.y)}" r="3.6" class="bp-avg-dot"/>`+(fy===undefined?"":txt(W,fy,escA(finText),"bp-t mint","end"));}
+  for(const p of history)marks+=`<circle cx="${f(p.x)}" cy="${f(Y(p.v))}" r="3.6" class="bp-avg-dot" data-completed-average="${p.i}"><title>${escA(rows[p.i].label)} ${p.converted?"환산 ":""}완료 평단 · ${escA(avgPt(p.v,p.exact))}</title></circle>`;
   if(avgMark)marks+=`<circle cx="${f(avgMark.x)}" cy="${f(avgMark.y)}" r="3.6" class="bp-avg-dot"/>`;
   marks+=`<circle cx="${f(mk.x)}" cy="${f(mk.y)}" r="12" class="bp-halo ${mk.tone}"/><circle cx="${f(mk.x)}" cy="${f(mk.y)}" r="6.5" class="bp-core ${mk.tone}"/>`;
   const pos=`left:${(mk.x/W*100).toFixed(2)}%`;
@@ -832,32 +930,14 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,whole
   </div>`;
   return `<section class="card bp-chart" aria-label="기준가와 예상 평균단가 곡선"><button class="bp-chart-reset" type="button" data-curve-reset="${escA(id)}" aria-label="현재가 보기"></button>${lines?"":'<h2 class="bp-chart-title">회차 기준가</h2>'}<div class="bp-plot">${tip}${areaFill}<svg class="bp-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${n}개 지점의 기준가 곡선${avgD?`과 보유 포함 예상 ${avg.converted?"환산 ":""}평단가`:""}"><defs><linearGradient id="bpStroke" gradientUnits="userSpaceOnUse" x1="${L}" x2="${W-R}" y1="0" y2="0">${stroke}</linearGradient><clipPath id="bpAreaClip" clipPathUnits="objectBoundingBox"><path transform="scale(${1/W} ${1/H})" d="${area}"/></clipPath></defs>${avgD?`<path d="${avgD}" class="bp-avg"/>`:""}<path d="${mainD}" class="bp-line" stroke="url(#bpStroke)"/>${marks}</svg></div><div class="bp-xaxis">${ticks}</div>${avgCaption}${fallback}</section>`;
 }
-function renderPurchases(){
-  if(typeof goldEstimate==="object")goldEstimate.check();
-  // 수량 입력의 우선순위 화살표와 목표 입력의 계좌 버튼은 blur 저장을 먼저 마친다. click이 끝날 때까지 다시 그리기를 미뤄 누른 버튼이 사라지지 않게 한다.
-  if(purchasePointerDown||purchaseChartDragging){redrawLater=true;return;}redrawLater=false;
-  doc=assetStore.doc;prices=assetStore.prices;
-  const view=el("buysView"), items=purchaseItems(), plans=items.filter(({it})=>it.buyPlan), fills=new Map(), rowData=new Map();
-  const selected=pickPurchase(plans);
-  const activeId=selected?.it.id&&purchaseById(plans,selected.it.id)===selected?selected.it.id:null;
-  if(purchaseAccountDeletingId!==activeId)purchaseAccountDeletingId=null;
-  if(priceChartState&&(priceChartState.id!==activeId||priceChartState.ticker!==selected?.it.ticker))priceChartState=null;
-  let chartOptions=null;
-  const s=allocationSummary(doc.allocation,prices), summaries=plans.map(({it})=>purchaseSummary(it.buyPlan,lineEntry(it),lineOptions(it)));
-  const currentNotes=new Map(plans.map(({it})=>[it.id,purchaseNotes(it.buyPlan,it)]));cleanDismissedNotes(currentNotes);
-  const card=({g,it})=>{
-    if(it.buyPlan.wait)return waitCard({g,it},s,currentNotes.get(it.id));
-    const plan=it.buyPlan, lines=plan.lines, entry=lines?lineEntry(it):null, trade=lineOptions(it),target=targetsOf(it,plan,s)[0],p=purchaseSummary(plan,entry,trade), id=escA(it.id);
-    const cur=planCurrency(plan,it), q=currentQuote(it), now=q&&q.currency===cur?q.close:null, up=purchaseDirection(plan)==="up";
-    const pt=v=>priceText(v,cur),kind=purchaseQuoteKind(it.ticker),wholeDollar=kind==="코인"&&cur==="USD",rowPt=v=>wholeDollar?`$${nf1.format(Math.round(v))}`:pt(v), alertable=purchaseAlertable(it);
-    // 회차 줄(두 방식 공통 모양): 이동평균선 돌파는 키(data-key), 직접 입력은 순번(data-stage)으로 체크·체결을 저장한다.
-    const selection=lines?purchaseLineSelection(plan,entry,trade):{rows:[],skipped:[]},skippedKeys=new Set(selection.skipped.map(r=>r.key));
-    const availableLevels=lines?purchaseLineLevels(lines,entry).filter(r=>!skippedKeys.has(r.key)):[];
-    const rows=lines?selection.rows.map(r=>{
-      const key=`buy:${it.id}:${r.key}`, b=purchaseBuys(plan)[r.key], fill=b?null:purchaseTrackingFill(r,it,prices,s.fx,cur,trade.target);if(fill)fills.set(key,fill);
+// 행 계산은 화면과 잠금 대기 뒤 실행할 확정 입력이 같이 쓴다. 이 함수는 DOM을 건드리지 않는다.
+function purchaseRowsFor(it,s,selection,trade,cur){
+  const plan=it.buyPlan,lines=plan.lines,target=targetsOf(it,plan,s)[0];
+  return lines?selection.rows.map(r=>{
+      const key=`buy:${it.id}:${r.key}`, b=purchaseBuys(plan)[r.key], fill=b?null:purchaseTrackingFill(r,it,prices,s.fx,cur,trade.target);
       const shares=b?recordedShares(key,b):0, plannedShares=b?finite(b.plannedShares)??shares:fill?.shares??null;
       const saved=b?recordedTarget(it,b,key):{targetId:target?.it.id,found:target,tradeItem:trade.target};
-      const row={key,attr:`data-key="${escA(r.key)}"`,label:purchaseLineLabel(r),price:r.price,shares,plannedShares,amount:b?r.amount:fill?.actual??r.amount,done:r.done,recorded:!!b,actual:r.actual??0,line:r,fill,tradeTicker:b?.tradeTicker||fill?.tradeTicker,...saved};rowData.set(key,row);return row;})
+      const row={key,attr:`data-key="${escA(r.key)}"`,label:purchaseLineLabel(r),price:r.price,shares,plannedShares,amount:b?r.amount:fill?.actual??r.amount,done:r.done,recorded:!!b,actual:r.actual??0,line:r,fill,tradeTicker:b?.tradeTicker||fill?.tradeTicker,...saved};return row;})
       :(Array.isArray(plan.stages)?plan.stages:[]).map((x,i)=>{
         const key=`buy:${it.id}:${x.id||`#${i}`}`, recorded=purchaseStageRecorded(x), tracking=(tracksETF(it)||trade.target.id!==it.id)&&!recorded;
         // 옛 부분 체결에 계획 수량이 없으면 지금 기준가나 체결 수량으로 남은 목표를 만들지 않는다.
@@ -866,9 +946,68 @@ function renderPurchases(){
         // 완료·미반영 기록에서 보충한 수량은 확인된 계획 상한이 아니다.
         const unknownDoneTarget=x.done&&finite(x.plannedShares)===null&&!purchaseReflectionKnown(doc.allocation?.trades?.[key]);
         const plannedShares=unknownTarget||unknownDoneTarget?null:tracking?inferred?.shares??null:purchasePlannedShares(x)??inferred?.shares??null, shares=recorded?recordedShares(key,x):0;
-        if(inferred)fills.set(key,inferred);
         const saved=recorded?recordedTarget(it,x,key):{targetId:target?.it.id,found:target,tradeItem:trade.target};
-        const row={key,attr:`data-stage="${i}"`,label:`${i+1}차`,price:finite(x.price),shares,plannedShares,amount:purchaseStageRemaining(x),done:!!x.done,recorded,actual:recorded?finite(x.actual)??Math.max(0,finite(x.amount)||0):0,stage:x,unknownTarget,fill:inferred,tradeTicker:x.tradeTicker||inferred?.tradeTicker,...saved};rowData.set(key,row);return row;});
+        const row={key,attr:`data-stage="${i}"`,label:`${i+1}차`,price:finite(x.price),shares,plannedShares,amount:purchaseStageRemaining(x),done:!!x.done,recorded,actual:recorded?finite(x.actual)??Math.max(0,finite(x.amount)||0):0,stage:x,unknownTarget,fill:inferred,tradeTicker:x.tradeTicker||inferred?.tradeTicker,...saved};return row;});
+}
+function purchaseRowStamp(record,r){
+  const plan=record.buyPlan,{stages,buys,...settings}=plan;
+  return JSON.stringify([record.ticker,record.tradeTicker,settings,r.line?purchaseBuys(plan)[r.line.key]:r.stage,
+    r.price,r.shares,r.plannedShares,r.actual,r.targetId,doc.allocation?.trades?.[r.key]]);
+}
+function refreshPurchaseHandoff(edit,rows,record){
+  const handoff=purchaseHandoff;
+  if(handoff?.edit!==edit)return;
+  const item=record??uniqueItem(handoff.target?.record?.id)?.it;
+  if(!item?.buyPlan||!handoff.target){handoff.rebound=null;return;}
+  if(!rows){
+    const plan=item.buyPlan,trade=lineOptions(item),s=allocationSummary(doc.allocation,prices);
+    rows=purchaseRowsFor(item,s,plan.lines?purchaseLineSelection(plan,lineEntry(item),trade):null,trade,planCurrency(plan,item));
+  }
+  const target=rows.find(r=>r.key===handoff.target.key);
+  handoff.rebound=target&&purchaseRowStamp(item,target)===handoff.target.stamp?item:null;
+}
+function renderPurchases(replay){
+  if(!replay){
+    if(typeof goldEstimate==="object")goldEstimate.check();
+    // 터치·차트 조작 중에는 그리기를 미뤄 누른 버튼을 보존한다.
+    if(purchasePointerDown||purchaseChartDragging){redrawLater=true;return;}
+    redrawLater=false;purchaseActions=new Map();
+  }
+  doc=assetStore.doc;prices=assetStore.prices;
+  const items=purchaseItems(),plans=items.filter(({it})=>it.buyPlan),rowData=new Map();
+  const selected=pickPurchase(plans),s=allocationSummary(doc.allocation,prices);
+  if(replay){
+    // 같은 탭의 앞 저장이 문서를 복제한 경우에도 최신 행과 원장으로만 반영한다.
+    // 새 사용자의 입력·한글 조합은 실제 DOM을 한 번도 바꾸지 않아 보존된다.
+    const {field,id,prior,value,priceEdit}=replay,it=uniqueItem(id)?.it,plan=it?.buyPlan;
+    if(plan&&!plan.wait&&selected?.it===it){
+      const trade=lineOptions(it),rows=purchaseRowsFor(it,s,plan.lines?purchaseLineSelection(plan,lineEntry(it),trade):null,trade,planCurrency(plan,it));
+      const key=inputKey(id,field,plan),r=rows.find(row=>row.key===key);
+      if(r&&key===prior?.key&&purchaseRowStamp(it,r)===prior.stamp){
+        refreshPurchaseHandoff(field,rows,it);
+        return priceEdit?repriceFill(field,id,value):fillShares(id,r,value);
+      }
+    }
+    alert("편집 중 회차나 계획이 변경되었습니다. 새 기록을 확인한 뒤 다시 입력해 주세요.");
+    return rejectPurchaseEdit();
+  }
+  const view=el("buysView");
+  const activeId=selected?.it.id&&purchaseById(plans,selected.it.id)===selected?selected.it.id:null;
+  if(purchaseAccountDeletingId!==activeId)purchaseAccountDeletingId=null;
+  if(priceChartState&&(priceChartState.id!==activeId||priceChartState.ticker!==selected?.it.ticker))priceChartState=null;
+  let chartOptions=null;
+  const summaries=plans.map(({it})=>purchaseSummary(it.buyPlan,lineEntry(it),lineOptions(it)));
+  const currentNotes=new Map(plans.map(({it})=>[it.id,purchaseNotes(it.buyPlan,it)]));cleanDismissedNotes(currentNotes);
+  const card=({g,it})=>{
+    if(it.buyPlan.wait)return waitCard({g,it},s,currentNotes.get(it.id));
+    const plan=it.buyPlan, lines=plan.lines, entry=lines?lineEntry(it):null, trade=lineOptions(it),p=purchaseSummary(plan,entry,trade), id=escA(it.id);
+    const cur=planCurrency(plan,it), q=currentQuote(it), now=q&&q.currency===cur?q.close:null, up=purchaseDirection(plan)==="up";
+    const pt=v=>priceText(v,cur),kind=purchaseQuoteKind(it.ticker),wholeDollar=kind==="코인"&&cur==="USD",rowPt=v=>wholeDollar?`$${nf1.format(Math.round(v))}`:pt(v), alertable=purchaseAlertable(it);
+    // 회차 줄(두 방식 공통 모양): 이동평균선 돌파는 키(data-key), 직접 입력은 순번(data-stage)으로 체크·체결을 저장한다.
+    const selection=lines?purchaseLineSelection(plan,entry,trade):{rows:[],skipped:[]},skippedKeys=new Set(selection.skipped.map(r=>r.key));
+    const availableLevels=lines?purchaseLineLevels(lines,entry).filter(r=>!skippedKeys.has(r.key)):[];
+    const rows=purchaseRowsFor(it,s,selection,trade,cur);
+    for(const r of rows)rowData.set(r.key,r);
     const due=r=>now!==null&&!r.done&&r.plannedShares>0&&r.price>0&&(up?now>=r.price:now<=r.price), priced=rows.some(r=>r.price>0);
     const budgetMissing=!!lines&&!(lines.budget>0),targetReached=!!lines&&p.remaining===0&&purchaseAllocationSummary(doc.allocation,prices,it,plan,s).buyable===0;
     const status=p.count&&p.done===p.count?"매수 완료":p.done||p.actual>0||rows.some(r=>r.recorded)?"진행 중":targetReached?"목표 도달":budgetMissing?"예산 확인 필요":!priced?"기준가 대기":"매수 전";
@@ -898,7 +1037,7 @@ function renderPurchases(){
     const details=new Map(rows.map(r=>[r,detailOf(r)])),base=[rows.filter(r=>!r.recorded),open,rows].find(x=>x.length)||[],lead=base.length?details.get(base[0]):null;
     const sameTarget=(d,l)=>d.group===l.group&&d.name===l.name&&d.ticker===l.ticker,shared=lead&&(lead.name||lead.ticker)&&base.every(r=>sameTarget(details.get(r),lead))?lead:null;
     const openAmounts=new Set(rows.filter(r=>!r.recorded).map(r=>details.get(r).amount)),sharedAmount=shared&&openAmounts.size===1?[...openAmounts][0]:"";
-    const summaryTarget=base.length?shared&&base[0].found:target;
+    const summaryTarget=base.length?shared&&base[0].found:targetsOf(it,plan,s)[0];
     const heldItem=summaryTarget?.it,heldInfo=heldItem?allocationHoldingInfo(heldItem,s):null,heldText=heldInfo?heldInfo.shares!==null?heldInfo.quantityText:heldInfo.valuePending?"":`평가 ${heldInfo.valueText}`:"";
     const [expected, balance]=sharedAmount.replace(/^예상 /,"회당 ").split(" · ");
     const rowAmounts=new Set(base.map(r=>r.amount)),commonAmount=base[0]?.amount;
@@ -909,6 +1048,9 @@ function renderPurchases(){
       <b class="purchase-target-name">${escA(shared?.name||shared?.ticker||heldItem?.name||it.name||it.ticker)}</b>${heldText?`<b class="buy-target-held">${escA(heldText)}</b>`:""}
       ${targetMeta.length?`<small class="buy-target-info">${targetMeta.map((t,i)=>`<span${i===0&&targetGroup?' class="cut"':""}>${escA(t)}</span>`).join("<span>·</span>")}</small>`:""}${balance?`<small class="purchase-target-balance">${escA(balance)}</small>`:""}
     </div>`;
+    const rawQuote=quoteOf(it),reference=rawQuote?.currency===cur?rawQuote.close:null;
+    const past=rows.map(r=>r.done?purchaseHistoricalAverage((r.line?purchaseBuys(plan)[r.line.key]:r.stage)?.completionSnapshot,it,cur,reference,s.fx):null);
+    const historicalOf=new Map(rows.map((r,i)=>[r,past[i]]));
     const btcTable=rows.length>0&&rows.every(r=>unitOf(r.tradeItem)<1); // 모든 회차가 비트코인일 때만 수량·체결을 한 칸으로 쌓는다
     const row=r=>{
       const actualItem=r.tradeItem,reached=due(r), partial=r.recorded&&!r.done,missingTarget=!!r.targetId&&!r.found,follows=followsLead(r,trade.target),missingFx=!r.recorded&&!r.tradeTicker&&cur==="USD"&&!s.fx&&!(r.stage?.amount>0), blocked=!r.recorded&&(!(r.plannedShares>0)||!(r.price>0)||missingFx), remaining=remainingOf(r);
@@ -925,7 +1067,8 @@ function renderPurchases(){
       const execText=execPrice===null?"—":priceText(execPrice,execCurrency);
       const exec=r.recorded?`<label class="future-tap-price purchase-exec-price" title="${escA(execTitle)} 수정"><span class="price${!btcTable&&execText.length>9?" xlong":""}" aria-hidden="true">${btcTable?"체결 ":""}${escA(execText)}</span><input data-purchase-exec="${id}" ${r.attr} type="text" inputmode="decimal" autocomplete="off" data-money data-money-min="0" data-money-step="any" value="${escA(moneyInputText(execPrice))}" aria-label="${escA(execTitle)} (${escA(execCurrency)})"></label>`:"";
       const d=details.get(r),track=shared&&(sameTarget(d,shared)||r.recorded&&!d.ticker&&d.group===shared.group&&d.name===shared.name)?(partial&&!leftText||!r.recorded&&!sharedAmount)?d.amount:"":[d.group&&d.name?`${d.group} · ${d.name}`:"",d.ticker,leftText?"":d.amount].filter(Boolean).join(" · ");
-      const sub=[fallback,track,note].filter(Boolean).map(escA).join(" · "), left=btcTable&&partial&&remaining!==null,flag=partial?remaining!==null&&!left?`남은 ${qtyText(remaining,actualItem)}`:"부분 체결":reached?"도달":"";
+      const historical=historicalOf.get(r),completedAverage=historical?`${historical.converted?"환산 ":""}완료 평단 ${purchaseCurveAverageText(historical.v,cur,historical.exact,wholeDollar)}`:"";
+      const sub=[fallback,track,note,completedAverage].filter(Boolean).map(escA).join(" · "), left=btcTable&&partial&&remaining!==null,flag=partial?remaining!==null&&!left?`남은 ${qtyText(remaining,actualItem)}`:"부분 체결":reached?"도달":"";
       // 이동평균선 돌파 회차는 재매수처럼 단계 이름 + 회차 번호 칩(25선 [2]), 한 줄로 촘촘하게
       const tag=r.line?(r.line.key==="end"?"목표가":`${escA(movingLineText(r.line.line))}<span class="tr-no">${r.line.t+1}</span>`):escA(r.label);
       // 표 열: 회차(아래 도달·남은 수량) · 기준가(아래 체결가, 미체결 달러는 원화 환산) · 매수 수량 · 누적 체결 입력 · 상태. 입력의 저장 키는 그대로 쓴다.
@@ -978,11 +1121,10 @@ function renderPurchases(){
     const dueBox=dueRows.length?(()=>{const sum=dueRows.reduce((n,r)=>n+(r.plannedShares||0),0),amtOf=r=>r.fill?.actual>0?r.fill.actual:r.amount>0?r.amount:null,amt=dueRows.every(r=>amtOf(r)!==null)?dueRows.reduce((n,r)=>n+amtOf(r),0):null; // 반영 예정액, 없으면 회차 예정액(직접 입력의 수량 있는 회차)
       return `<div class="bp-due"><div class="bp-due-head"><i class="bp-pulse"></i><b>기준가 도달 · 체결 대기</b><span><em>${qtyOf(sum,dueRows[0].tradeItem)}</em>${amt!==null?` · 약 ${wonAmount(amt)}`:""}</span></div>${dueRows.slice(0,3).map(r=>`<div class="bp-due-row"><div><b>${label(r)}</b><small>기준가 ${rowPt(r.price)} · 현재 <i>${gapOf(r)}</i></small></div><span class="q">${qtyOf(r.plannedShares||0,r.tradeItem)}</span><button class="btn bp-act-btn" type="button" data-purchase-act="${id}" ${r.attr}${blockedOf(r)?" disabled":""}>체결</button></div>`).join("")}${dueRows.length>3?`<p class="bp-due-more">외 ${dueRows.length-3}회는 아래 회차표에서 체결하세요</p>`:""}${next&&nextGap?`<p class="bp-due-foot">그다음 <b>${escA(movingLineText(next.label))} ${rowPt(next.price)}</b> · ${nextGap.text} 남음</p>`:""}</div>`;})():"";
     const fallback=complete&&!unit?`<p class="price-chart-fallback">${escA(purchaseChartData.fallbackMessage(history))}</p>`:"";
-    const rawQuote=quoteOf(it),reference=rawQuote?.currency===cur?rawQuote.close:null;
     const avg=unit?{}:purchaseAverages({rows,items:accountItems,it,sum,now:reference,cur,fx:s.fx,trades:doc.allocation?.trades});
-    const avgHint=avg.reason?`<p class="bp-average-note">예상 평단 · ${escA(avg.reason)}</p>`:!unit&&rows.some(r=>r.done)?'<p class="bp-average-note">지난 평단 · 기록 부족</p>':"";
+    const avgHint=avg.reason?`<p class="bp-average-note">예상 평단 · ${escA(avg.reason)}</p>`:!unit&&rows.some((r,i)=>r.done&&!past[i])?'<p class="bp-average-note">지난 평단 · 기록 부족</p>':"";
     const chartCard=unit?purchaseChartView.markup(history):
-      purchaseCurveCard({id:it.id,rows,lines,focus,complete,rowPt,cur,now,avg,wholeDollar,isWarn,groupDone:list=>list.every(r=>r.done),pick:purchaseCurvePick.get(it.id),plotW:purchasePlotW,fallback:avgHint+fallback});
+      purchaseCurveCard({id:it.id,rows,lines,focus,complete,rowPt,cur,now,avg,past,wholeDollar,isWarn,groupDone:list=>list.every(r=>r.done),pick:purchaseCurvePick.get(it.id),plotW:purchasePlotW,fallback:avgHint+fallback});
     const summary=`<section class="card bp-sum${complete?" complete":""}${weight.tone}" aria-label="계획 진행">
       <div class="bp-weight-track${parts.gap!==null?" has-target":""}" style="--bp-weight-progress:${weight.progress}%" aria-hidden="true"></div>
       <div class="bp-overview">
@@ -1102,7 +1244,7 @@ function renderPurchases(){
     // 메모 버튼(편집 ›·취소·저장)도 다른 편집 입력의 blur 저장·재렌더 뒤에 실행해 클릭을 잃지 않는다. 저장은 그때의 최신 입력칸 값을 쓴다.
     // 돌파·직접 입력 계획의 메모 줄에서 편집 중인 메모는 purchaseMemoDrafts에 두어 재렌더에도 남긴다(저장·취소·접기·대표 계좌 삭제 때 지움).
     const note=el("purchaseMemo"),memoId=selected.it.id;note.oninput=()=>{el("purchaseMemoCount").textContent=noteCount(note.value);if(editingPurchaseMemos.has(memoId))purchaseMemoDrafts.set(memoId,note.value);};
-    bindPurchaseAccountAction(el("savePurchaseNote"),()=>{const plan=findItemByRef(selected.it)?.it.buyPlan;if(!plan)return;const value=el("purchaseMemo").value;editingPurchaseMemos.delete(memoId);purchaseMemoDrafts.delete(memoId);setText(plan,"note",value);saveSection("allocation");render();});
+    bindPurchaseAccountAction(el("savePurchaseNote"),value=>{const plan=findItemByRef(selected.it)?.it.buyPlan;if(!plan)return;editingPurchaseMemos.delete(memoId);purchaseMemoDrafts.delete(memoId);setText(plan,"note",value);const saved=saveSection("allocation");render();return saved;},{read:()=>el("purchaseMemo").value});
     // 돌파·직접 입력 계획의 메모 줄: [편집 ›]은 계좌 펼침 안에서 입력칸을 열고, 취소는 저장 없이 닫는다.
     const memoEdit=el("purchaseMemoEdit");
     if(memoEdit?.dataset?.purchaseMemo!==undefined){
@@ -1110,7 +1252,7 @@ function renderPurchases(){
       bindPurchaseAccountAction(el("purchaseMemoCancel"),()=>{editingPurchaseMemos.delete(memoId);purchaseMemoDrafts.delete(memoId);render();el("purchaseMemoEdit")?.focus?.({preventScroll:true});});
     }
   }
-  const activeFound=id=>selected&&id===String(selected.it.id??"")?findItemByRef(selected.it):uniqueItem(id);
+  function activeFound(id){return selected&&id===String(selected.it.id??"")?findItemByRef(selected.it):uniqueItem(id);}
   function preparePurchaseTrade(it,key,ids=[]){
     if(typeof absorbPlanner==="function")absorbPlanner(); // 다른 탭에서 적용한 분할 이력을 정정 전에 읽는다.
     if(!allocLink.prepareTrade(key,ids))return false;
@@ -1118,7 +1260,7 @@ function renderPurchases(){
     if(purchaseTradeKeySafe(it))return true;
     warnDuplicatePurchaseTrade();return false;
   }
-  const planOf=id=>activeFound(id)?.it.buyPlan;
+  function planOf(id){return activeFound(id)?.it.buyPlan;}
   all("[data-purchase-fold]").forEach(b=>b.onclick=()=>{
     if(b.disabled)return;
     const id=b.dataset.purchaseFold,open=!openCompletedPurchases.has(id);if(open)openCompletedPurchases.add(id);else openCompletedPurchases.delete(id);
@@ -1126,57 +1268,94 @@ function renderPurchases(){
   });
   // 회차의 누적 체결 수량을 저장·반영한다. 첫 체결 때 계획 수량을 고정하고, 추가 체결은 같은 반영 키의 총량을 맞춰 차이만 자산에 반영한다.
   // 반영 키: 'buy:종목 id:회차 키(이동평균선 돌파) 또는 회차 id(직접 입력)'. 수량 없는 옛 기록은 이미 반영한 수량을 먼저 읽고, 사용자가 고칠 때만 shares에 기록한다.
-  const inputKey=(id,x,plan)=>{
+  function inputKey(id,x,plan){
     if(x.dataset.key!==undefined)return `buy:${id}:${x.dataset.key}`;
     const stage=plan?.stages?.[Number(x.dataset.stage)];
     return stage?`buy:${id}:${stage.id||`#${x.dataset.stage}`}`:"";
-  };
-  const buyTrade=(it,plan,b={})=>({sign:1,qty:finite(b.shares),price:finite(b.tradePrice)??finite(b.price),execPrice:finite(b.execPrice??execBase(b)),currency:b.tradeCurrency??planCurrency(plan,it),value:finite(b.actual)});
-  const inputRow=(id,x)=>rowData.get(inputKey(id,x,planOf(id)));
-  const oldBuy=(plan,r)=>r.line?purchaseBuys(plan)[r.line.key]:r.stage;
+  }
+  function buyTrade(it,plan,b={}){return {sign:1,qty:finite(b.shares),price:finite(b.tradePrice)??finite(b.price),execPrice:finite(b.execPrice??execBase(b)),currency:b.tradeCurrency??planCurrency(plan,it),value:finite(b.actual)};}
+  function inputRow(id,x){return rowData.get(inputKey(id,x,planOf(id)));}
+  function oldBuy(plan,r){return r.line?purchaseBuys(plan)[r.line.key]:r.stage;}
+  // 과거 완료 평단을 만들거나 무효화할 수 있는 체결 편집은 잠금 안의 사본에서만 진행한다.
+  function redrawPurchaseEdit(){doc=assetStore.doc;redrawIdle();}
+  function purchaseEditSource(item,key,index,line,ids,atomic){
+    const plan=item.buyPlan,expected=JSON.stringify(plan),handoff=purchaseHandoff;
+    const currentAtRequest=atomic?JSON.stringify(assetStore.doc):null;
+    let written,deferred=false;
+    const options=atomic?{onDeferred:()=>{deferred=true;alert(tradeStorage.deferred);}}:false;
+    function change(edit){
+      return ()=>{
+        doc=assetStore.doc;
+        const live=atomic?uniqueItem(item.id)?.it:item,next=live?.buyPlan,stage=line===undefined?next?.stages?.[index]:purchaseBuys(next)[line];
+        // 같은 id가 다시 쓰였거나 계획 또는 회차가 바뀌었으면 옛 입력을 쓰지 않는다.
+        if(!next||line===undefined&&!stage||!preparePurchaseTrade(live,key,ids)||
+          live.buyPlan!==next||JSON.stringify(next)!==expected)return false;
+        edit(next,stage);written=live;
+        if(atomic&&handoff&&purchaseHandoff===handoff)handoff.committedPlan=live;
+        return key;
+      };
+    }
+    function report(ok){
+      if(ok===false&&atomic&&!deferred&&!assetStore.localSaveFailed&&JSON.stringify(assetStore.doc)!==currentAtRequest)
+        alert("다른 화면에서 기록이 바뀌었습니다. 확인한 뒤 체결을 다시 입력해 주세요.");
+      return ok;
+    }
+    function finish(applied){
+      if(applied===false)return rejectPurchaseEdit();
+      if(atomic&&applied?.then)return applied.then(ok=>{redrawPurchaseEdit();return report(ok);});
+      redrawIdle();return applied;
+    }
+    return {change,report,finish,options,get written(){return written;}};
+  }
   // 누적 0·체크 해제는 체결과 자산 반영을 되돌린다. 추종 ETF 직접 입력은 sourceShares(원래 기준 티커 주수, null이면 원래 빈칸)를 복원한다.
   function clearFill(id,r){
     const found=activeFound(id),plan=found?.it.buyPlan;if(!plan||!r)return;
     if(!purchaseTradeKeySafe(found.it)){warnDuplicatePurchaseTrade();return render();}
     const trade=buyTrade(found.it,plan,oldBuy(plan,r)),lead=leadOf(found.it,plan),back=followsLead(r,lead)?{key:r.key,ticker:assetTradeTicker(r.tradeItem),targetId:lead.id,trade:{...trade,sign:-1,qty:r.shares,value:r.actual},total:{qty:0,value:0}}:null;
-    if(!preparePurchaseTrade(found.it,r.key,back?[lead.id]:[]))return rejectPurchaseEdit();
-    const commit=()=>{
-      if(r.line){const buys={...purchaseBuys(plan)};delete buys[r.line.key];if(Object.keys(buys).length)plan.buys=buys;else delete plan.buys;}
-      else{const b=r.stage;if(Object.hasOwn(b,"sourceShares")){if(finite(b.sourceShares)!==null)b.shares=b.sourceShares;else delete b.shares;}else if(finite(b.plannedShares)!==null)b.shares=b.plannedShares;for(const key of ["plannedShares","sourceShares","done","partial","actual","execPrice","tradeTicker","tradePrice","tradeCurrency","tradeTargetId"])delete b[key];}
-      return r.key;
-    };
-    const applied=back?allocLink.shift({...back,saveSource:true},commit):allocLink.uncheck(r.key,trade,true,commit);
-    if(applied===false)return rejectPurchaseEdit();
-    render();return applied;
+    const ids=back?[lead.id]:[];
+    if(!preparePurchaseTrade(found.it,r.key,ids))return rejectPurchaseEdit();
+    const atomic=atomicPurchaseEdit(),source=purchaseEditSource(found.it,r.key,plan.stages?.indexOf(r.stage),r.line?.key,ids,atomic);
+    const commit=source.change((live,b)=>{
+      if(r.line){const buys={...purchaseBuys(live)};delete buys[r.line.key];if(Object.keys(buys).length)live.buys=buys;else delete live.buys;}
+      else{if(Object.hasOwn(b,"sourceShares")){if(finite(b.sourceShares)!==null)b.shares=b.sourceShares;else delete b.shares;}else if(finite(b.plannedShares)!==null)b.shares=b.plannedShares;for(const key of ["plannedShares","sourceShares","done","partial","actual","execPrice","tradeTicker","tradePrice","tradeCurrency","tradeTargetId","completionSnapshot"])delete b[key];}
+    });
+    const applied=back?allocLink.shift({...back,saveSource:true,atomic:source.options},commit):allocLink.uncheck(r.key,trade,true,commit,source.options);
+    return source.finish(applied);
   }
   function writeFill(id,r,b,lead=null,quantityOnly=false){
     const found=activeFound(id),plan=found?.it.buyPlan;if(!plan)return render();
     const ids=lead?[lead.id]:[];
     if(!preparePurchaseTrade(found.it,r.key,ids))return rejectPurchaseEdit();
-    const snapshot=JSON.stringify(plan);
-    const commit=()=>{if(!preparePurchaseTrade(found.it,r.key,ids)||found.it.buyPlan!==plan||JSON.stringify(plan)!==snapshot)return false;
+    const stageIndex=plan.stages?.indexOf(r.stage);
+    const completed=!r.done&&!quantityOnly&&(r.line?b.shares>=b.plannedShares:b.done===true);
+    const atomic=completed||atomicPurchaseEdit(),source=purchaseEditSource(found.it,r.key,stageIndex,r.line?.key,ids,atomic);
+    const afterApply=completed&&typeof purchaseHistory==="object"?allocation=>{
+      const written=source.written;
+      const accounts=purchaseTargets(allocation,prices,written,written.buyPlan).map(row=>row.it);
+      const saved=purchaseHistory.capture(accounts,prices,assetFx(prices,allocation));
+      if(saved)(r.line?b:written.buyPlan.stages[stageIndex]).completionSnapshot=saved;
+    }:undefined;
+    // 다시 열린 회차나 이미 완료한 체결의 정정은 과거의 다른 시점으로 덮어쓰지 않는다.
+    if(r.done&&r.shares!==b.shares||!r.done&&!completed)delete b.completionSnapshot;
+    const commit=source.change((live,stage)=>{
       if(!r.recorded)dropTrades(k=>k===r.key); // 체결 기록이 없는 회차의 반영 기록은 지운 계획의 것(dropTrades 주석)
-      if(r.line)plan.buys={...purchaseBuys(plan),[r.line.key]:b};
-      else{delete r.stage.done;delete r.stage.partial;Object.assign(r.stage,b);}
-      return r.key;};
+      if(r.line)live.buys={...purchaseBuys(live),[r.line.key]:b};
+      else{delete stage.done;delete stage.partial;delete stage.completionSnapshot;Object.assign(stage,b);}
+    });
     // 반영을 확인할 수 없는 옛 기록의 수량 보충은 반영액 정정이 아니다. 기존 원장·계좌를 건드리지 않고 원본만 저장한다.
     if(quantityOnly){
-      if(!commit())return rejectPurchaseEdit();
-      const applied=saveSection("allocation");
-      if(applied===false)return rejectPurchaseEdit();
-      render();return applied;
+      const change=()=>commit()?saveSection("allocation"):false;
+      return source.finish(atomic&&assetStore.saveAllocationTrade?assetStore.saveAllocationTrade(change,source.options):change());
     }
     if(r.recorded){
       const t=buyTrade(found.it,plan,b),dq=(finite(b.shares)||0)-r.shares,dv=(finite(b.actual)||0)-(r.actual||0);
-      const applied=lead?allocLink.shift({key:r.key,ticker:assetTradeTicker(r.tradeItem),targetId:lead.id,trade:{...t,sign:dq<0||!dq&&dv<0?-1:1,qty:Math.abs(dq),value:Math.abs(dv)},total:{qty:t.qty,value:t.value},saveSource:true},commit)
-        :allocLink.rescale(r.key,t,true,commit,r.line||finite(b.plannedShares)!==null?recordedShares(r.key,oldBuy(plan,r)):null);
-      if(applied===false)return rejectPurchaseEdit();
-      render();return applied;
+      return source.finish(lead?allocLink.shift({key:r.key,ticker:assetTradeTicker(r.tradeItem),targetId:lead.id,trade:{...t,sign:dq<0||!dq&&dv<0?-1:1,qty:Math.abs(dq),value:Math.abs(dv)},total:{qty:t.qty,value:t.value},saveSource:true,afterApply,atomic:source.options},commit)
+        :allocLink.rescale(r.key,t,true,commit,r.line||finite(b.plannedShares)!==null?recordedShares(r.key,oldBuy(plan,r)):null,afterApply,source.options));
     }
-    const applied=allocLink.check({key:r.key,saveSource:true,replaceReflection:true,ticker:b.tradeTicker||found.it.ticker,ownId:r.targetId||id,targetId:r.targetId||id,trade:buyTrade(found.it,plan,b),label:`${found.it.name} 분할매수 ${r.label}`,prefer:[`buy:${id}:`],redraw:()=>{if(focusedPurchaseEdit())redrawLater=true;else render();},commit});
+    const applied=allocLink.check({key:r.key,saveSource:true,replaceReflection:true,ticker:b.tradeTicker||found.it.ticker,ownId:r.targetId||id,targetId:r.targetId||id,trade:buyTrade(found.it,plan,b),label:`${found.it.name} 분할매수 ${r.label}`,prefer:[`buy:${id}:`],redraw:redrawPurchaseEdit,commit,afterApply,atomic:source.options});
     // 계좌 선택 대기와 즉시 반영 거절 모두 다음 입력으로 이동하지 않는다.
     if(!applied)purchaseEditRejected=true;
-    return applied;
+    return atomic&&applied?.then?applied.then(source.report):applied;
   }
   // 체크 전에도 누적 주수만 입력한다(체결 금액 칸 없음). 기준가가 있어야 새 체결을 기록하고, 예정액이 없는 직접 입력은 가격·수량·환율로 금액을 계산한다.
   // 금액은 양수만 기록하며 잔량은 유지한다. 체크는 잔량까지 전부 체결한 상태만 표시한다. 0·체크 해제는 기준가 없이도 취소한다.
@@ -1189,7 +1368,7 @@ function renderPurchases(){
     if(follow&&!uniqueItem(lead.id))return rejectPurchaseEdit();
     if(!r.recorded&&!(r.plannedShares>0))return rejectPurchaseEdit();
     if(!(r.price>0))return rejectPurchaseEdit();
-    const old=oldBuy(plan,r),fill=fills.get(r.key),qty=r.recorded?r.shares:0,rate=planCurrency(plan,found.it)==="USD"?assetFx(prices,doc.allocation):1;
+    const old=oldBuy(plan,r),fill=r.fill,qty=r.recorded?r.shares:0,rate=planCurrency(plan,found.it)==="USD"?assetFx(prices,doc.allocation):1;
     const ledger=r.recorded?doc.allocation?.trades?.[r.key]:null,reflected=purchaseReflectionKnown(ledger);
     const noActual=r.recorded&&!!r.stage&&plus(old?.actual)===null&&plus(old?.amount)!==null;
     const ledgerActual=noActual&&reflected&&finite(ledger.qty)===qty?plus(ledger.value):null;
@@ -1211,11 +1390,14 @@ function renderPurchases(){
     else{delete b.done;delete b.partial;if(!r.unknownTarget&&((quantityOnly&&r.done)||n>=target))b.done=true;else b.partial=true;}
     return writeFill(id,ledgerActual===null?r:{...r,actual:ledgerActual},b,follow?lead:null,quantityOnly);
   }
-  all("[data-purchase-done], [data-purchase-buy]").forEach(x=>x.onchange=()=>{
-    const id=x.dataset.purchaseDone||x.dataset.purchaseBuy,r=inputRow(id,x);if(!r)return render();
-    if(!x.checked)return clearFill(id,r);
-    if(r.plannedShares!==null)return fillShares(id,r,r.plannedShares);
-    return render();
+  all("[data-purchase-done], [data-purchase-buy]").forEach(x=>{
+    const id=x.dataset.purchaseDone||x.dataset.purchaseBuy,r=inputRow(id,x);
+    bindPurchaseAccountAction(x,checked=>{
+      const current=inputRow(id,x);if(!current||checked&&current.done)return render();
+      if(!checked)return clearFill(id,current);
+      if(current.plannedShares!==null)return fillShares(id,current,current.plannedShares);
+      return render();
+    },{checkbox:true,read:()=>x.checked,row:r?.key});
   });
   const quantityInputSelector="[data-purchase-shares], [data-purchase-buy-shares]";
   const execInputSelector="[data-purchase-exec]";
@@ -1245,7 +1427,7 @@ function renderPurchases(){
       if(!noInput()){discard();return;}
       saved.then(ok=>{
         const [fresh,...duplicates]=currentRows();
-        if(ok===false||!valid()||duplicates.length||!fresh||planStamp(fresh)!==stamp||!noInput()){discard();return;}
+        if(ok===false||!valid()||duplicates.length||!fresh||planStamp(fresh)!==(handoff.committedPlan?planStamp(handoff.committedPlan):handoff.rebound?planStamp(handoff.rebound):stamp)||!noInput()){discard();return;}
         // 저장 알림을 받지 않은 환경에서도 새 입력을 그린 다음 이동한다.
         if(redrawLater||doc!==assetStore.doc)render();
         focus();
@@ -1254,75 +1436,66 @@ function renderPurchases(){
       const [fresh,...duplicates]=currentRows();
       // 동기 저장은 그 자리에서 바뀐 DOM이 확정된다.
       if(activeFound(id)?.it===record&&record.buyPlan===plan||
-        saved!==false&&!duplicates.length&&fresh?.buyPlan&&planStamp(fresh)===planStamp(handoff.rebound??record))focus();
+        saved!==false&&!duplicates.length&&fresh?.buyPlan&&planStamp(fresh)===planStamp(handoff.committedPlan??handoff.rebound??record))focus();
       else discard();
     }
   }
-  function bindRowInput(x,selector,apply){
+  function bindRowInput(x,selector,read,priceEdit=false){
     const id=inputOwner(x),record=activeFound(id)?.it,plan=record?.buyPlan,r=inputRow(id,x);
-    const key=r?.key;
-    if(plan&&key){
-      const {stages,buys,...settings}=plan;
-      purchaseRowInputs.set(x,{key,record,stamp:JSON.stringify([record.ticker,record.tradeTicker,settings,oldBuy(plan,r),
-        r.price,r.shares,r.plannedShares,r.actual,r.targetId,doc.allocation?.trades?.[key]])});
-    }
-    x.onchange=()=>{
-      if(record&&(!findItemByRef(record)||doc!==assetStore.doc)){
-        // 먼저 저장한 회차가 문서를 복제해도 편집하던 칸은 남긴다. blur에서는 최신 핸들러로 한 번만 넘긴다.
-        const prior=purchaseRowInputs.get(x),value=x.value;
-        render();
-        const fresh=key&&findRowInput(selector,id,key);
-        if(!fresh||fresh===x||purchaseRowInputs.get(fresh)?.stamp!==prior?.stamp){
-          alert("편집 중 회차나 계획이 변경되었습니다. 새 기록을 확인한 뒤 다시 입력해 주세요.");
-          return rejectPurchaseEdit();
-        }
-        // 새 핸들러가 저장할 계획을 사용한다. 누른 목적 회차의 근거도 그대로일 때만 초점을 잇는다.
-        // 이 대조는 저장 전이므로 같은 회차를 수정해 정상적으로 바뀐 내용과 외부 교체를 혼동하지 않는다.
-        rebindPurchaseHandoff(x);
-        fresh.value=value;return rememberPurchaseSave(x,fresh.onchange());
-      }
-      return rememberPurchaseSave(x,apply(x,id));
-    };
+    const key=r?.key,prior=plan&&key?{key,record,stamp:purchaseRowStamp(record,r)}:null;
+    if(prior)purchaseRowInputs.set(x,prior);
+    bindPurchaseInput(x,read,value=>{
+      if(record&&(!findItemByRef(record)||doc!==assetStore.doc))
+        return renderPurchases({field:x,id,prior,value,priceEdit});
+      return priceEdit?repriceFill(x,id,value):fillShares(id,r,value);
+    });
     if(x.closest?.("#purchaseTable.btc"))return;
-    let prior=null;
+    let pressedEdit=null;
     x.onpointerdown=e=>{
       const active=focusedPurchaseEdit();
-      prior=!x.disabled&&e.button===0&&active!==x?active:null;
-      if(prior){purchasePointerDown=true;e.preventDefault();}
+      pressedEdit=!x.disabled&&e.button===0&&active!==x?active:null;
+      if(pressedEdit){purchasePointerDown=true;e.preventDefault();}
     };
-    x.onpointercancel=()=>{prior=null;};
+    x.onpointercancel=()=>{pressedEdit=null;};
     x.onclick=()=>{
-      const edit=prior;prior=null;if(!edit||edit!==focusedPurchaseEdit())return;
+      const edit=pressedEdit;pressedEdit=null;if(!edit||edit!==focusedPurchaseEdit())return;
       purchasePointerDown=false;purchaseEditRejected=false;
       handoffRowFocus(edit,selector,id,key,record);
     };
   }
-  all(quantityInputSelector).forEach(x=>bindRowInput(x,quantityInputSelector,(x,id)=>fillShares(id,inputRow(id,x),numIn(x.value))));
+  all(quantityInputSelector).forEach(x=>bindRowInput(x,quantityInputSelector,()=>numIn(x.value)));
   all("[data-purchase-partial]").forEach(x=>{x.indeterminate=true;});
   // 도달 상자의 [체결]은 그 회차 체크박스를 켠 것과 같은 경로(잔량까지 체결)다.
   // 편집 입력의 blur 저장이 다시 그리면 이 렌더의 rowData는 옛 값이 된다. 그래서 버튼은 blur 뒤 가장 최근 렌더가 등록한 actPurchaseRow를 부른다.
   actPurchaseRow=(id,key,stageIndex)=>{
     const stage=key===undefined?planOf(id)?.stages?.[Number(stageIndex)]:null;
     const r=rowData.get(key!==undefined?`buy:${id}:${key}`:stage?`buy:${id}:${stage.id||`#${stageIndex}`}`:"");if(!r||r.done||r.plannedShares===null)return render();
-    fillShares(id,r,r.plannedShares);
+    return fillShares(id,r,r.plannedShares);
   };
-  all("[data-purchase-act]").forEach(b=>bindPurchaseAccountAction(b,()=>actPurchaseRow?.(b.dataset.purchaseAct,b.dataset.key,b.dataset.stage)));
+  all("[data-purchase-act]").forEach(b=>bindPurchaseAccountAction(b,()=>actPurchaseRow?.(b.dataset.purchaseAct,b.dataset.key,b.dataset.stage),
+    {row:inputKey(b.dataset.purchaseAct,b,planOf(b.dataset.purchaseAct))}));
   // 체결가는 당시 실제 매수 종목(tradeTicker, 없으면 계획 종목) 1주·1 BTC의 회차 평균이며 통화는 tradeCurrency → 계획 통화다.
   // 표시는 execPrice → tradePrice → price. 입력 때만 양수를 execPrice에 저장하고 빈칸·기본값(tradePrice → price)은 delete한다.
   // 기준가·수량·배분용 금액·자산 보유는 재계산하지 않고 평균매수가만 allocLink.reprice로 맞춘다. 수량 정정은 기존 execPrice를 유지한다(fillShares의 old 복사).
-  all(execInputSelector).forEach(x=>bindRowInput(x,execInputSelector,(x,id)=>{
-    if(!moneyInputValidate(x)){x.reportValidity();return rejectPurchaseEdit();}
-    const n=numIn(x.value);if(n!==null&&n<=0){x.setCustomValidity("체결가는 0보다 큰 숫자로 입력해 주세요.");x.reportValidity();return rejectPurchaseEdit();}
+  all(execInputSelector).forEach(x=>bindRowInput(x,execInputSelector,()=>{
+    if(!moneyInputValidate(x)){x.reportValidity();return;}
+    const n=numIn(x.value);if(n!==null&&n<=0){x.setCustomValidity("체결가는 0보다 큰 숫자로 입력해 주세요.");x.reportValidity();return;}
+    return n;
+  },true));
+  function repriceFill(x,id,n){
     const found=activeFound(id),plan=found?.it.buyPlan,b=x.dataset.key!==undefined?purchaseBuys(plan)[x.dataset.key]:plan?.stages?.[Number(x.dataset.stage)];
     if(!b||x.dataset.key===undefined&&!purchaseStageRecorded(b))return rejectPurchaseEdit();
     const key=`buy:${id}:${x.dataset.key??b.id??`#${x.dataset.stage}`}`;
     const execPrice=n===null||n===finite(execBase(b))?undefined:n,trade=buyTrade(found.it,plan,{...b,execPrice});
     if(!preparePurchaseTrade(found.it,key))return rejectPurchaseEdit();
-    const applied=allocLink.reprice(key,trade,()=>{if(execPrice===undefined)delete b.execPrice;else b.execPrice=execPrice;return key;});
-    if(applied===false)return rejectPurchaseEdit();
-    render();return applied;
-  }));
-  all("[data-purchase-alert-all]").forEach(button=>button.onclick=()=>{
+    const atomic=atomicPurchaseEdit(),source=purchaseEditSource(found.it,key,Number(x.dataset.stage),x.dataset.key,[],atomic);
+    const commit=source.change((_plan,fill)=>{
+      if(!Object.is(fill.execPrice,execPrice))delete fill.completionSnapshot;
+      if(execPrice===undefined)delete fill.execPrice;else fill.execPrice=execPrice;
+    });
+    return source.finish(allocLink.reprice(key,trade,commit,source.options));
+  }
+  all("[data-purchase-alert-all]").forEach(button=>bindPurchaseAccountAction(button,()=>{
     const item=selected&&button.dataset.purchaseAlertAll===String(selected.it.id??"")?findItemByRef(selected.it)?.it:uniqueItem(button.dataset.purchaseAlertAll)?.it;
     if(!item?.buyPlan)return;
     const on=button.dataset.on==="on",onAt=on?new Date().toISOString():null;
@@ -1332,13 +1505,13 @@ function renderPurchases(){
       if(onAt)n.onAt=onAt;
       delete n.keys;plan.notify=n;(plan.stages||[]).forEach(stage=>delete stage.notify);
     }
-    saveSection("allocation");render();
-  });
+    const saved=saveSection("allocation");render();return saved;
+  }));
 }
 // ---------- 계획 창 ----------
 // 종목은 검색 목록에서 고른다(이름·그룹·소분류·종목 코드, 띄어 쓴 낱말이 모두 들어간 종목). 이미 계획이 있는 종목을 고르면 그 계획을 연다. 수정할 때는 종목 고정.
 // 새 방식은 이동평균선 돌파(기본)·매수대기. 기존 직접 입력을 포함해 체결 기록이 있으면 방식을 바꾸지 않는다.
-let purchaseDraft=null,editing=null,editingOpened=null,budgetAuto=true,originalMode="lines",openedBudget=null;
+let purchaseDraft=null,editing=null,editingOpened=null,budgetAuto=true,originalMode="lines",openedBudget=null,purchaseDialogSaving=false;
 const form=()=>el("purchaseForm"), pickedItem=()=>editing?resolveOpenedPurchase(editingOpened):uniqueItem(form().item.value), mode=()=>form().mode.value;
 const draftCurrency=()=>{const it=pickedItem()?.it;return purchaseDraft?.currency||quoteOf(it)?.currency||form().manualCurrency.value||"KRW";};
 // 검색 목록·고른 종목 한 줄의 설명(이스케이프는 item-search.js).
@@ -1501,8 +1674,23 @@ function renderPurchaseDraft(){
   all("[data-purchase-remove]").forEach(b=>b.onclick=()=>{const i=Number(b.dataset.purchaseRemove);if(purchaseStageRecorded(stages[i])&&!confirm(`${i+1}차의 체결 기록과 잔량도 삭제할까요?`))return;stages.splice(i,1);renderPurchaseDraft();});
 }
 function openPurchase(target){
+  if(purchaseDialogSaving)return;
   doc=assetStore.doc;
   const found=target&&typeof target==="object"?findItemByRef(target):target?uniqueItem(target):null,f=form(),d=dlg("purchaseDialog"),s=allocationSummary(doc.allocation,prices);
+  // 저장할 값을 복사한 뒤 잠금을 기다리는 동안 같은 창의 후속 입력을 받지 않는다.
+  function finishDialogSave(change,finish){
+    let deferred=false;
+    const saved=assetStore.saveAllocationTrade(change,{onDeferred:()=>{deferred=true;}});
+    const complete=ok=>{
+      if(deferred){doc=assetStore.doc;alert(tradeStorage.deferred);return false;}
+      return finish(ok);
+    };
+    if(!saved?.then)return complete(saved);
+    purchaseDialogSaving=true;f.inert=true;d.setAttribute("aria-busy","true");
+    return saved.then(complete,()=>complete(false)).finally(()=>{
+      purchaseDialogSaving=false;f.inert=false;d.setAttribute("aria-busy","false");
+    });
+  }
   if(target&&!found){if(typeof alert==="function")alert("같은 ID이거나 삭제된 분할매수 종목이라 창을 열 수 없습니다.");return;}
   if(!found&&purchaseItems().every(({it})=>linkedPlans(it,s).length)){alert("모든 종목에 분할매수 계획이 있습니다. 종목 이름 옆 연필로 기존 계획을 수정하세요.");return;}
   editing=found;
@@ -1526,6 +1714,7 @@ function openPurchase(target){
   el("purchaseDelete").hidden=!found;
   // 계획 삭제는 실제 체결로 바뀐 자산 보유량을 되돌리지 않고, 그 계획의 반영 기록만 함께 지운다(dropTrades). 그 종목의 화면 상태도 지운다(clearPurchaseScreen).
   el("purchaseDelete").onclick=()=>{
+    if(purchaseDialogSaving)return false;
     assetStore.absorbLocal?.();
     const live=resolveOpenedPurchase(editingOpened);
     if(!live){if(typeof alert==="function")alert("동기화에서 분할매수 계획이 바뀌었거나 삭제되어 삭제하지 않았습니다. 창을 닫고 다시 열어 주세요.");return;}
@@ -1533,13 +1722,31 @@ function openPurchase(target){
     if(!purchaseTradeKeySafe(live.it)||!allocLink.prepareTrade(keys)||assetStore.doc!==openedDoc){warnDuplicatePurchaseTrade();return;}
     if(!confirm(`'${live.it.name}' 분할매수 계획과 체결 기록을 삭제할까요?`))return;
     if(!allocLink.prepareTrade(keys)||assetStore.doc!==openedDoc){warnDuplicatePurchaseTrade();return;}
-    delete live.it.buyPlan;clearPurchaseScreen(live.it.id);dropTrades(k=>k.startsWith(prefix));saveSection("allocation");doc=assetStore.doc;editing=null;editingOpened=null;selectPurchaseRecord(purchaseItems().find(({it})=>it.buyPlan)?.it||null,false);d.close();render();
+    const id=live.it.id,finish=ok=>{
+      doc=assetStore.doc;
+      if(ok===false){alert("계획을 삭제하지 않았습니다. 기록과 저장 상태를 확인해 주세요.");return false;}
+      clearPurchaseScreen(id);doc=assetStore.doc;editing=null;editingOpened=null;
+      selectPurchaseRecord(purchaseItems().find(({it})=>it.buyPlan)?.it||null,false);d.close();render();return true;
+    };
+    if(atomicPurchaseEdit()&&assetStore.saveAllocationTrade){
+      return finishDialogSave(()=>{
+        doc=assetStore.doc;const current=uniqueItem(id)?.it;
+        if(!current?.buyPlan||!d.open)return false;
+        delete current.buyPlan;dropTrades(k=>k.startsWith(prefix));return saveSection("allocation");
+      },finish);
+    }
+    delete live.it.buyPlan;dropTrades(k=>k.startsWith(prefix));saveSection("allocation");return finish(true);
   };
-  f.onsubmit=e=>{e.preventDefault();doc=assetStore.doc;
+  f.onsubmit=e=>{e.preventDefault();if(purchaseDialogSaving)return false;assetStore.absorbLocal?.();doc=assetStore.doc;
     if(editing&&!resolveOpenedPurchase(editingOpened)){if(typeof alert==="function")alert("동기화에서 분할매수 계획이 바뀌었거나 삭제되어 저장하지 않았습니다. 창을 닫고 다시 열어 주세요.");return;}
     const item=pickedItem()?.it;if(!item){alert("분할매수할 종목을 고르세요.");picker().focus();return;}
     if(!editing&&linkedPlans(item,allocationSummary(doc.allocation,prices)).length){alert("같은 종목의 다른 계좌 줄에 분할매수 계획이 있습니다. 기존 계획을 수정하세요.");return;}
-    const draft=purchaseDraft;
+    const draft=purchaseDraft,openedPlan=editingOpened?.raw?JSON.parse(editingOpened.raw).buyPlan:null;
+    const tracked=atomicPurchaseEdit()||typeof purchaseHistory==="object"&&purchaseHistory.planHasCompletion(openedPlan);
+    // 예정 회차 편집은 보존하되, 창을 연 뒤 다른 탭에서 체결이 바뀌었다면 옛 사본 전체를 쓰지 않는다.
+    if(tracked&&["stages","buys"].some(field=>JSON.stringify(openedPlan?.[field])!==JSON.stringify(item.buyPlan?.[field]))){
+      alert("편집 중 체결 기록이 바뀌었습니다. 창을 다시 열어 최신 회차를 확인해 주세요.");return false;
+    }
     if(mode()!==originalMode&&(Object.keys(purchaseBuys(draft)).length||(draft.stages||[]).some(purchaseStageRecorded))){alert("체결 기록이 있어 방식을 바꿀 수 없습니다.");return;}
     const invalid=[...d.querySelectorAll("input[data-money]")].find(x=>!x.disabled&&!x.hidden&&!x.closest("[hidden]")&&!moneyInputValidate(x));
     if(invalid){invalid.reportValidity();return;}
@@ -1566,7 +1773,20 @@ function openPurchase(target){
       delete draft.wait;delete draft.lines;delete draft.buys;delete draft.ladder;if(draft.notify){delete draft.notify.keys;if(!Object.keys(draft.notify).length)delete draft.notify;}
       if(draftCurrency()==="USD"&&draft.stages.some(x=>finite(x.price)!==null))draft.currency="USD";else delete draft.currency;
     }
-    setText(draft,"cardName",f.cardName.value);setText(draft,"note",f.note.value);item.buyPlan=draft;clearPurchaseMemoEdit(item.id);if(editing)clearPurchaseMemoEdit(editing.it.id);editing=null;editingOpened=null;selectPurchaseRecord(item);saveSection("allocation");d.close();render();};
+    setText(draft,"cardName",f.cardName.value);setText(draft,"note",f.note.value);
+    if(tracked&&assetStore.saveAllocationTrade){
+      const id=item.id,opened=editingOpened,changes=JSON.parse(JSON.stringify(draft)),finish=ok=>{
+        doc=assetStore.doc;
+        if(ok===false){alert("계획을 저장하지 않았습니다. 최신 기록과 저장 상태를 확인해 주세요.");return false;}
+        clearPurchaseMemoEdit(id);editing=null;editingOpened=null;selectPurchaseRecord(uniqueItem(id)?.it);d.close();render();return true;
+      };
+      return finishDialogSave(()=>{
+        doc=assetStore.doc;const current=uniqueItem(id)?.it;
+        if(!current||!d.open||editingOpened!==opened)return false;
+        current.buyPlan=changes;return saveSection("allocation");
+      },finish);
+    }
+    item.buyPlan=draft;clearPurchaseMemoEdit(item.id);if(editing)clearPurchaseMemoEdit(editing.it.id);editing=null;editingOpened=null;selectPurchaseRecord(item);saveSection("allocation");d.close();render();};
   if(!d.open)d.showModal();
   if(!found&&matchMedia("(hover:hover) and (pointer:fine)").matches)picker().focus();
 }
@@ -1586,7 +1806,8 @@ function redrawIdle(){
 function initialize(){
   if(initialized)return;initialized=true;
   let resizeTimer=0;globalThis.addEventListener?.("resize",()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{const w=el("buysView")?.querySelector?.(".bp-plot")?.clientWidth;if(w>0&&Math.abs(w-purchasePlotW)>1)redrawIdle();},150);}); // 곡선 그래프 폭 맞춤
-  el("purchaseDialog").querySelectorAll("[data-close]").forEach(b=>b.onclick=()=>dlg("purchaseDialog").close());
+  el("purchaseDialog").querySelectorAll("[data-close]").forEach(b=>b.onclick=()=>{if(!purchaseDialogSaving)dlg("purchaseDialog").close();});
+  el("purchaseDialog").addEventListener("cancel",e=>{if(purchaseDialogSaving)e.preventDefault();});
   el("purchaseDialog").addEventListener("close",()=>{if(redrawLater)redrawIdle();});
   const f=form();picker();
   f.lineEnd.oninput=f.lineLastPeriod.oninput=()=>renderLines();f.lineLastUnit.onchange=()=>renderLines();
@@ -1610,7 +1831,7 @@ function initialize(){
     renderDraft();});
   f.manualCurrency.onchange=()=>{if(f.manualCurrency.value==="USD")purchaseDraft.currency="USD";else delete purchaseDraft.currency;renderPurchaseDraft();};
   // 늦게 끝난 저장이 다음 터치나 키보드 이동에서 얻은 초점을 되찾지 않는다.
-  for(const event of ["pointerdown","keydown","focusin"])document.addEventListener(event,()=>{purchaseHandoff=null;},true);
+  for(const event of ["pointerdown","keydown","focusin"])document.addEventListener(event,()=>{purchaseHandoff=null;if(event!=="focusin")purchaseActionRequest=null;},true);
   document.addEventListener("focusout",()=>setTimeout(()=>{if(redrawLater)redrawIdle();},0));
   const releasePurchasePointer=()=>{if(!purchasePointerDown)return;purchasePointerDown=false;if(redrawLater)redrawIdle();};
   document.addEventListener("pointerup",()=>{if(purchasePointerDown)setTimeout(releasePurchasePointer,0);});

@@ -56,12 +56,50 @@ function stageTrade(change){
   finally{doc=previous;tradeDraft=null;}
   return draft;
 }
+// 완료 입력은 잠금을 기다리는 동안 원본을 고치지 않는다. 입력·계좌·원장을
+// 검증한 동기 콜백을 한 번 실행한 뒤, 확정된 구역 한 개만 기기에 쓴다.
+function saveAllocationTrade(change,{onWait=()=>{},onDeferred=()=>{}}={}){
+  const requested=doc,expected=JSON.stringify(doc),raw=lastRaw;
+  const failed=()=>{setLocalSaveFailed(true);return false;};
+  const execute=()=>{
+    try{linkedStorage?.requireReady();}catch{return failed();}
+    if(doc!==requested||JSON.stringify(doc)!==expected||raw!==lastRaw||raw!==assetRaw()){
+      absorbLocal();
+      return false;
+    }
+    const before=doc,draft={notices:[]};
+    doc=JSON.parse(expected);tradeDraft=draft;
+    let result;
+    try{result=change();}
+    catch{result=null;}
+    finally{doc=before;tradeDraft=null;}
+    if(result===null)return failed();
+    if(!result||!draft.candidate)return false;
+    if(raw!==assetRaw()||!writeLocal(draft.candidate))return failed();
+    keepMerged(draft.merged);scheduleAssetSync(1500);emit("change");
+    draft.notices.forEach(show=>show());
+    return true;
+  };
+  const rejected=error=>{
+    if(!linkedStorage?.isDeferred(error))return failed();
+    onDeferred();return false;
+  };
+  try{
+    const saved=linkedStorage?linkedStorage.saveWhenReady(execute,onWait):execute();
+    return saved?.then?saved.catch(rejected):saved;
+  }catch(error){return rejected(error);}
+}
+function afterAllocationSave(show){
+  if(tradeDraft?.notices)tradeDraft.notices.push(show);
+  else show();
+}
 function acceptTrade(draft){
   acceptLocal(draft.candidate,draft.after);
   keepMerged(draft.merged);scheduleAssetSync(1500);emit("change");
 }
+const mergeWithPurchaseHistory=(...args)=>typeof purchaseHistory==="object"?purchaseHistory.merge(...args):mergeAssets(...args);
 function mergeLocalAssets(mine,other){
-  try{return mergeAssets(mine,other,lastLocal);}
+  try{return mergeWithPurchaseHistory(mine,other,lastLocal);}
   catch(error){setLocalSaveFailed(true);setAssetSync("error",error.message);return null;}
 }
 function saveSection(...args){
@@ -81,15 +119,26 @@ function saveSectionNow(section,replacement){
   const latest=cleanAssets(readJson(A_KEY,null));
   // 자산 배분 목표가 바뀐 분할매수 계획은 같은 저장에서 옛 계획 목표·총 매수 금액을 맞춘다(assets-calc.js syncPurchaseTargets). 동기화·복원으로 받은 기록은 다시 계산하지 않는다.
   if(!replacing&&section==="allocation"&&next.allocation)syncPurchaseTargets(lastLocal.allocation,next.allocation,visiblePrices());
+  if(!replacing&&section==="allocation"&&typeof purchaseHistory==="object")purchaseHistory.invalidate(lastLocal.allocation,next.allocation);
   if(next[section])next[section].savedAt=new Date().toISOString();
+  const checkCompletion=section==="allocation"&&typeof purchaseHistory==="object";
+  const changedCompletion=value=>checkCompletion&&purchaseHistory.snapshotChanged(lastLocal.allocation,value.allocation);
+  const requestedCompletion=changedCompletion(next);
+  const failCompletion=changed=>{
+    if(changed&&!replacing&&!tradeDraft)doc=JSON.parse(JSON.stringify(lastLocal));
+    return false;
+  };
   const merged=mergeLocalAssets(next,latest);
-  if(!merged)return false;
+  if(!merged)return failCompletion(requestedCompletion);
   const candidate=JSON.parse(JSON.stringify(merged.doc));
   if(tradeDraft){
     Object.assign(tradeDraft,{merged,candidate,after:JSON.stringify(candidate)});return true;
   }
-  if(linkedStorage?.pending()){setLocalSaveFailed(true);return false;}
-  if(replacing){if(!writeLocal(candidate))return false;}else{doc=candidate;writeLocal();}
+  const completionEdit=requestedCompletion||changedCompletion(candidate);
+  if(linkedStorage?.pending()){setLocalSaveFailed(true);return failCompletion(completionEdit);}
+  if(replacing||completionEdit){
+    if(!writeLocal(candidate))return failCompletion(completionEdit);
+  }else{doc=candidate;writeLocal();}
   keepMerged(merged);scheduleAssetSync(1500);emit("change");return replacing||!localSaveFailed;
 }
 // 저장 버튼을 누를 때만 기록을 갱신한다. 다른 탭의 최신 입력·최단 기록을 먼저 합치고, 브라우저 저장 실패 시 기존 상태를 유지한다.
@@ -99,7 +148,7 @@ function saveSavingsMilestone(record){
 function saveSavingsMilestoneNow(record){
   const n=ymNum(record?.ym), latest=cleanAssets(readJson(A_KEY,null)), best=earlierSavingsRecord(doc.savings?.milestoneRecord,latest?.savings?.milestoneRecord);
   if(n===null||(best&&n>=ymNum(best.ym)))return false;
-  const result=mergeAssets(doc,latest,lastLocal),merged=result.doc;if(!merged.savings)return false;
+  const result=mergeWithPurchaseHistory(doc,latest,lastLocal),merged=result.doc;if(!merged.savings)return false;
   const age=finite(record.age), next={...merged,savings:{...merged.savings,milestoneRecord:{ym:record.ym,...(age!==null?{age}:{})},savedAt:new Date().toISOString()}};
   if(!writeLocal(next)){setAssetSync("error","최단 기록을 이 기기에 저장하지 못했습니다. 브라우저 저장 공간을 확인해 주세요.");return false;}
   keepMerged(result);scheduleAssetSync(1500);emit("change");return true;
@@ -268,7 +317,7 @@ async function syncAssetRecords(cfg,skipPrices){
     }
     aSync.remote={repo:cfg.repo,doc:A};
     if(!base&&A&&differing(local,A).length){aSync.choice=true;setAssetSync("choose");return null;}
-    result=mergeAssets(local,A,base);
+    result=mergeWithPurchaseHistory(local,A,base);
     if(!skipPrices&&result.doc.allocation&&fillBases(result.doc.allocation,visiblePrices())){
       result.doc.allocation.savedAt=new Date().toISOString();
     }
@@ -319,7 +368,7 @@ async function syncAssets(beforePriceCollection=false,{skipPrices=false}={}){
           aSync.choice=true;if(redraw)emit("change");setAssetSync("choose");return "choose";
         }
         aSync.choice=false;
-        const result=mergeAssets(doc,remote.doc,base),merged=result.doc;
+        const result=mergeWithPurchaseHistory(doc,remote.doc,base),merged=result.doc;
         keepMerged(result);
         if(JSON.stringify(merged)!==JSON.stringify(doc)){doc=JSON.parse(JSON.stringify(merged));writeLocal();redraw=true;}
         const quotes=visiblePrices();
@@ -417,7 +466,7 @@ function start(readPlannerPrices=null){
 }
 return {get doc(){return doc;},get localSaveFailed(){return localSaveFailed;},get prices(){return visiblePrices();},get corporateActions(){return corporateActions();},get priceMessage(){return priceMessage;},get missingPriceMessage(){return missingPriceMessage();},get priceRefreshing(){return priceRefreshBusy;},get status(){return {...aSync};},
   get notice(){return notice();},config:assetConfig,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,acceptPrices,choose,renderNotice,absorbLocal,
-  stageTrade,acceptTrade,tradeStamp:()=>JSON.stringify([lastRaw,doc]),tradeCurrent:()=>lastRaw===assetRaw(),tradeSaveFailed:()=>setLocalSaveFailed(true),
+  stageTrade,acceptTrade,tradeStamp:()=>JSON.stringify([lastRaw,doc]),saveAllocationTrade,afterAllocationSave,tradeCurrent:()=>lastRaw===assetRaw(),tradeSaveFailed:()=>setLocalSaveFailed(true),
   recordsStatus:setAssetSync,acceptRecords,keepMerged,
   recovery:()=>readJson(A_RECOVERY_KEY,[]),subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);}};
 })();

@@ -5498,3 +5498,133 @@ test('4차: 옛 단일 ETF와 새 목록이 충돌하면 선택한 ETF와 다른
     assert.deepEqual(readPair(h)[0].rebuy,selected);
   }
 });
+
+test('완료 평단은 Records ref 충돌을 재시도해도 회차·원장과 한 자산 파일 안에서 게시한다',async()=>{
+  const init=makePlanHarness({realStorage:true,alloc:testAllocation([{...testAsset('acct','111111',1),averagePrice:10000,
+    buyPlan:{stages:[{id:'s',price:10000,shares:1}]}}])});
+  const base=readPair(init),server=gitRecords(base);
+  const local=plain(base);const a=local[1].allocation,it=a.groups[0].items[0],at='2026-12-07T13:00:00.000Z';
+  const photo=[at,[['acct','111111','KRW',2,10000]]],key='buy:acct:s';
+  it.shares=2;Object.assign(it.buyPlan.stages[0],{done:true,actual:1,completionSnapshot:photo});
+  a.trades={[key]:{at,qty:1,price:10000,value:1,items:[{id:'acct',shares:1,execPrice:10000}]}};
+  const h=makePlanHarness({realStorage:true,storage:makeStorage({
+    [plannerTradeKey]:JSON.stringify(local[0]),[assetTradeKey]:JSON.stringify(local[1]),
+  })});
+  vm.runInContext(loadFile('purchase-history.js'),h.ctx);
+  connectRecords(h,server,base);
+  server.beforeRef=()=>{
+    server.beforeRef=null;const concurrent=plain(base[1]);concurrent.ledger={years:[{year:2026}]};
+    server.change({[recordsFiles[1]]:concurrent});
+  };
+  await h.ctx.syncNow();
+  assert.equal(server.requests.filter(x=>x.method==='PATCH').length,2);
+  assert.equal(server.published.length,1);
+  const posted=server.record(recordsFiles[1]);
+  assert.deepEqual(posted.allocation.groups[0].items[0].buyPlan.stages[0].completionSnapshot,photo);
+  assert.equal(posted.allocation.trades[key].qty,1);
+  assert.deepEqual(posted.ledger,{years:[{year:2026,accounts:[],months:[]}]});
+  assert.deepEqual(readPair(h)[1],posted);
+});
+
+test('다른 기기의 완료 이후 이전 원장 가격 정정이 선택되면 기존 완료 점은 승계하지 않는다',async()=>{
+  const init=makePlanHarness({realStorage:true,alloc:testAllocation([{...testAsset('acct','111111',2),averagePrice:11000,
+    buyPlan:{stages:[{id:'s',price:12000,shares:1,done:true,actual:1.2}]}}])});
+  const base=readPair(init),a=base[1].allocation,it=a.groups[0].items[0];
+  const at='2026-12-07T14:00:00.000Z',key='buy:acct:s';
+  a.trades={[key]:{at,qty:1,price:12000,value:1.2,items:[{id:'acct',shares:1,execPrice:12000}]}};
+  it.buyPlan.stages[0].completionSnapshot=[at,[['acct','111111','KRW',2,11000]]];
+  const left=plain(base),right=plain(base);
+  left[1].allocation.groups[0].items[0].note='메모 수정';
+  // 필드를 모르는 이전 앱에서 체결가만 바꾼 경우도 과거 점을 보존하지 않는다.
+  right[1].allocation.groups[0].items[0].buyPlan.stages[0].execPrice=9000;
+  right[1].allocation.trades[key].items[0].execPrice=9000;
+  const r=await syncAssetOnly(left,right,base,ctx=>vm.runInContext(loadFile('purchase-history.js'),ctx));
+  assert.equal(r.status.state,'done');
+  const posted=r.server.record(recordsFiles[1]),saved=posted.allocation.groups[0].items[0];
+  assert.equal(saved.buyPlan.stages[0].completionSnapshot,undefined);
+  assert.equal(saved.buyPlan.stages[0].execPrice,9000);
+  assert.equal(saved.note,'메모 수정');
+});
+
+test('새 완료점과 다른 기기의 금액 보유·신규 연결 계좌가 충돌하면 과거점만 숨긴다',async()=>{
+  for(const change of ['amount','linked','unrelated']){
+    const init=makePlanHarness({realStorage:true,alloc:testAllocation([
+      {...testAsset('acct','111111',1),averagePrice:10000,buyPlan:{stages:[{id:'s',price:10000,shares:1}]}},
+      {id:'amount',ticker:'111111',amount:0},
+    ])});
+    const base=readPair(init),left=plain(base),right=plain(base);
+    const item=pair=>pair[1].allocation.groups[0].items[0],at='2026-12-07T14:00:00.000Z';
+    item(left).shares=2;
+    item(left).buyPlan.stages[0].done=true;
+    item(left).buyPlan.stages[0].completionSnapshot=[at,[['acct','111111','KRW',2,10000],['amount','111111','KRW',0,null]]];
+    if(change==='amount')right[1].allocation.groups[0].items[1].amount=5;
+    else right[1].allocation.groups[0].items.push({id:'added',ticker:change==='linked'?'111111':'222222',shares:5,averagePrice:9000});
+    const {server,status}=await syncAssetOnly(left,right,base,ctx=>vm.runInContext(loadFile('purchase-history.js'),ctx));
+    assert.equal(status.state,'done',change);
+    const posted=server.record(recordsFiles[1]),saved=posted.allocation.groups[0].items[0],stage=saved.buyPlan.stages[0];
+    assert.equal(saved.shares,2,change);assert.equal(stage.done,true,change);
+    assert.equal(!!stage.completionSnapshot,change==='unrelated',change);
+    assert.equal(posted.allocation.groups[0].items[change==='amount'?1:2][change==='amount'?'amount':'shares'],5,change);
+  }
+});
+
+for(const route of ['allocation','linked'])test(`4차: 전송 전 최신 문서 검증 실패 뒤 첫 ${route} 체결은 보류되지 않는다`,async()=>{
+  const h=makeStorageSale(),base=readPair(h),server=gitRecords(base);
+  connectRecords(h,server,base);
+  const changed=plain(base[0]);changed.plans[0].name='합성 게시 대상 변경';
+  const pubKey='etf-planner-linked-trade:publication';
+  const revKey='etf-planner-linked-trade:revision';
+  const revision=h.storage.getItem(revKey);
+  h.ctx.injectOrdinarySave=()=>{
+    h.assetStore.doc.allocation.groups[0].items[0].note='합성 메모';
+    assert.equal(h.assetStore.saveSection('allocation'),true,'일반 로컬 기록만 변경');
+    assert.equal(h.storage.getItem(revKey),revision);
+    delete h.ctx.injectOrdinarySave;
+  };
+  h.ctx.nextFixture=changed;
+  const pending=vm.runInContext(`(()=>{
+    const original=tradeStorage.request;
+    tradeStorage.request=(send,options)=>{
+      if(options?.write)globalThis.injectOrdinarySave?.();
+      return original(send,options);
+    };
+    return recordsSync.run({repo:"owner/fixture",token:"가짜 데이터"},recordsSync.stamp(),()=>({planner:nextFixture}),()=>true)
+        .finally(()=>{tradeStorage.request=original;});
+  })()`,h.ctx);
+  await assert.rejects(pending,e=>e.stale===true);
+  assert.equal(server.requests.filter(x=>x.method==='PATCH').length,0,'실제 Records ref 요청이 전송되기 전 반려');
+  assert.equal(h.storage.getItem(pubKey),null,'사전 비교는 미확정 표식이나 실패 세대를 남기지 않음');
+  if(route==='linked'){
+    await cancelSale(h);
+    assert.deepEqual(saleStorageOutcome(h),[0,20,false]);
+  }else{
+    assert.equal(await h.assetStore.saveAllocationTrade(()=>{
+      h.assetStore.doc.allocation.groups[0].items[0].shares=11;
+      return h.assetStore.saveSection('allocation');
+    }),true);
+    assert.equal(saleStorageOutcome(h)[1],11);
+  }
+});
+
+for(const change of ['connection','token'])test(`4차: Records ${change}가 전송 전에 바뀌면 대기 체결에 실패 세대를 전달하지 않는다`,async()=>{
+  const h=makeStorageSale(),base=readPair(h),server=gitRecords(base);
+  connectRecords(h,server,base);
+  const changed=plain(base[0]);changed.plans[0].name='합성 게시 대상 변경';
+  h.ctx.nextFixture=changed;h.ctx.isCurrent=true;
+  h.ctx.invalidateFixture=()=>{
+    if(change==='connection')h.ctx.isCurrent=false;
+    else h.storage.setItem('etf-planner-github-token','새 합성 토큰');
+  };
+  const pending=vm.runInContext(`(()=>{
+    const original=tradeStorage.request;
+    tradeStorage.request=(send,options)=>{
+      if(options?.write)invalidateFixture();
+      return original(send,options);
+    };
+    return recordsSync.run({repo:"owner/fixture",token:"가짜 데이터",current:()=>isCurrent},recordsSync.stamp(),()=>({planner:nextFixture}),()=>true)
+        .finally(()=>{tradeStorage.request=original;});
+  })()`,h.ctx);
+  await assert.rejects(pending,/현재 연결된 데이터 저장소와 데이터 전용 토큰/);
+  assert.equal(server.requests.filter(x=>x.method==='PATCH').length,0);
+  assert.equal(h.storage.getItem('etf-planner-linked-trade:publication'),null);
+});

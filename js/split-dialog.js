@@ -18,6 +18,7 @@ const splitDialog = (()=>{
   function node(tag,cls,text){const el=document.createElement(tag);if(cls)el.className=cls;if(text!==undefined)el.textContent=String(text);return el;}
   function field(path){
     const last=path.at(-1);
+    if(path.at(-4)==="completionSnapshot")return last===3?"완료 당시 보유 수량":"완료 당시 평균매수가";
     if(path.includes("holdings")&&last==="shares")return "보유 수량";
     if(path.includes("prices")&&typeof last==="number")return `${last+1}차 기준가`;
     if(path.includes("fullSell")&&last==="price")return "전액매도 기준가";
@@ -26,7 +27,7 @@ const splitDialog = (()=>{
   }
   function changeRow(change){
     const row=node("div","split-change"),values=node("span","split-values");
-    values.append(node("span","split-before",format.format(Number(change.before))),node("span","split-arrow","→"),node("strong","",format.format(change.after)));
+    values.append(node("span","split-before",format.format(Number(change.before))),node("span","split-arrow","→"),node("strong","",change.after===null?"미기록":format.format(change.after)));
     row.append(node("span","",field(change.path)),values);return row;
   }
   // 표시 그룹은 분할매도·재매수·자산 배분·분할매수로 나누되 선택은 계산 모듈의 원래 항목·체결 key를 유지한다.
