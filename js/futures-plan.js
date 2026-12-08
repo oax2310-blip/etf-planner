@@ -1,8 +1,8 @@
 // 달러선물 분할매수 계획 창(기준선별 직접 설정·시작·종료 기준 자동 배분). 계산·화면은 futures.js.
 // DOM 없는 계산 호출을 위해 함수 밖에서 화면을 건드리지 않는다. 수정 중인 초안은 화면 상태라 저장하지 않는다.
 let futurePlanDraft=null;
-// 앱과 고정 수집기가 새 세대 알림을 같은 방식으로 처리하는지 확인한 뒤 후속 변경에서 켠다.
-const futureBuyRestartEnabled=false;
+// 새 세대 매수 알림을 지원하는 고정 수집기 배포와 예약 검증을 끝낸 뒤 활성화했다.
+const futureBuyRestartEnabled=true;
 // 이동평균 시세 갱신은 사용자 설정 충돌로 취급하지 않는다.
 function futurePlanConfigKey(plan){const config={...plan};if(config.endLine)delete config.endPrice;return JSON.stringify(config);}
 
