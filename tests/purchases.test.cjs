@@ -6,7 +6,7 @@ const vm=require('node:vm');
 const {renderedRows,assertLastDone}=require('./helpers/last-done.cjs');
 const {cssRule}=require('./helpers/css-rule.cjs');
 const visibleText=html=>html.replace(/<[^>]*>/g,'');
-const historicalAverageNote=/지난 평단 · 기록 기능 추가 전 완료 등 당시 평단을 확인할 수 없는 회차 제외/;
+const historicalAverageNote=/지난 평단 · 기능 추가 전 완료 등 당시 평단을 확인할 수 없는 회차 제외/;
 const roundedWon=value=>`${Math.round(value).toLocaleString('ko-KR')}원`;
 
 // 실제 렌더·입력 핸들러와 자산 반영 코드를 함께 실행한다. DOM은 입력값·이벤트를 담는 최소 대역이다.
