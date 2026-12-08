@@ -1772,3 +1772,76 @@ test('7차: 통합 논리 수량보다 큰 실제 차감을 분할 근거 없이
     fill(0,0);assert.equal(isa.shares,account===isa?87:100,mode);
   }
 });
+
+function historicalGroupSale(mode){
+  const h=accountSale(),{p,ctx,api,isa,pension,prices,fill,link}=h,key='sell:sale:1';
+  prices.stocks['111111'].close=20000;fill(0,15);
+  Object.assign(isa,{ticker:'AAA',tradeTicker:'111111'});
+  Object.assign(pension,{ticker:'AAA',tradeTicker:'222222'});
+  delete p.sellTargetId;delete p.sellAccountId;
+  for(const file of ['linked-records.js','split-adjust.js'])
+    vm.runInContext(fs.readFileSync(path.join(__dirname,'../js',file),'utf8'),ctx);
+  ctx.allocLink=link;
+  api.recordPlanGroupFill(p,1,new Map([[isa.id,5],[pension.id,8]]),false,()=>{});
+  const initial=p.fills[1],originalAmount=2*(13/165);
+  assert.deepEqual([initial.execution.plannedQty,initial.execution.qty,initial.qty],[165,13,originalAmount],mode);
+  for(const rec of Object.values(ctx.assetStore.doc.allocation.trades))rec.at='2026-12-01T10:00:00Z';
+  const split=vm.runInContext('(p,a,e,s)=>{const r=applySplit(p,a,splitPreview(p,a,e),s);return [appendSplitLog(r.plannerData,{...e,planner:r.plannerChanged,assets:r.assetsChanged,plannerTrades:r.plannerTrades,assetsTrades:r.assetsTrades}),r.assetsDoc]}',ctx);
+  const pOnly={groups:{allocation:false,trades:false}},aOnly={groups:{plans:false,rebuy:false}};
+  const step=(ticker,from,to,selection={})=>{
+    const n=(ctx.state.splitLog?.length||0)+2,day=String(n).padStart(2,'0');
+    [ctx.state,ctx.assetStore.doc]=split(ctx.state,ctx.assetStore.doc,{id:'actual-split-'+day,ticker,from,to,exDate:'2026-12-'+day,appliedAt:'2026-12-'+day+'T10:00:00Z'},selection);
+  };
+  if(mode==='assets-only')step('222222',1,2,aOnly);
+  else if(mode==='planner-only')step('222222',1,2,pOnly);
+  else if(mode==='sequential'){step('222222',1,2,pOnly);step('222222',1,2,aOnly);}
+  else if(mode==='chain'){step('222222',3,1);step('222222',2,3);}
+  else if(mode==='reference'){step('222222',1,2);step('AAA',1,2);}
+  else if(mode==='after-edit'){
+    step('222222',1,2);
+    api.recordPlanGroupFill(ctx.state.plans[0],1,new Map([[isa.id,6],[pension.id,10]]),false,()=>{});
+    assert.equal(ctx.state.plans[0].fills[1].qty,2*(16/245),mode);
+    step('222222',2,3);
+  }else if(mode==='distinct-steps'){
+    step('222222',1,2);
+    step('111111',1,2,{trades:{'sell:sale:0':false}});
+  }
+  else step('222222',1,2);
+  return {...h,p:ctx.state.plans[0],alloc:ctx.assetStore.doc.allocation,key,originalAmount};
+}
+
+test('8차: 실제 통합 체결·구성 ETF 분할 뒤 기존 기준 체결을 보존한다',()=>{
+  for(const mode of ['both','planner-only','assets-only','sequential','chain','reference','after-edit','distinct-steps','mismatch','unscoped','excluded','asset-only-log']){
+    const {ctx,p,alloc,api,key,originalAmount}=historicalGroupSale(mode);
+    if(['both','mismatch','unscoped','excluded','asset-only-log'].includes(mode)){
+      assert.deepEqual([p.fills[1].execution.plannedQty,p.fills[1].execution.qty],[245,21],mode);
+      assert.deepEqual(Array.from(alloc.trades[key].items,r=>r.shares),[-5,-16],mode);
+    }
+    if(mode==='mismatch')p.fills[1].qty=originalAmount+0.001;
+    if(mode==='unscoped')delete ctx.state.splitLog[0].plannerTrades;
+    if(mode==='excluded')ctx.state.splitLog[0].plannerTrades=[];
+    if(mode==='asset-only-log'){ctx.state.splitLog[0].planner=false;ctx.state.splitLog[0].plannerTrades=[];}
+    delete p.fills[0].execution.qty;
+    assert.doesNotThrow(()=>vm.runInContext('externalData.planner(state);externalData.assets(assetStore.doc)',ctx),mode);
+    if(!['unscoped','excluded','asset-only-log'].includes(mode))
+      assert.doesNotThrow(()=>vm.runInContext('linkedRecords.assertPaired({planner:state,assets:assetStore.doc})',ctx),mode);
+    const sibling=JSON.stringify([p.fills[1],alloc.trades[key]]),before=JSON.stringify([p,alloc]);
+    const out=()=>ctx.assetStore.doc.allocation.groups[0].items[0].shares,initialShares=out();
+    const oldQty=p.fills[1].qty;
+    assert.equal(api.planQuantityProgress(p,0).amount,15,mode);
+    const block=['mismatch','unscoped','excluded','asset-only-log'].includes(mode);
+    api.recordPlanQuantity(p,0,10,()=>{});
+    if(block){
+      assert.equal(out(),80,mode);
+      assert.equal(JSON.stringify([p,ctx.assetStore.doc.allocation]),before,mode);
+    }else{
+      assert.equal(out(),initialShares+5,mode);
+      const left=Number((p.holdings[0].shares-p.fills[0].qty-oldQty).toFixed(8));
+      assert.equal(api.sharesLeft(p),left,mode);
+      if(mode==='both')assert.deepEqual([out(),left],[85,2.50909091]);
+    }
+    assert.equal(JSON.stringify([p.fills[1],ctx.assetStore.doc.allocation.trades[key]]),sibling,mode);
+    api.recordPlanQuantity(p,0,0,()=>{});
+    assert.equal(out(),initialShares+15,mode);
+  }
+});
