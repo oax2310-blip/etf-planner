@@ -582,6 +582,74 @@ function accountSale(){
   return {...harness,p,isa,pension,alloc,prices,fill:(i,n)=>api.recordPlanQuantity(p,i,n,()=>{})};
 }
 
+test('옛 단일 ETF 완료 기록은 검증된 원장에서만 실제 주수를 읽는다',()=>{
+  for(const mode of ['verified','no-count','amount','wrong-id','wrong-ticker','wrong-row-ticker','duplicate-id','duplicate-plan','multiple','positive','mismatch','converted','split-basis','split-log','no-ledger']){
+    const {p,api,ctx,alloc,isa,fill,prices}=accountSale(),key='sell:sale:0';
+    prices.stocks['111111'].close=20000;fill(0,3);fill(0,15);
+    assert.equal(p.fills[0].execution.plannedQty,15);
+    assert.equal(p.checked[0],true);
+    delete p.fills[0].execution.qty;
+    const rec=alloc.trades[key],row=rec.items[0];
+    if(mode==='no-count')delete rec.qty;
+    if(mode==='amount')rec.items=[{id:isa.id,amount:-3,qty:15}];
+    if(mode==='wrong-id')row.id='pension-etf';
+    if(mode==='wrong-ticker')isa.ticker='222222';
+    if(mode==='wrong-row-ticker')row.ticker='222222';
+    if(mode==='duplicate-id')alloc.groups[1].items.push({...isa});
+    if(mode==='duplicate-plan')ctx.state.plans.push({...p});
+    if(mode==='multiple')rec.items.push({id:'pension-etf',shares:-1});
+    if(mode==='positive')row.shares=15;
+    if(mode==='mismatch')rec.qty=14;
+    if(mode==='converted')row.converted=true;
+    if(mode==='split-basis')rec.splitBasis={qty:15,planner:[]};
+    if(mode==='split-log')ctx.state.splitLog=[{ticker:'111111',appliedAt:'2099-01-01T00:00:00Z',assets:true}];
+    if(mode==='no-ledger')delete alloc.trades;
+    const before=JSON.stringify([p,alloc]);
+    const progress=api.planQuantityProgress(p,0),html=api.planSaleRow(p,0);
+    if(['verified','no-count','amount'].includes(mode)){
+      assert.equal(progress.amount,15,mode);assert.match(html,/class="purchase-qty">15주<\/div>/);
+    }else{
+      assert.equal(progress.amount,null,mode);assert.equal(progress.remaining,null,mode);
+      assert.match(html,/수량 미확인/);assert.doesNotMatch(html,/NaN|data-sale-filled="/);
+      fill(0,0);fill(0,3);
+    }
+    assert.equal(JSON.stringify([p,alloc]),before,mode);
+  }
+});
+
+test('원장 합계 수량·금액이 없는 옛 단일 ETF도 검증된 주수로 정정하고 취소한다',()=>{
+  const {p,ctx,api,alloc,isa,prices,fill,link}=accountSale(),key='sell:sale:0';
+  prices.stocks['111111'].close=20000;fill(0,15);
+  assert.equal(p.checked[0],true);
+  delete p.fills[0].execution.qty;
+  delete alloc.trades[key].qty;delete alloc.trades[key].value;
+  ctx.allocLink=link;
+  const before=JSON.stringify([p,alloc]);
+  assert.equal(api.planQuantityProgress(p,0).amount,15);
+  assert.equal(JSON.stringify([p,alloc]),before);
+  fill(0,10);
+  assert.equal(p.fills[0].execution.qty,10);assert.equal(alloc.trades[key].qty,10);
+  assert.equal(alloc.trades[key].items[0].shares,-10);assert.equal(isa.shares,90);
+  fill(0,0);assert.equal(p.checked[0],false);assert.equal(p.fills,undefined);
+  assert.equal(alloc.trades,undefined);assert.equal(isa.shares,100);
+});
+
+test('옛 단일 ETF의 문자열 주수는 조회만으로 바뀌지 않고 완료·누적 입력·취소에 쓰인다',()=>{
+  for(const [target,amount] of [['15','1'],['15',1],[15,'1']]){
+    const {p,ctx,api,isa,alloc,fill,prices}=accountSale(),key='sell:sale:0';
+    prices.stocks['111111'].close=20000;fill(0,1);Object.assign(p.fills[0].execution,{plannedQty:target,qty:amount});
+    assert.doesNotThrow(()=>vm.runInContext('externalData.planner(state);externalData.assets(assetStore.doc)',ctx));
+    const before=JSON.stringify([p,alloc]),progress=api.planQuantityProgress(p,0);
+    assert.equal(progress.target,15);assert.equal(progress.amount,1);
+    assert.match(api.planSaleRow(p,0),/남은 14주/);
+    assert.equal(JSON.stringify([p,alloc]),before);
+    fill(0,progress.target);
+    assert.equal(p.checked[0],true);assert.equal(alloc.trades[key].qty,15);assert.equal(isa.shares,85);
+    fill(0,2);assert.equal(p.checked[0],false);assert.equal(alloc.trades[key].qty,2);assert.equal(isa.shares,98);
+    fill(0,0);assert.equal(p.fills,undefined);assert.equal(alloc.trades,undefined);assert.equal(isa.shares,100);
+  }
+});
+
 test('평가액 BTC의 옛 ETF 체결 주수는 기준 BTC 예약량에 들어가지 않는다',()=>{
   const r=accountSale(),{p,ctx,api,prices,isa,alloc}=r;
   Object.assign(p,{id:'btc',ticker:'BTC-USD',holdings:[],valueKrw:10,valueBase:60000,startPrice:60000,endPrice:50000,fx:1000,stages:30,checked:Array(30).fill(false)});
