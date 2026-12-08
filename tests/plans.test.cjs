@@ -764,6 +764,73 @@ test('옛 ETF 정정은 원장 주수와 저장된 기준 예정·누적 값이 
   }
 });
 
+test('옛 ETF 기준 보유 검증은 다른 회차의 예정과 실제 기록까지 확인한다',()=>{
+  for(const mode of ['normal','other-recorded','other-open','other-unknown','other-overfill']){
+    const {p,ctx,api,alloc,isa,prices,fill,link}=accountSale(),key='sell:sale:0';
+    prices.stocks['111111'].close=20000;fill(0,15);
+    if(mode!=='other-open')fill(1,13);
+    delete p.fills[0].execution.qty;
+    if(['other-recorded','other-open'].includes(mode)){p.fills[0].plannedQty=4;p.fills[0].qty=4;}
+    if(mode==='other-unknown')delete p.fills[1].plannedQty;
+    if(mode==='other-overfill')p.fills[1].qty=3;
+    assert.doesNotThrow(()=>vm.runInContext('externalData.planner(state);externalData.assets(assetStore.doc)',ctx),mode);
+    ctx.allocLink=link;
+    const before=JSON.stringify([p,alloc]);
+    assert.equal(api.planQuantityProgress(p,0).amount,15,mode);
+    assert.match(api.planSaleRow(p,0),/15주/,mode);
+    assert.equal(JSON.stringify([p,alloc]),before,mode);
+    fill(0,10);
+    if(mode==='normal'){
+      assert.equal(p.fills[0].plannedQty,2);assert.equal(p.fills[0].qty,20/15);assert.equal(api.sharesLeft(p),0.93333333);
+      assert.equal(alloc.trades[key].items[0].shares,-10);assert.equal(isa.shares,77);
+    }else{
+      assert.match(api.planSaleRow(p,0),/수량 정정 불가/,mode);
+      assert.equal(JSON.stringify([p,alloc]),before,mode);
+    }
+    fill(0,0);
+    assert.equal(p.fills?.[0],undefined,mode);assert.equal(alloc.trades?.[key],undefined,mode);
+    assert.equal(isa.shares,mode==='other-open'?100:87,mode);
+  }
+});
+
+test('옛 BTC 평가액 ETF 정정은 당시 근거로 정확한 예약을 유지하고 중복 sourceQty를 쓰지 않는다',()=>{
+  for(const mode of ['wrong-source','no-fixed-rate','exact-boundary']){
+    const {p,ctx,api,alloc,isa,prices,fill,link}=accountSale(),key='sell:sale:0',edge=mode==='exact-boundary';
+    const stages=edge?8:30;
+    Object.assign(p,{ticker:'BTC-USD',holdings:[],valueKrw:edge?9.6:10,valueBase:60000,startPrice:60000,endPrice:50000,fx:1000,stages,checked:Array(stages).fill(false)});
+    prices.stocks['111111'].close=edge?4000:1000;fill(0,3);
+    assert.equal(p.checked[0],true,mode);
+    delete p.sellTargetId;delete p.sellAccountId;
+    const f=p.fills[0];delete f.execution.qty;f.execution.sourceQty=0.002;
+    if(mode==='no-fixed-rate')delete f.execution.fx;
+    if(edge){
+      f.plannedValue=0.1;f.value=0.1;
+      for(let i=1;i<6;i++){
+        p.fills[i]={plannedValue:0.1,value:0.1,price:60000,execution:{ticker:'111111',sourcePrice:60000,fx:1000,plannedQty:3,qty:3}};
+        p.checked[i]=true;
+      }
+    }
+    assert.doesNotThrow(()=>vm.runInContext('externalData.planner(state);externalData.assets(assetStore.doc)',ctx),mode);
+    ctx.allocLink=link;
+    const before=JSON.stringify([p,alloc]);
+    assert.equal(api.planQuantityProgress(p,0).amount,3,mode);
+    assert.equal(JSON.stringify([p,alloc]),before,mode);
+    fill(0,2);
+    if(mode==='no-fixed-rate'){
+      assert.match(api.planSaleRow(p,0),/수량 정정 불가/);
+      assert.equal(JSON.stringify([p,alloc]),before,mode);
+    }else{
+      const prior=api.planSourceQuantityProgress(p,0),expected=edge?1/60000:0.00005555555555555555;
+      assert.equal(prior.target,expected,mode);assert.equal(prior.amount,expected*(2/3),mode);
+      assert.equal(Object.hasOwn(p.fills[0].execution,'sourceQty'),false);
+      const open=Array.from({length:stages-(edge?6:1)},(_,i)=>api.planQuantityProgress(p,i+(edge?6:1)).target);
+      assert.equal(open.reduce((n,q)=>n+Math.round(q*1e8),0)/1e8,edge?0.0015:0.0016,mode);
+      assert.equal(alloc.trades[key].items[0].shares,-2);assert.equal(isa.shares,98);
+    }
+    fill(0,0);assert.equal(p.fills?.[0],undefined,mode);assert.equal(alloc.trades,undefined,mode);assert.equal(isa.shares,100,mode);
+  }
+});
+
 test('옛 단일 ETF의 문자열 주수는 조회만으로 바뀌지 않고 완료·누적 입력·취소에 쓰인다',()=>{
   for(const [target,amount] of [['15','1'],['15',1],[15,'1']]){
     const {p,ctx,api,isa,alloc,fill,prices}=accountSale(),key='sell:sale:0';

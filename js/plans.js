@@ -481,27 +481,47 @@ function planSaleExecution(p,i){
   const converted=same?source.target:budget!==null&&price>0?Math.floor(budget/price+1e-9):null,plannedQty=converted!==null&&held!==null?Math.min(converted,held):null;
   return {targetId:p.sellTargetId,ticker:found?assetTradeTicker(found.it):"",account:found?.g.name||"삭제된 계좌",name:found?.it.name||"삭제된 종목",price:q?.close??null,currency:q?.currency||"KRW",asOf:q?.asOf||"",manual:!!q?.manual,stale:!!q?.stale,fx,sourceQty:source.target,sourcePrice:source.trade.price,referencePrice,referenceAsOf:reference?.asOf||"",plannedQty,qty:0,capped:converted!==null&&plannedQty<converted};
 }
+// 보유 수량은 계획 전체가 공유한다. 옛 고정 회차와 아직 열려 있는 회차를 같은 기준 단위로 센다.
+function planRecoveredShareBudget(p,i,target){
+  const digits=planHoldingDigits(p),holdings=p.holdings.map(h=>planStoredNumber(h.shares)??0);
+  const budget=digits?saleShares(holdings.reduce((n,x)=>n+x,0),p,digits):holdings.reduce((n,q)=>n+saleShares(q,p),0);
+  let total=target;
+  for(let j=0;j<p.stages;j++){
+    if(j===i)continue;
+    const row=p.fills?.[j];
+    if(!row){total+=planTrade(p,j).qty??0;continue;}
+    const planned=planStoredNumber(row.plannedQty),actual=planStoredNumber(row.qty);
+    if(planned===null||actual===null||actual>planned)return false;
+    total+=planned;
+  }
+  return Number.isFinite(total)&&Number(total.toFixed(8))<=budget;
+}
 // 원장에서 읽은 실제 주수는 표시·취소에는 충분하지만, 정정은 기준 체결까지 보존할 수 있어야 한다.
-function planRecoveredEtfEditBasis(p,fill,e){
+function planRecoveredEtfEditBasis(p,i,fill,e){
   if(!(e.qty>0)||!Number.isSafeInteger(e.plannedQty)||!planEtfHasExecutionQuote(e))return null;
   const byValue=p.valueKrw!=null&&!p.holdings.length;
   const target=planStoredNumber(byValue?fill.plannedValue:fill.plannedQty);
   const amount=planStoredNumber(byValue?fill.value:fill.qty);
   if(!(target>0)||amount===null||
      amount!==target*e.qty/e.plannedQty&&!(e.qty===e.plannedQty&&amount===target))return null;
-  if(!byValue&&target>Number(p.holdings.reduce((n,h)=>n+(planStoredNumber(h.shares)??0),0).toFixed(8)))return null;
+  if(!byValue&&!planRecoveredShareBudget(p,i,target))return null;
   const storedPrice=planStoredNumber(fill.price),sourcePrice=planStoredNumber(e.sourcePrice);
   const present=value=>value!=null&&value!=="";
   if(present(fill.price)&&!(storedPrice>0)||present(e.sourcePrice)&&!(sourcePrice>0)||
      storedPrice>0&&sourcePrice>0&&storedPrice!==sourcePrice)return null;
   const price=storedPrice>0?storedPrice:sourcePrice;
-  return price>0?{byValue,target,price}:null;
+  if(!(price>0))return null;
+  const exactBtc=byValue&&isBitcoinTicker(p.ticker);
+  // 저장 기준가·당시 환율이 없으면 현재 환율로 정정용 기준량을 추정하지 않는다.
+  const rate=p.currency==="USD"?positivePlanFx(e.fx):p.currency==="KRW"?1:null;
+  if(exactBtc&&!(btcDisplayRatio(btcHistoricalRatio(target,price,rate))>0))return null;
+  return {byValue,target,price,exactBtc};
 }
 function planQuantityProgress(p,i){
   const raw=planSourceQuantityProgress(p,i),execution=planSaleExecution(p,i);
   if(execution){
     const fill=p.fills?.[i],recovered=!!execution.recorded&&!execution.group&&planStoredNumber(fill?.execution?.qty)===null;
-    const editBasis=recovered&&execution.qty!==null?planRecoveredEtfEditBasis(p,fill,execution):null;
+    const editBasis=recovered&&execution.qty!==null?planRecoveredEtfEditBasis(p,i,fill,execution):null;
     return {...raw,execution,recovered,editBasis,trade:editBasis?{...raw.trade,price:editBasis.price}:raw.trade,
       target:execution.plannedQty,amount:execution.qty,
       remaining:execution.plannedQty===null||execution.qty===null?null:Math.max(0,execution.plannedQty-execution.qty)};
@@ -521,6 +541,8 @@ function recordPlanExecution(p,i,n,redraw){
   const trade={sign:-1,qty:n,price:e.price,currency:e.currency,value:planEtfExecutionValue(e,n)};
   const fill={price:sourcePrice,...(source.byValue?{plannedValue:source.target,value:source.target*n/e.plannedQty}:{plannedQty:sourceQty,qty:sourceQty*n/e.plannedQty}),
     execution:{...e,sourcePrice,sourceQty,qty:n}};delete fill.execution.recorded;
+  // BTC 평가액은 보존된 금액·기준가·환율의 정확 분수로 예약한다. 오래된 중복 수량은 다시 저장하지 않는다.
+  if(source.exactBtc)delete fill.execution.sourceQty;
   const snapshot=JSON.stringify(p);
   const commit=()=>{if(!livePlanTrade(p,snapshot))return false;p.fills={...(p.fills||{}),[i]:fill};p.checked[i]=n>=e.plannedQty;save();return key;};
   if(e.recorded){
