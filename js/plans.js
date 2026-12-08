@@ -348,8 +348,12 @@ function planCompletedEtfQty(p,i,e){
   if((state.splitLog||[]).some(s=>s&&!s.dismissed&&linkTicker(s.ticker)===ticker&&!(Date.parse(s.appliedAt)<at)&&
     (s.planner&&(!Array.isArray(s.plannerTrades)||s.plannerTrades.includes(key))||
      s.assets&&(!Array.isArray(s.assetsTrades)||s.assetsTrades.includes(key)))))return null;
-  const qty=Number.isSafeInteger(row.shares)&&row.shares<0?-row.shares:
-    row.shares==null&&Number.isFinite(row.amount)&&row.amount<0?planStoredNumber(row.qty):null;
+  // 취소는 두 증감 필드를 모두 되돌리고, 정정은 exact가 있으면 그 값을 우선한다.
+  // 실제 계좌와 맞는 단일 관리 단위이고 exact가 증감과 다르지 않을 때만 수량을 증명할 수 있다.
+  const shares=finite(matches[0].shares),amount=finite(matches[0].amount);
+  const qty=shares!==null&&shares>=0&&row.amount==null&&row.qty==null&&Number.isSafeInteger(row.shares)&&row.shares<0?-row.shares:
+    shares===null&&amount!==null&&amount>=0&&row.shares==null&&Number.isFinite(row.amount)&&row.amount<0?planStoredNumber(row.qty):null;
+  if(row.exact!=null&&finite(row.exact)!==(shares!==null?row.shares:row.amount))return null;
   return Number.isSafeInteger(qty)&&qty>0&&qty<=e.plannedQty&&(rec.qty==null||planStoredNumber(rec.qty)===qty)?qty:null;
 }
 function planStoredEtfExecution(p,i,stored){

@@ -583,7 +583,7 @@ function accountSale(){
 }
 
 test('옛 단일 ETF 완료 기록은 검증된 원장에서만 실제 주수를 읽는다',()=>{
-  for(const mode of ['verified','no-count','amount','wrong-id','wrong-ticker','wrong-row-ticker','duplicate-id','duplicate-plan','multiple','positive','mismatch','converted','split-basis','split-log','no-ledger']){
+  for(const mode of ['verified','no-count','amount','identical-exact','wrong-id','wrong-ticker','wrong-row-ticker','duplicate-id','duplicate-plan','multiple','positive','mismatch','converted','split-basis','split-log','no-ledger']){
     const {p,api,ctx,alloc,isa,fill,prices}=accountSale(),key='sell:sale:0';
     prices.stocks['111111'].close=20000;fill(0,3);fill(0,15);
     assert.equal(p.fills[0].execution.plannedQty,15);
@@ -591,7 +591,8 @@ test('옛 단일 ETF 완료 기록은 검증된 원장에서만 실제 주수를
     delete p.fills[0].execution.qty;
     const rec=alloc.trades[key],row=rec.items[0];
     if(mode==='no-count')delete rec.qty;
-    if(mode==='amount')rec.items=[{id:isa.id,amount:-3,qty:15}];
+    if(mode==='amount'){delete isa.shares;isa.amount=17;rec.items=[{id:isa.id,amount:-3,qty:15}];}
+    if(mode==='identical-exact')row.exact=-15;
     if(mode==='wrong-id')row.id='pension-etf';
     if(mode==='wrong-ticker')isa.ticker='222222';
     if(mode==='wrong-row-ticker')row.ticker='222222';
@@ -606,7 +607,7 @@ test('옛 단일 ETF 완료 기록은 검증된 원장에서만 실제 주수를
     if(mode==='no-ledger')delete alloc.trades;
     const before=JSON.stringify([p,alloc]);
     const progress=api.planQuantityProgress(p,0),html=api.planSaleRow(p,0);
-    if(['verified','no-count','amount'].includes(mode)){
+    if(['verified','no-count','amount','identical-exact'].includes(mode)){
       assert.equal(progress.amount,15,mode);assert.match(html,/class="purchase-qty">15주<\/div>/);
     }else{
       assert.equal(progress.amount,null,mode);assert.equal(progress.remaining,null,mode);
@@ -615,6 +616,44 @@ test('옛 단일 ETF 완료 기록은 검증된 원장에서만 실제 주수를
     }
     assert.equal(JSON.stringify([p,alloc]),before,mode);
   }
+});
+
+test('옛 완료 ETF의 혼합 원장·관리 단위 불일치·다른 exact는 정정과 취소를 차단한다',()=>{
+  for(const mode of ['mixed','wrong-unit','opposite-unit','exact','amount-exact']){
+    const {p,ctx,api,alloc,isa,prices,fill,link}=accountSale(),key='sell:sale:0';
+    prices.stocks['111111'].close=20000;fill(0,15);
+    assert.equal(p.checked[0],true);
+    delete p.fills[0].execution.qty;
+    const rec=alloc.trades[key],row=rec.items[0];
+    if(mode==='mixed'){isa.amount=7;row.amount=3;}
+    if(mode==='wrong-unit')rec.items=[{id:isa.id,amount:-3,qty:15}];
+    if(mode==='opposite-unit'){delete isa.shares;isa.amount=17;}
+    if(mode==='exact')row.exact=-14;
+    if(mode==='amount-exact'){delete isa.shares;isa.amount=17;rec.items=[{id:isa.id,amount:-3,qty:15,exact:-2.99}];}
+    assert.doesNotThrow(()=>vm.runInContext('externalData.planner(state);externalData.assets(assetStore.doc)',ctx),mode);
+    ctx.allocLink=link;
+    const before=JSON.stringify([p,alloc]);
+    assert.equal(api.planQuantityProgress(p,0).amount,null,mode);
+    assert.match(api.planSaleRow(p,0),/수량 미확인/);
+    assert.doesNotMatch(api.planSaleRow(p,0),/NaN|data-sale-filled="/);
+    assert.match(api.planSaleRow(p,0),/data-stage="0" checked disabled/);
+    fill(0,10);fill(0,0);
+    assert.equal(JSON.stringify([p,alloc]),before,mode);
+  }
+});
+
+test('옛 완료 ETF의 정상 금액 원장은 합계 없이도 원본 불변 조회 후 정정과 취소가 된다',()=>{
+  const {p,ctx,api,alloc,isa,prices,fill,link}=accountSale(),key='sell:sale:0';
+  prices.stocks['111111'].close=20000;fill(0,15);
+  delete p.fills[0].execution.qty;
+  delete isa.shares;isa.amount=17;
+  const rec=alloc.trades[key];rec.items=[{id:isa.id,amount:-3,qty:15}];delete rec.qty;delete rec.value;
+  ctx.allocLink=link;
+  const before=JSON.stringify([p,alloc]);assert.equal(api.planQuantityProgress(p,0).amount,15);
+  assert.equal(JSON.stringify([p,alloc]),before);
+  fill(0,10);assert.equal(p.fills[0].execution.qty,10);assert.equal(isa.amount,18);
+  assert.equal(alloc.trades[key].items[0].qty,10);assert.equal(alloc.trades[key].items[0].amount,-2);
+  fill(0,0);assert.equal(isa.amount,20);assert.equal(alloc.trades,undefined);assert.equal(p.fills,undefined);
 });
 
 test('원장 합계 수량·금액이 없는 옛 단일 ETF도 검증된 주수로 정정하고 취소한다',()=>{
