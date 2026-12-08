@@ -498,7 +498,7 @@ function planSiblingLedgerRows(rec,group){
     if(!group&&shares!==null&&stated!==null&&stated!==-delta)return null;
     const qty=stated??(shares!==null&&delta<0?-delta:null);
     if(delta===0&&!(group&&stated>0)&&!(finite(row.exact)<0))return null;
-    rows.set(row.id,{ticker,qty,it,shares:shares!==null,converted:!!row.converted});
+    rows.set(row.id,{ticker,qty,delta,it,shares:shares!==null,converted:!!row.converted});
   }
   return rows;
 }
@@ -517,6 +517,25 @@ function planSiblingSplitMatches(p,i,key,rec,rows,qty,actual,group){
     return true;
   }catch{return false;}
 }
+// 수량 관리 통합 행은 선택한 논리 주수만 반영한다. 반올림은 올릴 수 있지만 보유 한도는 줄이기만 한다.
+function planGroupedSaleDeltaMatches(key,rec,row){
+  const step=linkStep(row.it),rounded=-linkRound(-row.qty,step);
+  if(-row.delta<=Math.max(row.qty,rounded)+1e-8)return true;
+  // 분할에서 논리량 보정이 생략되면 실제 증감만 배수만큼 커질 수 있다.
+  // 각 자산 분할에서 두 값이 같이 변하거나 증감만 변하는 두 경우를 모두 덮는 상한이다.
+  const at=Date.parse(rec.at);
+  let expansion=1,allowance=step/2;
+  for(const s of state.splitLog||[]){
+    const applied=Date.parse(s?.appliedAt);
+    if(!s?.assets||s.dismissed||linkTicker(s.ticker)!==row.ticker||
+       !Number.isFinite(applied)||applied<at||Array.isArray(s.assetsTrades)&&!s.assetsTrades.includes(key)||
+       !Number.isSafeInteger(s.from)||s.from<=0||!Number.isSafeInteger(s.to)||s.to<=0||s.from===s.to)continue;
+    expansion*=Math.max(1,s.to/s.from);
+    // 실제 증감과 논리량 각각의 분할 반올림을 모두 포함한다(수량 6자리).
+    allowance+=1e-6;
+  }
+  return allowance>step/2&&-row.delta<=(row.qty+allowance)*expansion+1e-8;
+}
 function planSiblingLedgerMatches(p,i,progress,e,totals){
   const key=`sell:${p.id}:${i}`,rec=planSaleAssets()?.trades?.[key];
   if(!rec)return !e||totals.actual===0;
@@ -525,13 +544,14 @@ function planSiblingLedgerMatches(p,i,progress,e,totals){
   const rounded=values=>Number(values.reduce((n,v)=>n+v,0).toFixed(e?.group?6:8));
   const stated=planStoredNumber(rec.qty),sourceTicker=planTicker(p.ticker);
   if(!e){
-    // 직접 입력·옛 체크는 기준 주수다. 환산된 실제 ETF 주수를 직접 비교하지 않는다.
+    // 직접 입력·옛 체크의 rec.qty는 기준 입력량이다. 계좌 선택·보유 한도·환산으로 row 증감과 달라질 수 있다.
     const all=[...rows.values()];
     if(all.some(r=>linkTicker(r.it.ticker)!==sourceTicker&&r.ticker!==sourceTicker||
       r.shares&&r.converted===(r.ticker===sourceTicker)))return false;
     const comparable=all.every(r=>r.ticker===sourceTicker&&r.qty!==null);
-    const reflected=comparable?rounded(all.map(r=>r.qty)):stated;
-    if(!(progress.qty>0)||!(reflected>0)||rec.qty!=null&&stated!==reflected)return false;
+    // 헤더가 빠진 옛 행에만 같은 종목의 실제 주수 합을 제한적인 대조 근거로 쓴다.
+    const reflected=rec.qty!=null?stated:comparable?rounded(all.map(r=>r.qty)):null;
+    if(!(progress.qty>0)||!(reflected>0))return false;
     return reflected===progress.qty||planSiblingSplitMatches(p,i,key,rec,rec.items,reflected,progress.qty,false);
   }
   const members=e.group?e.rows:[{targetId:e.targetId,ticker:e.ticker,qty:totals.actual}];
@@ -539,7 +559,8 @@ function planSiblingLedgerMatches(p,i,progress,e,totals){
   for(const [id,row] of rows){
     const member=byId.get(id);
     if(!member||row.converted||!(row.qty>0)||(!e.group||member.ticker)&&linkTicker(member.ticker)!==row.ticker||
-       e.group&&member.unit&&member.unit!==(row.shares?"shares":"amount"))return false;
+       e.group&&(member.unit&&member.unit!==(row.shares?"shares":"amount")||
+         row.shares&&!planGroupedSaleDeltaMatches(key,rec,row)))return false;
   }
   if(members.some(m=>planStoredNumber(m.qty)>0&&!rows.has(m.targetId)))return false;
   const reflected=rounded([...rows.values()].map(r=>r.qty));
