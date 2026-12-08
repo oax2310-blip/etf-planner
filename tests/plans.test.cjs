@@ -1763,8 +1763,13 @@ test('7차: 통합 논리 수량보다 큰 실제 차감을 분할 근거 없이
     ctx.allocLink=link;
     const before=JSON.stringify([p,alloc]),sibling=JSON.stringify([p.fills[1],alloc.trades[key]]);
     assert.equal(api.planQuantityProgress(p,0).amount,15,mode);
+    const badLedger=['none','unrelated','excluded','before','split-too-small'].includes(mode);
+    const ledgerMatches=vm.runInContext('(p,i)=>{const row=planSaleFill(p,i),e=row.execution;return planSiblingLedgerMatches(p,i,row,e,planSiblingExecutionTotals(p,i,e));}',ctx);
+    assert.equal(ledgerMatches(p,1),!badLedger,mode);
+    // 이 합성 소수 값들은 계좌 증감에는 허용 범위지만, 가능한 정수 누적 입력까지 보여 주지는 않는다.
+    const noIntegerInput=['split-chain','scoped','legacy','rounded'].includes(mode);
     fill(0,10);
-    if(['none','unrelated','excluded','before','split-too-small'].includes(mode)){
+    if(badLedger||noIntegerInput){
       assert.equal(JSON.stringify([p,alloc]),before,mode);
       assert.match(api.planSaleRow(p,0),/수량 정정 불가/,mode);
     }else assert.equal(isa.shares,90,mode);
@@ -1782,9 +1787,10 @@ function historicalGroupSale(mode){
   for(const file of ['linked-records.js','split-adjust.js'])
     vm.runInContext(fs.readFileSync(path.join(__dirname,'../js',file),'utf8'),ctx);
   ctx.allocLink=link;
-  api.recordPlanGroupFill(p,1,new Map([[isa.id,5],[pension.id,8]]),false,()=>{});
-  const initial=p.fills[1],originalAmount=2*(13/165);
-  assert.deepEqual([initial.execution.plannedQty,initial.execution.qty,initial.qty],[165,13,originalAmount],mode);
+  const isaFill=mode==='double-reverse'?1:5,pensionFill=mode==='double-reverse'?6:mode==='fraction-sum'?9:8;
+  api.recordPlanGroupFill(p,1,new Map([[isa.id,isaFill],[pension.id,pensionFill]]),false,()=>{});
+  const initial=p.fills[1],originalQty=isaFill+pensionFill,originalAmount=2*(originalQty/165);
+  assert.deepEqual([initial.execution.plannedQty,initial.execution.qty,initial.qty],[165,originalQty,originalAmount],mode);
   for(const rec of Object.values(ctx.assetStore.doc.allocation.trades))rec.at='2026-12-01T10:00:00Z';
   const split=vm.runInContext('(p,a,e,s)=>{const r=applySplit(p,a,splitPreview(p,a,e),s);return [appendSplitLog(r.plannerData,{...e,planner:r.plannerChanged,assets:r.assetsChanged,plannerTrades:r.plannerTrades,assetsTrades:r.assetsTrades}),r.assetsDoc]}',ctx);
   const pOnly={groups:{allocation:false,trades:false}},aOnly={groups:{plans:false,rebuy:false}};
@@ -1796,7 +1802,17 @@ function historicalGroupSale(mode){
   else if(mode==='planner-only')step('222222',1,2,pOnly);
   else if(mode==='sequential'){step('222222',1,2,pOnly);step('222222',1,2,aOnly);}
   else if(mode==='chain'){step('222222',3,1);step('222222',2,3);}
+  else if(mode==='reverse'||mode==='reverse-reference'){step('222222',3,1);if(mode==='reverse-reference')step('AAA',1,2);}
   else if(mode==='reference'){step('222222',1,2);step('AAA',1,2);}
+  else if(mode==='reference-only')step('AAA',1,2);
+  else if(mode==='double-reverse'){
+    step('111111',7,1,{trades:{'sell:sale:0':false}});
+    step('222222',7,1);
+  }
+  else if(mode==='fraction-sum'){
+    step('111111',2,1,{trades:{'sell:sale:0':false}});
+    step('222222',2,3);
+  }
   else if(mode==='after-edit'){
     step('222222',1,2);
     api.recordPlanGroupFill(ctx.state.plans[0],1,new Map([[isa.id,6],[pension.id,10]]),false,()=>{});
@@ -1843,5 +1859,96 @@ test('8차: 실제 통합 체결·구성 ETF 분할 뒤 기존 기준 체결을 
     assert.equal(JSON.stringify([p.fills[1],ctx.assetStore.doc.allocation.trades[key]]),sibling,mode);
     api.recordPlanQuantity(p,0,0,()=>{});
     assert.equal(out(),initialShares+15,mode);
+  }
+});
+
+test('9차: 현재 비율도 실제 통합 입력과 같은 계좌별 정수 증거가 있어야 한다',()=>{
+  for(const mode of ['valid','synthetic-current','valid-reference','synthetic-reference','valid-reference-only','synthetic-mixed-epoch','synthetic-integer-total','valid-double-reverse','synthetic-double-reverse']){
+    const ref=mode.includes('reference');
+    const scenario=mode==='valid-reference-only'?'reference-only':ref?'reverse-reference':
+      mode==='synthetic-mixed-epoch'?'distinct-steps':mode==='synthetic-integer-total'?'fraction-sum':
+      mode.endsWith('double-reverse')?'double-reverse':'reverse';
+    const {ctx,p,alloc,api,isa,pension,key,originalAmount}=historicalGroupSale(scenario);
+    const other=p.fills[1],e=other.execution;
+    if(scenario.startsWith('reverse')){
+      assert.deepEqual([e.plannedQty,e.qty],[111.666667,7.666667],mode);
+      assert.deepEqual(Array.from(alloc.trades[key].items,r=>r.shares),[-5,-2.666667],mode);
+    }
+    const siblingBefore=JSON.stringify([p,alloc]);
+    if(scenario.startsWith('reverse'))for(const n of [5,6]){
+      api.recordPlanGroupFill(p,1,new Map([[isa.id,n],[pension.id,2.666667]]),false,()=>{});
+      assert.equal(JSON.stringify([p,ctx.assetStore.doc.allocation]),siblingBefore,mode);
+    }
+    if(['synthetic-current','synthetic-integer-total','synthetic-double-reverse'].includes(mode))other.qty=other.plannedQty*(e.qty/e.plannedQty);
+    if(mode==='synthetic-integer-total'){
+      assert.deepEqual(Array.from(e.rows,r=>r.qty),[2.5,13.5]);
+      assert.equal(e.qty,16);
+    }
+    if(mode==='synthetic-reference')other.qty=Number((other.plannedQty*(e.qty/e.plannedQty)).toFixed(6));
+    if(mode==='synthetic-mixed-epoch')other.qty=2*(18/250); // ISA만 분할된 가상의 시점은 순차 기록 어디에도 없다.
+    if(mode==='valid')assert.equal(other.qty,originalAmount,mode);
+    delete p.fills[0].execution.qty;
+    const before=JSON.stringify([p,alloc]),sibling=JSON.stringify([other,alloc.trades[key]]);
+    assert.doesNotThrow(()=>vm.runInContext('externalData.planner(state);externalData.assets(assetStore.doc);linkedRecords.assertPaired({planner:state,assets:assetStore.doc})',ctx),mode);
+    const held=()=>ctx.assetStore.doc.allocation.groups[0].items[0].shares,initialHeld=held();
+    assert.equal(api.planQuantityProgress(p,0).amount,15,mode);
+    api.recordPlanQuantity(p,0,10,()=>{});
+    if(mode.startsWith('synthetic')){
+      assert.equal(held(),initialHeld,mode);
+      assert.equal(JSON.stringify([p,ctx.assetStore.doc.allocation]),before,mode);
+      assert.match(api.planSaleRow(p,0),/수량 정정 불가/,mode);
+    }else {
+      assert.equal(held(),initialHeld+5,mode);
+      if(mode==='valid'){assert.equal(held(),85);assert.equal(api.sharesLeft(p),2.50909091);}
+      if(ref)assert.equal(api.sharesLeft(p),5.01818133,mode);
+    }
+    assert.equal(JSON.stringify([p.fills[1],ctx.assetStore.doc.allocation.trades[key]]),sibling,mode);
+    api.recordPlanQuantity(p,0,0,()=>{});
+    assert.equal(held(),initialHeld+15,mode);
+    assert.equal(JSON.stringify([p.fills[1],ctx.assetStore.doc.allocation.trades[key]]),sibling,mode);
+  }
+});
+
+test('9차: 앞 회차의 소수 예약은 대상 회차 입력 전의 근거만 인정한다',()=>{
+  for(const priorSplit of [false,true])for(const corrupt of [false,true]){
+    const {p,ctx,api,isa,pension,prices,fill,link}=accountSale();
+    p.stages=3;p.checked=[false,false,false];p.holdings[0].shares=6;
+    const third={...isa,id:'third',ticker:'333333'};
+    ctx.assetStore.doc.allocation.groups.push({id:'third-group',name:'예시 세 번째 계좌',items:[third]});
+    prices.stocks['333333']={...prices.stocks['111111'],close:20000};
+    p.sellTargetId='third';p.sellAccountId='third-group';fill(0,15);
+    Object.assign(isa,{ticker:'AAA',tradeTicker:'111111'});Object.assign(pension,{ticker:'AAA',tradeTicker:'222222'});
+    delete p.sellTargetId;delete p.sellAccountId;
+    for(const file of ['linked-records.js','split-adjust.js'])
+      vm.runInContext(fs.readFileSync(path.join(__dirname,'../js',file),'utf8'),ctx);
+    ctx.allocLink=link;
+    const get=()=>ctx.state.plans[0],tr=i=>ctx.assetStore.doc.allocation.trades['sell:sale:'+i];
+    const fillGroup=(i,a,b)=>api.recordPlanGroupFill(get(),i,new Map([[isa.id,a],[pension.id,b]]),false,()=>{});
+    const split=vm.runInContext('(p,a,e)=>{const r=applySplit(p,a,splitPreview(p,a,e));return [appendSplitLog(r.plannerData,{...e,planner:r.plannerChanged,assets:r.assetsChanged,plannerTrades:r.plannerTrades,assetsTrades:r.assetsTrades}),r.assetsDoc]}',ctx);
+    const step=(ticker,day)=>{[ctx.state,ctx.assetStore.doc]=split(ctx.state,ctx.assetStore.doc,{id:'history-'+day,ticker,
+      from:7,to:1,exDate:'2026-12-'+day,appliedAt:'2026-12-'+day+'T10:00:00Z'});};
+    tr(0).at='2026-12-01T10:00:00Z';fillGroup(1,1,0);tr(1).at='2026-12-02T10:00:00Z';
+    if(priorSplit)step('111111','03');
+    fillGroup(2,1,6);tr(2).at='2026-12-04T10:00:00Z';
+    const initial=get().fills[2].execution;
+    assert.deepEqual(Array.from(initial.rows,r=>Number(r.plannedQty.toFixed(6))),
+      priorSplit?[1.142857,79.857143]:[10,80]);
+    if(!priorSplit)step('111111','05');
+    step('222222','06');
+    const target=get(),row=target.fills[2],e=row.execution;
+    if(corrupt)row.qty=row.plannedQty*(e.qty/e.plannedQty);
+    delete target.fills[0].execution.qty;
+    assert.doesNotThrow(()=>vm.runInContext('externalData.planner(state);externalData.assets(assetStore.doc);linkedRecords.assertPaired({planner:state,assets:assetStore.doc})',ctx));
+    const before=JSON.stringify([target,ctx.assetStore.doc.allocation]);
+    const siblings=()=>JSON.stringify([target.fills[1],target.fills[2],tr(1),tr(2)]),original=siblings();
+    const held=()=>ctx.assetStore.doc.allocation.groups[2].items[0].shares;
+    assert.equal(api.planQuantityProgress(target,0).amount,15);
+    api.recordPlanQuantity(target,0,10,()=>{});
+    if(corrupt)assert.equal(JSON.stringify([target,ctx.assetStore.doc.allocation]),before);
+    assert.equal(held(),corrupt?85:90);
+    assert.equal(siblings(),original);
+    api.recordPlanQuantity(target,0,0,()=>{});
+    assert.equal(held(),100);
+    assert.equal(siblings(),original);
   }
 });
