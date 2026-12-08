@@ -16,7 +16,9 @@ const fixture=()=>({plans:[],actions:{},futures:{
 }});
 function harness({enabled=true,initial=fixture()}={}){
   const disk=new Map([[KEY,JSON.stringify(initial)]]),elements=new Map(),errors=[];
-  let queue=null,failKey=null;
+  let queue=null,failKey=null,now=Date.now(),lastTimer=0;
+  const timers=new Map(),advance=ms=>{now+=ms;for(const [id,item] of timers)if(item.at<=now){timers.delete(id);item.fn();}};
+  class ClockDate extends Date{static now(){return now;}}
   const element=name=>{
     if(!elements.has(name))elements.set(name,{value:'',textContent:'',style:{},children:[],append(){},focus(){},
       classList:{toggle(){}},replaceChildren(){},querySelectorAll:()=>[],showModal(){this.open=true;},close(){this.open=false;this.onclose?.();}});
@@ -24,10 +26,19 @@ function harness({enabled=true,initial=fixture()}={}){
   };
   const context=vm.createContext({
     state:structuredClone(initial),STORAGE_KEY:KEY,hadStoredState:true,id:()=>'example-epoch',crypto:require('node:crypto').webcrypto,
-    navigator:{locks:{request(_k,_options,cb){if(!queue)return Promise.resolve(cb({}));return new Promise(resolve=>queue.push(()=>resolve(cb({}))));}}},
+    navigator:{locks:{request(_k,options,cb){
+      if(!queue)return Promise.resolve(cb({}));
+      if(options.ifAvailable)return Promise.resolve(cb(null));
+      return new Promise((resolve,reject)=>{
+        const {signal}=options,finish=()=>{signal?.removeEventListener('abort',abort);if(!signal?.aborted)resolve(cb({}));};
+        const abort=()=>{const i=queue?.indexOf(finish);if(i>=0)queue.splice(i,1);reject(signal.reason);};
+        if(signal?.aborted)return abort();
+        signal?.addEventListener('abort',abort,{once:true});queue.push(finish);
+      });
+    }}},
     $:element,$$:selector=>selector==='[data-future-auto-unit]'?[{dataset:{futureAutoUnit:'일선'},checked:true}]:[],document:{addEventListener(){},createElement:element},addEventListener(){},
     localStorage:{getItem:k=>disk.get(k)??null,setItem(k,v){if(k===failKey)throw Error('synthetic quota');disk.set(k,String(v));},removeItem:k=>disk.delete(k)},
-    setTimeout(){},clearTimeout(){},setInterval(){},normalize(){},render(){},console:{error:e=>errors.push(e)},AbortController,confirm(){return true;},
+    Date:ClockDate,setTimeout(fn,ms){const id=++lastTimer;timers.set(id,{fn,ms,at:now+ms});return id;},clearTimeout:id=>timers.delete(id),setInterval(){},normalize(){},render(){},console:{error:e=>errors.push(e)},AbortController,confirm(){return true;},
     esc:value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;'),
     moneyInputText:value=>String(value??''),moneyInputValidate:()=>true
   });
@@ -36,7 +47,7 @@ function harness({enabled=true,initial=fixture()}={}){
   if(enabled)assert.match(plan,/const futureBuyRestartEnabled=false;/,'출시 전 기본값은 비활성');
   vm.runInContext(enabled?plan.replace('const futureBuyRestartEnabled=false;', 'const futureBuyRestartEnabled=true;'):plan,context,{filename:'futures-plan.js'});
   const run=script=>vm.runInContext(script,context);
-  return {run,context,disk,element,errors,open:()=>run('openFuturePlanDialog()'),fail:k=>{failKey=k;},hold:()=>{queue=[];},
+  return {run,context,disk,element,errors,timers,advance,open:()=>run('openFuturePlanDialog()'),fail:k=>{failKey=k;},hold:()=>{queue=[];},
     release:()=>{const q=queue;queue=null;for(const f of q)f();}};
 }
 function intent(h,contracts=4){
@@ -153,10 +164,10 @@ test('확인 창 저장은 실제 핸들러에서 중복 제출을 막고 닫힌
     const form=h.element('futurePlanForm'),dialog=h.element('futurePlanDialog');
     const submit=()=>form.onsubmit({preventDefault(){}});
     h.hold();submit();submit();
-    assert.equal(form.inert,true);
+    assert.equal(h.element("futurePlanBody").inert,true);
     if(close)dialog.close();
     h.release();await new Promise(setImmediate);
-    assert.equal(form.inert,false);
+    assert.equal(h.element("futurePlanBody").inert,false);
     const archive=readDisk(h,KEY).futures.buyPlanArchive;
     if(close){assert.equal(archive,undefined);assert.equal(h.disk.get(RECOVERY),undefined);}
     else{assert.equal(archive.length,1);assert.equal(readDisk(h,RECOVERY).length,1);assert.equal(dialog.open,false);}
@@ -226,4 +237,39 @@ test('오래된 일반 편집 창은 storage 이벤트 없이 다른 탭에서 �
   assert.equal(h.run('state.futures.buyPlanEpoch'),'example-epoch');
   assert.match(h.element('futurePlanError').textContent,/새로 시작한 기록/);
   assert.equal(h.element('futurePlanDialog').open,true);
+});
+
+test('일반 편집과 새로 시작 모두 잠금 대기가 30초를 넘으면 나중에 저장하지 않는다',async()=>{
+  for(const enabled of [false,true]){
+    const h=harness({enabled});h.open();h.run('renderFutures=()=>{}');
+    if(enabled)h.element('futurePlanRestart').onclick();else h.run('futurePlanDraft.levels[0].price+=50');
+    const form=h.element('futurePlanForm'),dialog=h.element('futurePlanDialog'),before=h.disk.get(KEY);
+    h.hold();form.onsubmit({preventDefault(){}});await new Promise(setImmediate);
+    assert.equal(h.element('futurePlanBody').inert,true);
+    assert.equal(h.element('submitFuturePlan').disabled,true);
+    assert.deepEqual([...h.timers.values()].map(x=>x.ms),[30000]);
+    h.advance(30001);await new Promise(setImmediate);
+    assert.equal(dialog.open,true);
+    assert.equal(h.element('futurePlanBody').inert,false);
+    assert.equal(h.element('submitFuturePlan').disabled,false);
+    assert.match(h.element('futurePlanError').textContent,/시간이 초과/);
+    h.release();await new Promise(setImmediate);
+    assert.equal(h.disk.get(KEY),before);assert.equal(h.disk.get(RECOVERY),undefined);
+    form.onsubmit({preventDefault(){}});await new Promise(setImmediate);
+    assert.notEqual(h.disk.get(KEY),before);assert.equal(dialog.open,false);
+  }
+});
+
+test('잠금 대기 중 취소하면 잠금이 풀려도 일반 편집과 새로 시작을 저장하지 않는다',async()=>{
+  for(const enabled of [false,true]){
+    const h=harness({enabled});h.open();h.run('renderFutures=()=>{}');
+    if(enabled)h.element('futurePlanRestart').onclick();else h.run('futurePlanDraft.levels[0].price+=50');
+    const form=h.element('futurePlanForm'),dialog=h.element('futurePlanDialog'),before=h.disk.get(KEY);
+    h.hold();form.onsubmit({preventDefault(){}});await new Promise(setImmediate);
+    const cancel=h.element('cancelFuturePlan');
+    assert.equal(h.element('futurePlanBody').inert,true);
+    assert.notEqual(cancel.disabled,true);cancel.onclick();assert.equal(dialog.open,false);
+    h.release();await new Promise(setImmediate);
+    assert.equal(h.disk.get(KEY),before);assert.equal(h.disk.get(RECOVERY),undefined);
+  }
 });

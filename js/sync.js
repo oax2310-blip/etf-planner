@@ -103,17 +103,62 @@ const parsePlanner=text=>{try{const value=text?JSON.parse(text):null;return valu
 // 양쪽이 다시 시작했다면 이미 저장된 상대 쪽을 우선하고, 버리는 쪽은 기기 복구본에 남긴다.
 let futureBuyRestartNotice="";
 const futureBuyRestartBackupReason="달러선물 새로 시작 취소 전 기록";
+const copyPlannerFutures=f=>JSON.parse(JSON.stringify(f));
+const orderedPlannerFutures=f=>JSON.stringify(f,(_,v)=>v&&typeof v==="object"&&!Array.isArray(v)
+  ?Object.fromEntries(Object.keys(v).sort().map(key=>[key,v[key]])):v);
+// 다른 기기가 더 새 시세를 받았다면 이 기기의 캐시만으로는 base를 같은 값으로 채울 수 없다.
+// 기록에 남은 자동값으로 기존 시세 반영 함수를 재생한다. 전체 결과가 같을 때만 시세 갱신으로 인정한다.
+function replayPlannerFuturesQuotes(source,observed){
+  const next=copyPlannerFutures(source);
+  const replay=(f,mark,ma,close)=>{
+    if(typeof mark?.at!=="string"||!Number.isFinite(Date.parse(mark.at)))return;
+    const prices={updatedAt:mark.at};
+    const month=priceMonth(f,prices);
+    if(!month)return;
+    prices.futures={[month]:{asOf:new Date(mark.at).toISOString().slice(0,10),ma,close}};
+    fillPrices({plans:[],futures:f},prices);
+  };
+  const ma={};
+  for(const l of next.levels||[]){
+    const name=futureLineName(l),v=observed.auto?.[name];
+    if(name&&Number.isFinite(v)&&v>0)ma[name]=v;
+  }
+  const endLine=next.buyPlan?.endLine,end=observed.auto?.[`buyPlanEnd:${endLine}`];
+  if(endLine&&endLine===observed.buyPlan?.endLine&&Number.isFinite(end)&&end>0)ma[endLine]=end;
+  const {rebuy,...plan}=next;
+  // 보유가 0이면 마지막 손절 월물로 MA를 고른다. 그 월물 정보만 계획 쪽 재생에 넘긴다.
+  if(rebuy?.cuts)plan.rebuy={cuts:rebuy.cuts};
+  replay(plan,observed.auto,ma);
+  if(rebuy){
+    const marks=observed.rebuy?.auto, rebuyMa={};
+    const floor=maKey(rebuy.floorLine),floorPrice=marks?.floorPrice;
+    if(floor&&Number.isFinite(floorPrice)&&floorPrice>0)rebuyMa[floor]=floorPrice;
+    for(const stage of rebuy.stages||[]){
+      const name=autoKey(stage.name),v=marks?.[name];
+      if(name&&Number.isFinite(v)&&v>0)rebuyMa[name]=v;
+    }
+    replay({positions:next.positions,rebuy},marks,rebuyMa,marks?.currentPrice);
+    plan.rebuy=rebuy;
+  }
+  return Object.assign(next,plan);
+}
 function mergePlannerFutures(local,remote,base,preferLocal){
   const l=local?.futures,r=remote?.futures,b=base?.futures,epoch=f=>f?.buyPlanEpoch??null;
   if(!l||!r||!b||epoch(l)===epoch(r))return mergeThreeWay(local,remote,base,preferLocal);
   // 기본 기준선 추가 또는 같은 시세 반영만으로는 오래된 탭이 거래를 편집한 것으로 보지 않는다.
   const comparable=f=>{
-    const doc={plans:[],futures:JSON.parse(JSON.stringify(f))};normalize(doc);fillPrices(doc,priceData);
-    return JSON.stringify(doc.futures,(_,v)=>v&&typeof v==="object"&&!Array.isArray(v)
-      ?Object.fromEntries(Object.keys(v).sort().map(key=>[key,v[key]])):v);
+    const doc={plans:[],futures:copyPlannerFutures(f)};normalize(doc);fillPrices(doc,priceData);
+    return doc.futures;
   };
-  const was=comparable(b),localChanged=comparable(l)!==was,remoteChanged=comparable(r)!==was;
-  const keepLocal=!remoteChanged||localChanged&&epoch(l)===epoch(b),futures=keepLocal?l:r;
+  const before=comparable(b),was=orderedPlannerFutures(before);
+  const changed=f=>{
+    if(epoch(f)!==epoch(b))return true;
+    const current=comparable(f),actual=orderedPlannerFutures(current);
+    return actual!==was&&actual!==orderedPlannerFutures(replayPlannerFuturesQuotes(before,current));
+  };
+  const localChanged=changed(l),remoteChanged=changed(r);
+  const keepLocal=!remoteChanged||localChanged&&epoch(l)===epoch(b),winner=keepLocal?l:r;
+  const futures=localChanged!==remoteChanged?replayPlannerFuturesQuotes(winner,keepLocal?r:l):winner;
   const result=mergeThreeWay({...local,futures},{...remote,futures},base,preferLocal);
   if(!localChanged||!remoteChanged)return result;
   return {...result,futureRestartDiscarded:keepLocal?remote:local};

@@ -85,9 +85,13 @@ function futureBuyRestartRounds(f){
 const futureBuyRestartReview=plan=>JSON.stringify([plan.config,plan.rows]);
 const futureBuyRestartLegacy="월물 밖 매수 기록이 남아 있어 새로 시작할 수 없습니다. 기존 체결의 편입 월물을 먼저 확인해 주세요.";
 // 잠금 안에서 비교·기기 백업·확정까지 한다. 화면 초안의 개별 회차나 체결 취소 경로는 사용하지 않는다.
+function saveFutureBuyPlanWhenReady(change){
+  return typeof plannerTradeStorage==="object"&&plannerTradeStorage
+    ?plannerTradeStorage.saveWhenReady(change,()=>{}):withPlannerStorage(change);
+}
 function commitFutureBuyRestart(draft,config,preview,isCurrent){
   if(!futureBuyRestartEnabled||!draft.autoEnabled||!draft.restart)return false;
-  return withPlannerStorage(()=>{
+  return saveFutureBuyPlanWhenReady(()=>{
     if(!isCurrent())return false;
     checkPlannerStorage();absorbPlanner();
     const f=state.futures,current=JSON.stringify({futures:f});
@@ -168,7 +172,7 @@ function renderFuturePlanDialog(){
   const lineOptions=selected=>units.filter(([value])=>value).map(([value,label])=>`<option value="${value}"${selected===value?" selected":""}>${label}</option>`).join("");
   const options=selected=>units.map(([value,name])=>`<option value="${value}"${selected===value?" selected":""}>${name}</option>`).join("");
   dialog.innerHTML=`<form id="futurePlanForm" class="dialog-inner" novalidate><div class="dialog-head"><h2 id="futurePlanTitle">${draft.restart?"분할매수 새로 시작":"분할매수 계획 수정"}</h2><button class="btn mini ghost" type="button" id="closeFuturePlan" aria-label="수정 창 닫기">닫기</button></div>
-    <div class="future-plan-body"><label class="field future-plan-mode"><span>배분 방식</span><select id="futurePlanMode"><option value="auto"${draft.autoEnabled?" selected":""}>시작·종료 자동 배분</option><option value="manual"${draft.autoEnabled?"":" selected"}>기준선별 직접 설정</option></select></label>
+    <div class="future-plan-body" id="futurePlanBody"><label class="field future-plan-mode"><span>배분 방식</span><select id="futurePlanMode"><option value="auto"${draft.autoEnabled?" selected":""}>시작·종료 자동 배분</option><option value="manual"${draft.autoEnabled?"":" selected"}>기준선별 직접 설정</option></select></label>
     <div id="futureAutoFields"${draft.autoEnabled?"":' class="hidden"'}>
     ${draft.restart?`<div class="warning" id="futurePlanRestartConfirm"><b>완료 ${restartRounds.length}계약을 보관할까요?</b><br>기존 보유 계약·단순평균가·정산손익·손절 계획은 그대로입니다. 이전 미체결 회차와 개별 가격·알림 예외는 새 계획으로 넘어가지 않습니다.<br>1계약이면 종료가에 배정됩니다(기존 배분 규칙).</div>`:""}
     ${!draft.restart&&restartRounds.length?`<p class="hint future-auto-hint">${legacy?esc(futureBuyRestartLegacy):'<button class="btn mini" id="futurePlanRestart" type="button">새로 시작</button>'}</p>`:""}
@@ -185,7 +189,7 @@ function renderFuturePlanDialog(){
     <div class="future-plan-head"><span>기준선</span><span>기준가 (원)</span><span>계약 수</span></div><div class="future-plan-rows">${draft.levels.map((l,i)=>{const name=futureLineName(l),unit=movingLineUnit(name),bought=(l.tranches||[]).filter(t=>t.completed).length;return `<div class="future-plan-row${unit===draft.unit?"":" hidden"}" data-future-plan-unit="${unit}"><strong>${esc(movingLineText(name||l.label||`추가 ${i+1}`))}${bought?`<small>완료 ${bought}계약</small>`:""}</strong><input data-future-plan-price="${i}" type="text" inputmode="decimal" autocomplete="off" data-money data-money-min="0" data-money-step="any" value="${futureShown(l.price)}" required aria-label="${esc(movingLineText(name||l.label||`추가 ${i+1}`))} 기준가"><input data-future-plan-qty="${i}" type="number" min="${bought}" max="100" step="1" inputmode="numeric" value="${esc(l.contracts)}" required aria-label="${esc(movingLineText(name||l.label||`추가 ${i+1}`))} 계획 계약 수"><small class="future-plan-preview" data-future-plan-preview="${i}"></small></div>`;}).join("")}</div>
     <details class="future-plan-add"><summary>기준선 추가</summary><div class="future-line-add"><input id="newLevelPeriod" type="number" min="1" max="400" step="1" value="200" aria-label="추가할 이동평균 기간"><select id="newLevelUnit" aria-label="추가할 이동평균 시간축">${options(draft.unit)}</select><button class="btn mini" id="addLevel" type="button">추가</button></div></details>
     </div>
-    </div><p class="future-plan-error" id="futurePlanError" role="alert"></p><div class="dialog-foot"><button class="btn" id="cancelFuturePlan" type="button">취소</button><button class="btn primary" type="submit">${draft.restart?"새로 시작 저장":"저장"}</button></div></form>`;
+    </div><p class="future-plan-error" id="futurePlanError" role="alert"></p><div class="dialog-foot"><button class="btn" id="cancelFuturePlan" type="button">취소</button><button class="btn primary" id="submitFuturePlan" type="submit">${draft.restart?"새로 시작 저장":"저장"}</button></div></form>`;
   const updateAutoPreview=()=>{
     const live=state.futures,entry=futuresEntry(priceData,live);
     const source=draft.restart?futureBuyRestartSource(live,draft.auto,priceData):futureAutoSource({...live,levels:draft.levels},draft.auto,entry,priceData?.updatedAt,priceData),plan=futureAutoBuyPlan(source),endShort=futureEndLineShort(entry,source.buyPlan,priceData);
@@ -237,8 +241,7 @@ function renderFuturePlanDialog(){
   const activeInputs=()=>[...$("futurePlanForm").querySelectorAll(draft.autoEnabled?"#futureAutoFields input":"[data-future-plan-price], [data-future-plan-qty]")].filter(el=>!el.disabled&&!el.hidden&&!el.closest(".hidden, [hidden]"));
   activeInputs().filter(el=>el.hasAttribute("data-money")).forEach(el=>moneyInputValidate(el));
   const close=()=>dialog.close();$("closeFuturePlan").onclick=close;$("cancelFuturePlan").onclick=close;
-  dialog.onclose=()=>{futurePlanDraft=null;};
-  dialog.oncancel=e=>{if(draft.saving)e.preventDefault();};
+  dialog.onclose=()=>{if(futurePlanDraft===draft&&!dialog.open)futurePlanDraft=null;};
   $("futurePlanForm").onsubmit=e=>{
     e.preventDefault();
     if(draft.saving)return;
@@ -248,7 +251,7 @@ function renderFuturePlanDialog(){
       if(unit!=null){$("futurePlanUnit").value=unit;$("futurePlanUnit").dispatchEvent(new Event("change"));}
       invalid.reportValidity();return;
     }
-    const form=$("futurePlanForm"),config=JSON.parse(JSON.stringify(draft.auto)),preview=draft.restartPreview;
+    const body=$("futurePlanBody"),submit=$("submitFuturePlan"),config=JSON.parse(JSON.stringify(draft.auto)),preview=draft.restartPreview;
     const isCurrent=()=>futurePlanDraft===draft&&dialog.open;
     const locked=typeof withPlannerStorage==="function";
     const edit=()=>{
@@ -271,18 +274,20 @@ function renderFuturePlanDialog(){
       latest.levels=next.levels;if(next.buyPlan)latest.buyPlan=next.buyPlan;else delete latest.buyPlan;
       save();return true;
     };
-    draft.saving=true;form.inert=true;
+    draft.saving=true;body.inert=true;submit.disabled=true;
     const report=result=>{
-      draft.saving=false;form.inert=false;
+      draft.saving=false;body.inert=false;submit.disabled=false;
       if(locked&&!isCurrent())return;
       if(result===true){dialog.close();renderFutures();return;}
       if(draft.restart)updateAutoPreview();
       $("futurePlanError").textContent=result||"계획을 저장하지 못했습니다. 이전 계획을 유지합니다.";
     };
+    const reportFailure=error=>report(typeof plannerTradeStorage==="object"&&plannerTradeStorage?.isDeferred(error)
+      ?"다른 탭의 저장을 기다리는 시간이 초과되었거나 동기화 결과를 확인하지 못했습니다. 기록을 확인한 뒤 다시 저장해 주세요.":false);
     try{
-      const result=draft.restart?commitFutureBuyRestart(draft,config,preview,()=>isCurrent()&&draft.restart&&draft.autoEnabled):locked?withPlannerStorage(edit):edit();
-      if(result?.then)result.then(report,()=>report(false));else report(result);
-    }catch{report(false);}
+      const result=draft.restart?commitFutureBuyRestart(draft,config,preview,()=>isCurrent()&&draft.restart&&draft.autoEnabled):locked?saveFutureBuyPlanWhenReady(edit):edit();
+      if(result?.then)result.then(report,reportFailure);else report(result);
+    }catch(error){reportFailure(error);}
   };
   $("addLevel").onclick=()=>{
     const error=$("futurePlanError");error.textContent="";

@@ -2118,3 +2118,63 @@ test('달러선물 재시작 충돌: 복구본 쓰기 실패 시 옛 원본·재
   assert.deepEqual(restartSyncRead(h.context.state.futures),changed.futures);
   assert.deepEqual(JSON.parse(h.items.get('etf-planner-sync-recovery'))[0].futures,local.futures);
 });
+
+test('달러선물 재시작은 더 늦은 자동 시세만 반영한 기기 탭·단독 원격과 합쳐도 유지된다',async()=>{
+  const {base,local}=restartSyncFixtures('restart-only');
+  const writer=harness({local:base,connect:false}),make=(doc,price,day)=>{
+    writer.context.quoteDoc=structuredClone(doc);
+    writer.context.prices={updatedAt:`2026-12-0${day}T01:00:00Z`,futures:{'202612':{asOf:`2026-12-0${day}`,ma:{'25일선':price},close:price}}};
+    assert.equal(vm.runInContext('fillPrices(quoteDoc,prices)',writer.context),true);
+    return restartSyncRead(writer.context.quoteDoc);
+  };
+  const baseline=make(base,1300,7),restarted=make(local,1300,7),quote=make(baseline,1304,8),expected=make(restarted,1304,8);
+  for(const reverse of [false,true])for(const route of ['tab-save','tab-absorb','remote']){
+    const [mine,theirs]=reverse?[quote,restarted]:[restarted,quote];
+    const remote=route==='remote';
+    const original=remote?mine:baseline;
+    const h=harness({local:original,connect:remote,remote:theirs,base:snap(baseline),stored:{'test-state':JSON.stringify(original)}});
+    if(remote){
+      await h.restored();
+      assert.deepEqual(h.remoteData().futures,expected.futures,`${route} ${reverse}`);
+    }else{
+      h.context.state=structuredClone(mine);h.items.set('test-state',JSON.stringify(theirs));
+      vm.runInContext(route==='tab-save'?'save()':'absorbPlanner()',h.context);
+    }
+    assert.deepEqual(restartSyncRead(h.context.state.futures),expected.futures,`${route} ${reverse}`);
+    assert.equal(h.items.has('etf-planner-sync-recovery'),false);
+    assert.equal(vm.runInContext('futureBuyRestartNotice',h.context),'');
+  }
+  // 자동 시세까지 갱신했어도 실제 체결·직접 편집을 섞으면 기존 세대 기록을 보호한다.
+  for(const alter of [f=>f.levels[0].price=1305,f=>f.baselinePnl=4321,f=>f.positions[0].contracts=2,f=>f.levels[0].tranches[0].executionPrice=1299]){
+    const edited=structuredClone(quote);alter(edited.futures);
+    const h=harness({local:restarted,connect:false});
+    h.context.fixture=[restarted,edited,baseline];
+    const chosen=vm.runInContext('mergePlannerFutures(...fixture)',h.context);
+    assert.deepEqual(restartSyncRead(chosen.value.futures),edited.futures);
+    assert.deepEqual(restartSyncRead(chosen.futureRestartDiscarded.futures),restarted.futures);
+  }
+});
+
+test('달러선물 재시작은 보유 0·마지막 손절 월물의 이동평균과 손절 단계 시세만 갱신해도 유지된다',()=>{
+  const {base,local}=restartSyncFixtures('restart-only');
+  for(const d of [base,local]){
+    const f=d.futures;f.positions=[];
+    f.rebuy={currentPrice:1295,floorLine:'32일선',floorPrice:1310,
+      cuts:[{month:'202612',contracts:1,price:1250,settlementPrice:1280}],
+      stages:[{name:'60일선',price:1350}]};
+    f.buyPlan.endLine='60일선';
+  }
+  const h=harness({local,connect:false}),quote=structuredClone(base),expected=structuredClone(local);
+  h.context.values={base,local,quote,expected,prices:{updatedAt:'2026-12-08T01:00:00Z',
+    futures:{'202612':{asOf:'2026-12-08',close:1301,ma:{'25일선':1304,'32일선':1320,'60일선':1355}}}}};
+  const actual=vm.runInContext(`(()=>{
+    const {base,local,quote,expected,prices}=values;
+    fillPrices(quote,prices);fillPrices(expected,prices);
+    return mergePlannerFutures(local,quote,base);
+  })()`,h.context);
+  assert.equal(quote.futures.levels[0].price,1304);
+  assert.equal(quote.futures.rebuy.currentPrice,1301);
+  assert.equal(quote.futures.rebuy.floorPrice,1320);
+  assert.equal(actual.futureRestartDiscarded,undefined);
+  assert.deepEqual(restartSyncRead(actual.value.futures),restartSyncRead(expected.futures));
+});

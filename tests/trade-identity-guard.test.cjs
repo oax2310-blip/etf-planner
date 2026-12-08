@@ -5630,7 +5630,7 @@ for(const change of ['connection','token'])test(`4차: Records ${change}가 전�
 });
 
 test('달러선물 재시작 충돌은 자산 일괄 게시와 함께 처리해도 옛 세대 체결 전체를 보존한다',async()=>{
-  for(const action of ['fill','cancel','cut','restart-only','both'])for(const reverse of [false,true]){
+  for(const action of ['fill','cancel','cut','restart-only','quote','both'])for(const reverse of [false,true]){
     const seed=makeStorageSale(),[base,assets]=readPair(seed);
     Object.assign(base.futures,{
       positions:[{month:'202612',contracts:1,settlementPrice:1300}],baselinePnl:5000,
@@ -5656,7 +5656,17 @@ test('달러선물 재시작 충돌은 자산 일괄 게시와 함께 처리해�
       updated.futures.positions=[];updated.futures.baselinePnl=-45000;
       updated.futures.rebuy={cuts:[{contracts:1,price:1295,month:'202612',settlementPrice:1300}]};
     }
-    const [local,remote]=reverse?[updated,restarted]:[restarted,updated],winner=action==='restart-only'?restarted:action==='both'?remote:updated;
+    let expectedQuote;
+    if(action==='quote'){
+      const update=(doc,price,day)=>{
+        seed.ctx.quoteInput={doc,prices:{updatedAt:`2026-12-0${day}T01:00:00Z`,futures:{'202612':{asOf:`2026-12-0${day}`,close:price,ma:{'25일선':price}}}}};
+        assert.equal(runTrade(seed,'fillPrices(quoteInput.doc,quoteInput.prices)'),true);
+      };
+      update(base,1300,7);update(restarted,1300,7);
+      Object.assign(updated.futures,structuredClone(base.futures));update(updated,1304,8);
+      expectedQuote=structuredClone(restarted);update(expectedQuote,1304,8);
+    }
+    const [local,remote]=reverse?[updated,restarted]:[restarted,updated],winner=action==='quote'?expectedQuote:action==='restart-only'?restarted:action==='both'?remote:updated;
     const server=gitRecords([remote,assets]);
     const h=makeStorageSale(true,makeStorage({[plannerTradeKey]:JSON.stringify(local),[assetTradeKey]:JSON.stringify(assets)}));
     connectRecords(h,server,[base,assets]);
@@ -5664,10 +5674,10 @@ test('달러선물 재시작 충돌은 자산 일괄 게시와 함께 처리해�
     const [p,a]=recordsFiles.map(server.record),localF=readPair(h)[0].futures;
     // 불러오기에서 공통 이동평균선만 덧붙일 수 있다. 첫 줄과 나머지 달러선물 원본은 똑같아야 한다.
     for(const actual of [p.futures,localF])
-      assert.deepEqual({...actual,levels:actual.levels.slice(0,1)},winner.futures,`${action} ${reverse}`);
+            assert.deepEqual(action==='quote'?plain({...actual,levels:actual.levels.filter(l=>l.days===25&&l.unit==="일선"||l.planEnd)}):{...actual,levels:actual.levels.slice(0,1)},plain(winner.futures),`${action} ${reverse}`);
     assert.deepEqual(a,assets);assert.notEqual(h.nodes.conflictDialog?.open,true);
     const backup=JSON.parse(h.storage.getItem('etf-planner-sync-recovery')||'[]');
-    if(action==='restart-only')assert.equal(backup.length,0);
+    if(action==='restart-only'||action==='quote')assert.equal(backup.length,0);
     else{
       assert.equal(backup.length,1);
       const archived=backup[0].futures;
