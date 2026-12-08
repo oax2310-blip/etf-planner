@@ -1959,6 +1959,11 @@ function priorReservationSale(mode){
   const third={...isa,id:'third',ticker:'333333'};
   ctx.assetStore.doc.allocation.groups.push({id:'third-group',name:'예시 세 번째 계좌',items:[third]});
   prices.stocks['333333']={...prices.stocks['111111'],close:20000};
+  if(mode.startsWith('fractional-'))isa.shares=107;
+  if(['fractional-amount','fractional-base','fractional-late','fractional-base-late'].includes(mode)){
+    delete pension.shares;pension.amount=120;
+    if(mode.startsWith('fractional-base')){pension.base=15000;prices.stocks['222222'].close=16000;}
+  }
   p.sellTargetId='third';p.sellAccountId='third-group';fill(0,15);
   Object.assign(isa,{ticker:'AAA',tradeTicker:'111111'});Object.assign(pension,{ticker:'AAA',tradeTicker:'222222'});
   delete p.sellTargetId;delete p.sellAccountId;
@@ -1970,9 +1975,9 @@ function priorReservationSale(mode){
   const split=vm.runInContext('(p,a,e,s)=>{const r=applySplit(p,a,splitPreview(p,a,e),s);return [appendSplitLog(r.plannerData,{...e,planner:r.plannerChanged,assets:r.assetsChanged,plannerTrades:r.plannerTrades,assetsTrades:r.assetsTrades}),r.assetsDoc]}',ctx);
   const step=(ticker,day,from,to,selection={})=>{[ctx.state,ctx.assetStore.doc]=split(ctx.state,ctx.assetStore.doc,{id:'history-'+day,ticker,
     from,to,exDate:'2026-12-'+day,appliedAt:'2026-12-'+day+'T10:00:00Z'},selection);};
-  tr(0).at='2026-12-01T10:00:00Z';fillGroup(1,['fraction','actual-fraction'].includes(mode)?1:3,0);tr(1).at='2026-12-02T10:00:00Z';
+  tr(0).at='2026-12-01T10:00:00Z';fillGroup(1,(mode.startsWith('fraction')||mode==='actual-fraction')?1:3,0);tr(1).at='2026-12-02T10:00:00Z';
   const priorSymbol=mode==='zero'?'222222':'111111';
-  step(priorSymbol,'03',mode==='fraction'?7:3,1);
+  step(priorSymbol,'03',mode.startsWith('fraction')?7:3,1);
   const reserved=get().fills[1].execution.rows.find(r=>r.ticker===priorSymbol);
   if(mode==='zero'){
     assert.deepEqual([reserved.plannedQty,reserved.qty],[0,0]);
@@ -1980,14 +1985,24 @@ function priorReservationSale(mode){
     assert.deepEqual(Array.from(ctx.state.splitLog[0].assetsTrades),[]);
   }else if(mode==='integer')assert.deepEqual([reserved.plannedQty,reserved.qty],[30,1]);
   else if(mode==='actual-fraction')assert.deepEqual([reserved.plannedQty,reserved.qty],[30,0.333333]);
-  else assert.deepEqual([reserved.plannedQty,reserved.qty],[12.857143,0.142857]);
+  else assert.deepEqual([reserved.plannedQty,reserved.qty],[mode.startsWith('fractional-')?13.428571:12.857143,0.142857]);
   fillGroup(2,1,6);tr(2).at='2026-12-04T10:00:00Z';
   const original=get().fills[2];
-  if(mode!=='actual-fraction')assert.equal(original.execution.plannedQty,mode==='zero'?36:mode==='integer'?83:81);
+  if(mode.startsWith('fractional-'))assert.equal(Number(original.execution.plannedQty.toFixed(6)),81.571429);
+  else if(mode!=='actual-fraction')assert.equal(original.execution.plannedQty,mode==='zero'?36:mode==='integer'?83:81);
   assert.equal(original.qty,original.plannedQty*(7/original.execution.plannedQty));
   if(mode!=='fraction')step('111111','05',7,1);
   step('222222','06',7,1);
-  return {ctx,p:get(),api,tr,alloc:ctx.assetStore.doc.allocation};
+  const alloc=ctx.assetStore.doc.allocation;
+  if(mode.endsWith('-late')){
+    const account=alloc.groups[1].items[0],base=account.base;
+    const rec=api.applyTrade(alloc,prices,'buy:example:late',{sign:1,qty:1,price:105000,value:10.5},
+      '가상 후속 매수',[{id:account.id,unit:'amount',n:10.5,qty:1}]);
+    assert.ok(rec.items[0].amount>0);
+    assert.equal(account.base,base);
+    rec.at='2026-12-07T10:00:00Z';
+  }
+  return {ctx,p:get(),api,tr,alloc};
 }
 
 test('10차: 0주와 정수 예약은 소수 예정량의 근거가 아니다',()=>{
@@ -1995,9 +2010,6 @@ test('10차: 0주와 정수 예약은 소수 예정량의 근거가 아니다',(
     const {ctx,p,alloc,api,tr}=priorReservationSale(mode),row=p.fills[2],e=row.execution;
     if(mode==='zero')assert.deepEqual([e.plannedQty,e.qty],[5.142857,1]);
     if(mode==='integer')assert.deepEqual([e.plannedQty,e.qty],[11.857142,1]);
-    const hasPriorFraction=vm.runInContext(`(p,rec)=>planGroupFractionalReserve(p,"sell:sale:2",
-      Date.parse(rec.at),state.splitLog,p.fills[2].execution.rows.map(r=>({id:r.targetId,ticker:r.ticker})))`,ctx);
-    assert.equal(hasPriorFraction(p,tr(2)),mode.includes('fraction'),mode);
     if(corrupt)row.qty=row.plannedQty*(e.qty/e.plannedQty);
     delete p.fills[0].execution.qty;
     assert.doesNotThrow(()=>vm.runInContext('externalData.planner(state);externalData.assets(assetStore.doc);linkedRecords.assertPaired({planner:state,assets:assetStore.doc})',ctx),mode);
@@ -2012,5 +2024,30 @@ test('10차: 0주와 정수 예약은 소수 예정량의 근거가 아니다',(
     api.recordPlanQuantity(p,0,0,()=>{});
     assert.equal(held(),100,mode);
     assert.equal(sibling(),same,mode);
+  }
+});
+
+test('11차: 소수 예약과 같은 순차 배정에서 나올 수 있는 예정량만 정정에 쓴다',()=>{
+  for(const mode of ['fraction-double','fractional-total','fractional-amount','fractional-base','fractional-late','fractional-base-late'])for(const corrupt of [false,true]){
+    const {ctx,p,alloc,api,tr}=priorReservationSale(mode),row=p.fills[2],e=row.execution;
+    if(mode==='fraction-double'){
+      assert.deepEqual(Array.from(e.rows,r=>[r.plannedQty,r.qty]),[[0.163265,0.142857],[11.408163,0.857143]]);
+      assert.deepEqual([e.plannedQty,e.qty,row.qty],[11.571428,1,0.1728395061728395]);
+    }
+    if(corrupt)row.qty=row.plannedQty*(e.qty/e.plannedQty);
+    delete p.fills[0].execution.qty;
+    assert.doesNotThrow(()=>vm.runInContext('externalData.planner(state);externalData.assets(assetStore.doc);linkedRecords.assertPaired({planner:state,assets:assetStore.doc})',ctx));
+    const before=JSON.stringify([p,alloc]);
+    const sibling=()=>JSON.stringify([p.fills[1],p.fills[2],tr(1),tr(2)]),same=sibling();
+    const held=()=>ctx.assetStore.doc.allocation.groups[2].items[0].shares;
+    assert.equal(api.planQuantityProgress(p,0).amount,15);
+    api.recordPlanQuantity(p,0,10,()=>{});
+    if(corrupt)assert.equal(JSON.stringify([p,ctx.assetStore.doc.allocation]),before);
+    assert.equal(held(),corrupt?85:90);
+    if(!corrupt&&mode==='fraction-double')assert.equal(api.sharesLeft(p),4.47160494);
+    assert.equal(sibling(),same);
+    api.recordPlanQuantity(p,0,0,()=>{});
+    assert.equal(held(),100);
+    assert.equal(sibling(),same);
   }
 });

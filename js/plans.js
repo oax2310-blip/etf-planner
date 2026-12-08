@@ -396,7 +396,10 @@ function planSaleHolding(found,p){
 function planLinkedSaleSchedule(p){
   const items=planLinkedSaleItems(p);if(!items.length)return null;
   const recorded=Array.from({length:p.stages},(_,i)=>planRecordedSaleRows(p,i)),open=Array.from({length:p.stages},(_,i)=>i).filter(i=>!p.fills?.[i]&&!p.checked?.[i]);
-  const rows=items.map(found=>{const row=planSaleHolding(found,p),past=recorded.flat().filter(r=>r.targetId===row.targetId),sold=past.reduce((n,r)=>n+(r.qty||0),0),reserved=past.reduce((n,r)=>n+(r.plannedQty||0),0);
+  return planDistributeLinkedSale(p,items.map(found=>planSaleHolding(found,p)),recorded.flat(),open);
+}
+function planDistributeLinkedSale(p,holdings,recorded,open){
+  const rows=holdings.map(row=>{const past=recorded.filter(r=>r.targetId===row.targetId),sold=past.reduce((n,r)=>n+(r.qty||0),0),reserved=past.reduce((n,r)=>n+(r.plannedQty||0),0);
     return {...row,sold,reserved,original:row.held===null?null:row.held+sold,quota:null,planned:Array(p.stages).fill(0)};});
   const groups=new Map();for(const row of rows){if(!groups.has(row.ticker))groups.set(row.ticker,[]);groups.get(row.ticker).push(row);}
   for(const group of groups.values()){
@@ -627,70 +630,204 @@ function planGroupQtySplit(s,side,ticker,at){
   return s?.[side]&&!s.dismissed&&planTicker(s.ticker)===ticker&&Number.isFinite(Date.parse(s.appliedAt))&&Date.parse(s.appliedAt)>=at&&
     [s.from,s.to].every(n=>Number.isInteger(n)&&n>0&&n<=1000)&&s.from!==s.to;
 }
-function planGroupFractionalReserve(p,key,at,log,rows){
-  const trades=planSaleAssets()?.trades||{},accounts=new Map(rows.map(r=>[r.id,r.ticker])),sums=new Map();
-  const sum=(a,b)=>a&&b?[a[0]+b[0],a[1]+b[1]]:null;
+function planGroupQuantityTrail(ticker,key,at,log,side="planner"){
+  const path=[];
+  for(let j=0;j<log.length;j++){
+    const s=log[j],scope=s?.[`${side}Trades`];
+    if(!planGroupQtySplit(s,side,ticker,at))continue;
+    if(!Array.isArray(scope))return null;
+    if(scope.includes(key))path.push(j);
+  }
+  return path;
+}
+function planGroupUndoPath(range,path,log){
+  for(let i=path.length-1;i>=0;i--){
+    const s=log[path[i]];
+    range=planGroupPreviousRange(range,s.from,s.to);
+    if(range[0]>range[1])return null;
+  }
+  return range;
+}
+function planGroupForwardPlan(n,path,log){
+  const before=new Map();
+  for(const j of path){
+    before.set(j,planGroupMicroRange(n,true));
+    const s=log[j];
+    n=Number((n*(s.to/s.from)).toFixed(6)); // split-adjust.js 순서 그대로
+  }
+  const current=planGroupMicroRange(n,true);
+  return current&&{before,current,n};
+}
+function planGroupUniqueWhole(range){
+  if(!range)return null;
+  const first=planGroupFirstWhole(range);
+  return first===range[1]/planGroupMicros&&Number.isSafeInteger(Number(first))?Number(first):null;
+}
+const planGroupMicroNumber=u=>Number(u)/Number(planGroupMicros);
+function planGroupQuantityAt(value,ticker,key,recordedAt,at,log,side,planned){
+  const current=planGroupMicroRange(value,planned),path=planGroupQuantityTrail(ticker,key,recordedAt,log,side);
+  if(!current||!path)return null;
+  const later=path.filter(j=>Date.parse(log[j].appliedAt)>=at);
+  const range=planGroupUndoPath(current,later,log);
+  if(!range)return null;
+  if(range[0]===range[1])return planGroupMicroNumber(range[0]);
+  // 분할 전 정수와 실제 순방향 반올림이 알려진 경우에만 넓은 역상 범위를 좁힌다.
+  const origin=planGroupUniqueWhole(planGroupUndoPath(current,path,log));
+  if(origin===null||planGroupForwardPlan(origin,path,log)?.current[0]!==current[0])return null;
+  return planGroupForwardPlan(origin,path.filter(j=>Date.parse(log[j].appliedAt)<at),log)?.n??null;
+}
+function planGroupRecordedBefore(p,key,at,log,rows){
+  const trades=planSaleAssets()?.trades||{},accounts=new Map(rows.map(r=>[r.id,r.ticker])),past=[],open=[];
   for(let i=0;i<p.stages;i++){
     const k=`sell:${p.id}:${i}`,t=Date.parse(trades[k]?.at);
-    if(k===key||!Number.isFinite(t)||t>=at)continue;
-    const side=p.fills?.[i]?.execution?"planner":"assets",scope=`${side}Trades`;
+    if(k===key||!p.fills?.[i]&&!p.checked?.[i]&&!trades[k]||t>at){open.push(i);continue;}
+    if(!Number.isFinite(t)||t===at)return null;
+    const side=p.fills?.[i]?.execution?"planner":"assets";
     for(const r of planRecordedSaleRows(p,i)){
-      const ticker=planTicker(r.ticker||assetTradeTicker(uniquePlanSaleItem(r.targetId)?.it));
       if(!accounts.has(r.targetId))continue;
-      const aggregate=sums.get(r.targetId)||{planned:[0n,0n],actual:[0n,0n]};
-      let planned=planGroupMicroRange(r.plannedQty,true),actual=planGroupMicroRange(r.qty),couldReenter=actual&&planGroupHasWhole(actual),rewound=false;
-      if(!ticker||ticker!==accounts.get(r.targetId))planned=actual=null;
-      // 앞 회차의 현재 소수값을 그대로 쓰지 않고 이 회차의 최초 배정 전 단위까지 되감는다.
-      for(let j=log.length-1;planned&&actual&&j>=0;j--){
-        const s=log[j];
-        if(!planGroupQtySplit(s,side,ticker,at))continue;
-        if(!Array.isArray(s[scope])){planned=actual=null;break;}
-        if(!s[scope].includes(k))continue;
-        rewound=true;
-        planned=planGroupPreviousRange(planned,s.from,s.to);actual=planGroupPreviousRange(actual,s.from,s.to);
-        if(planned[0]>planned[1]||actual[0]>actual[1]){planned=actual=null;break;}
-        // 더 늦은 정수 누적 입력으로도 설명되는 실제량은 배정 당시 소수 증거로 단정하지 않는다.
-        if(Date.parse(s.appliedAt)>at)couldReenter||=planGroupHasWhole(actual);
-      }
-      // 같은 계좌의 예약은 합쳐서 사용한다. 두 소수 행이 더해져 정수가 될 수도 있다.
-      aggregate.planned=sum(aggregate.planned,planned);
-      aggregate.actual=sum(aggregate.actual,rewound&&couldReenter?null:actual);
-      sums.set(r.targetId,aggregate);
+      const ticker=planTicker(r.ticker||assetTradeTicker(uniquePlanSaleItem(r.targetId)?.it));
+      if(!ticker||ticker!==accounts.get(r.targetId))return null;
+      const plannedQty=planGroupQuantityAt(r.plannedQty,ticker,k,t,at,log,side,true);
+      const qty=planGroupQuantityAt(r.qty,ticker,k,t,at,log,side,false);
+      if(plannedQty===null||qty===null||qty>plannedQty)return null;
+      past.push({targetId:r.targetId,plannedQty,qty});
     }
   }
-  return [...sums.values()].some(({planned,actual})=>planned&&!planGroupHasWhole(planned)||actual&&!planGroupHasWhole(actual));
+  return {past,open};
 }
-// 소수 예약 증거가 없다면 최초의 정수 예정량과 실제 분할의 순방향 결과가 현재 행까지 일치해야 한다.
-function planGroupWholePlan(rows,key,at,log){
-  for(const r of rows){
-    let origin=r.planned;
-    const path=[];
-    for(let j=log.length-1;j>=0;j--){
-      const s=log[j];
-      if(!planGroupQtySplit(s,"planner",r.ticker,at))continue;
-      if(!Array.isArray(s.plannerTrades))return false;
-      if(!s.plannerTrades.includes(key))continue;
-      path.push(j);origin=planGroupPreviousRange(origin,s.from,s.to);
-      if(origin[0]>origin[1])return false;
-    }
-    const first=planGroupFirstWhole(origin);
-    if(first!==origin[1]/planGroupMicros||!Number.isSafeInteger(Number(first)))return false;
-    r.plannedBefore=new Map();
-    let nominal=Number(first);
-    for(const j of path.reverse()){
-      const before=planGroupMicroRange(nominal,true),s=log[j];
-      if(!before)return false;
-      r.plannedBefore.set(j,before);
-      nominal=Number((nominal*(s.to/s.from)).toFixed(6)); // split-adjust.js와 같은 순서로 반올림
-    }
-    if(planGroupMicroRange(nominal)?.[0]!==r.planned[0])return false;
+function planGroupAmountHoldingAt(row,holding,at,log,events,key){
+  const start=finite(holding.amount);
+  if(start===null||start<0)return null;
+  let amount=start;
+  for(const {delta} of events.sort((a,b)=>b.t-a.t||b.ordinal-a.ordinal)){
+    if(delta===null)return null;
+    const before=Number((amount-delta).toFixed(8));
+    // 보유 금액이 0이었던 뒤의 매수만 기준 원가를 초기화할 수 있다.
+    if(before<0||delta>0&&before===0)return null;
+    amount=before;
   }
-  return true;
+  if(amount===0)return [0];
+  const price=planStoredNumber(row.price),fx=row.currency==="KRW"?1:row.currency==="USD"?planStoredNumber(row.fx):null;
+  const path=planGroupQuantityTrail(row.ticker,key,at,log);
+  if(!(price>0)||!(fx>0)||!path)return null;
+  const inversePrice=([lo,hi],s)=>[Math.max(0,(lo-0.00005)*s.to/s.from),(hi+0.00005)*s.to/s.from];
+  let quote=[price,price];
+  for(let j=path.length-1;j>=0;j--)quote=inversePrice(quote,log[path[j]]);
+  const base=plus(holding.base);
+  let bases=base?[[base,base]]:[quote.map(n=>n*fx)];
+  if(base)for(let j=log.length-1;j>=0;j--){
+    const s=log[j];
+    if(!planGroupQtySplit(s,"assets",row.ticker,at))continue;
+    bases=bases.flatMap(b=>[b,inversePrice(b,s)]);
+    if(bases.length>128)return null;
+  }
+  const out=new Set();
+  for(const [lo,hi] of bases){
+    if(!(lo>0))return null;
+    const low=Math.floor(amount*1e4/hi+1e-9),high=Math.floor(amount*1e4/lo+1e-9);
+    if(!Number.isSafeInteger(high)||high-low>8)return null;
+    for(let n=low;n<=high;n++)out.add(n);
+    if(out.size>32)return null;
+  }
+  return out.size?[...out]:null;
+}
+function planGroupHoldingAt(row,at,log,key){
+  const found=uniquePlanSaleItem(row.id),holding=found?.it,shares=finite(holding?.shares),trades=planSaleAssets()?.trades||{};
+  if(!holding||planTicker(assetTradeTicker(holding))!==row.ticker||shares<0||
+     row.unit!==(shares===null?"amount":"shares"))return null;
+  const event=[];
+  for(const [key,rec] of Object.entries(trades)){
+    const matching=Array.isArray(rec.items)?rec.items.filter(r=>r?.id===row.id):[];
+    if(!matching.length)continue;
+    const t=Date.parse(rec.at);
+    if(!Number.isFinite(t))return null;
+    if(t<at)continue;
+    const r=matching[0];
+    if(matching.length!==1||r.ticker&&planTicker(r.ticker)!==row.ticker)return null;
+    if(shares===null){
+      if(r.shares!=null)return null;
+      event.push({t,ordinal:event.length,delta:finite(r.amount)});continue;
+    }
+    const delta=finite(r.shares);
+    if(delta===null||r.amount!=null)return null;
+    const path=planGroupQuantityTrail(row.ticker,key,t,log,"assets");
+    if(!path)return null;
+    if(!path.length)event.push({t,lo:delta,hi:delta});
+    else{
+      const range=planGroupMicroRange(Math.abs(delta)),before=range&&planGroupUndoPath(range,path,log);
+      if(!before)return null;
+      const [lo,hi]=before.map(planGroupMicroNumber);
+      event.push(delta<0?{t,lo:-hi,hi:-lo}:{t,lo,hi});
+    }
+  }
+  if(shares===null)return planGroupAmountHoldingAt(row,holding,at,log,event,key);
+  for(const s of log)if(planGroupQtySplit(s,"assets",row.ticker,at))event.push({t:Date.parse(s.appliedAt),split:s});
+  event.sort((a,b)=>b.t-a.t||Number(!!b.split)-Number(!!a.split));
+  let candidates=[[shares,shares]];
+  for(const e of event){
+    if(e.split){
+      const scale=e.split.from/e.split.to;
+      // 분할 이력에는 보유칸 선택 여부가 없다. 적용/제외 양쪽을 검증 가능한 후보로 두되 무제한 탐색은 하지 않는다.
+      candidates=candidates.flatMap(([lo,hi])=>[[lo,hi],[Math.max(0,(lo-0.5e-6)*scale),(hi+0.5e-6)*scale]]);
+      if(candidates.length>128)return null;
+    }else candidates=candidates.map(([lo,hi])=>[Math.max(0,lo-e.hi),hi-e.lo]).filter(([lo,hi])=>lo<=hi);
+  }
+  const out=new Set();
+  for(const [lo,hi] of candidates){
+    const first=Math.floor(lo+1e-10),last=Math.floor(hi+1e-10);
+    if(!Number.isSafeInteger(last)||last-first>8)return null;
+    for(let n=first;n<=last;n++)out.add(n);
+    if(out.size>32)return null;
+  }
+  return out.size?[...out]:null;
+}
+// 최초 배정의 실제 입력값으로 같은 분배 함수를 돌린다. 결과 행 전체가 현재 예정량을 재현해야 한다.
+function planGroupReplayPlans(p,key,at,log,rows){
+  const inputs=planGroupRecordedBefore(p,key,at,log,rows);
+  if(!inputs)return [];
+  const index=Number(key.slice(key.lastIndexOf(":")+1)),paths=[],options=[];
+  let combinations=1;
+  for(const r of rows){
+    const path=planGroupQuantityTrail(r.ticker,key,at,log),held=planGroupHoldingAt(r,at,log,key);
+    if(!path||!held)return [];
+    paths.push(path);options.push(held);combinations*=held.length;
+    if(combinations>256)return [];
+  }
+  const plans=new Map();
+  for(let n=0;n<combinations;n++){
+    let pick=n;
+    const holdings=rows.map((r,j)=>{
+      const values=options[j],held=values[pick%values.length];pick=Math.floor(pick/values.length);
+      return {targetId:r.id,ticker:r.ticker,held};
+    });
+    const replay=planDistributeLinkedSale(p,holdings,inputs.past,inputs.open).rows.map((r,j)=>{
+      const initial=r.planned[index],forward=planGroupForwardPlan(initial,paths[j],log);
+      return forward?.current[0]===rows[j].planned[0]?forward.before:null;
+    });
+    if(replay.every(Boolean)){
+      const fingerprint=replay.map(map=>[...map.values()].map(range=>range[0].toString()).join(",")).join(";");
+      plans.set(fingerprint,replay);
+    }
+  }
+  return [...plans.values()];
+}
+function planGroupWholePlan(rows,key,at,log){
+  const projected=[];
+  for(const r of rows){
+    const path=planGroupQuantityTrail(r.ticker,key,at,log);
+    if(!path)return null;
+    const first=planGroupUniqueWhole(planGroupUndoPath(r.planned,path,log));
+    if(first===null)return null;
+    const result=planGroupForwardPlan(first,path,log);
+    if(result?.current[0]!==r.planned[0])return null;
+    projected.push(result.before);
+  }
+  return projected;
 }
 function planGroupShareBasisAtInput(p,key,rec,row){
   const rows=row.execution.rows.map(r=>({
     id:r.targetId,ticker:planTicker(r.ticker||assetTradeTicker(uniquePlanSaleItem(r.targetId)?.it)),
-    planned:planGroupMicroRange(r.plannedQty,true),actual:planGroupMicroRange(r.qty)
+    unit:r.unit,price:r.price,currency:r.currency,fx:r.fx,planned:planGroupMicroRange(r.plannedQty,true),actual:planGroupMicroRange(r.qty)
   }));
   if(rows.some(r=>!r.planned||!r.actual))return false;
   const source={planned:[row.plannedQty,row.plannedQty],actual:[row.qty,row.qty]};
@@ -699,24 +836,26 @@ function planGroupShareBasisAtInput(p,key,rec,row){
   const at=Date.parse(rec?.at),basis=planTicker(p.ticker),byTicker=new Map(),log=state.splitLog||[];
   if(!Number.isFinite(at)||rows.some(r=>!r.ticker))return false;
   for(const r of rows){if(!byTicker.has(r.ticker))byTicker.set(r.ticker,[]);byTicker.get(r.ticker).push(r);}
-  // 현재 모든 예정량을 정수 배정과 실제 분할로 재생할 수 있다면 반올림 구간을 임의로 넓히지 않는다.
-  // 그렇지 않을 때에만 배정 때 확인 가능한 소수 예약을 계좌 사이에 전달될 수 있는 근거로 삼는다.
+  // 정수 기원이 확정되지 않으면 실제 배정 생산자가 만들어 낸 예정량 후보만 쓴다.
   const whole=planGroupWholePlan(rows,key,at,log);
-  if(!whole&&!planGroupFractionalReserve(p,key,at,log,rows))return false;
+  const plans=whole?[whole]:planGroupReplayPlans(p,key,at,log,rows);
+  if(!plans.length)return false;
   const previous=([lo,hi],scale)=>[Math.max(0,(lo-0.5e-6)*scale),(hi+0.5e-6)*scale];
   let basisChanged=false;
+  const scheduled=plans.map(()=>rows.map(r=>r.planned));
   for(let j=log.length-1;j>=0;j--){
     const s=log[j],ticker=planTicker(s?.ticker),members=byTicker.get(ticker);
     if((!members&&ticker!==basis)||!planGroupQtySplit(s,"planner",ticker,at))continue;
-    // 구형 로그가 이 회차에 실제 적용됐는지 모르면 그 이전 단위까지 거슬러 가지 않는다.
     if(!Array.isArray(s.plannerTrades))return false;
     if(!s.plannerTrades.includes(key))continue;
     const {from,to}=s;
     if(members){
       for(const r of members){
-        r.planned=whole?r.plannedBefore.get(j):planGroupPreviousRange(r.planned,from,to);
         r.actual=planGroupPreviousRange(r.actual,from,to);
-        if(!r.planned||r.planned[0]>r.planned[1]||r.actual[0]>r.actual[1])return false;
+        if(r.actual[0]>r.actual[1])return false;
+      }
+      for(const [k,plan] of plans.entries())for(let i=0;i<rows.length;i++){
+        if(rows[i].ticker===ticker)scheduled[k][i]=plan[i].get(j);
       }
     }
     if(ticker===basis){
@@ -724,8 +863,8 @@ function planGroupShareBasisAtInput(p,key,rec,row){
       basisChanged=true;
       source.planned=previous(source.planned,from/to);source.actual=previous(source.actual,from/to);
     }
-    // 종목마다 다른 시점이 아니라, 모든 계좌를 같은 입력 시점에 놓고 대조한다.
-    if(planGroupRatioAtInput(rows,source))return true;
+    // 한 생산 후보의 모든 계좌와 기준량을 같은 입력 시점에서 대조한다.
+    if(scheduled.some(plan=>plan.every(Boolean)&&planGroupRatioAtInput(rows.map((r,i)=>({...r,planned:plan[i]})),source)))return true;
   }
   return false;
 }
