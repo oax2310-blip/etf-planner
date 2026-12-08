@@ -21,7 +21,7 @@ function saveAlertHistoryRead(){
   if(typeof scheduleSync==="function")scheduleSync(0);
 }
 function leaveAlertCard(kind){
-  alertCardVisitsHeld=false;
+  if(!kind||alertCardVisitsHeld===true||alertCardVisitsHeld===kind)alertCardVisitsHeld=false;
   if(kind&&typeof clearPushAlertTarget==="function")clearPushAlertTarget();
   if(kind)alertHistoryCards.delete(kind);else alertHistoryCards.clear();
 }

@@ -244,6 +244,9 @@ test('알림내역에서 지난 달러선물 알림을 열면 기존 내역만 �
   assert.equal(read(newId),undefined);
   p.ctx.visitAlertCard('future-rebuy','202612');
   assert.ok(vm.runInContext('alertHistoryVisits.has("future-rebuy:202612")',p.ctx),'지난 매수 방문 제한은 손절·재매수 카드에 적용하지 않는다');
+  p.ctx.leaveAlertCard('future-rebuy'); // 손절·재매수 접기 버튼이 호출하는 경로
+  p.ctx.renderFutures();p.flush();
+  assert.equal(read(newId),undefined,'다른 카드 접기는 이번 세대의 삭제된 미읽음 알림을 읽지 않는다');
   p.tabs.find(x=>x.dataset.tab==='futures').onclick();p.flush();
   assert.ok(read(newId),'사용자가 달러선물 탭을 직접 열면 기존 읽음 정책을 따른다');
 });
