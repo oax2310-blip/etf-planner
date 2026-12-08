@@ -132,7 +132,7 @@ function planLink(fn, ...args){
 // 옛 checked-only 행은 저장된 수량이 없으므로 읽을 때에만 그때의 8자리 배분을 재현한다.
 const oldBtcSaleQty = (p,i) => Number(p.holdings.reduce((n,h)=>n+sharesAt(saleShares(h.shares,p,8),i,p.stages,8),0).toFixed(8));
 function btcSaleStageQty(p,i){
-  const storedQty=j=>p.fills?.[j]?.plannedQty??(p.checked?.[j]?oldBtcSaleQty(p,j):null);
+  const storedQty=j=>planSaleFill(p,j)?.plannedQty??(p.checked?.[j]?oldBtcSaleQty(p,j):null);
   const saved=storedQty(i);if(saved!==null)return saved;
   const sats=p.holdings.reduce((n,h)=>n+btcSatoshis(h.shares||0),0);
   return btcDistributedStageQty(p,i,btcSaleUnits(sats,p,1e8),storedQty);
@@ -165,7 +165,7 @@ const planTrade = (p, i) => { const price=stagePrice(p,i), btc=isBitcoinTicker(p
 // fills[회차]={plannedQty,qty,price} 또는 {plannedValue,value,price}: 첫 체결 때 예정량·가격 고정, 누적량·잔량 유지.
 // 체크 전에도 입력 가능; checked는 전량 완료만. 옛 checked=true는 기존 전량 체결로 읽고 입력 때 새 필드로 저장.
 function planStageProgress(p,i){
-  const planned=planTrade(p,i),fill=p.fills?.[i],byValue=p.valueKrw!=null&&!p.holdings.length, target=byValue?fill?.plannedValue??planned.value:fill?.plannedQty??planned.qty??(p.holdings.length?0:null);
+  const planned=planTrade(p,i),fill=planSaleFill(p,i),byValue=p.valueKrw!=null&&!p.holdings.length, target=byValue?fill?.plannedValue??planned.value:fill?.plannedQty??planned.qty??(p.holdings.length?0:null);
   const amount=byValue?fill?.value??(p.checked?.[i]?target:0):fill?.qty??(p.checked?.[i]?target:0), remaining=Number(Math.max(0,(target||0)-(amount||0)).toFixed(8));
   return {target,amount:amount||0,remaining,recorded:!!fill||!!p.checked?.[i],done:!!p.checked?.[i],byValue,
     qty:byValue?null:amount||0,trade:{...planned,price:fill?.price??planned.price,qty:byValue?null:amount||0,value:byValue?amount||0:null}};
@@ -249,7 +249,7 @@ function btcValueStageQty(p,i,rate){
   if(sats===null)return null;
   const storedQty=j=>{
     if(!p.fills?.[j]&&!p.checked?.[j])return null;
-    const fill=p.fills?.[j];
+    const fill=planSaleFill(p,j);
     // 옛 실행은 표시용 Number를 거치지 않고 정확한 기준 비율로 예약한다.
     if(fill?.execution)return btcExecutionSourceProgress(p,planStageProgress(p,j),fill,rate,true);
     const row=planSourceQuantityProgress(p,j);
@@ -262,6 +262,14 @@ function btcOldNumber(value){
   if(typeof value!=="number"&&(typeof value!=="string"||!value.trim()))return null;
   const n=Number(value);
   return Number.isFinite(n)&&n>=0?n:null;
+}
+// BTC의 계획·체결 값은 조회 시 한 번 숫자로 해석한다. 체크·편집·예약이
+// 같은 기준을 쓰되, 원본 fills와 실제 ETF 단위의 execution은 그대로 보존한다.
+function planSaleFill(p,i){
+  const fill=p.fills?.[i];
+  if(!fill||!isBitcoinTicker(p.ticker))return fill;
+  return {...fill,plannedQty:btcOldNumber(fill.plannedQty),qty:btcOldNumber(fill.qty),
+    plannedValue:btcOldNumber(fill.plannedValue),value:btcOldNumber(fill.value)};
 }
 function btcHistoricalRatio(value,price,rate){
   value=btcOldNumber(value);price=btcOldNumber(price);rate=btcOldNumber(rate);
@@ -279,7 +287,7 @@ function btcDisplayRatio(ratio){
 function btcExecutionSourceProgress(p,r,fill,rate,reserveOnly=false){
   const e=fill.execution,originalRate=p.currency==="USD"?positivePlanFx(e.fx):1;
   const basis=plus(e.sourcePrice)??r.trade.price,historicalRate=originalRate??rate;
-  const storedTarget=btcOldNumber(fill.plannedQty)??btcOldNumber(e.sourceQty),storedAmount=btcOldNumber(fill.qty);
+  const storedTarget=fill.plannedQty??btcOldNumber(e.sourceQty),storedAmount=fill.qty;
   const exact=storedTarget===null?btcHistoricalRatio(r.target,basis,historicalRate):null;
   if(reserveOnly&&exact){
     if(storedAmount!==null){
@@ -301,7 +309,7 @@ function planProgressInSource(r,target,amount){
 function planSourceQuantityProgress(p,i,referenceOnly=false){
   const r=planStageProgress(p,i);if(!r.byValue)return r;
   const scale=10**(r.recorded?planHoldingDigits(p):planShareDigits(p)),rate=planSaleRate(p),price=r.trade.price,cost=price*rate;
-  const fill=p.fills?.[i],btc=isBitcoinTicker(p.ticker);
+  const fill=planSaleFill(p,i),btc=isBitcoinTicker(p.ticker);
   if(btc&&fill?.execution)return btcExecutionSourceProgress(p,r,fill,rate);
   const allocation=planSaleAssets(),rec=planTradeKeyReadable(p)?allocation?.trades?.[`sell:${p.id}:${i}`]:null,items=Array.isArray(rec?.items)?rec.items:[];
   // 실행이 없는 BTC 기록은 실제 매도 원장이 BTC로 확인되는 경우에만 수량을 읽는다.

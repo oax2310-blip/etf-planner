@@ -84,6 +84,17 @@ test('새 누적 체결은 네 자리 단위만 입력하고 부분 체결 잔�
   fill(0,'0.0004');assert.equal(p.fills[0].qty,0.0004);assert.equal(p.checked[0],true);
   fill(0,'0');assert.equal(p.fills,undefined);assert.equal(p.checked[0],false);
 });
+test('옛 직접 BTC 숫자 문자열은 완료 체크와 해제에서도 기존 예정량을 쓴다',()=>{
+  for(const [plannedQty,qty] of [['0.00036134','0.00032134'],['0.00036134',0.00032134],[0.00036134,'0.00032134']])for(const valued of [false,true]){
+    const p=btc({...(valued?{holdings:[],valueKrw:10,valueBase:60000}:{}),fills:{0:{plannedQty,qty,price:60000,...(valued?{plannedValue:'2.16804',value:'1.92804'}:{})}},notify:{start:true}}),t=load(p);
+    const before=JSON.stringify(p);
+    assert.match(t.row(0),/남은<\/small>0\.0001 미만/);
+    assert.equal(JSON.stringify(p),before);
+    t.check(0);assert.equal(p.fills[0].qty,0.00036134);assert.equal(p.checked[0],true);
+    t.check(0,false);assert.equal(p.fills,undefined);assert.equal(p.checked[0],false);
+  }
+});
+
 test('옛 8자리 부분 체결은 그대로 보존하고 미만 잔량도 체크로 끝까지 체결한다',()=>{
   const p=btc({fills:{0:{plannedQty:0.00036134,qty:0.00032134,price:59700}}}),before=JSON.stringify(p),t=load(p);
   assert.match(t.row(0),/남은<\/small>0\.0001 미만<\/div>[\s\S]*value="0\.0003"/);

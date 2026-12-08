@@ -568,7 +568,7 @@ function partialSale({bitcoin=false,valueOnly=false}={}){
   ctx.state.plans=[p];ctx.assetStore={doc:{allocation:alloc},prices,saveSection(){}};ctx.allocLink={...link,
     check(o){const key=o.commit();if(key)api.applyTrade(alloc,prices,key,o.trade,o.label,[{id:it.id,unit:valueOnly?'amount':'shares',n:valueOnly?o.trade.value:o.trade.qty}]);o.redraw?.();}
   };
-  return {api,p,it,alloc,prices,fill:n=>api.recordPlanFill(p,0,n,()=>{}),fillQuantity:n=>api.recordPlanQuantity(p,0,n,()=>{})};
+  return {api,ctx,p,it,alloc,prices,fill:n=>api.recordPlanFill(p,0,n,()=>{}),fillQuantity:n=>api.recordPlanQuantity(p,0,n,()=>{})};
 }
 
 function accountSale(){
@@ -832,6 +832,32 @@ test('분할매도: 옛 BTC 잔량 완료와 취소를 사토시 단위로 자�
   fillQuantity(0);
   assert.equal(it.shares,0.02);
   assert.equal(p.fills,undefined);
+});
+
+test('옛 직접 BTC 체결의 숫자/문자열 혼합도 보유·평가액 두 계획에서 실제 원장을 완료하고 취소한다',()=>{
+  for(const valued of [false,true])for(const [plannedQty,qty] of [
+    ['0.01004321','0.01001321'],[0.01004321,'0.01001321'],['0.01004321',0.01001321]
+  ]){
+    const {api,ctx,p,it,alloc,prices,fillQuantity}=partialSale({bitcoin:true});
+    if(valued)Object.assign(p,{holdings:[],valueKrw:0.02,valueBase:10000});
+    p.notify={start:true};
+    p.fills={0:{plannedQty,qty,price:10000,...(valued?{plannedValue:'0.01004321',value:'0.01001321'}:{})}};
+    const key='sell:sale:0';
+    api.applyTrade(alloc,prices,key,{sign:-1,qty:0.01001321,price:10000,currency:'KRW'},'가상 매도',[{id:it.id,unit:'shares',n:0.01001321}]);
+    assert.doesNotThrow(()=>vm.runInContext('externalData.planner(state);externalData.assets(assetStore.doc)',ctx));
+    for(const f of ['rebuy.js','trade-alerts.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../js',f),'utf8'),ctx);
+    const alert=()=>vm.runInContext('buildTradeAlertRules(state,null).some(r=>r.id==="trade:plan:sale:0")',ctx);
+    assert.equal(alert(),true);
+    const before=JSON.stringify([p,alloc]);
+    assert.equal(api.planQuantityProgress(p,0).remaining,0.00003);
+    assert.equal(JSON.stringify([p,alloc]),before,'읽기만 해서는 기존 백업이 바뀌지 않는다');
+    fillQuantity(0.01002321);assert.equal(JSON.stringify([p,alloc]),before,'저장된 값과 다른 새 8자리 값은 거절');
+    fillQuantity(0.01004321);
+    assert.equal(alloc.trades[key].qty,0.01004321);
+    assert.equal(it.shares,0.00995679);assert.equal(p.checked[0],true);assert.equal(alert(),false);
+    fillQuantity(0);
+    assert.equal(alloc.trades,undefined);assert.equal(it.shares,0.02);assert.equal(p.fills,undefined);assert.equal(alert(),true);
+  }
 });
 
 test('분할매도: 평가액만 있는 계획도 부분 체결액과 남은 금액을 분리한다',()=>{
