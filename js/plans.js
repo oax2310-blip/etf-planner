@@ -240,23 +240,49 @@ function btcValueStageQty(p,i,rate){
   };
   return btcDistributedStageQty(p,i,sats,storedQty);
 }
+// 당시 금액을 기준 수량으로 복원한다. 나눗셈 전 10진 근거를 유지하고,
+// 사토시 절삭은 하지 않아 여러 회차의 옛 예약량을 합할 때 경계를 지킨다.
+function btcHistoricalQty(value,price,rate){
+  if(![value,price,rate].every(Number.isFinite)||value<0||price<=0||rate<=0)return null;
+  if(value===0)return 0;
+  const [amount,a]=btcSaleDecimal(value),[basis,b]=btcSaleDecimal(price),[fx,c]=btcSaleDecimal(rate);
+  const places=40,shift=places+4+b+c-a;
+  const scaled=shift>=0?amount*10n**BigInt(shift)/(basis*fx):amount/(basis*fx*10n**BigInt(-shift));
+  const qty=Number(`${scaled}e-${places}`);
+  return Number.isFinite(qty)?qty||Number.MIN_VALUE:null;
+}
+// 옛 ETF 실행은 기준 BTC와 실제 ETF 주수를 따로 둔다. 충분한 기록이 있으면
+// 현재 계획 환율 대신 당시 기준량과 실제 체결 비율만 사용한다.
+function btcExecutionSourceProgress(p,r,fill,rate){
+  const e=fill.execution,originalRate=p.currency==="USD"?positivePlanFx(e.fx):1;
+  const basis=plus(e.sourcePrice)??r.trade.price,historicalRate=originalRate??rate;
+  const target=fill.plannedQty??e.sourceQty??btcHistoricalQty(r.target,basis,historicalRate);
+  const ratio=Number.isFinite(e.qty)&&e.qty>=0&&plus(e.plannedQty)!==null?Math.min(1,e.qty/e.plannedQty):null;
+  const estimated=Math.round((btcHistoricalQty(r.amount,basis,historicalRate)??0)*1e8)/1e8;
+  // 실제 체결 비율이 없는 옛 스냅샷은 기록된 예정량을 넘어 추정하지 않는다.
+  const amount=fill.qty??(target===null?estimated:ratio===null?Math.min(target,estimated):target*ratio);
+  return planProgressInSource(r,target,amount);
+}
+function planProgressInSource(r,target,amount){
+  return {...r,byValue:false,target,amount,remaining:target===null?null:Number(Math.max(0,target-amount).toFixed(8))};
+}
 function planSourceQuantityProgress(p,i,referenceOnly=false){
   const r=planStageProgress(p,i);if(!r.byValue)return r;
   const scale=10**(r.recorded?planHoldingDigits(p):planShareDigits(p)),rate=planSaleRate(p),price=r.trade.price,cost=price*rate;
   const fill=p.fills?.[i],btc=isBitcoinTicker(p.ticker);
+  if(btc&&fill?.execution)return btcExecutionSourceProgress(p,r,fill,rate);
   const allocation=planSaleAssets(),rec=planTradeKeyReadable(p)?allocation?.trades?.[`sell:${p.id}:${i}`]:null,items=Array.isArray(rec?.items)?rec.items:[];
-  // fills의 바깥 수량과 execution.sourceQty는 기준 단위다. execution.qty/원장 qty는 실제 매도 종목 단위다.
-  // BTC에서 실행 종목이 따로 있거나 원장 종목이 불명확하면 기준 체결액으로만 환산한다.
-  const assets=btc&&!fill?.execution&&items.length?(allocation?.groups||[]).flatMap(g=>g.items||[]):[];
+  // 실행이 없는 BTC 기록은 실제 매도 원장이 BTC로 확인되는 경우에만 수량을 읽는다.
+  const assets=btc&&items.length?(allocation?.groups||[]).flatMap(g=>g.items||[]):[];
   const sameUnit=!btc||assets.length>0&&items.every(e=>{
     const matches=assets.filter(it=>it.id===e.id);
     return !e.converted&&matches.length===1&&isBitcoinTicker(assetTradeTicker(matches[0]));
   });
   const applied=!sameUnit?null:Number.isFinite(rec?.qty)?rec.qty:items.length&&items.every(e=>Number.isFinite(e.shares))?Math.abs(items.reduce((n,e)=>n+e.shares,0)):null;
-  const target=fill?.plannedQty??(btc?fill?.execution?.sourceQty:null)??(cost>0?referenceOnly?r.target*1e4/cost
+  const target=fill?.plannedQty??(cost>0?referenceOnly?r.target*1e4/cost
     :btc&&!r.recorded?btcValueStageQty(p,i,rate):Math.floor(r.target*1e4/cost*scale+1e-9)/scale:null);
   const amount=fill?.qty??applied??(cost>0?Math.round(r.amount*1e4/cost*scale)/scale:0);
-  return {...r,byValue:false,target,amount,remaining:target===null?null:Number(Math.max(0,target-amount).toFixed(8))};
+  return planProgressInSource(r,target,amount);
 }
 function planSaleAssets(){return typeof assetStore==="object"?assetStore.doc?.allocation:null;}
 function planSaleItems(){return (planSaleAssets()?.groups||[]).flatMap(g=>(g.items||[]).filter(it=>["국내","해외"].includes(purchaseQuoteKind(assetTradeTicker(it)))).map(it=>({g,it})));}

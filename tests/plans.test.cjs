@@ -572,14 +572,14 @@ function partialSale({bitcoin=false,valueOnly=false}={}){
 }
 
 function accountSale(){
-  const {api,ctx,link}=load(),p={id:'sale',title:'가상 기준 ETF',ticker:'AAA',currency:'USD',fx:1500,holdings:[{shares:4}],startPrice:100,endPrice:90,stages:2,checked:[false,false],sellAccountId:'isa',sellTargetId:'isa-etf'};
+  const harness=load(),{api,ctx,link}=harness,p={id:'sale',title:'가상 기준 ETF',ticker:'AAA',currency:'USD',fx:1500,holdings:[{shares:4}],startPrice:100,endPrice:90,stages:2,checked:[false,false],sellAccountId:'isa',sellTargetId:'isa-etf'};
   const isa={id:'isa-etf',name:'가상 추종 ETF',ticker:'111111',shares:100},pension={id:'pension-etf',name:'가상 추종 ETF',ticker:'222222',shares:80},alloc={groups:[{id:'isa',name:'예시 ISA',items:[isa]},{id:'pension',name:'예시 연저펀',items:[pension]}]};
   const prices={fx:{close:1500},stocks:{'111111':{kind:'국내',close:10000,asOf:'2026-10-08'},'222222':{kind:'국내',close:15000,asOf:'2026-10-08'}}};
   ctx.priceData.stocks.AAA={kind:'해외',close:100,asOf:'2026-10-08'};
   ctx.state.plans=[p];ctx.assetStore={doc:{allocation:alloc},prices,saveSection(){}};ctx.allocLink={...link,
     check(o){assert.equal(o.ownId,o.targetId);const key=o.commit();if(key)api.applyTrade(alloc,prices,key,{...o.trade,ticker:o.ticker},o.label,o.picks||[{id:o.targetId,unit:'shares',n:o.trade.qty}]);o.redraw?.();}
   };
-  return {api,ctx,p,isa,pension,alloc,prices,fill:(i,n)=>api.recordPlanQuantity(p,i,n,()=>{})};
+  return {...harness,p,isa,pension,alloc,prices,fill:(i,n)=>api.recordPlanQuantity(p,i,n,()=>{})};
 }
 
 test('평가액 BTC의 옛 ETF 체결 주수는 기준 BTC 예약량에 들어가지 않는다',()=>{
@@ -610,6 +610,63 @@ test('평가액 BTC의 옛 ETF 체결 주수는 기준 BTC 예약량에 들어�
   r.fill(0,3);assert.equal(p.checked[0],true);assert.equal(isa.shares,97);assert.equal(alloc.trades[key].qty,3);assert.equal(total(),0.0016);
   r.fill(0,0);assert.equal(p.fills,undefined);assert.equal(alloc.trades,undefined);assert.equal(isa.shares,100);
   assert.equal(Array.from({length:30},(_,i)=>api.planQuantityProgress(p,i).target).filter(q=>q===0.0001).length,16);
+});
+
+test('옛 ETF 기준 체결 비율과 예약량은 자동·직접 환율 변경과 정정 뒤에도 고정된다',()=>{
+  const r=accountSale(),{p,ctx,api,prices,isa,alloc}=r;
+  Object.assign(p,{id:'btc',ticker:'BTC-USD',holdings:[],valueKrw:10,valueBase:60000,startLabel:'직접',endLabel:'직접',startPrice:60000,endPrice:50000,fx:1000,stages:30,checked:Array(30).fill(false)});
+  prices.stocks['111111'].close=1000;
+  r.fill(0,1);delete p.sellTargetId;delete p.sellAccountId;
+  const source=p.fills[0].execution.sourceQty,sourceRow=()=>api.planSourceQuantityProgress(p,0);
+  const openTotal=()=>Array.from({length:29},(_,i)=>api.planQuantityProgress(p,i+1).target).reduce((n,q)=>n+Math.round(q*1e8),0)/1e8;
+  assert.equal(sourceRow().amount,source*(1/3));
+  r.fill(0,3);assert.equal(sourceRow().amount,source);
+  const recorded=()=>JSON.stringify([p.fills,alloc]),full=recorded(),setSpot=(rate,day)=>{
+    ctx.priceData={...ctx.priceData,updatedAt:`2026-10-${day}T12:00:00Z`,fx:planSpot(rate,`2026-10-${day}`)};
+    vm.runInContext('fillPrices(state,priceData)',ctx);
+    assert.equal(p.fx,rate);
+  };
+  setSpot(949,'03');
+  assert.equal(sourceRow().amount,source);
+  assert.equal(openTotal(),0.0017);assert.equal(recorded(),full);
+  api.openPlanDialog(p);r.type('fx','1100');r.submit();
+  assert.equal(p.fx,1100);assert.equal(sourceRow().amount,source);
+  assert.equal(openTotal(),0.0014);assert.equal(recorded(),full);
+  r.fill(0,2);assert.equal(sourceRow().amount,source*(2/3));assert.equal(isa.shares,98);
+  const partial=recorded();
+  setSpot(948,'04');assert.equal(sourceRow().amount,source*(2/3));assert.equal(openTotal(),0.0017);
+  assert.equal(recorded(),partial);
+  r.fill(0,0);assert.equal(alloc.trades,undefined);assert.equal(isa.shares,100);assert.equal(p.fills,undefined);
+});
+
+test('기준 근거가 일부 없는 옛 ETF는 당시 환율을 우선하고 없을 때만 현재 환율로 추정한다',()=>{
+  const {p,api}=accountSale();
+  Object.assign(p,{ticker:'BTC-USD',holdings:[],valueKrw:10,valueBase:60000,startPrice:60000,endPrice:50000,fx:949,stages:30,checked:Array(30).fill(false)});
+  delete p.sellAccountId;delete p.sellTargetId;
+  const execution={sourcePrice:60000,fx:1000,plannedQty:3,qty:1,ticker:'111111'};
+  p.fills={0:{plannedValue:1/3,value:1/9,price:60000,execution}};
+  const source=()=>api.planSourceQuantityProgress(p,0);
+  const savedTarget=source().target;
+  assert.equal(savedTarget,(1/3)*1e4/60000000);assert.equal(source().amount,savedTarget*(1/3));
+  p.fx=1100;assert.equal(source().target,savedTarget);
+  delete execution.qty;
+  assert.equal(source().amount,0.00001852,'비율 근거 없으면 당시 금액과 환율을 사용');
+  delete execution.fx;
+  assert.notEqual(source().target,savedTarget,'당시 환율도 없으면 현재 환율 추정');
+  p.fx=949;execution.sourceQty=1/18000;p.fills[0].value=1/3;
+  assert.equal(source().amount,execution.sourceQty,'저장된 기준 예정량을 넘어 추정하지 않는다');
+});
+
+test('옛 ETF 기준량을 당시 금액으로 복원할 때 사토시 미만도 초과 배정을 막는다',()=>{
+  const {p,api}=accountSale();
+  Object.assign(p,{ticker:'BTC-USD',holdings:[],valueKrw:9.6,valueBase:60000,startPrice:60000,endPrice:50000,fx:1000,stages:4,checked:Array(4).fill(false)});
+  delete p.sellAccountId;delete p.sellTargetId;
+  const e={sourcePrice:60000,fx:1000,plannedQty:3,qty:1,ticker:'111111'};
+  p.fills={0:{plannedValue:0.600006,value:0.200002,price:60000,execution:e}};
+  const sum=()=>[1,2,3].reduce((n,i)=>n+Math.round(api.planQuantityProgress(p,i).target*1e4),0);
+  assert.equal(api.planSourceQuantityProgress(p,0).target,0.000100001);
+  assert.equal(sum(),14);
+  p.fills[0].plannedValue=0.6;assert.equal(sum(),15);
 });
 
 test('옛 ETF 기준 예정량의 사토시 미만은 합친 뒤 배정 경계를 판단한다',()=>{
