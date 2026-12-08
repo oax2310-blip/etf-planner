@@ -600,16 +600,12 @@ function planGroupPreviousRange([lo,hi],from,to){
   const f=BigInt(from),d=2n*BigInt(to),lower=(2n*lo-1n)*f;
   return [lower<=0n?0n:(lower+d-1n)/d,((2n*hi+1n)*f)/d];
 }
-function planGroupRatioAtInput(rows,source,allowsFractionalPlan){
+const planGroupFirstWhole=rail=>(rail[0]+planGroupMicros-1n)/planGroupMicros;
+const planGroupHasWhole=rail=>planGroupFirstWhole(rail)<=rail[1]/planGroupMicros;
+function planGroupRatioAtInput(rows,source){
   let plannedLo=0n,plannedHi=0n,actual=0n;
   for(const r of rows){
-    const [lo,hi]=r.actual;let [pLo,pHi]=r.planned;
-    // 새 통합 배정은 정수 보유·정수 예약이면 정수다. 이전 분할/체결의 소수 근거 없이 반올림 구간의 임의 소수 예정량을 고르지 않는다.
-    if(r.rewound&&!allowsFractionalPlan(r)){
-      const first=(pLo+planGroupMicros-1n)/planGroupMicros,last=pHi/planGroupMicros;
-      if(first!==last)return false;
-      pLo=pHi=first*planGroupMicros;
-    }
+    const [lo,hi]=r.actual,[pLo,pHi]=r.planned;
     const min=(lo+planGroupMicros-1n)/planGroupMicros,max=(hi<pHi?hi:pHi)/planGroupMicros;
     // 마지막 누적 입력은 계좌별 정수였다. 역상이 복수거나 실제량보다 예정량이 작다면 확정할 수 없다.
     if(min!==max||pLo>pHi)return false;
@@ -627,62 +623,100 @@ function planGroupRatioAtInput(rows,source,allowsFractionalPlan){
   const epsilon=n=>Math.max(1,Math.abs(n))*Number.EPSILON*8;
   return Math.max(lo,Math.ceil(first-epsilon(first)))<=Math.min(hi,Math.floor(last+epsilon(last)));
 }
+function planGroupQtySplit(s,side,ticker,at){
+  return s?.[side]&&!s.dismissed&&planTicker(s.ticker)===ticker&&Number.isFinite(Date.parse(s.appliedAt))&&Date.parse(s.appliedAt)>=at&&
+    [s.from,s.to].every(n=>Number.isInteger(n)&&n>0&&n<=1000)&&s.from!==s.to;
+}
+function planGroupFractionalReserve(p,key,at,log,rows){
+  const trades=planSaleAssets()?.trades||{},accounts=new Map(rows.map(r=>[r.id,r.ticker])),sums=new Map();
+  const sum=(a,b)=>a&&b?[a[0]+b[0],a[1]+b[1]]:null;
+  for(let i=0;i<p.stages;i++){
+    const k=`sell:${p.id}:${i}`,t=Date.parse(trades[k]?.at);
+    if(k===key||!Number.isFinite(t)||t>=at)continue;
+    const side=p.fills?.[i]?.execution?"planner":"assets",scope=`${side}Trades`;
+    for(const r of planRecordedSaleRows(p,i)){
+      const ticker=planTicker(r.ticker||assetTradeTicker(uniquePlanSaleItem(r.targetId)?.it));
+      if(!accounts.has(r.targetId))continue;
+      const aggregate=sums.get(r.targetId)||{planned:[0n,0n],actual:[0n,0n]};
+      let planned=planGroupMicroRange(r.plannedQty,true),actual=planGroupMicroRange(r.qty),couldReenter=actual&&planGroupHasWhole(actual),rewound=false;
+      if(!ticker||ticker!==accounts.get(r.targetId))planned=actual=null;
+      // 앞 회차의 현재 소수값을 그대로 쓰지 않고 이 회차의 최초 배정 전 단위까지 되감는다.
+      for(let j=log.length-1;planned&&actual&&j>=0;j--){
+        const s=log[j];
+        if(!planGroupQtySplit(s,side,ticker,at))continue;
+        if(!Array.isArray(s[scope])){planned=actual=null;break;}
+        if(!s[scope].includes(k))continue;
+        rewound=true;
+        planned=planGroupPreviousRange(planned,s.from,s.to);actual=planGroupPreviousRange(actual,s.from,s.to);
+        if(planned[0]>planned[1]||actual[0]>actual[1]){planned=actual=null;break;}
+        // 더 늦은 정수 누적 입력으로도 설명되는 실제량은 배정 당시 소수 증거로 단정하지 않는다.
+        if(Date.parse(s.appliedAt)>at)couldReenter||=planGroupHasWhole(actual);
+      }
+      // 같은 계좌의 예약은 합쳐서 사용한다. 두 소수 행이 더해져 정수가 될 수도 있다.
+      aggregate.planned=sum(aggregate.planned,planned);
+      aggregate.actual=sum(aggregate.actual,rewound&&couldReenter?null:actual);
+      sums.set(r.targetId,aggregate);
+    }
+  }
+  return [...sums.values()].some(({planned,actual})=>planned&&!planGroupHasWhole(planned)||actual&&!planGroupHasWhole(actual));
+}
+// 소수 예약 증거가 없다면 최초의 정수 예정량과 실제 분할의 순방향 결과가 현재 행까지 일치해야 한다.
+function planGroupWholePlan(rows,key,at,log){
+  for(const r of rows){
+    let origin=r.planned;
+    const path=[];
+    for(let j=log.length-1;j>=0;j--){
+      const s=log[j];
+      if(!planGroupQtySplit(s,"planner",r.ticker,at))continue;
+      if(!Array.isArray(s.plannerTrades))return false;
+      if(!s.plannerTrades.includes(key))continue;
+      path.push(j);origin=planGroupPreviousRange(origin,s.from,s.to);
+      if(origin[0]>origin[1])return false;
+    }
+    const first=planGroupFirstWhole(origin);
+    if(first!==origin[1]/planGroupMicros||!Number.isSafeInteger(Number(first)))return false;
+    r.plannedBefore=new Map();
+    let nominal=Number(first);
+    for(const j of path.reverse()){
+      const before=planGroupMicroRange(nominal,true),s=log[j];
+      if(!before)return false;
+      r.plannedBefore.set(j,before);
+      nominal=Number((nominal*(s.to/s.from)).toFixed(6)); // split-adjust.js와 같은 순서로 반올림
+    }
+    if(planGroupMicroRange(nominal)?.[0]!==r.planned[0])return false;
+  }
+  return true;
+}
 function planGroupShareBasisAtInput(p,key,rec,row){
   const rows=row.execution.rows.map(r=>({
-    ticker:planTicker(r.ticker||assetTradeTicker(uniquePlanSaleItem(r.targetId)?.it)),
+    id:r.targetId,ticker:planTicker(r.ticker||assetTradeTicker(uniquePlanSaleItem(r.targetId)?.it)),
     planned:planGroupMicroRange(r.plannedQty,true),actual:planGroupMicroRange(r.qty)
   }));
   if(rows.some(r=>!r.planned||!r.actual))return false;
   const source={planned:[row.plannedQty,row.plannedQty],actual:[row.qty,row.qty]};
   // 현재도 계좌별 정수 입력과 기준 비율을 모두 증명해야 한다.
   if(planGroupRatioAtInput(rows,source))return true;
-  const at=Date.parse(rec?.at),basis=planTicker(p.ticker),byTicker=new Map();
+  const at=Date.parse(rec?.at),basis=planTicker(p.ticker),byTicker=new Map(),log=state.splitLog||[];
   if(!Number.isFinite(at)||rows.some(r=>!r.ticker))return false;
   for(const r of rows){if(!byTicker.has(r.ticker))byTicker.set(r.ticker,[]);byTicker.get(r.ticker).push(r);}
+  // 현재 모든 예정량을 정수 배정과 실제 분할로 재생할 수 있다면 반올림 구간을 임의로 넓히지 않는다.
+  // 그렇지 않을 때에만 배정 때 확인 가능한 소수 예약을 계좌 사이에 전달될 수 있는 근거로 삼는다.
+  const whole=planGroupWholePlan(rows,key,at,log);
+  if(!whole&&!planGroupFractionalReserve(p,key,at,log,rows))return false;
   const previous=([lo,hi],scale)=>[Math.max(0,(lo-0.5e-6)*scale),(hi+0.5e-6)*scale];
-  const trades=planSaleAssets()?.trades||{},log=state.splitLog||[],priorQtySplits=new Map();
-  const olderRows=new Map(),actualTicker=r=>planTicker(r.ticker||assetTradeTicker(uniquePlanSaleItem(r.targetId)?.it));
-  const validSplit=s=>s?.planner&&!s.dismissed&&Number.isFinite(Date.parse(s.appliedAt))&&
-    [s.from,s.to].every(n=>Number.isInteger(n)&&n>0&&n<=1000)&&s.from!==s.to;
-  let olderFractional=false,priorReservationSplits=0;
-  for(let i=0;i<p.stages;i++){
-    const k=`sell:${p.id}:${i}`,t=Date.parse(trades[k]?.at);
-    if(k===key||!Number.isFinite(t)||t>=at)continue;
-    const previous=planRecordedSaleRows(p,i);
-    olderRows.set(k,previous);
-    // 지금 소수인 앞선 회차가 이 입력 뒤 나뉜 것이라면 당시 배정 근거로 소급하지 않는다.
-    olderFractional||=previous.some(e=>hasShareFraction(e.plannedQty)&&actualTicker(e)&&!log.some(s=>
-      validSplit(s)&&Date.parse(s.appliedAt)>=at&&planTicker(s.ticker)===actualTicker(e)&&
-      (!Array.isArray(s.plannerTrades)||s.plannerTrades.includes(k))));
-  }
-  const fractionalTickers=log.map(s=>{
-    const ticker=planTicker(s?.ticker),applied=Date.parse(s?.appliedAt);
-    if(!byTicker.has(ticker)||!validSplit(s)||s.to%s.from===0||!Array.isArray(s.plannerTrades))return null;
-    const reservation=s.plannerTrades.some(k=>olderRows.get(k)?.some(r=>actualTicker(r)===ticker));
-    const component=applied>=at&&s.plannerTrades.includes(key);
-    if(reservation)priorReservationSplits++;
-    if(component)priorQtySplits.set(ticker,(priorQtySplits.get(ticker)||0)+1);
-    return {ticker,reservation,component};
-  });
-  // 다른 계좌의 선행 소수 예약도 순차 배정의 잔여량을 통해 이 계좌의 예정량에 전달될 수 있다.
-  const allowsFractionalPlan=r=>olderFractional||priorReservationSplits>0||priorQtySplits.get(r.ticker)>0;
   let basisChanged=false;
   for(let j=log.length-1;j>=0;j--){
-    const s=log[j],proof=fractionalTickers[j];
-    if(proof?.reservation)priorReservationSplits--;
-    if(proof?.component)priorQtySplits.set(proof.ticker,priorQtySplits.get(proof.ticker)-1);
-    const applied=Date.parse(s?.appliedAt),ticker=planTicker(s?.ticker),members=byTicker.get(ticker);
-    if(!s?.planner||s.dismissed||!Number.isFinite(applied)||applied<at||!members&&ticker!==basis)continue;
+    const s=log[j],ticker=planTicker(s?.ticker),members=byTicker.get(ticker);
+    if((!members&&ticker!==basis)||!planGroupQtySplit(s,"planner",ticker,at))continue;
     // 구형 로그가 이 회차에 실제 적용됐는지 모르면 그 이전 단위까지 거슬러 가지 않는다.
     if(!Array.isArray(s.plannerTrades))return false;
     if(!s.plannerTrades.includes(key))continue;
     const {from,to}=s;
-    if(![from,to].every(n=>Number.isInteger(n)&&n>0&&n<=1000)||from===to)return false;
     if(members){
       for(const r of members){
-        r.rewound=true;
-        r.planned=planGroupPreviousRange(r.planned,from,to);r.actual=planGroupPreviousRange(r.actual,from,to);
-        if(r.planned[0]>r.planned[1]||r.actual[0]>r.actual[1])return false;
+        r.planned=whole?r.plannedBefore.get(j):planGroupPreviousRange(r.planned,from,to);
+        r.actual=planGroupPreviousRange(r.actual,from,to);
+        if(!r.planned||r.planned[0]>r.planned[1]||r.actual[0]>r.actual[1])return false;
       }
     }
     if(ticker===basis){
@@ -691,7 +725,7 @@ function planGroupShareBasisAtInput(p,key,rec,row){
       source.planned=previous(source.planned,from/to);source.actual=previous(source.actual,from/to);
     }
     // 종목마다 다른 시점이 아니라, 모든 계좌를 같은 입력 시점에 놓고 대조한다.
-    if(planGroupRatioAtInput(rows,source,allowsFractionalPlan))return true;
+    if(planGroupRatioAtInput(rows,source))return true;
   }
   return false;
 }
