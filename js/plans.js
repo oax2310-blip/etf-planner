@@ -6,6 +6,15 @@ const planShareDigits = p => isBitcoinTicker(p.ticker)?btcSaleDigits:0;
 const planHoldingDigits = p => isBitcoinTicker(p.ticker)?8:0;
 const btcSaleUnit = 10**-btcSaleDigits;
 const btcSatoshis = shares => Math.round(Number(shares)*1e8);
+function btcSaleDecimal(n){
+  const [m,e=0]=String(n).split("e");
+  return [BigInt(m.replace(".","")),(m.split(".")[1]?.length||0)-Number(e)];
+}
+function btcReservedSats(fractions){
+  const parts=fractions.map(btcSaleDecimal),places=Math.max(8,...parts.map(([,p])=>p));
+  const satsScale=10n**BigInt(places-8),total=parts.reduce((n,[v,p])=>n+v*10n**BigInt(places-p),0n);
+  return Number((total+satsScale-1n)/satsScale);
+}
 const btcSaleDisplay = shares => Math.floor(btcSatoshis(shares)/(1e8*btcSaleUnit))/10**btcSaleDigits;
 const btcSaleFormat = new Intl.NumberFormat("ko-KR",{maximumFractionDigits:btcSaleDigits});
 const btcSaleQuantity = shares => shares>0&&btcSaleDisplay(shares)===0?"0.0001 미만":btcSaleFormat.format(btcSaleDisplay(shares));
@@ -116,13 +125,19 @@ function btcSaleStageQty(p,i){
 }
 function btcDistributedStageQty(p,i,saleSats,storedQty){
   const digits=planShareDigits(p),scale=10**digits,satsPerUnit=1e8/scale;
-  const open=[];let reserved=0;
+  const open=[],fractions=[];let reserved=0;
   for(let j=0;j<p.stages;j++){
     const saved=storedQty(j);
     if(saved===null)open.push(j);
-    else reserved+=btcSatoshis(saved);
+    else {
+      const sats=btcSatoshis(saved);
+      if(Number.isFinite(saved)&&saved>0&&sats/1e8!==saved)fractions.push(saved);
+      else reserved+=sats;
+    }
   }
   // 옛 예정량(부분 체결 잔량 포함)을 먼저 예약하고, 남은 총량을 최소 단위로 내린 뒤 미체결 행에만 배정한다.
+  // 옛 환산 기준량에 사토시 미만이 있으면 합쳐서 한 번만 올려 초과 배정을 막는다.
+  if(fractions.length)reserved+=btcReservedSats(fractions);
   if(!Number.isSafeInteger(reserved)||reserved<0)return 0;
   const units=Math.floor(Math.max(0,saleSats-reserved)/satsPerUnit);
   // 보전되는 경우에는 기존 분포를 유지해, 체크 순서만으로 다른 회차가 달라지지 않게 한다.
@@ -205,7 +220,7 @@ function btcValueSaleSats(p,rate,pct=planSalePct(p),roundUp=false){
   if(!factors.every(n=>Number.isFinite(n)&&n>0))return null;
   let top=1n,bottom=1n,places=0;
   factors.forEach((n,i)=>{
-    const [m,e=0]=String(n).split("e"),decimals=(m.split(".")[1]?.length||0)-Number(e),digits=BigInt(m.replace(".",""));
+    const [digits,decimals]=btcSaleDecimal(n);
     if(i<4){top*=digits;places-=decimals;}else{bottom*=digits;places+=decimals;}
   });
   if(places>0)top*=10n**BigInt(places);
@@ -219,7 +234,7 @@ function btcValueStageQty(p,i,rate){
   if(sats===null)return null;
   const storedQty=j=>{
     if(!p.fills?.[j]&&!p.checked?.[j])return null;
-    // 기록이 있는 회차는 아래의 옛 8자리 경로만 사용하므로 재배분으로 다시 들어오지 않는다.
+    // 기록 회차에서 기준 BTC 수량만 읽는다. 실제 ETF 잔량은 planQuantityProgress의 별도 값이다.
     const row=planSourceQuantityProgress(p,j);
     return Math.max(row.target??0,row.amount??0);
   };
@@ -228,11 +243,19 @@ function btcValueStageQty(p,i,rate){
 function planSourceQuantityProgress(p,i,referenceOnly=false){
   const r=planStageProgress(p,i);if(!r.byValue)return r;
   const scale=10**(r.recorded?planHoldingDigits(p):planShareDigits(p)),rate=planSaleRate(p),price=r.trade.price,cost=price*rate;
-  const rec=planTradeKeyReadable(p)&&typeof assetStore==="object"?assetStore.doc?.allocation?.trades?.[`sell:${p.id}:${i}`]:null,items=Array.isArray(rec?.items)?rec.items:[];
-  const applied=Number.isFinite(rec?.qty)?rec.qty:items.length&&items.every(e=>Number.isFinite(e.shares))?Math.abs(items.reduce((n,e)=>n+e.shares,0)):null;
-  const target=p.fills?.[i]?.plannedQty??(cost>0?referenceOnly?r.target*1e4/cost
-    :isBitcoinTicker(p.ticker)&&!r.recorded?btcValueStageQty(p,i,rate):Math.floor(r.target*1e4/cost*scale+1e-9)/scale:null);
-  const amount=p.fills?.[i]?.qty??applied??(cost>0?Math.round(r.amount*1e4/cost*scale)/scale:0);
+  const fill=p.fills?.[i],btc=isBitcoinTicker(p.ticker);
+  const allocation=planSaleAssets(),rec=planTradeKeyReadable(p)?allocation?.trades?.[`sell:${p.id}:${i}`]:null,items=Array.isArray(rec?.items)?rec.items:[];
+  // fills의 바깥 수량과 execution.sourceQty는 기준 단위다. execution.qty/원장 qty는 실제 매도 종목 단위다.
+  // BTC에서 실행 종목이 따로 있거나 원장 종목이 불명확하면 기준 체결액으로만 환산한다.
+  const assets=btc&&!fill?.execution&&items.length?(allocation?.groups||[]).flatMap(g=>g.items||[]):[];
+  const sameUnit=!btc||assets.length>0&&items.every(e=>{
+    const matches=assets.filter(it=>it.id===e.id);
+    return !e.converted&&matches.length===1&&isBitcoinTicker(assetTradeTicker(matches[0]));
+  });
+  const applied=!sameUnit?null:Number.isFinite(rec?.qty)?rec.qty:items.length&&items.every(e=>Number.isFinite(e.shares))?Math.abs(items.reduce((n,e)=>n+e.shares,0)):null;
+  const target=fill?.plannedQty??(btc?fill?.execution?.sourceQty:null)??(cost>0?referenceOnly?r.target*1e4/cost
+    :btc&&!r.recorded?btcValueStageQty(p,i,rate):Math.floor(r.target*1e4/cost*scale+1e-9)/scale:null);
+  const amount=fill?.qty??applied??(cost>0?Math.round(r.amount*1e4/cost*scale)/scale:0);
   return {...r,byValue:false,target,amount,remaining:target===null?null:Number(Math.max(0,target-amount).toFixed(8))};
 }
 function planSaleAssets(){return typeof assetStore==="object"?assetStore.doc?.allocation:null;}
@@ -423,7 +446,7 @@ function planSellerHead(sellers,p){
 }
 function planSaleRow(p,i,sellers=[],info=planSaleRowInfo(p,i),lastDone=false){
   const {r,e,group,price,priced,members,holder}=info,partial=r.recorded&&!r.done,due=!r.recorded&&planStageDue(p,r,planNow(p)),state=r.done?"done":partial?"partial":due?"due":"";
-  const digits=e?0:planShareDigits(p),unit=digits?"BTC":"주",qty=n=>group?`${won.format(n)}주`:planQuantity(n,p),shown=r.done?r.amount:r.target;
+  const digits=e?0:planShareDigits(p),unit=digits?"BTC":"주",qty=n=>e?`${won.format(n)}주`:planQuantity(n,p),shown=r.done?r.amount:r.target;
   const left=digits&&partial&&r.remaining!==null,flag=partial?r.remaining!==null&&!left?`남은 ${qty(r.remaining)}`:"부분 체결":due?"도달":"",priceLabel=priced?planRowPrice(price,p):"—";
   const memberInput=m=>`<input type="number" min="0" max="${m.plannedQty}" step="1" inputmode="numeric" data-sale-member="${esc(m.targetId)}" data-sale-stage="${i}" value="${esc(m.qty)}" placeholder="0"${!m.valid||!m.plannedQty?" disabled":""} aria-label="${i+1}회 ${esc(m.account)} ${esc(m.name)} 매도 누적 체결 수량 (주)">`;
   const one=group&&members.length===1?members[0]:null;
@@ -564,14 +587,14 @@ function planTrackCard(p,{status,value,valueTitle,startText,fxAuto,px,label}){
   const nowTag=at<0?"":`<em class="buy-track-now ${at/rows.length<.18?"right":at/rows.length>.82?"left":"mid"}"><span>현재 <b>${pt(now)}</b></span></em>`;
   const left=x=>x.r.target>0&&x.r.remaining!==null?Math.round(x.r.remaining/x.r.target*100):50; // 부분 체결 칸에 남은 매도 비율만큼 채움
   const cell=x=>x.r.done?'<i class="sold"></i>':x.r.recorded?`<i class="partial" style="--left:${left(x)}%"></i>`:due(x)?'<i class="due"></i>':x===next?'<i class="next"></i>':'<i class="hold"></i>';
-  const dueRows=rows.filter(x=>!x.r.recorded&&due(x)),partialRows=rows.filter(x=>x.r.recorded&&!x.r.done),qtyOf=n=>planQuantity(Number(Math.max(0,n).toFixed(8)),p);
+  const dueRows=rows.filter(x=>!x.r.recorded&&due(x)),partialRows=rows.filter(x=>x.r.recorded&&!x.r.done),qtyOf=(n,r)=>r.execution?`${won.format(n)}주`:planQuantity(Number(Math.max(0,n).toFixed(8)),p);
   const lineName=(name,fallback)=>movingLineName(name)?movingLineText(name):fallback,krw=v=>usd?`<small>${v>0?fxText(v*p.fx):"시세 대기"}</small>`:"";
   const startEdit=`<label class="metric-edit" title="첫 매도 기준가 — 눌러서 수정">${usd&&p.startPrice>0?"$":""}<input id="startPrice" type="text" inputmode="decimal" autocomplete="off" data-money data-money-min="0" data-money-step="any" placeholder="대기" value="${esc(moneyInputText(startText))}" aria-label="첫 매도 기준가">${usd||!(p.startPrice>0)?"":"원"}${PENCIL}</label>`;
   const ends=[`<div class="buy-track-end"><b>${p.endPrice>0?pt(p.endPrice):"—"}</b><small>${esc(lineName(p.endLabel,planEndPct(p)?pctEndLabel(planEndPct(p)):"마지막 매도"))}</small>${krw(p.endPrice)}</div>`,
     `<div class="buy-track-end r"><b>${startEdit}</b><small>${esc(lineName(p.startLabel,"첫 매도"))}</small>${krw(p.startPrice)}</div>`];
   const chips=`<span class="buy-track-chip${{"전량 매도 완료":" done","계획 매도 완료":" done","기준가 대기":" muted"}[status]||""}">${esc(status)}</span>${dueRows.length?`<span class="buy-track-chip warn">도달 ${dueRows.length}회</span>`:""}${partialRows.length?`<span class="buy-track-chip warn">부분 체결 ${partialRows.length}회</span>`:""}`;
   const main=`<div class="buy-track-main"><div class="buy-track-chips">${chips}</div><div class="buy-track-count"><b>${done}</b><span>/ ${esc(p.stages)}회</span></div></div>`;
-  const notes=partialRows.length===1?(x=>[`${x.i+1}회 부분 체결 · ${x.r.target!==null&&x.r.remaining!==null?`${qtyOf(x.r.amount)} 매도, ${qtyOf(x.r.remaining)} 남음`:"남은 수량은 아래 회차표에서 확인하세요"}`])(partialRows[0]):partialRows.length?[`부분 체결 ${partialRows.length}회 · 아래 회차표에서 남은 수량을 확인하세요`]:[];
+  const notes=partialRows.length===1?(x=>[`${x.i+1}회 부분 체결 · ${x.r.target!==null&&x.r.remaining!==null?`${qtyOf(x.r.amount,x.r)} 매도, ${qtyOf(x.r.remaining,x.r)} 남음`:"남은 수량은 아래 회차표에서 확인하세요"}`])(partialRows[0]):partialRows.length?[`부분 체결 ${partialRows.length}회 · 아래 회차표에서 남은 수량을 확인하세요`]:[];
   const gap=next?(next.price/now-1)*100:null,gapText=gap===null?"":`${gap>0?"+":""}${new Intl.NumberFormat("ko-KR",{maximumFractionDigits:Math.abs(gap)<1?2:1}).format(gap)}%`;
   const legend=`${done?`<span class="sold">매도 ${done}</span>`:""}${partialRows.length?`<span class="partial">부분 ${partialRows.length}</span>`:""}${dueRows.length?`<span class="due">도달 ${dueRows.length}</span>`:""}${next?`<span class="next">다음 ${next.i+1}회 <b>${pt(next.price)}</b><em class="${gap>0?"up":gap<0?"down":""}">${gapText}</em></span>`:""}`;
   const fx=usd?`<label class="metric-edit fx-edit" title="${esc(fxAuto)}환율 — 눌러서 수정">환율 <input id="planFx" type="text" inputmode="decimal" autocomplete="off" data-money data-money-min="0" data-money-step="any" aria-label="달러/원 환율" value="${esc(moneyInputText(p.fx))}">${PENCIL}</label>`:"";
@@ -626,7 +649,7 @@ function renderPlans(){
     ${planSaleAccountView(p)}
     ${planTrackCard(p,{status,value:`${!linkedSchedule&&p.sellTargetId?`${esc(p.ticker)} 기준 `:""}${value}`,valueTitle:worth!=null&&!linkedSchedule?` title="${esc(`남은 ${planQuantity(left,p)} × 현재가 ${priceText(Number(px.close),p.currency)}${p.currency==="USD"?` × 환율 ${p.fx}`:""}`)}"`:"",startText,fxAuto,px,label:linkedSchedule?"전체 계좌 계획 진행":p.sellTargetId?"기준 ETF 계획 진행":"계획 진행"})}
     <div class="control-grid"><section class="card panel memo"><div class="memo-head"><h2>메모</h2><span id="memoCount" class="memo-count">${memoCount(p.note)}</span><button class="btn mini" id="saveNote">저장</button></div><textarea id="planNote" maxlength="4000" rows="3" aria-label="메모">${esc(p.note||"")}</textarea></section></div>
-    <div class="section-heading"><h2>분할매도 체크</h2>${typeof tradeCardSwitch==="function"?tradeCardSwitch("plan",planTicker(p.ticker),"분할매도"):""}<span>${done} / ${esc(p.stages)}회 완료</span></div><section class="card table-card purchase-table sale-table${completedOpen?"":" hide-completed"} no-alert${isBitcoinTicker(p.ticker)?" btc":""}" id="saleTable">${planSellerHead(sellers,p)}<div class="purchase-table-head"><span>회차</span><span>기준가</span>${isBitcoinTicker(p.ticker)?"<span>매도 / 체결 <small>BTC</small></span>":"<span>매도</span><span>체결</span>"}<span>상태</span></div>${done?`<button class="completed-fold-bar" id="toggleCompletedSales" type="button" aria-expanded="${completedOpen}" aria-controls="saleRows"><span>매도 완료 <b>${done}회</b></span><span class="completed-fold-action" data-completed-action>${completedOpen?"접기":"펼치기"}</span></button>`:""}<div id="saleRows">${(marks=>saleRows.map(x=>(marks.has(x.i)?planLineMark(p,marks.get(x.i),x.r.done,x===lastDone):"")+planSaleRow(p,x.i,sellers,x,x===lastDone)).join(""))(planLineMarks(p,saleRows))}</div>${done===p.stages?'<div class="completed-fold-empty">모든 회차의 매도가 완료되었습니다.</div>':""}</section>`;
+    <div class="section-heading"><h2>분할매도 체크</h2>${typeof tradeCardSwitch==="function"?tradeCardSwitch("plan",planTicker(p.ticker),"분할매도"):""}<span>${done} / ${esc(p.stages)}회 완료</span></div><section class="card table-card purchase-table sale-table${completedOpen?"":" hide-completed"} no-alert${isBitcoinTicker(p.ticker)?" btc":""}" id="saleTable">${planSellerHead(sellers,p)}<div class="purchase-table-head"><span>회차</span><span>기준가</span>${isBitcoinTicker(p.ticker)?`<span>매도 / 체결 <small>BTC${saleRows.some(x=>x.r.execution)?"·주":""}</small></span>`:"<span>매도</span><span>체결</span>"}<span>상태</span></div>${done?`<button class="completed-fold-bar" id="toggleCompletedSales" type="button" aria-expanded="${completedOpen}" aria-controls="saleRows"><span>매도 완료 <b>${done}회</b></span><span class="completed-fold-action" data-completed-action>${completedOpen?"접기":"펼치기"}</span></button>`:""}<div id="saleRows">${(marks=>saleRows.map(x=>(marks.has(x.i)?planLineMark(p,marks.get(x.i),x.r.done,x===lastDone):"")+planSaleRow(p,x.i,sellers,x,x===lastDone)).join(""))(planLineMarks(p,saleRows))}</div>${done===p.stages?'<div class="completed-fold-empty">모든 회차의 매도가 완료되었습니다.</div>':""}</section>`;
   const completedToggle=$("toggleCompletedSales");
   if(completedToggle)completedToggle.onclick=()=>{
     const open=!openCompletedSales.has(p.id);if(open)openCompletedSales.add(p.id);else openCompletedSales.delete(p.id);

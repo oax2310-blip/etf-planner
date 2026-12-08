@@ -582,6 +582,61 @@ function accountSale(){
   return {api,ctx,p,isa,pension,alloc,prices,fill:(i,n)=>api.recordPlanQuantity(p,i,n,()=>{})};
 }
 
+test('평가액 BTC의 옛 ETF 체결 주수는 기준 BTC 예약량에 들어가지 않는다',()=>{
+  const r=accountSale(),{p,ctx,api,prices,isa,alloc}=r;
+  Object.assign(p,{id:'btc',ticker:'BTC-USD',holdings:[],valueKrw:10,valueBase:60000,startPrice:60000,endPrice:50000,fx:1000,stages:30,checked:Array(30).fill(false)});
+  prices.stocks['111111'].close=1000;
+  r.fill(0,1);
+  const fill=p.fills[0],key='sell:btc:0';
+  assert.equal(fill.execution.plannedQty,3);assert.equal(fill.execution.sourceQty,0.00005555555555555555);
+  assert.equal(fill.plannedValue,1/3);assert.equal(fill.value,1/9);
+  assert.equal(alloc.trades[key].qty,1);assert.equal(isa.shares,99);
+  delete p.sellAccountId;delete p.sellTargetId;
+  assert.doesNotThrow(()=>vm.runInContext('externalData.planner(state);externalData.assets(assetStore.doc)',ctx));
+  const before=JSON.stringify([p,alloc]);
+  const open=()=>Array.from({length:29},(_,i)=>api.planQuantityProgress(p,i+1).target);
+  const total=()=>open().reduce((n,q)=>n+Math.round(q*1e8),0)/1e8;
+  assert.equal(total(),0.0016);
+  assert.equal(open().filter(q=>q===0.0001).length,16);
+  assert.equal(JSON.stringify([p,alloc]),before,'읽기만으로 기록을 바꾸지 않는다');
+  assert.equal(api.planSourceQuantityProgress(p,0).target,fill.execution.sourceQty);
+  const oldSourceQty=fill.execution.sourceQty;
+  delete fill.execution.sourceQty;
+  assert.equal(total(),0.0016,'옛 실행에 기준 예정량이 없으면 저장된 예정액으로만 환산');
+  fill.execution.sourceQty=oldSourceQty;
+  assert.equal(api.planQuantityProgress(p,0).remaining,2,'연결을 제거해도 옛 회차는 ETF 단위');
+  assert.match(api.planSaleRow(p,0),/남은 2주[\s\S]*class="purchase-qty">3주<\/div>/);
+  assert.doesNotMatch(api.planSaleRow(p,0),/[23] BTC/);
+  r.fill(0,3);assert.equal(p.checked[0],true);assert.equal(isa.shares,97);assert.equal(alloc.trades[key].qty,3);assert.equal(total(),0.0016);
+  r.fill(0,0);assert.equal(p.fills,undefined);assert.equal(alloc.trades,undefined);assert.equal(isa.shares,100);
+  assert.equal(Array.from({length:30},(_,i)=>api.planQuantityProgress(p,i).target).filter(q=>q===0.0001).length,16);
+});
+
+test('옛 ETF 기준 예정량의 사토시 미만은 합친 뒤 배정 경계를 판단한다',()=>{
+  const {p,api}=accountSale();
+  Object.assign(p,{ticker:'BTC-USD',holdings:[],valueKrw:9.6,valueBase:60000,startPrice:60000,endPrice:50000,fx:1000,stages:4,checked:[false,false,false,false]});
+  delete p.sellTargetId;delete p.sellAccountId;
+  const fill=sourceQty=>({plannedValue:0.3,value:0.1,price:60000,execution:{sourceQty,sourcePrice:60000,plannedQty:3,qty:1,ticker:'111111'}});
+  p.fills={0:fill(0.0000500049),1:fill(0.0000499951)};
+  const available=()=>[2,3].reduce((n,i)=>n+Math.round(api.planQuantityProgress(p,i).target*1e4),0);
+  assert.equal(available(),15,'기준 예정량 합이 정확히 0.0001 BTC면 0.0015 BTC 배정');
+  p.fills[1].execution.sourceQty=0.0000499952;
+  assert.equal(available(),14,'합이 경계를 넘으면 초과 배정하지 않음');
+});
+
+test('실행 없는 옛 BTC 평가액 기록은 확인된 BTC 원장만 수량으로 읽는다',()=>{
+  const {api,p,alloc,prices,it}=partialSale({bitcoin:true});
+  p.holdings=[];p.valueKrw=0.2;p.valueBase=10000;
+  p.fills={0:{plannedValue:0.1,value:0.00002,price:10000}};
+  api.applyTrade(alloc,prices,'sell:sale:0',{ticker:'BTC-USD',sign:-1,qty:0.00004,price:10000,currency:'KRW'},'가상 매도',[{id:it.id,unit:'shares',n:0.00004}]);
+  assert.equal(api.planSourceQuantityProgress(p,0).amount,0.00004);
+  alloc.trades['sell:sale:0'].items[0].converted=true;
+  assert.equal(api.planSourceQuantityProgress(p,0).amount,0.00002);
+  delete alloc.trades['sell:sale:0'].items[0].converted;
+  it.tradeTicker='111111';
+  assert.equal(api.planSourceQuantityProgress(p,0).amount,0.00002);
+});
+
 test('매도 계좌 선택: 기준 2주를 기존 계좌 ETF 30주로 환산하고 부분 체결·추가·취소를 해당 항목에만 반영한다',()=>{
   const r=accountSale(),before=JSON.stringify([r.p,r.alloc]);
   assert.equal(r.api.planQuantityProgress(r.p,0).target,30);assert.equal(r.api.planSaleExecution(r.p,0).ticker,'111111');assert.equal(JSON.stringify([r.p,r.alloc]),before);

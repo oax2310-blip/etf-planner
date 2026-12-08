@@ -42,6 +42,11 @@ test('비트코인 회차표는 매도·체결을 한 칸(머리 BTC)에 쌓고 
   assert.match(css,/\.purchase-table\.btc \.purchase-fill input\{width:86px;min-height:26px;padding:2px 5px;font-size:12px\}/,'BTC 입력칸 크기 유지');
 });
 
+test('옛 ETF 체결과 새 BTC 회차가 함께 있으면 표 머리에 두 단위를 모두 표시한다',()=>{
+  const p=btc({holdings:[],valueKrw:10,valueBase:60000,fills:{0:{plannedValue:1/3,value:1/9,price:60000,execution:{ticker:'111111',sourceQty:1/18000,sourcePrice:60000,plannedQty:3,qty:1,price:1000,currency:'KRW'}}}}),t=load(p);
+  assert.match(t.draw(),/매도 \/ 체결 <small>BTC·주<\/small>/);
+  assert.match(t.draw(),/1주 매도, 2주 남음/);
+});
 test('BTC 분할매도는 비중을 적용한 뒤 내림하고, 정확히 배분하고, 보유 끝자리는 남긴다',()=>{
   for(const [held,pct,total] of [[0.0108402,100,0.0108],[0.0108402,50,0.0054],[0.01086,100,0.0108],[0.00019,60,0.0001],[0.002,100,0.002]]){
     const p=btc({holdings:[{name:'가상 비트코인',shares:held}],salePct:pct}),t=load(p);
