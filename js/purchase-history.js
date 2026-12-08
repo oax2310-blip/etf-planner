@@ -116,5 +116,7 @@ const purchaseHistory=(()=>{
     const stamps=a=>[...fills(a)].filter(([,f])=>f?.b.completionSnapshot).map(([k,f])=>[k,f.b.completionSnapshot]);
     return !same(stamps(before),stamps(after));
   }
-  return {capture,invalidate,merge,snapshotChanged};
+  const planHasCompletion=p=>!!p&&[...list(p.stages),...Object.values(purchaseBuys(p))].some(b=>b?.completionSnapshot);
+  const hasCompletion=a=>items(a).some(({buyPlan})=>planHasCompletion(buyPlan));
+  return {capture,invalidate,merge,snapshotChanged,hasCompletion,planHasCompletion};
 })();

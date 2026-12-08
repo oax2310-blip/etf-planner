@@ -56,6 +56,40 @@ function stageTrade(change){
   finally{doc=previous;tradeDraft=null;}
   return draft;
 }
+// 완료 입력은 잠금을 기다리는 동안 원본을 고치지 않는다. 입력·계좌·원장을
+// 검증한 동기 콜백을 한 번 실행한 뒤, 확정된 구역 한 개만 기기에 쓴다.
+function saveAllocationTrade(change){
+  const requested=doc,expected=JSON.stringify(doc),raw=lastRaw,revision=linkedStorage?.revision();
+  const failed=()=>{setLocalSaveFailed(true);return false;};
+  const execute=()=>{
+    let current;
+    try{current=linkedStorage?.requireReady();}catch{return failed();}
+    // 게시가 시간 초과된 뒤 잠금을 얻은 입력을 늦게 확정하지 않는다(saveWhenReady와 같은 경계).
+    if(current!==revision&&current?.startsWith("publish-timeout:"))return failed();
+    if(doc!==requested||JSON.stringify(doc)!==expected||raw!==lastRaw||raw!==assetRaw()){
+      absorbLocal();
+      return false;
+    }
+    const before=doc,draft={notices:[]};
+    doc=JSON.parse(expected);tradeDraft=draft;
+    let result;
+    try{result=change();}
+    catch{result=null;}
+    finally{doc=before;tradeDraft=null;}
+    if(result===null)return failed();
+    if(!result||!draft.candidate)return false;
+    if(raw!==assetRaw()||!writeLocal(draft.candidate))return failed();
+    keepMerged(draft.merged);scheduleAssetSync(1500);emit("change");
+    draft.notices.forEach(show=>show());
+    return true;
+  };
+  const saved=withAssetStorage(execute);
+  return saved?.then?saved.catch(failed):saved;
+}
+function afterAllocationSave(show){
+  if(tradeDraft?.notices)tradeDraft.notices.push(show);
+  else show();
+}
 function acceptTrade(draft){
   acceptLocal(draft.candidate,draft.after);
   keepMerged(draft.merged);scheduleAssetSync(1500);emit("change");
@@ -429,7 +463,7 @@ function start(readPlannerPrices=null){
 }
 return {get doc(){return doc;},get localSaveFailed(){return localSaveFailed;},get prices(){return visiblePrices();},get corporateActions(){return corporateActions();},get priceMessage(){return priceMessage;},get missingPriceMessage(){return missingPriceMessage();},get priceRefreshing(){return priceRefreshBusy;},get status(){return {...aSync};},
   get notice(){return notice();},config:assetConfig,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,acceptPrices,choose,renderNotice,absorbLocal,
-  stageTrade,acceptTrade,tradeStamp:()=>JSON.stringify([lastRaw,doc]),tradeCurrent:()=>lastRaw===assetRaw(),tradeSaveFailed:()=>setLocalSaveFailed(true),
+  stageTrade,acceptTrade,tradeStamp:()=>JSON.stringify([lastRaw,doc]),saveAllocationTrade,afterAllocationSave,tradeCurrent:()=>lastRaw===assetRaw(),tradeSaveFailed:()=>setLocalSaveFailed(true),
   recordsStatus:setAssetSync,acceptRecords,keepMerged,
   recovery:()=>readJson(A_RECOVERY_KEY,[]),subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);}};
 })();

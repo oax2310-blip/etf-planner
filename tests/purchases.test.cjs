@@ -9,7 +9,7 @@ const visibleText=html=>html.replace(/<[^>]*>/g,'');
 const roundedWon=value=>`${Math.round(value).toLocaleString('ko-KR')}원`;
 
 // 실제 렌더·입력 핸들러와 자산 반영 코드를 함께 실행한다. DOM은 입력값·이벤트를 담는 최소 대역이다.
-function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,manual=false,manualShares=8,manualAmount=8.9,ma=null,names=['25선'],wait=null,tracking=false,trackingPrice=10000,trackingCurrency='KRW',missingTracking=false,manualTrackingPrice=null,fx=1000,bitcoin=false,realStore=false,storageFailure=false,dismissed=null,cachedPrices=false,interactiveFocus=false,completionHistory=false,seed=null,snapshotWrites=null}={}){
+function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,manual=false,manualShares=8,manualAmount=8.9,ma=null,names=['25선'],wait=null,tracking=false,trackingPrice=10000,trackingCurrency='KRW',missingTracking=false,manualTrackingPrice=null,fx=1000,bitcoin=false,realStore=false,storageFailure=false,dismissed=null,cachedPrices=false,interactiveFocus=false,completionHistory=false,seed=null,snapshotWrites=null,locks=null}={}){
   const ticker=bitcoin?'BTC-USD':currency==='USD'?'AAA':'111111',item={id:'a',name:'테스트 종목',ticker,shares:bitcoin?0.01:legacy?19:10,amount:0,
     buyPlan:wait?{wait:{line:wait},notify:{stages:true}}:manual?{stages:[{id:'s',price,...(manualShares===null?{}:{shares:manualShares}),amount:manualAmount}]}:{lines:{names,...(end===null?{}:{end}),budget}}};
   if(currency==='USD')item.buyPlan.currency='USD';
@@ -93,7 +93,8 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
   if(completionHistory)ctx.Date=class extends Date{constructor(...args){super(...(args.length?args:[clock]));}static now(){return clock;}};
   ctx.localStorage={getItem:key=>{if(storageFailure)throw Error('storage read blocked');return storage.get(key)??null;},setItem:(key,value)=>{snapshotWrites?.(key,value);if(storageFailure)throw Error('storage write blocked');storage.set(key,String(value));},removeItem:key=>storage.delete(key)};
   if(realStore)Object.assign(ctx,{setInterval(){},addEventListener(){}});
-  const code=['gold-estimate.js','money-input.js','ma-ladder.js','prices.js','price-chart.js','price-chart-view.js','data-validation.js','assets-calc.js',...(completionHistory?['purchase-history.js','split-adjust.js']:[]),...(realStore?['assets-store.js']:[]),'alloc-link.js','stock-names.js','item-search.js','purchases.js'].map(f=>fs.readFileSync(path.join(__dirname,'../js',f),'utf8')).join('\n;\n');
+  if(locks)ctx.navigator={locks};
+  const code=['gold-estimate.js','money-input.js','ma-ladder.js','prices.js','price-chart.js','price-chart-view.js','data-validation.js','assets-calc.js',...(completionHistory?['purchase-history.js','split-adjust.js']:[]),...(realStore?[...(locks?['trade-storage.js']:[]),'assets-store.js']:[]),'alloc-link.js','stock-names.js','item-search.js','purchases.js'].map(f=>fs.readFileSync(path.join(__dirname,'../js',f),'utf8')).join('\n;\n');
   const api=vm.runInNewContext(`${code}\n;({purchasePlanner,purchaseAlertRules,syncPurchaseTargets,assetStore,allocLink,purchaseChartData,split:typeof splitPreview==='function'&&{splitPreview,applySplit,appendSplitLog}})`,ctx);
   const chartRepo='fake/quotes',chartData=api.purchaseChartData;
   ctx.plannerPurchaseHistory=ticker=>chartData.forTicker(chartData.parse(storage.get(chartData.key)),chartRepo,ticker);
@@ -5259,6 +5260,90 @@ test('완료 기록의 환산은 거래 당시 실제 ETF 데이터를 쓰며 �
   assert.ok(snapshotStage(r.store.doc,0).completionSnapshot);
 });
 
+test('완료 평단은 자동 시세가 없는 동일 ETF·계좌의 직접 입력 시세로 환산한다',()=>{
+  const r=setup({currency:'USD',manual:true,tracking:true,price:120,missingTracking:true,manualTrackingPrice:10000,completionHistory:true,seed(_doc,it){
+    it.shares=4;it.averagePrice=11000;
+    it.buyPlan.stages=[
+      {id:'first',price:100,shares:2,done:true,actual:1.8,tradeTicker:'222222',tradePrice:8500,tradeCurrency:'KRW',
+        completionSnapshot:['2026-12-07T13:00:00.000Z',[['a','222222','KRW',2,9000]]]},
+      {id:'second',price:130,shares:1},
+    ];
+  }});
+  const before=JSON.stringify(r.doc);
+  const shows=value=>{
+    const html=r.html();
+    assert.ok(html.includes(`환산 완료 평단 $${value}<`),`회차의 환산 완료 평단 $${value}`);
+    assert.ok(html.includes(`data-completed-average="0"><title>1차 환산 완료 평단 · $${value}</title>`));
+  };
+  shows(108); // 120 × 9,000 ÷ 10,000. 현재 계좌의 평균가 11,000과 당시 체결가 8,500은 쓰지 않는다.
+  r.prices.stocks['222222']={kind:'국내',close:12000,asOf:'2026-01-02'};r.render();
+  shows(90); // 같은 코드의 유효 자동 시세가 직접 입력보다 우선한다.
+  r.prices.stocks['222222']={kind:'해외',close:12000,asOf:'2026-01-02'};r.render();
+  shows(108); // 국내 ETF에 잘못 붙은 해외 시세는 유효한 자동 시세가 아니다.
+  assert.equal(JSON.stringify(r.doc),before,'표시와 시세 변경은 기록을 수정하지 않는다');
+});
+
+test('완료 평단에는 다른 코드·계좌의 직접 입력 시세나 불명확한 동일 ID를 쓰지 않는다',()=>{
+  const r=setup({currency:'USD',manual:true,tracking:true,price:120,missingTracking:true,manualTrackingPrice:10000,completionHistory:true,seed(doc,it){
+    it.shares=0;
+    doc.allocation.groups[0].items.push({id:'b',ticker:'AAA',tradeTicker:'222222',tradePrice:12000,shares:0});
+    it.buyPlan.stages=[
+      {id:'first',price:100,shares:2,done:true,actual:1.8,tradeTicker:'222222',tradePrice:8500,tradeCurrency:'KRW',
+        completionSnapshot:['2026-12-07T13:00:00.000Z',[['b','222222','KRW',2,9000]]]},
+      {id:'second',price:130,shares:1},
+    ];
+  }});
+  const items=r.doc.allocation.groups[0].items,b=items[1];
+  const shows=()=>assert.match(r.html(),/환산 완료 평단 \$90</);
+  const hides=()=>assert.doesNotMatch(r.html(),/data-completed-average=|환산 완료 평단/);
+  shows();
+  b.tradeTicker='333333';r.render();hides();
+  b.tradeTicker='222222';items.push({...b});r.render();hides();
+  items.pop();b.tradePrice=0;r.render();hides();
+  items.pop();r.render();hides();
+  r.prices.stocks['222222']={kind:'국내',close:12000,asOf:'2026-01-02'};r.render();shows();
+});
+
+test('완료점과 실제 ETF 수동 시세의 분할 선택이 다르면 다른 단위를 섞지 않는다',()=>{
+  for(const skip of [false,true]){
+    const r=setup({manual:true,currency:'USD',tracking:true,missingTracking:true,manualTrackingPrice:10000,price:120,realStore:true,cachedPrices:true,completionHistory:true,seed(doc,it){
+      it.shares=0;
+      it.buyPlan.stages=[
+        {id:'first',price:100,shares:2,plannedShares:2,actual:2,done:true,tradeTargetId:'b',tradeTicker:'222222',tradeCurrency:'KRW',tradePrice:10000,
+          completionSnapshot:['2026-12-07T12:00:00.000Z',[['b','222222','KRW',2,9000]]]},
+        {id:'next',price:140,shares:1,amount:2},
+      ];
+      doc.allocation.groups[0].items.push({id:'b',ticker:'AAA',tradeTicker:'222222',tradePrice:10000,tradePriceAt:'2026-12-07T09:00:00.000Z',shares:2,averagePrice:9000});
+    }});
+    const show108=()=>assert.match(r.html(),/환산 완료 평단 \$108</);
+    show108();
+    const opt={ticker:'222222',from:1,to:2,exDate:'2026-12-08'},before=r.store.doc;
+    const plan=r.split.splitPreview(r.ctx.state,before,opt);
+    const key=plan.items.find(it=>it.id==='b').key;
+    const result=r.split.applySplit(r.ctx.state,before,plan,skip?{items:{[key]:false}}:{});
+    const appliedAt='2026-12-08T12:00:00.000Z';
+    assert.equal(r.store.saveSection('allocation',result.assetsDoc.allocation),true);
+    r.ctx.state=r.split.appendSplitLog(r.ctx.state,{id:'unit',...opt,appliedAt,planner:false,assets:true,assetsTrades:result.assetsTrades});
+    r.render();
+    const account=r.store.doc.allocation.groups[0].items[1];
+    assert.equal(account.tradePrice,skip?10000:5000);
+    assert.deepEqual(JSON.parse(JSON.stringify(snapshotStage(r.store.doc,0).completionSnapshot[1][0])),['b','222222','KRW',4,4500]);
+    assert.doesNotMatch(r.html(),/data-completed-average=|환산 완료 평단/);
+    for(const bad of ['2026-12-08T22:00:00','2026-12-08','2027-02-30T12:00:00Z']){
+      account.tradePriceAt=bad;r.render();
+      assert.doesNotMatch(r.html(),/data-completed-average=|환산 완료 평단/);
+    }
+    if(!skip){
+      account.tradePriceAt='2026-12-08T21:01:00+09:00';
+      r.render();show108();
+    }
+    const cfg={repo:'fake/quotes',token:'synthetic-not-live'};
+    r.storage.set('etf-planner-data-repo',cfg.repo);r.storage.set('etf-planner-github-token',cfg.token);
+    r.store.acceptPrices(cfg,{stocks:{AAA:{kind:'해외',close:120,asOf:'2026-12-08'},'222222':{kind:'국내',close:5000,asOf:'2026-12-08'}},fx:{USDKRW:{close:1000}}});
+    r.render();show108();
+  }
+});
+
 test('실제 ETF 분할에서 완료 체결 제외: 옛 단위 스냅샷을 보존하되 새 시세로 $192 평단을 그리지 않는다',()=>{
   for(const include of [false,true]){
     const at='2026-12-07T13:00:00.000Z';
@@ -5323,4 +5408,182 @@ test('다른 탭 때문에 새 완료점을 숨긴 뒤 저장도 실패하면 �
   assert.equal(r.store.doc.allocation.trades,undefined);
   assert.equal(r.store.doc.allocation.groups[0].items[0].shares,1);
   assert.deepEqual(JSON.parse(r.storage.get(completionAssetKey)),other);
+});
+
+for(const obstruction of ['다른 탭 저장','복구 불가 표식','쓰기 실패','게시 시간 초과'])test(`잠금 대기 중 ${obstruction}: 실패한 완료는 메모나 다시 열기로 확정되지 않는다`,async()=>{
+  let hold=false,queue=[],fail=false;
+  const locks={request(_name,_options,fn){
+    return hold?new Promise((resolve,reject)=>queue.push(()=>{try{resolve(fn({}));}catch(e){reject(e);}})):fn({});
+  }};
+  const release=()=>{hold=false;for(const next of queue.splice(0))next();};
+  const r=completionSetup({locks,snapshotWrites:key=>{if(fail&&key===completionAssetKey)throw Error('합성 저장 실패');}});
+  const before=r.storage.get(completionAssetKey),original=JSON.parse(before);
+  const noFill=doc=>{
+    assert.equal(doc.allocation.groups[0].items[0].shares,1);
+    assert.equal(snapshotStage(doc,0).done,undefined);
+    assert.equal(snapshotStage(doc,0).completionSnapshot,undefined);
+    assert.equal(doc.allocation.trades,undefined);
+  };
+  hold=true;
+  const input=r.input('[data-purchase-shares][data-stage="0"]');
+  input.value='2';const saved=input.onchange();
+  assert.equal(typeof saved?.then,'function');
+  if(obstruction==='다른 탭 저장'){
+    original.allocation.groups[0].items.push({id:'amount',ticker:'AAA',amount:10});
+    r.storage.set(completionAssetKey,JSON.stringify(original));
+    r.store.absorbLocal();
+  }else if(obstruction==='복구 불가 표식'){
+    r.storage.set('etf-planner-linked-trade',JSON.stringify({version:2,entries:[]}));
+  }else if(obstruction==='게시 시간 초과'){
+    r.storage.set('etf-planner-linked-trade:revision','publish-timeout:example');
+  }
+  noFill(r.store.doc);
+  fail=obstruction!=='게시 시간 초과';
+  release();assert.equal(await saved,false);
+  noFill(r.store.doc);noFill(JSON.parse(r.storage.get(completionAssetKey)));
+  r.storage.delete('etf-planner-linked-trade');fail=false;
+  r.store.doc.allocation.groups[0].items[0].buyPlan.note='합성 메모';
+  assert.equal(await r.store.saveSection('allocation'),true);
+  const disk=JSON.parse(r.storage.get(completionAssetKey));
+  noFill(disk);
+  assert.equal(disk.allocation.groups[0].items[0].buyPlan.note,'합성 메모');
+  assert.equal(disk.allocation.groups[0].items.length,original.allocation.groups[0].items.length);
+});
+
+test('완료는 잠금 안에서 되돌릴 수 있는 저널을 먼저 정리한 뒤 같은 원장·평단을 한 번 저장한다',async()=>{
+  let resolve,job,wait=false;
+  const locks={request(_name,_options,fn){return wait?new Promise(r=>{resolve=r;job=()=>fn({});}):fn({});}};
+  const r=completionSetup({locks});
+  const raw=r.storage.get(completionAssetKey),key='etf-planner-linked-trade';
+  wait=true;
+  const input=r.input('[data-purchase-shares][data-stage="0"]');
+  input.value='2';const saved=input.onchange();
+  r.storage.set(key,JSON.stringify({version:3,entries:[{name:key,before:null},{name:completionAssetKey,before:raw,after:raw+' '}]}));
+  r.storage.set(completionAssetKey,raw+' ');
+  wait=false;resolve(job());
+  assert.equal(await saved,true);
+  assert.equal(r.storage.has(key),false);
+  const disk=JSON.parse(r.storage.get(completionAssetKey));
+  assert.equal(disk.allocation.groups[0].items[0].shares,3);
+  assert.equal(disk.allocation.trades['buy:a:first'].qty,2);
+  assert.equal(snapshotStage(disk,0).completionSnapshot[1][0][3],3);
+});
+
+test('잠금 안에서 원본이 달라졌으면 작성 중인 메모를 덮거나 옛 완료를 확정하지 않는다',async()=>{
+  let queued,release;
+  const locks={request(_name,_options,fn){return new Promise(resolve=>{release=()=>resolve(fn({}));});}};
+  const r=completionSetup({locks}),input=r.input('[data-purchase-shares][data-stage="0"]');
+  input.value='2';const saved=input.onchange();queued=release;
+  assert.equal(typeof queued,'function');
+  r.store.doc.allocation.groups[0].items[0].buyPlan.note='뒤에 작성한 합성 메모';
+  queued();
+  assert.equal(await saved,false);
+  assert.equal(r.store.doc.allocation.groups[0].items[0].buyPlan.note,'뒤에 작성한 합성 메모');
+  assert.equal(r.store.doc.allocation.groups[0].items[0].shares,1);
+  assert.equal(snapshotStage(r.store.doc,0).completionSnapshot,undefined);
+  assert.match(r.alerts.at(-1),/기록이 바뀌었습니다/);
+});
+
+for(const edit of ['취소','수량','체결가'])test(`완료 ${edit} 편집이 잠금 안에서 반려되면 메모를 저장해도 기존 완료점·계좌·원장이 남는다`,async()=>{
+  let held=false,release;
+  const locks={request(_name,_options,fn){return held?new Promise(resolve=>{release=()=>resolve(fn({}));}):fn({});}};
+  const r=completionSetup({locks}),journal='etf-planner-linked-trade';
+  fillCompletion(r,0,2);
+  const before=r.storage.get(completionAssetKey);
+  assert.ok(snapshotStage(JSON.parse(before),0).completionSnapshot);
+  held=true;
+  const field=r.input(`[data-purchase-${edit==='취소'?'done':edit==='수량'?'shares':'exec'}][data-stage="0"]`);
+  if(edit==='취소')field.checked=false;else field.value=edit==='수량'?'1':'90';
+  const saving=field.onchange();
+  assert.equal(JSON.stringify(r.store.doc),before);
+  r.storage.set(journal,JSON.stringify({version:2,entries:[]}));
+  held=false;release();
+  assert.equal(await saving,false);
+  assert.equal(JSON.stringify(r.store.doc),before);
+  assert.equal(r.storage.get(completionAssetKey),before);
+  r.storage.delete(journal);
+  r.store.doc.allocation.groups[0].items[0].buyPlan.note='합성 메모';
+  assert.equal(await r.store.saveSection('allocation'),true);
+  const saved=JSON.parse(r.storage.get(completionAssetKey));
+  assert.equal(saved.allocation.groups[0].items[0].buyPlan.note,'합성 메모');
+  delete saved.allocation.groups[0].items[0].buyPlan.note;
+  assert.deepEqual(saved.allocation.trades,JSON.parse(before).allocation.trades);
+  assert.deepEqual(saved.allocation.groups[0].items,JSON.parse(before).allocation.groups[0].items);
+  // 정상 재입력에서는 이전에 저장된 완료 평단과 보유를 기존 규칙대로 변경한다.
+  r.render();
+  const retry=r.input(`[data-purchase-${edit==='취소'?'done':edit==='수량'?'shares':'exec'}][data-stage="0"]`);
+  if(edit==='취소')retry.checked=false;else retry.value=edit==='수량'?'1':'90';
+  await retry.onchange();
+  assert.equal(snapshotStage(JSON.parse(r.storage.get(completionAssetKey)),0).completionSnapshot,undefined);
+});
+
+test('계획 삭제가 잠금 안에서 반려되면 기존 체결·평단은 다음 메모 저장에도 남는다',async()=>{
+  let held=false,release;
+  const locks={request(_name,_options,fn){return held?new Promise(resolve=>{release=()=>resolve(fn({}));}):fn({});}};
+  const r=completionSetup({locks}),journal='etf-planner-linked-trade';
+  r.ctx.confirm=()=>true;
+  fillCompletion(r,0,2);r.edit();
+  const before=r.storage.get(completionAssetKey);
+  held=true;const deleted=r.element('purchaseDelete').onclick();
+  assert.equal(JSON.stringify(r.store.doc),before);
+  r.storage.set(journal,JSON.stringify({version:2,entries:[]}));
+  held=false;release();
+  assert.equal(await deleted,false);
+  assert.equal(r.element('purchaseDialog').open,true);
+  assert.equal(JSON.stringify(r.store.doc),before);
+  r.storage.delete(journal);
+  r.store.doc.allocation.groups[0].items[0].buyPlan.note='합성 메모';
+  assert.equal(await r.store.saveSection('allocation'),true);
+  assert.ok(snapshotStage(JSON.parse(r.storage.get(completionAssetKey)),0).completionSnapshot);
+  assert.equal(await r.element('purchaseDelete').onclick(),true);
+  assert.equal(JSON.parse(r.storage.get(completionAssetKey)).allocation.groups[0].items[0].buyPlan,undefined);
+});
+
+test('열어 둔 설정을 저장해도 다른 탭에서 취소한 완료 평단·체결·원장이 돌아오지 않는다',()=>{
+  const r=completionSetup();
+  fillCompletion(r,0,2);r.edit();
+  const stored=JSON.parse(r.storage.get(completionAssetKey)),live=stored.allocation.groups[0].items[0];
+  assert.ok(live.buyPlan.stages[0].completionSnapshot);
+  live.shares=1;
+  live.buyPlan.stages[0]={id:'first',price:100,shares:2};
+  delete stored.allocation.trades;
+  r.storage.set(completionAssetKey,JSON.stringify(stored));r.store.absorbLocal();
+  r.form.note.value='합성 메모';assert.equal(r.submit(),false);
+  assert.match(r.alerts.at(-1),/편집 중 체결 기록이 바뀌었습니다/);
+  assert.equal(JSON.parse(r.storage.get(completionAssetKey)).allocation.groups[0].items[0].buyPlan.note,undefined);
+  r.element('purchaseDialog').close();r.render();r.edit();r.form.note.value='합성 메모';r.submit();
+  const saved=JSON.parse(r.storage.get(completionAssetKey));
+  assert.equal(saved.allocation.groups[0].items[0].buyPlan.note,'합성 메모');
+  assert.deepEqual(snapshotStage(saved,0),live.buyPlan.stages[0]);
+  assert.equal(saved.allocation.groups[0].items[0].shares,1);
+  assert.equal(saved.allocation.trades,undefined);
+});
+
+test('완료 평단이 있어도 다른 탭 변경 없이 계획 창의 예정 가격과 메모를 저장한다',()=>{
+  const r=completionSetup();r.initialize();fillCompletion(r,0,2);r.edit();
+  const prev=JSON.parse(r.storage.get(completionAssetKey));
+  r.type(r.input('[data-purchase-field="price"][data-stage="1"]'),'140');
+  r.form.note.value='합성 메모';
+  assert.equal(r.submit(),true);
+  const saved=JSON.parse(r.storage.get(completionAssetKey));
+  assert.equal(snapshotStage(saved,1).price,140);
+  assert.equal(snapshotStage(saved,1).amount,14);
+  assert.equal(saved.allocation.groups[0].items[0].buyPlan.note,'합성 메모');
+  assert.deepEqual(snapshotStage(saved,0).completionSnapshot,snapshotStage(prev,0).completionSnapshot);
+});
+
+test('완료 기록이 있는 계획 창은 저장 잠금을 기다릴 때 추가 입력과 중복 제출을 막는다',async()=>{
+  let held=false,release,count=0;
+  const locks={request(_name,_options,fn){return held?new Promise(resolve=>{count++;release=()=>resolve(fn({}));}):fn({});}};
+  const r=completionSetup({locks});fillCompletion(r,0,2);r.edit();r.form.note.value='합성 메모';
+  held=true;const saved=r.submit(),dialog=r.element('purchaseDialog');
+  assert.equal(r.form.inert,true);
+  assert.equal(r.submit(),false);
+  assert.equal(r.element('purchaseDelete').onclick(),false);
+  assert.equal(count,1);
+  held=false;release();
+  assert.equal(await saved,true);
+  assert.equal(r.form.inert,false);
+  assert.equal(dialog.open,false);
+  assert.equal(JSON.parse(r.storage.get(completionAssetKey)).allocation.groups[0].items[0].buyPlan.note,'합성 메모');
 });
