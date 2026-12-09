@@ -653,13 +653,19 @@ function purchaseHistoricalQuote(id,code){
     !row?.dismissed&&linkTicker(row?.ticker)===linkTicker(code)&&!(manualAt>Date.parse(row.appliedAt))))return null;
   return quote;
 }
+// 저장 검증이 허용하는 미입력 값과 0주만 있는 스냅샷은 평단 계산의 근거가 아니다.
+function purchaseHistoricalHoldings(snapshot){
+  if(!externalData.purchaseCompletion(snapshot))return null;
+  const positions=snapshot[1];
+  if(positions.some(row=>row[3]===null||row[3]>0&&row[4]===null))return null;
+  const holdings=positions.filter(row=>row[3]>0);
+  return holdings.length?holdings:null;
+}
 // 완료할 때 저장한 실제 계좌만 읽는다. 계좌를 옮기거나 지워도 현재 계좌에서 과거 수량을 다시 만들지 않는다.
 function purchaseHistoricalAverage(snapshot,it,cur,now,fx){
-  if(!externalData.purchaseCompletion(snapshot))return null;
-  const [at,positions,units=[]]=snapshot;
-  if(positions.some(row=>row[3]===null||row[3]>0&&row[4]===null))return null;
-  const holdings=positions.filter(row=>row[3]>0),ticker=linkTicker(it.ticker);
-  if(!holdings.length)return null;
+  const holdings=purchaseHistoricalHoldings(snapshot);
+  if(!holdings)return null;
+  const [at,,units=[]]=snapshot,ticker=linkTicker(it.ticker);
   // 분할 적용에서 이 완료 기록을 제외하면 옛 단위가 남는다. 옛 수량·평단으로 새 시세를 환산하지 않는다.
   const required=new Map(), actual=new Set(holdings.map(([,code])=>linkTicker(code)));
   for(const row of typeof state==="object"&&Array.isArray(state.splitLog)?state.splitLog:[]){
@@ -1489,10 +1495,9 @@ function renderPurchases(replay){
     const fallback=complete&&!unit?`<p class="price-chart-fallback">${escA(purchaseChartData.fallbackMessage(history))}</p>`:"";
     const avg=unit?{}:purchaseAverages({rows,items:accountItems,it,sum,now:reference,cur,fx:s.fx,trades:doc.allocation?.trades});
     const pastExcluded=rows.some((r,i)=>r.done&&!past[i]);
-    // 유효한 스냅샷도 환산·시세·분할 조건 때문에 표시할 수 없을 수 있다.
-    // 서로 다른 제외 사유에 기록 부족이라는 한 가지 원인을 단정하지 않는다.
-    const unavailableSnapshot=rows.some((r,i)=>r.done&&!past[i]&&(estimated?.snapshots.has(r.key)||
-      externalData.purchaseCompletion(measuredSnapshots[i])));
+    // 계산할 보유 내역이 있어도 환산·시세·분할로 표시할 수 없는 회차는 기록 부족으로 단정하지 않는다.
+    const unavailableSnapshot=rows.some((r,i)=>r.done&&!past[i]&&(
+      purchaseHistoricalHoldings(estimated?.snapshots.get(r.key))||purchaseHistoricalHoldings(measuredSnapshots[i])));
     const pastReason=(unavailableSnapshot?null:estimated?.reason)??"당시 평단을 확인할 수 없는 회차 제외";
     const pastHint=pastExcluded&&`<p class="bp-average-note">${escA(`지난 평단 · ${pastReason}`)}</p>`;
     const avgHint=[avg.reason&&`예상 평단 · ${avg.reason}`,
