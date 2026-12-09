@@ -815,11 +815,15 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
     event.uncertain||=entries.length>1&&(!homogeneous||entries.some(e=>finite(e.shares)===0))||
       entries.some(e=>finite(e?.exact)!==null&&finite(e.exact)!==finite(e.shares)||
         finite(e?.shares)===0&&plus(e.qty)!==null);
-    let paymentCost=0,orderCost=0,paymentPricesKnown=true;
+    const multipleAccounts=entries.length>1,roundExec=buy?source?.execPrice:null;
+    let paymentCost=0,orderCost=0;
     for(const entry of related){
       const a=accounts.get(entry.id),delta=finite(entry.shares);
-      const ledgerExec=plus(entry.execPrice)??plus(rec.execPrice), roundExec=buy?source?.execPrice:null;
-      const price=ledgerExec??(entries.length===1?roundExec:null)??plus(rec.tradePrice)??plus(rec.price);
+      const rowExec=plus(entry.execPrice);
+      // 취득 원가를 입증할 자료만 재생에 넘긴다. 하나의 계좌일 때만 상위·회차
+      // 단가를 그 계좌에 귀속할 수 있다. 다계좌의 대표가는 개별 단가가 아니다.
+      const ledgerExec=rowExec??(!multipleAccounts?plus(rec.execPrice):null);
+      const price=ledgerExec??(!multipleAccounts?roundExec??plus(rec.tradePrice)??plus(rec.price):null);
       if(entry.converted)return fail("원장에 환산 수량 포함");
       if(seen.has(entry.id)||delta===null||finite(entry.amount)||buy&&delta<0||sell&&delta>0)return fail(quantityMismatch);
       seen.add(entry.id);
@@ -828,7 +832,6 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
       if(qty!==null&&(combined?shareMismatch(a,qty,combined):qty>a.unit+1e-10))event.uncertain=true;
       // 기준가는 실제 체결가가 아니다. 회차와 계좌에 기록된 실제 가격이 모순될 때만 막는다.
       if(roundExec&&ledgerExec&&ledgerExec!==roundExec){event.uncertain=true;event.reason=priceMismatch;}
-      if(roundExec&&entries.length!==1&&!ledgerExec&&delta>0){event.uncertain=true;event.reason="계좌별 체결가 미확인";}
       // 0주로 남은 정정도 방향은 보존한다. 실제 증감 재생에는 넣지 않되, 뒤 반대
       // 거래와 섞이면 현재 원가를 그 앞까지 역산할 수 없다는 근거로만 쓴다.
       if(delta||finite(entry.exact)||event.uncertain)a.actions.push({event,buy,partial});
@@ -839,15 +842,13 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
       const recorded=[source?.recordedCurrency,rec.tradeCurrency,rec.currency,rebuyCurrency].filter(cur=>cur!=null);
       let needsBasis=false;
       if(buy){
-        if(!price)return fail("체결가 미확인");
+        if(!price)return fail(multipleAccounts?"계좌별 체결가 미확인":"체결가 미확인");
         if(codes.some(code=>typeof code!=="string"||linkTicker(code)!==a.code)||
           [...recorded,source?.currency].some(cur=>cur!=null&&cur!==a.currency))return fail(currencyMismatch);
         if(!recorded.length){
           const direct=side==="buy"&&source?.directCode===a.code,kind=purchaseQuoteKind(a.code);
           if(direct&&kind==="해외"&&a.currency==="USD"){
             paymentCost+=price*delta;
-            // 원장에 실제 단가가 없는데 회차의 대표 단가만 있으면 다계좌 비용을 입증하지 못한다.
-            if(entries.length>1&&roundExec&&!ledgerExec)paymentPricesKnown=false;
             // 단일 행에서는 회차와 원장이 같은 체결 총량을 기록했을 때만 그 총량의
             // 결제액도 대조한다. 실제 반영 수량 자체를 주문 수량으로 바꾸지는 않는다.
             if(entries.length===1&&qty!==null&&source.shares!==null&&!shareMismatch(a,qty,source.shares))
@@ -867,7 +868,7 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
     // 체결가가 달라도 전체 행의 단위·실제 단가·합계 수량을 확인하면 결제액 대조는 가능하다.
     // 회차·원장 어느 한쪽의 반증도 다른 금액으로 덮지 않고, 옛 거래에 현재 환율을 쓰지 않는다.
     if(paymentCost>0&&(entries.length===1||
-      homogeneous&&paymentPricesKnown&&qty!==null&&!shareMismatch(accounts.get(related[0].id),qty,combined))){
+      homogeneous&&qty!==null&&!shareMismatch(accounts.get(related[0].id),qty,combined))){
       const wonValues=[source.actual,plus(rec.value)];
       if([paymentCost,orderCost].some(cost=>cost>0&&Number.isFinite(cost)&&wonValues.some(won=>
         won!==null&&Math.abs(won*1e4-cost)<=cost*0.0005)))return fail(currencyMissing);

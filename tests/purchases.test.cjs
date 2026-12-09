@@ -7226,3 +7226,42 @@ test('체결가 없는 옛 원장에서 가격 0은 유효한 기준 가격을 �
   assert.equal(estimatedDot(r.html(),0),'1차 추정 평단 · $100');
   assert.equal(JSON.stringify(r.doc),before);
 });
+
+test('계좌별 매입원가가 불명확한 다계좌 원장은 앞 회차 평단 역산에도 쓰지 않는다',()=>{
+  const validate=vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../js/data-validation.js'),'utf8')+';externalData.assets');
+  for(const [initial,mode,explicit,won] of [
+    [10,'known',false,false],[10,'known',true,false],[10,'missing',false,false],[10,'missing',true,false],
+    [10,'zero',false,false],[10,'upper',false,false],[10,'no-round',false,false],[10,'both-missing',false,false],
+    [10,'missing',false,true],[0,'missing',false,false],[10,'measured',false,false],
+  ]){
+    const r=setup({manual:true,currency:'USD',price:95,completionHistory:true,seed(doc,it){
+      it.shares=initial+4;it.averagePrice=(initial*105+400)/it.shares;
+      it.buyPlan.buyPriority=['a','b'];
+      doc.allocation.groups[0].items.push({id:'b',ticker:'AAA',shares:initial+2,averagePrice:(initial*102+240)/(initial+2)});
+      it.buyPlan.stages=[
+        {id:'first',price:100,shares:1,plannedShares:1,done:true,actual:10,tradeCurrency:'USD',
+          ...(mode==='measured'?{completionSnapshot:['2026-02-02T16:00:00.000Z',[['a','AAA','USD',11,1150/11],['b','AAA','USD',10,102]]]}:{})},
+        {id:'second',price:108,...(mode==='no-round'||mode==='both-missing'?{}:{execPrice:100}),
+          shares:5,plannedShares:5,done:true,actual:won?.054:54},
+        {id:'next',price:140,shares:1}
+      ];
+      doc.allocation.trades={
+        'buy:a:first':{at:'2026-02-02T16:00:00Z',qty:1,currency:'USD',price:100,items:[{id:'a',shares:1,execPrice:100}]},
+        'buy:a:second':{at:'2026-02-03T16:00:00Z',qty:5,price:108,value:54,
+          ...(explicit?{currency:'USD'}:{}),...(mode==='upper'?{execPrice:108,tradePrice:108}:{}),
+          items:[{id:'a',shares:3,...(mode==='both-missing'?{}:{execPrice:100})},
+            {id:'b',shares:2,...(mode==='known'?{execPrice:120}:mode==='zero'?{execPrice:0}:{})}]}
+      };
+    }});
+    r.chartSource({purchaseCharts:{AAA:{daily:['2026-02-02,100,125,98,102,1000','2026-02-03,100,121,99,120,1000']}}});
+    const before=JSON.stringify(r.doc),label=[initial,mode,explicit,won].join('/');
+    assert.doesNotThrow(()=>validate(r.doc));
+    r.render();
+    const html=r.html();
+    assert.equal(estimatedDot(html,0),mode==='known'?'1차 추정 평단 · $103.33':undefined,label);
+    assert.equal(estimatedDot(html,1),undefined,label);
+    if(mode!=='known')assert.match(html,/지난 평단 · 계좌별 체결가 미확인/,label);
+    if(mode==='measured')assert.match(html,/data-completed-average="0"><title>1차 완료 평단 · \$103\.33/);
+    assert.equal(JSON.stringify(r.doc),before);
+  }
+});
