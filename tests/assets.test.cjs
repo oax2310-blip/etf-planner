@@ -245,22 +245,22 @@ test('분할매수: 실제 체결 금액과 남은 회차 예정액을 따로 �
 });
 
 test('분할매수 이동평균선 돌파: 단계마다 다음 단계까지 3분할, 목표 가격보다 낮은 회차 + 목표가 회차에 같은 금액, 산 금액은 빼고 남은 회차에 다시 나눔', () => {
-  // 가짜 이동평균: 25선 100 · 32선 103 · 42선 102(앞보다 낮아 32선은 1차만) · 60선 없음(건너뜀) · 25일선 106 · 32일선 112
+  // 가짜 이동평균: 25선 100 · 32선 103 · 42선 102(가격이 낮은 42선이 먼저) · 60선 없음(건너뜀) · 25일선 106 · 32일선 112
   const entry = {kind:'해외', ma:{'25선':100, '32선':103, '42선':102, '25일선':106, '32일선':112}};
   const lines = {names:['25선','32선','42선','60선','25일선','32일선'], end:110, budget:90};
   const levels = c.purchaseLineLevels(lines, entry);
-  assert.deepEqual(levels.map(x => x.key), ['25선:0','25선:1','25선:2','32선:0','42선:0','42선:1','42선:2','25일선:0','25일선:1','end']);
-  near(levels[1].price, 101, '25선 2차 = 100 + (103 − 100) × ⅓'); near(levels[5].price, 103.333333, '42선 2차는 다음 값 있는 25일선까지');
+  assert.deepEqual(levels.map(x => x.key), ['25선:0','25선:1','25선:2','42선:0','42선:1','42선:2','32선:0','32선:1','32선:2','25일선:0','25일선:1','end']);
+  near(levels[1].price, 100.666667, '25선 2차 = 100 + (102 − 100) × ⅓'); near(levels[4].price, 102.333333, '42선 2차는 가격이 그다음인 32선까지');
   assert.ok(levels.every(x => x.key === 'end' || x.price < 110), '목표 가격 이상 회차는 빼고(25일선 3차 110, 32일선 112) 목표가 회차가 마지막');
   assert.deepEqual(levels.at(-1), {key:'end', line:'목표가', t:0, next:null, price:110});
-  assert.equal(levels[1].next, '32선'); assert.equal(levels[0].next, null);
+  assert.equal(levels[1].next, '42선'); assert.equal(levels[0].next, null);
   let rows = c.purchaseLineRows({lines}, entry);
-  assert.equal(rows.length, 10); near(rows[0].amount, 9, '총 90만원 ÷ 10회');
+  assert.equal(rows.length, 12); near(rows[0].amount, 7.5, '총 90만원 ÷ 12회');
   const plan = {lines, buys:{'25선:0':{actual:12, price:100}, 'bad':{actual:1}, '25선:9':{actual:1}}};
   rows = c.purchaseLineRows(plan, entry);
   assert.deepEqual(rows.filter(r => r.done).map(r => [r.key, r.actual, r.price]), [['25선:0', 12, 100]], '이상한 키는 무시');
-  near(rows.find(r => !r.done).amount, (90 - 12) / 9, '산 금액을 뺀 남은 금액을 남은 회차에');
-  assert.deepEqual(c.purchaseSummary(plan, entry), {count:10, done:1, planned:90, actual:12, remaining:78});
+  near(rows.find(r => !r.done).amount, (90 - 12) / 11, '산 금액을 뺀 남은 금액을 남은 회차에');
+  assert.deepEqual(c.purchaseSummary(plan, entry), {count:12, done:1, planned:90, actual:12, remaining:78});
   assert.deepEqual(c.purchaseLineRows({lines, buys:{end:{actual:90}}}, entry).map(r => r.key), ['end'], '다 쓰면 남은 회차 없음');
   assert.deepEqual(c.purchaseLineRows({lines}, null).map(r => [r.key, r.price, r.amount]), [['end', 110, 90]], '시세가 없으면 목표가 회차만');
   assert.equal(c.purchaseLineLevels({names:['25선','bad','25분봉'], end:110}, {ma:{'25선':100, bad:1, '25분봉':1}}).length, 2, 'N선·N일선만 받는다');

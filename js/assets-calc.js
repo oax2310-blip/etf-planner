@@ -199,18 +199,18 @@ function purchaseLinesAboveLast(lines, entry){
   const names=purchaseLineNames(lines), last=names[names.length-1], cap=plus(lines?.end)?null:plus(entry?.ma?.[last]);
   return cap?names.filter(name=>name!==last&&plus(entry?.ma?.[name])>=cap):[];
 }
-// 회차 가격: 이동평균 값이 있는 단계를 순서대로, 단계마다 다음 단계(값이 있는 단계) 가격까지 3번 — 단계 가격·⅓·⅔ 지점(재매수 trancheLevels와 같음,
-// 다음 단계가 없거나 더 낮으면 1차만). 목표 가격이 있으면 그보다 낮은 회차 + 마지막 '목표가' 회차(목표 가격).
+// 회차 가격: 선택 범위 안에서 값 있는 이동평균을 가격 오름차순으로 잇는다. 각 선에는 1차와 다음 선까지의 ⅓·⅔ 지점을 둔다.
+// 다음 선이 없거나 같은 가격이면 1차만 만든다. 목표 가격이 있으면 그보다 낮은 회차 + 마지막 '목표가' 회차(목표 가격).
 // 목표 가격이 없으면 선택한 마지막 선의 도달 회차까지 만들고, 마지막 선 가격 이상인 앞 선(purchaseLinesAboveLast)은 빼고 남은 선끼리 잇는다.
 // 명시한 시작선 또는 마지막 선 시세가 없으면 새 회차를 만들지 않고 기다리며, 그 밖의 값이 없는 단계는 건너뛴다. 이미 체결한 회차 기록은 purchaseLineSelection이 유지한다.
 // 회차 키: '25선:0'(단계 이름:회차 0~2), 목표가는 'end'. 상승 돌파라 현재가 ≥ 회차 가격이면 도달.
-// 체결 진행에 따른 지난 선의 미체결 2·3차 제외는 purchaseLineSelection에서 적용한다.
+// 체결 가격 이하의 미체결 회차 제외는 purchaseLineSelection에서 적용한다.
 function purchaseLineLevels(lines, entry){
   const end=plus(lines?.end), names=purchaseLineNames(lines);
   if(lines?.startLine&&(!names.includes(purchaseLineName(lines.startLine))||!plus(entry?.ma?.[purchaseLineName(lines.startLine)])))return [];
   if(lines?.end!==undefined&&lines.end!==null&&lines.end!==""&&!end)return [];
   if(!end&&!plus(entry?.ma?.[names[names.length-1]]))return [];
-  const above=new Set(purchaseLinesAboveLast(lines,entry)), known=names.filter(name=>!above.has(name)).map(name=>({name,price:plus(entry?.ma?.[name])})).filter(x=>x.price), out=[];
+  const above=new Set(purchaseLinesAboveLast(lines,entry)), known=names.filter(name=>!above.has(name)).map(name=>({name,price:plus(entry?.ma?.[name])})).filter(x=>x.price).sort((a,b)=>a.price-b.price), out=[];
   known.forEach((s,k)=>{
     const next=known[k+1];
     for(const [t,price] of lineThirds(s.price,next?.price).entries()){
@@ -220,13 +220,15 @@ function purchaseLineLevels(lines, entry){
   if(end)out.push({key:"end",line:"목표가",t:0,next:null,price:end});
   return out;
 }
+const purchaseExecutionPrice = (price,currency) => currency==="USD"?Math.round(price*100)/100:Math.round(price);
+const purchaseLinePriceOrder = (a,b) => (a.key==="end")-(b.key==="end")||(a.price??Infinity)-(b.price??Infinity);
 const purchaseLineLabel = row => row.key==="end" ? "목표가" : `${row.line} ${row.t+1}차`;
 // 화면·체크 공통 체결 기본값: 표시 가격(원화 정수·달러 소수 둘째 자리)으로 예산 안에서 살 수 있는 수량을 내림한다.
 // 주식은 1주, 비트코인은 0.00000001 BTC 단위. 체결 금액은 그 수량 × 가격 × 환율(만원); 쓰지 않은 예산은 남은 회차에 배분한다.
 function purchaseFill(row, currency, fx, step=1){
   const amount=plus(row?.amount), raw=plus(row?.price), rate=currency==="USD"?plus(fx):1;
   if(!amount||!raw||!rate||!(step>0))return null;
-  const price=currency==="USD"?Math.round(raw*100)/100:Math.round(raw);
+  const price=purchaseExecutionPrice(raw,currency);
   if(!(price>0))return null;
   const shares=Number((Math.floor(amount*1e4/(price*rate*step)+1e-9)*step).toFixed(8));
   return {shares, price, actual:Number((shares*price*rate/1e4).toFixed(8))};
@@ -241,37 +243,19 @@ function purchaseTrackingFill(row, it, prices, fx, currency="USD", target=it){
   let amount=finite(row?.amount);
   if(amount===null){const shares=plus(row?.shares), price=plus(row?.price), rate=currency==="USD"?plus(fx):1;if(!shares||!price||!rate)return null;amount=shares*price*rate/1e4;}
   const fill=purchaseFill({amount,price:q.close},q.currency,fx,linkStep(target));if(!fill)return null;
-  const raw=plus(row?.price), price=raw?currency==="USD"?Math.round(raw*100)/100:Math.round(raw):null;
+  const raw=plus(row?.price), price=raw?purchaseExecutionPrice(raw,currency):null;
   return {...fill,price,budget:amount,tradeTicker:assetTradeTicker(target),tradePrice:fill.price,tradeCurrency:q.currency};
 }
-// 화면·알림 공통 순서 판정: 체결 기록이 없는 회차를 계획 순서로 받는다. 첫 미도달(현재가 < 가격) 뒤에서 이미 도달(현재가 ≥ 가격)한 회차만 뺀다.
-// 완료·부분 체결은 호출 전에 빠져 지난 회차로 본다. 현재가가 없으면 그대로 두며, 입력·저장 기록을 바꾸지 않고 매번 다시 판정한다.
-// 제외한 회차는 purchaseAlertRules가 hidden:true로 전달해 서버 기억·묶음은 유지하고 평가·발송만 보류한다. 현재가가 그 회차 아래로 내려오거나 앞 회차가 모두 도달하면 다시 편입한다.
-function purchaseInOrderSelection(rows, current){
-  const now=plus(current), kept=[], skipped=[];
-  let waiting=false;
-  for(const row of rows){
-    if(now!==null&&now<row.price)waiting=true;
-    (waiting&&now>=row.price?skipped:kept).push(row);
-  }
-  return {rows:kept,skipped};
-}
-// 회차 선택(화면·합계·알림 공통): 체결 기록(완료·부분 체결) + 아직 안 산 회차(지금 이동평균 기준). skipped는 화면 안내용으로 뺀 회차다.
-// 정렬은 names 순서 → 회차를 유지하고, 범위 밖 기록은 이름을 정규화해 시·일·주·월 → 기간 → 회차로 뒤에 오는 첫 names 선 앞(없으면 마지막 선 뒤)에 넣는다.
-// 해석 불가 선은 목표가 바로 앞, 목표가(end)는 맨 끝. 정렬 중 계획·체결 기록은 바꾸지 않는다.
-// 부분 체결의 잔량 예산을 먼저 남겨 두고, 나머지 예산만 새 회차에 나눈다. 시세·단계·예산이 바뀌어도 부분 체결 잔량은 사라지지 않는다.
-// names 순서에서 1차 체결 기록(부분 체결 포함)이 있고 뒤 선의 체결 기록이 하나라도 있는 선은 지난 선이다.
-// 지난 선의 기록 없는 2·3차는 간격 선택이 끝난 뒤, 예산 배분·inOrder 판정 전에 뺀다(간격은 전체 levels 기준이라 체결할 때마다 다른 회차가 바뀌지 않는다).
-// 뺀 회차의 예산은 남은 새 회차에 다시 나눈다. 기존 기록·목표가는 유지하며, 뒤 선 체결이 없거나 1차 미체결인 선의 남은 회차는 유지한다.
+// 회차 선택(화면·합계·알림 공통): 체결 기록(완료·부분 체결) + 최고 체결가를 넘는 새 회차.
+// 새 회차는 원시 기준가가 저장된 첫 체결가보다 클 때만 남기며, 체결가나 기준가를 다시 쓰지 않는다.
+// 원래 키·가격·정렬 가능한 범위 밖·부분 체결 기록은 그대로 읽으며, 목표가(end)는 맨 끝에 놓는다.
+// 부분 체결의 잔량 예산을 먼저 남기고 나머지를 새 회차에 나눈다. 제외한 새 회차는 안내와 알림 기억 보존을 위해 skipped에 둔다.
 // 각 회차에 최소 1주(실제 추종 ETF도 같은 단위)를 남길 수 있는 최대 회차 수를 고른다. 부족하면 시작~종료 전체 구간에서 회차 간격을 고르게 넓힌다.
 // 체결한 회차도 간격 계산에 포함해 건너뛴 앞 회차를 다시 만들지 않는다. 금액은 최소 매수액을 먼저 확보하고 나머지를 가능한 한 같게 나눈다.
 // trade는 화면·알림이 쓰는 실제 종목·시세·환율·계획 통화. 필요한 시세나 환율이 없으면 기존 균등 예산을 유지하며 수량을 추정하지 않는다.
 // 기준 item으로 전체 계좌 목표·예산을 유지하고 target(없으면 buyPriority 첫 항목)의 실제 가격·단위로 미체결 회차의 수량·최소 매수액을 계산한다.
-// trade.inOrder === true(화면·알림 공통)일 때만 기존 간격 선택·1회차 대체·비용 미상 경로가 끝난 뒤 순서 밖 도달 회차를 빼고 남은 예산을 다시 나눈다.
-// 현재가는 assetQuote와 같은 유효 종가·기준일 조건 및 시세/계획 통화 일치 조건에서만 읽는다. 화면에 보일 회차와 skipped를 함께 돌려주며 알림은 skipped를 숨김 규칙으로 보존한다.
-// 도달 이력은 저장하지 않으며 재편입 규칙은 purchaseInOrderSelection 주석을 따른다.
 function purchaseLineSelection(plan, entry, trade={}){
-  const lines=plan?.lines, buys=purchaseBuys(plan), names=purchaseLineNames(lines);
+  const lines=plan?.lines, buys=purchaseBuys(plan);
   const parse=key=>{if(key==="end")return {line:"목표가",t:0};const m=/^(.+):([0-2])$/.exec(key);return m&&purchaseLineName(m[1])?{line:m[1],t:Number(m[2])}:null;};
   const records=Object.entries(buys).map(([key,b])=>{
     const at=b&&typeof b==="object"?parse(key):null;if(!at)return null;
@@ -279,35 +263,47 @@ function purchaseLineSelection(plan, entry, trade={}){
     return {key,...at,price:plus(b.price),...(shares!==null?{shares}:{}),done:!remaining,actual:Math.max(0,finite(b.actual)||0),
       ...(planned?{plannedShares:planned,remainingShares:remaining,next:b.next??null,amount:remaining*(plus(b.plannedActual)??plus(b.actual)??0)/(planned||1)}:{})};
   }).filter(Boolean);
-  const lastRecorded=records.reduce((last,r)=>Math.max(last,names.indexOf(r.line)),-1);
-  const passedLines=new Set(records.filter(r=>r.t===0&&names.indexOf(r.line)>=0&&names.indexOf(r.line)<lastRecorded).map(r=>r.line));
   const budget=purchaseBudget(plan,trade), spent=records.reduce((s,r)=>s+r.actual,0), reserved=records.filter(r=>!r.done).reduce((s,r)=>s+r.amount,0), left=Math.max(0,budget-spent-reserved);
   const target=trade.target||(trade.item&&trade.allocation?purchaseTargets(trade.allocation,trade.prices,trade.item,plan)[0]?.it:null)||trade.item;
   const levels=purchaseLineLevels(lines,entry), currency=trade.currency||plan?.currency||(["해외","코인"].includes(entry?.kind)?"USD":"KRW"), step=target?linkStep(target):1;
-  let open=left>0?levels.filter(x=>!buys[x.key]):[];
-  const amounts=new Map(), costs=new Map(open.map(r=>{
-    const fill=trade.item?purchaseTrackingFill({...r,amount:left},trade.item,trade.prices,trade.fx,currency,target):purchaseFill({...r,amount:left},currency,trade.fx,step);
+  const recorded=new Map(records.map(r=>[r.key,r]));
+  const frontier=records.reduce((max,r)=>Math.max(max,r.price??0),0);
+  const fresh=levels.filter(r=>!recorded.has(r.key));
+  const passed=r=>r.price<=frontier;
+  const skipped=fresh.filter(passed).map(r=>({...r,done:false,amount:left/fresh.length}));
+  let open=left>0?fresh.filter(r=>!passed(r)):[];
+  const amounts=new Map(), costs=new Map();
+  const cost=r=>{
+    if(costs.has(r.key))return costs.get(r.key);
+    const fill=trade.item?purchaseTrackingFill({...r,amount:budget},trade.item,trade.prices,trade.fx,currency,target):purchaseFill({...r,amount:budget},currency,trade.fx,step);
     const price=fill?.tradePrice??fill?.price, rate=(fill?.tradeCurrency||currency)==="USD"?plus(trade.fx):1;
-    return [r.key,price&&rate?price*rate*step/1e4:null];
-  }));
-  const costsKnown=open.length>0&&[...costs.values()].every(v=>v>0);
+    const result=price&&rate?price*rate*step/1e4:null;
+    costs.set(r.key,result);return result;
+  };
+  const costsKnown=open.length>0&&open.every(r=>cost(r)>0);
   if(costsKnown){
-    const eligible=levels.filter(r=>buys[r.key]||costs.get(r.key)<=budget+1e-8);
-    let selected=null;
-    for(let count=eligible.length;count>0;count--){
-      const spaced=count===1?[eligible[eligible.length-1]]:Array.from({length:count},(_,i)=>eligible[Math.round(i*(eligible.length-1)/(count-1))]);
-      const fresh=spaced.filter(r=>!buys[r.key]);
-      if(fresh.reduce((sum,r)=>sum+costs.get(r.key),0)<=left+1e-8){selected=fresh;break;}
-    }
+    const total=rows=>rows.reduce((sum,r)=>sum+cost(r),0);
+    const spaced=(eligible,limit,use)=> {
+      for(let count=eligible.length;count>0;count--){
+        const rows=count===1?[eligible[eligible.length-1]]:Array.from({length:count},(_,i)=>eligible[Math.round(i*(eligible.length-1)/(count-1))]);
+        const wanted=rows.filter(use);
+        if(total(wanted)<=limit+1e-8)return wanted;
+      }
+      return null;
+    };
+    const payable=r=>cost(r)>0&&cost(r)<=budget+1e-8;
+    // 시세가 그대로인 정상 순차 체결은 앞부터 고른 간격을 유지한다. 실제 체결액으로 남은 금액만 새로 배분한다.
+    // 범위 밖 기록·가격이 바뀐 기록·원래 간격이 아닌 체결이면 지금 가능한 가격과 잔액을 기준으로 간격을 다시 고른다.
+    const initial=records.length&&levels.every(r=>cost(r)>0)?spaced(levels.filter(payable),budget,()=>true):null;
+    const prefix=initial&&initial.length>=records.length&&initial.slice(0,records.length).every(r=>{
+      const old=recorded.get(r.key);
+      return old?.price!=null&&purchaseExecutionPrice(r.price,currency)===purchaseExecutionPrice(old.price,currency);
+    });
+    const rest=prefix?initial.slice(records.length).filter(r=>!passed(r)):null;
+    const selected=rest?.length&&total(rest)<=left+1e-8?rest:
+      spaced(levels.filter(r=>recorded.has(r.key)||!passed(r)&&payable(r)),left,r=>!recorded.has(r.key));
     // 총예산으로도 1주를 못 사거나 체결 뒤 종료선 가격이 올라 더 살 수 없으면 한 회차에서 실제 부족액을 보여 준다.
-    open=selected??[!records.length?open.reduce((a,b)=>costs.get(a.key)<=costs.get(b.key)?a:b):open[open.length-1]];
-  }
-  open=open.filter(r=>r.t===0||!passedLines.has(r.line));
-  let skipped=[];
-  if(trade.inOrder===true){
-    const quoteCurrency=["해외","코인"].includes(entry?.kind)?"USD":"KRW";
-    const current=Number(entry?.close)>0&&/^\d{4}-\d{2}-\d{2}$/.test(String(entry?.asOf))&&quoteCurrency===currency?Number(entry.close):null;
-    ({rows:open,skipped}=purchaseInOrderSelection(open,current));
+    open=selected?.length?selected:[!records.length?open.reduce((a,b)=>cost(a)<=cost(b)?a:b):open[open.length-1]];
   }
   if(costsKnown){
     let remaining=left;
@@ -316,20 +312,7 @@ function purchaseLineSelection(plan, entry, trade={}){
       amounts.set(r.key,amount);remaining-=amount;
     });
   }
-  const lineOrder=name=>{const line=movingLineName(name);return line?[MA_UNITS.indexOf(line.replace(/^\d+/,"")),parseInt(line)]:null;};
-  const namedOrders=names.map(lineOrder), compareLine=(a,b)=>a[0]-b[0]||a[1]-b[1];
-  const order=r=>{
-    if(r.key==="end")return [names.length+2,0,0,0];
-    const at=names.indexOf(r.line);
-    if(at>=0)return [at,MA_UNITS.length,0,r.t];
-    const line=lineOrder(r.line);
-    if(!line)return [names.length+1,0,0,r.t];
-    const before=namedOrders.findIndex(n=>compareLine(line,n)<0);
-    return [before<0?names.length:before,...line,r.t];
-  };
-  return {rows:[...records,...open.map(x=>({...x,done:false,amount:amounts.get(x.key)??left/open.length}))].sort((a,b)=>{
-    const x=order(a),y=order(b);return x[0]-y[0]||x[1]-y[1]||x[2]-y[2]||x[3]-y[3];
-  }),skipped};
+  return {rows:[...records,...open.map(x=>({...x,done:false,amount:amounts.get(x.key)??left/open.length}))].sort(purchaseLinePriceOrder),skipped};
 }
 // 기존 호출 계약은 회차 배열 그대로 유지한다. 화면 안내가 필요하면 purchaseLineSelection의 skipped를 함께 읽는다.
 function purchaseLineRows(plan, entry, trade={}){
@@ -369,11 +352,11 @@ function purchaseQuoteKind(ticker){
 }
 // 분할매수 회차 휴대폰 알림 규칙(js/trade-alerts.js buildTradeAlertRules와 같은 모양): 종목 코드가 있고 가격이 있는 미완료 회차 중 알림을 켠 것.
 // quiet=true(수집 작업만)면 알림을 끈 미완료 회차도 notify:false로 더한다(도달 알림 없이 미체결 재알림만). 체결이 없는 매수대기는 켤 때만.
-// 매수 회차는 계획 순서대로 바로 앞 미완료 회차의 id를 after에 넣는다(완료 회차·이동평균선 돌파의 실제 매수 수량 0인 회차는 제외, 알림 OFF는 포함).
+// 직접 입력 회차는 바로 앞 미완료 회차를 after로 잇는다(알림 OFF도 포함).
 // 수집기는 선행 회차의 가격 도달을 기억한 뒤 후행 최초·재도달·재알림을 허용한다. 전량 체결을 기다리지 않으며 한 시세에서 여러 회차 도달도 가능하다.
 // 도달 후 가격이 되돌아가도 순서 해제 이력은 유지한다. 가격 없는 미완료 회차는 후행을 막으며 매수대기에는 순서 제한을 두지 않는다.
-// 이동평균선 돌파는 inOrder로 고른 화면 회차의 금액·수량 판정을 쓰고, skipped는 기존 배분 판정의 hidden:true 규칙으로 남긴다.
-// 순서·after·id·revision은 숨김을 포함한 원래 사슬로 유지한다. hidden은 결과에만 붙이고 서버는 기억·묶음을 보존한 채 평가·발송을 건너뛴다.
+// 이동평균선 돌파의 실제 판정은 화면과 같은 기준가순이다. 매수한 가격 이하인 미체결 회차는 hidden:true로만 내보낸다.
+// 동일한 종가의 상승 조건이 가격순인 이동평균 회차에는 after가 필요 없다. 순서가 바뀌어도 새 선행 조건이 기존 도달 기억을 지우지 않는다.
 // 계획 통화(달러 계획만 currency 저장, 없으면 시세 통화 → 원화)가 종목 코드 시장 통화와 다르면 보내지 않는다.
 // 이동평균선 돌파 회차는 지금 이동평균 가격으로(이력은 단계 이름·회차로 이어져 이평선이 움직여도 다시 알리지 않음), 직접 입력 회차는 가격·방향을 바꾸면 이력이 새로.
 // 데이터 저장소의 compile_trade_alerts.cjs가 etf-planner-assets.json에 이 함수를 그대로 실행하고, kis_prices.py가 이동평균선 돌파·매수대기 종목(purchase_line_plans)은 선택한 선의 전체 시세·60분봉을,
@@ -396,12 +379,15 @@ function purchaseAlertRules(assets, prices, quiet=false){
     }
     if(plan.lines){
       const entry=prices?.stocks?.[ticker];
-      const trade={item:it,target:purchaseTargets(assets?.allocation,prices,it,plan)[0]?.it||it,allocation:assets?.allocation,prices,fx:assetFx(prices,assets?.allocation),currency:plan.currency||assetQuote(prices,ticker)?.currency||"KRW",inOrder:true};
-      const quote=entry&&entry.kind===kind?entry:null,selected=purchaseLineSelection(plan,quote,trade),hidden=new Set(selected.skipped.map(r=>r.key)),visible=new Map(selected.rows.map(r=>[r.key,r]));
-      const rows=hidden.size?purchaseLineRows(plan,quote,{...trade,inOrder:false}).map(r=>visible.get(r.key)||r):selected.rows;
-      for(const r of rows){
-        if(!r.done&&(r.remainingShares>0||purchaseTrackingFill(r,it,prices,trade.fx,trade.currency,trade.target)?.shares!==0))
-          addRound(r.key,`분할매수 ${purchaseLineLabel(r)}`,r.price,"up",r.key==="end"?["end",r.price]:[r.line,r.t,r.next],purchaseAlertOn(plan,r),hidden.has(r.key));}
+      const trade={item:it,target:purchaseTargets(assets?.allocation,prices,it,plan)[0]?.it||it,allocation:assets?.allocation,prices,fx:assetFx(prices,assets?.allocation),currency:plan.currency||assetQuote(prices,ticker)?.currency||"KRW"};
+      const quote=entry&&entry.kind===kind?entry:null,selected=purchaseLineSelection(plan,quote,trade);
+      const hiddenKeys=new Set(selected.skipped.map(r=>r.key));
+      for(const r of [...selected.rows,...selected.skipped].sort(purchaseLinePriceOrder)){
+        const hidden=hiddenKeys.has(r.key);
+        if(r.done||!r.price||!hidden&&!(r.remainingShares>0)&&purchaseTrackingFill(r,it,prices,trade.fx,trade.currency,trade.target)?.shares===0)continue;
+        const label=`분할매수 ${purchaseLineLabel(r)}`,revision=r.key==="end"?["end",r.price]:[r.line,r.t,r.next],on=purchaseAlertOn(plan,r);
+        if(on||quiet)add(r.key,label,r.price,"up",revision,on,null,hidden);
+      }
       continue;
     }
     const condition=purchaseDirection(plan);
