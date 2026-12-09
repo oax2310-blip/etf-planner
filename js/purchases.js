@@ -72,6 +72,7 @@ const emptyCard=(title,text,button)=>`<div class="card empty purchase-empty"><h2
 // 회차 가격·수량(선택): 통화는 계획에 저장한 currency(달러일 때만 저장) → 종목 시세 통화 → 원화. 비트코인(BTC-USD)은 0.00000001 단위, 나머지는 1주.
 const quoteOf=it=>assetQuote(prices,it?.ticker);
 const planCurrency=(plan,it)=>plan?.currency||quoteOf(it)?.currency||(tracksETF(it)&&purchaseQuoteKind(it?.ticker)==="해외"?"USD":"KRW");
+const purchaseExecutionCurrency=(plan,it,b)=>b?.tradeCurrency??planCurrency(plan,it);
 const execBase=b=>b?.tradePrice??b?.price;
 const targetsOf=(it,plan=it.buyPlan,s)=>purchaseTargets(doc.allocation,prices,it,plan,s);
 // 화면 제목·목록 카드에 보일 이름: 카드 이름(cardName)이 있으면 우선 쓰고, 없으면 매수 우선순위 첫 항목(매수 반영 대상·매수대기의 계획 종목)의 이름(leadName). 계획·자산 이름은 바꾸지 않는다.
@@ -701,14 +702,32 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
       shares:p.shares,average:p.averagePrice,unit:unitOf(it),entries:[]});
   }
   const sourceBuys=new Map();
-  const put=(key,b,partial)=>sourceBuys.set(key,sourceBuys.has(key)?null:{b,partial});
+  const put=(key,source)=>sourceBuys.set(key,sourceBuys.has(key)?null:source);
+  // 실제 체결과 같은 통화 우선순위로 모순을 확인한다. 회차에 원화로 저장한 추종 ETF를
+  // 계획의 달러 기준가와 비교하지 않는다. 계획의 통화·종목과 현재 시세는 편집될 수 있어
+  // 당시 통화를 확인하려면 별도로 체결에 남은 증거가 있어야 한다.
   for(const {it} of purchaseItems()){
-    if(!it.buyPlan)continue;
-    const prefix=`buy:${it.id}:`;
-    for(const [key,b] of Object.entries(purchaseBuys(it.buyPlan)))
-      put(prefix+key,b,plus(b?.plannedShares)>(finite(b?.shares)??0));
-    for(const [i,b] of (Array.isArray(it.buyPlan.stages)?it.buyPlan.stages:[]).entries())
-      if(purchaseStageRecorded(b))put(prefix+(b.id||`#${i}`),b,!b.done);
+    const plan=it.buyPlan;if(!plan)continue;
+    const prefix=`buy:${it.id}:`,origin=(b,partial)=>uniqueItem(it.id)?.it===it?
+      {ticker:b?.tradeTicker,currency:purchaseExecutionCurrency(plan,it,b),recordedCurrency:b?.tradeCurrency,partial}:null;
+    for(const [key,b] of Object.entries(purchaseBuys(plan)))
+      put(prefix+key,origin(b,plus(b?.plannedShares)>(finite(b?.shares)??0)));
+    for(const [i,b] of (Array.isArray(plan.stages)?plan.stages:[]).entries())
+      if(purchaseStageRecorded(b))put(prefix+(b.id||`#${i}`),origin(b,!b.done));
+  }
+  // 재매수는 계좌의 통화가 아니라 원장 키가 가리키는 종목의 rebuyAssetBuyFill 계약을 쓴다.
+  if(typeof state==="object"){
+    const list=rebuyItems(state),owners=new Map();
+    for(const r of list){const owner=rebuyTradeOwner(r);owners.set(owner,(owners.get(owner)||0)+1);}
+    for(const r of list){
+      const owner=rebuyTradeOwner(r),scope=rebuyAverageScope(r);
+      for(const stage of stagesOf(r)){
+        if(!stage?.name)continue;
+        const fills=stage.done?[stage]:Array.isArray(stage.buys)?stage.buys:[];
+        for(const [i,b] of fills.entries())if(b)put(`rebuy:${owner}:${stage.name}:${i}`,
+          owners.get(owner)===1&&linkTicker(scope.ticker)?{...scope,recordedCurrency:b.tradeCurrency,partial:b.partial===true}:null);
+      }
+    }
   }
   const time=value=>{
     const day=typeof value==="string"&&value.match(/^(\d{4}-\d\d-\d\d)T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/)?.[1];
@@ -734,9 +753,12 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
       if(seen.has(entry.id)||entry.converted||delta===null||finite(entry.amount)||buy&&delta<0||sell&&delta>0)return out;
       seen.add(entry.id);
       if(!delta)continue;
-      const codes=[source?.b?.tradeTicker,rec.ticker].filter(Boolean),currencies=[source?.b?.tradeCurrency,rec.tradeCurrency,rec.currency].filter(Boolean);
-      if(buy&&(!price||codes.some(code=>linkTicker(code)!==a.code)||currencies.some(cur=>cur!==a.currency)||
-        !currencies.length&&a.code==="BTC-USD"&&a.currency!=="USD"))return out;
+      const codes=[source?.ticker,rec.ticker].filter(Boolean);
+      // 재매수는 기록된 실제 코드 자체가 체결 통화를 정한다. 바뀔 수 있는 현재 카드의 코드와 구분한다.
+      const rebuyCurrency=side==="rebuy"&&typeof rec.ticker==="string"&&purchaseQuoteKind(rec.ticker)?rebuyAverageScope({ticker:rec.ticker}).currency:null;
+      const recorded=[source?.recordedCurrency,rec.tradeCurrency,rec.currency,rebuyCurrency].filter(cur=>cur!=null);
+      if(buy&&(!price||codes.some(code=>typeof code!=="string"||linkTicker(code)!==a.code)||!recorded.length||
+        [...recorded,source?.currency].some(cur=>cur!=null&&cur!==a.currency)))return out;
       const part={a,delta,price,at,fresh:entry.avgFresh===true};
       a.entries.push(part);event.parts.push(part);
     }
@@ -1462,7 +1484,7 @@ function renderPurchases(replay){
     const stage=plan?.stages?.[Number(x.dataset.stage)];
     return stage?`buy:${id}:${stage.id||`#${x.dataset.stage}`}`:"";
   }
-  function buyTrade(it,plan,b={}){return {sign:1,qty:finite(b.shares),price:finite(b.tradePrice)??finite(b.price),execPrice:finite(b.execPrice??execBase(b)),currency:b.tradeCurrency??planCurrency(plan,it),value:finite(b.actual)};}
+  function buyTrade(it,plan,b={}){return {sign:1,qty:finite(b.shares),price:finite(b.tradePrice)??finite(b.price),execPrice:finite(b.execPrice??execBase(b)),currency:purchaseExecutionCurrency(plan,it,b),value:finite(b.actual)};}
   function inputRow(id,x){return rowData.get(inputKey(id,x,planOf(id)));}
   function oldBuy(plan,r){return r.line?purchaseBuys(plan)[r.line.key]:r.stage;}
   // 과거 완료 평단을 만들거나 무효화할 수 있는 체결 편집은 잠금 안의 사본에서만 진행한다.

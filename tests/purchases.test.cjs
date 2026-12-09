@@ -103,13 +103,13 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
   if(realStore)Object.assign(ctx,{setInterval(){},addEventListener(){}});
   if(locks)ctx.navigator={locks};
   if(inspectAverage)ctx.inspectAverage=inspectAverage;
-  const code=['gold-estimate.js','money-input.js','ma-ladder.js','prices.js','price-chart.js','price-chart-view.js','data-validation.js','assets-calc.js',...(completionHistory?['purchase-history.js','split-adjust.js']:[]),...(realStore?[...(locks?['trade-storage.js']:[]),'assets-store.js']:[]),'alloc-link.js','stock-names.js','item-search.js','purchases.js'].map(f=>{
+  const code=['gold-estimate.js','money-input.js','ma-ladder.js','prices.js','price-chart.js','price-chart-view.js','data-validation.js','assets-calc.js',...(completionHistory?['purchase-history.js','split-adjust.js']:[]),...(realStore?[...(locks?['trade-storage.js']:[]),'assets-store.js']:[]),'alloc-link.js','rebuy.js','stock-names.js','item-search.js','purchases.js'].map(f=>{
     const source=fs.readFileSync(path.join(__dirname,'../js',f),'utf8');
     // 테스트 VM에서만 실제 렌더가 받은 평단 결과를 읽는다. 반환값과 앱 소스는 변경하지 않는다.
     return f==='purchases.js'&&inspectAverage?source.replace('return {render:renderPurchases,',
       'const originalAverage=purchaseAverages;purchaseAverages=args=>{const value=originalAverage(args);inspectAverage(value);return value;};\nreturn {render:renderPurchases,'):source;
   }).join('\n;\n');
-  const api=vm.runInNewContext(`${code}\n;({purchasePlanner,purchaseAlertRules,syncPurchaseTargets,assetStore,allocLink,purchaseChartData,split:typeof splitPreview==='function'&&{splitPreview,applySplit,appendSplitLog}})`,ctx);
+  const api=vm.runInNewContext(`${code}\n;({purchasePlanner,purchaseAlertRules,syncPurchaseTargets,assetStore,allocLink,purchaseChartData,rebuyAssetBuyFill,split:typeof splitPreview==='function'&&{splitPreview,applySplit,appendSplitLog}})`,ctx);
   const chartRepo='fake/quotes',chartData=api.purchaseChartData;
   ctx.plannerPurchaseHistory=ticker=>chartData.forTicker(chartData.parse(storage.get(chartData.key)),chartRepo,ticker);
   ctx.plannerPurchaseQuoteState=()=>"same";
@@ -117,7 +117,7 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
   ctx.ResizeObserver=class{observe(){}disconnect(){}};
   const before=JSON.stringify(doc);api.purchasePlanner.render();assert.equal(JSON.stringify(doc),before,'화면을 여는 것만으로 기록을 바꾸지 않음');
   function change(selector,value){const node=document.querySelectorAll(selector)[0];assert.ok(node,selector);if(typeof value==='boolean')node.checked=value;else node.value=String(value);node.onchange();}
-  return {ctx,doc,item,prices,split:api.split,at:iso=>{clock=Date.parse(iso);},dispatch:type=>documentEvents.get(type)?.forEach(fn=>fn({type})),store:api.assetStore,link:api.allocLink,storage,htmlWrites:()=>htmlWrites,warningRenders:()=>warningRenders,change,alerts,names:renameDialogs,form:purchaseForm,edit:()=>document.querySelectorAll('[data-purchase-edit]')[0].onclick(),submit:()=>purchaseForm.onsubmit({preventDefault(){}}),rules:()=>api.purchaseAlertRules(doc,prices),sync:before=>api.syncPurchaseTargets(before,doc.allocation,prices),render:api.purchasePlanner.render,initialize:api.purchasePlanner.initialize,emit:(type='change')=>listeners.forEach(fn=>fn(type)),element:document.getElementById.bind(document),html:()=>document.getElementById('buysView').innerHTML,input:selector=>document.querySelectorAll(selector)[0],inputs:selector=>document.querySelectorAll(selector),type(node,value){node.value=value;inputListeners.forEach(fn=>fn({target:node}));node.oninput?.();},
+  return {ctx,doc,item,prices,rebuyAssetBuyFill:api.rebuyAssetBuyFill,split:api.split,at:iso=>{clock=Date.parse(iso);},dispatch:type=>documentEvents.get(type)?.forEach(fn=>fn({type})),store:api.assetStore,link:api.allocLink,storage,htmlWrites:()=>htmlWrites,warningRenders:()=>warningRenders,change,alerts,names:renameDialogs,form:purchaseForm,edit:()=>document.querySelectorAll('[data-purchase-edit]')[0].onclick(),submit:()=>purchaseForm.onsubmit({preventDefault(){}}),rules:()=>api.purchaseAlertRules(doc,prices),sync:before=>api.syncPurchaseTargets(before,doc.allocation,prices),render:api.purchasePlanner.render,initialize:api.purchasePlanner.initialize,emit:(type='change')=>listeners.forEach(fn=>fn(type)),element:document.getElementById.bind(document),html:()=>document.getElementById('buysView').innerHTML,input:selector=>document.querySelectorAll(selector)[0],inputs:selector=>document.querySelectorAll(selector),type(node,value){node.value=value;inputListeners.forEach(fn=>fn({target:node}));node.oninput?.();},
     chartPart:name=>chartParts.get(name),chartSource(raw){storage.set(chartData.key,JSON.stringify(chartData.extract(raw,chartRepo,'fake-etag',[item.ticker])));}};
 }
 
@@ -3120,7 +3120,7 @@ test('같은 누적 원장으로 남는 단번·교차 체결의 완료 평단�
   function run(interleaved,crossDay){
     const r=setup({manual:true,currency:'USD',price:120,fx:1000});
     Object.assign(r.item,{shares:1,averagePrice:100});
-    r.item.buyPlan.stages=[{id:'first',price:100,shares:2,amount:20},{id:'second',price:130,shares:1,amount:13},{id:'waiting',price:150,shares:1,amount:15}];
+    r.item.buyPlan.stages=[{id:'first',price:100,shares:2,amount:20,tradeCurrency:'USD'},{id:'second',price:130,shares:1,amount:13,tradeCurrency:'USD'},{id:'waiting',price:150,shares:1,amount:15}];
     r.item.buyPlan.notify={stages:true};
     let now;
     r.ctx.Date=class extends Date{
@@ -5229,7 +5229,7 @@ test('엮인 부분 체결과 완료: 실제 저장 뒤 과거 점은 1차 $107.
 test('스냅샷 출시 뒤의 완료 취소·과거 가격 정정은 지운 점을 원장 추정으로 되살리지 않는다',()=>{
   const r=completionSetup({seed(_doc,it){
     it.shares=1;it.averagePrice=100;
-    it.buyPlan.stages=[{id:'first',price:100,shares:1},{id:'second',price:130,shares:1},{id:'third',price:140,shares:1}];
+    it.buyPlan.stages=[{id:'first',price:100,shares:1,tradeCurrency:'USD'},{id:'second',price:130,shares:1,tradeCurrency:'USD'},{id:'third',price:140,shares:1}];
   }});
   r.at('2026-12-09T13:00:00Z');fillCompletion(r,0,1);
   r.at('2026-12-10T14:00:00Z');fillCompletion(r,1,1);
@@ -5868,22 +5868,23 @@ function legacyCurveLedger({tracking=false,average=15500,holdings=4,mixed=false,
   return setup({currency:tracking?'USD':'KRW',manual:true,price:tracking?90:8000,tracking,trackingPrice:12400,completionHistory:true,seed(doc,it){
     it.shares=holdings;it.averagePrice=average;
     const at=day=>`2026-02-0${day}T08:00:00.000Z`;
-    const trade=(day,shares,price,extra={})=>({at:at(day),qty:Math.abs(shares),price,items:[{id:'a',shares,...extra}]});
+    const trade=(day,shares,price,extra={})=>({at:at(day),qty:Math.abs(shares),price,currency:'KRW',items:[{id:'a',shares,...extra}]});
     it.buyPlan.stages=[
       {id:'first',price:tracking?100:10000,plannedShares:1,shares:1,done:true,actual:1},
       {id:'second',price:tracking?115:11500,plannedShares:1,shares:1,done:true,actual:1.6},
       {id:'next',price:tracking?130:13000,shares:2}
     ];
+    if(tracking)for(const stage of it.buyPlan.stages.slice(0,2))Object.assign(stage,{tradeTicker:'222222',tradeCurrency:'KRW'});
     const trades=doc.allocation.trades={
       'buy:a:second':trade(4,1,18000,{execPrice:16000}),
       'buy:a:first':trade(1,1,14000),
-      'buy:later:0':trade(5,2,16000)
+      'buy:later:0':{...trade(5,2,16000),currency:'KRW'}
     };
     if(mixed){
-      trades['buy:another:0']=trade(1,1,20000);
+      trades['buy:another:0']={...trade(1,1,20000),currency:'KRW'};
       trades['buy:another:0'].at='2026-02-02T01:00:00.000Z';
       trades['sell:another:0']=trade(2,-1,90000);
-      trades['rebuy:another:0']=trade(3,1,18000);
+      trades['rebuy:another:0']={...trade(3,1,18000),currency:'KRW'};
       delete trades['buy:later:0'];
       trades['buy:a:second'].at='2026-02-04T17:00:00+09:00';
     }
@@ -5943,7 +5944,7 @@ test('추정 환산은 실측과 같은 가격축을 쓰고 유효한 실측 스
 test('진행 중 부분 체결의 시작 시각 뒤에는 완료 원장 순서를 추정하지 않는다',()=>{
   const r=legacyCurveLedger({holdings:5,average:15600,edit(_doc,it,trades){
     it.buyPlan.stages[2]={id:'next',price:13000,shares:1,plannedShares:2,partial:true,actual:1.6};
-    trades['buy:a:next']={at:'2026-02-03T08:00:00Z',qty:1,price:16000,items:[{id:'a',shares:1}]};
+    trades['buy:a:next']={at:'2026-02-03T08:00:00Z',qty:1,price:16000,currency:'KRW',items:[{id:'a',shares:1}]};
   }});
   assert.equal(estimatedDot(r.html(),0),'1차 추정 평단 · ₩14000');
   assert.equal(estimatedDot(r.html(),1),undefined);
@@ -5953,7 +5954,7 @@ test('진행 중 부분 체결의 시작 시각 뒤에는 완료 원장 순서�
 test('기능 도입 전 부분 체결을 도입 뒤 완료·정정한 회차는 최초 at으로 추정하지 않는다',()=>{
   const r=completionSetup({seed(_doc,it){
     it.shares=0;
-    it.buyPlan.stages=[{id:'first',price:100,shares:2},{id:'second',price:130,shares:1}];
+    it.buyPlan.stages=[{id:'first',price:100,shares:2,tradeCurrency:'USD'},{id:'second',price:130,shares:1}];
   }});
   r.at('2026-12-04T08:00:00Z');fillCompletion(r,0,1);
   r.at('2026-12-09T08:00:00Z');fillCompletion(r,0,2);
@@ -5974,7 +5975,7 @@ test('옛 체결 원장에 증감이 있으면 미입력·음수 보유를 실�
         {id:'second',price:12000,shares:1}
       ];
       doc.allocation.trades={
-        'buy:a:first':{at:'2026-02-01T10:00:00Z',qty:1,price:10000,items:[{id:'a',shares:1}]},
+        'buy:a:first':{at:'2026-02-01T10:00:00Z',qty:1,price:10000,currency:'KRW',items:[{id:'a',shares:1}]},
         'sell:example:0':{at:'2026-02-04T10:00:00Z',qty:1,price:13000,items:[{id:'a',shares:-1}]}
       };
     }});
@@ -5996,12 +5997,14 @@ test('뒤의 부분 체결과 중간 매도가 순서를 잃으면 기초 원가
   };
   const fill=(day,idx,qty)=>{timer(day);r.change(`[data-purchase-shares][data-stage="${idx}"]`,qty);};
   fill(1,0,1);assert.equal(r.item.averagePrice,11200);
+  r.doc.allocation.trades['buy:a:first'].currency='KRW';
   fill(2,1,1);timer(3);
   const key='sell:example:0';
   r.link.check({key,ticker:'111111',targetId:'a',ownId:'a',label:'가상 매도',saveSource:true,
     trade:{sign:-1,qty:1,price:15000,value:1.5,currency:'KRW'},commit:()=>key});
   assert.equal(r.doc.allocation.trades[key].items[0].shares,-1);
   fill(4,1,2);
+  r.doc.allocation.trades['buy:a:second'].currency='KRW';r.render();
   assert.equal(r.item.shares,6);
   assert.match(r.doc.allocation.trades['buy:a:second'].at,/2026-02-02/);
   assert.equal(estimatedDot(r.html(),0),undefined);
@@ -6009,14 +6012,102 @@ test('뒤의 부분 체결과 중간 매도가 순서를 잃으면 기초 원가
 });
 
 test('이평선의 원본 체결 통화도 직접 입력과 같은 규칙으로 대조한다',()=>{
-  for(const tradeCurrency of ['KRW','USD']){
-    const r=setup({price:10000,end:18000,budget:10,names:['25선'],ma:{'25선':10000},seed(doc,it){
+  for(const [planCurrency,tradeCurrency,expected] of [['KRW','KRW',true],['KRW','USD',false],['KRW',undefined,false],['USD',undefined,false],['USD','KRW',true]]){
+    const tracking=planCurrency==='USD',price=tracking?100:10000;
+    const r=setup({currency:planCurrency,tracking,trackingPrice:12400,price,end:price*1.8,budget:100,names:['25선'],ma:{'25선':price},seed(doc,it){
       it.shares=1;it.averagePrice=10000;
-      it.buyPlan.buys={'25선:0':{price:10000,tradePrice:10000,tradeTicker:'111111',tradeCurrency,
+      it.buyPlan.buys={'25선:0':{price,tradePrice:10000,tradeTicker:tracking?'222222':'111111',tradeCurrency,
         tradeTargetId:'a',shares:1,plannedShares:1,actual:1}};
       doc.allocation.trades={'buy:a:25선:0':{at:'2026-02-01T08:00:00Z',qty:1,price:10000,value:1,
         items:[{id:'a',shares:1,execPrice:10000,avgFresh:true}]}};
     }});
-    assert.equal(r.html().includes('bp-avg-dot estimated'),tradeCurrency==='KRW');
+    assert.equal(r.html().includes('bp-avg-dot estimated'),expected,[planCurrency,tradeCurrency].join('/'));
+  }
+});
+
+test('다른 계획의 체결은 원장에 통화가 없어도 원본 계획과 대조한다',()=>{
+  for(const [currency,expected] of [['USD',undefined],['KRW','1차 추정 평단 · ₩12666']]){
+    const r=setup({manual:true,price:8000,seed(doc,it){
+      it.shares=2;it.averagePrice=12000;
+      it.buyPlan.stages=[{id:'first',price:14000,shares:1},{id:'next',price:18000,shares:1}];
+      doc.allocation.groups[0].items.push({id:'other',name:'가상 다른 계획',ticker:'111111',
+        buyPlan:{currency,stages:[{id:'s',price:currency==='USD'?100:16000,shares:1}]}});
+    }});
+    const setAt=day=>{
+      const now=Date.parse(`2026-02-0${day}T08:00:00Z`);
+      r.ctx.Date=class extends Date{constructor(...args){super(...(args.length?args:[now]));}static now(){return now;}};
+    };
+    setAt(1);r.change('[data-purchase-shares][data-stage="0"]',1);
+    r.doc.allocation.trades['buy:a:first'].currency='KRW';r.render();
+    assert.equal(estimatedDot(r.html(),0),'1차 추정 평단 · ₩12666');
+    const key='buy:other:s',price=currency==='USD'?100:16000,other=r.doc.allocation.groups[0].items.find(it=>it.id==='other');
+    setAt(2);
+    r.link.check({key,ticker:'111111',targetId:'a',ownId:'a',label:'가상 다른 계획 체결',saveSource:true,
+      trade:{sign:1,qty:1,price,execPrice:price,value:2,currency},
+      commit:()=>{Object.assign(other.buyPlan.stages[0],{done:true,actual:2,tradeTargetId:'a'});return key;}});
+    const rec=r.doc.allocation.trades[key];
+    assert.equal(rec.qty,1);assert.equal(rec.items[0].shares,1);
+    assert.equal(rec.tradeCurrency,undefined);assert.equal(rec.currency,undefined);
+    assert.equal(other.buyPlan.stages[0].tradeCurrency,undefined);
+    assert.equal(r.item.shares,4);
+    if(currency==='USD')assert.equal(r.item.averagePrice,12666.6666667);
+    // 통화 흔적 없는 합성 과거 기록은 추정하지 않는다. 원장에 남은 통화가 계획과
+    // 어긋나는 경우도, 반대로 같은 원화로 확인되는 경우도 같은 실제 렌더에서 확인한다.
+    r.render();assert.equal(estimatedDot(r.html(),0),undefined);
+    rec.currency='KRW';
+    const before=JSON.stringify(r.doc);
+    r.render();
+    assert.equal(estimatedDot(r.html(),0),expected);
+    if(!expected)assert.match(r.html(),historicalAverageNote);
+    assert.equal(JSON.stringify(r.doc),before);
+  }
+});
+
+test('재매수 원장 통화는 같은 원본 카드의 처리 규칙 또는 명시 통화로 확인한다',()=>{
+  for(const mode of ['source','sourceMismatch','ledger','unknown','mutable','badTicker']){
+    const r=legacyCurveLedger();
+    const rec=r.doc.allocation.trades['buy:later:0'];
+    delete r.doc.allocation.trades['buy:later:0'];
+    // 같은 계좌에 다른 계획의 반영이 생긴 시점부터도 앞의 두 회차는 독립적으로 역산한다.
+    r.item.shares=2;r.item.averagePrice=15000;
+    const at=Date.parse('2026-02-05T08:00:00Z');
+    r.ctx.Date=class extends Date{constructor(...args){super(...(args.length?args:[at]));}static now(){return at;}};
+    const ticker=mode==='sourceMismatch'?'AAA':'111111',fill={shares:2,price:16000};
+    const source={id:'example',ticker,stages:[{name:'25선',buys:[fill]}]};
+    if(mode.startsWith('source')||mode==='mutable')r.ctx.state.rebuy={items:[source]};
+    const key='rebuy:example:25선:0';
+    r.link.check({key,ticker:'111111',targetId:'a',ownId:'a',label:'가상 재매수',saveSource:true,
+      trade:r.rebuyAssetBuyFill(source,fill),commit:()=>key});
+    const reflected=r.doc.allocation.trades[key];
+    assert.equal(reflected.qty,rec.qty);assert.equal(reflected.items[0].shares,2);
+    assert.equal(reflected.currency,undefined);
+    if(mode==='source')reflected.ticker='111111';
+    if(mode==='badTicker')reflected.ticker=['111111'];
+    if(mode==='ledger'||mode==='sourceMismatch')reflected.currency='KRW';
+    const before=JSON.stringify(r.doc);
+    r.render();
+    assert.equal(estimatedDot(r.html(),0),['source','ledger'].includes(mode)?'1차 추정 평단 · ₩14000':undefined,mode);
+    assert.equal(JSON.stringify(r.doc),before);
+  }
+});
+
+test('종목을 원화에서 달러로 바꿔도 옛 통화 미확인 체결을 달러로 재해석하지 않는다',()=>{
+  for(const stored of [undefined,'KRW']){
+    const r=setup({manual:true,price:120,seed(doc,it){
+      it.shares=1;it.averagePrice=100;
+      it.buyPlan.stages=[{id:'first',price:100,shares:1,done:true,actual:.01},{id:'next',price:180,shares:1}];
+      doc.allocation.trades={'buy:a:first':{at:'2026-02-01T08:00:00Z',qty:1,price:100,value:.01,currency:stored,
+        items:[{id:'a',shares:1,execPrice:100,avgFresh:true}]}};
+    }});
+    assert.equal(estimatedDot(r.html(),0),stored?'1차 추정 평단 · ₩100':undefined);
+    // 자산 편집은 코드와 시세만 바꾸고 과거 원장은 그대로 보존한다.
+    const ledger=JSON.stringify(r.doc.allocation.trades);
+    r.item.ticker='AAA';r.prices.stocks.AAA={kind:'해외',close:120,asOf:'2026-01-02'};
+    for(const planCurrency of [undefined,'USD']){
+      r.item.buyPlan.currency=planCurrency;r.render();
+      assert.equal(estimatedDot(r.html(),0),undefined);
+      assert.match(r.html(),historicalAverageNote);
+      assert.equal(JSON.stringify(r.doc.allocation.trades),ledger);
+    }
   }
 });
