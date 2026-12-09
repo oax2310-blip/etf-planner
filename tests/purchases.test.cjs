@@ -6765,7 +6765,8 @@ test('원장 소실·재유입·충돌·혼합에서는 실측을 삭제하고 �
         check(replay);
         const noBase=merge(x,y,undefined);
         assertInvalidated(fill(noBase).completionSnapshot);
-        assert.ok(historicalValue(boot(noBase.allocation),0)?.estimated!==false);
+        const point=boot(noBase.allocation).ctx.historyPast[0];
+        assert.ok(!point||point.estimated===true,'공통 기준 없이 다시 읽은 평단은 없거나 원장 추정이어야 한다');
       }
     }
   }
