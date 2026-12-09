@@ -699,10 +699,10 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
     if(accounts.has(it.id)||uniqueItem(it.id)?.it!==it||!p.currency||p.shares===null&&plus(it.amount)||
       p.shares>0&&!p.averagePrice)return out;
     accounts.set(it.id,{id:it.id,code:linkTicker(assetTradeTicker(it)),currency:p.currency,
-      shares:p.shares,average:p.averagePrice,unit:unitOf(it),entries:[]});
+      shares:p.shares,average:p.averagePrice,unit:unitOf(it),entries:[],actions:[]});
   }
-  const sourceBuys=new Map();
-  const put=(key,source)=>sourceBuys.set(key,sourceBuys.has(key)?null:source);
+  const sourceTrades=new Map(),rebuyPrefixes=new Set(),readRebuySources=new Set();
+  const put=(key,source)=>sourceTrades.set(key,sourceTrades.has(key)?null:source);
   // 실제 체결과 같은 통화 우선순위로 모순을 확인한다. 회차에 원화로 저장한 추종 ETF를
   // 계획의 달러 기준가와 비교하지 않는다. 계획의 통화·종목과 현재 시세는 편집될 수 있어
   // 당시 통화를 확인하려면 별도로 체결에 남은 증거가 있어야 한다.
@@ -715,17 +715,38 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
     for(const [i,b] of (Array.isArray(plan.stages)?plan.stages:[]).entries())
       if(purchaseStageRecorded(b))put(prefix+(b.id||`#${i}`),origin(b,!b.done));
   }
+  // 매도 계획의 전체 완료는 checked이고, 남은 수량은 실제 ETF/통합 또는 기준
+  // 수량·금액에 저장된다. 1주짜리 원장만으로 부분 체결의 최초 시각을 확정하지 않는다.
+  if(typeof state==="object"&&Array.isArray(state?.plans)){
+    const owners=new Map(),sales=state.plans.filter(p=>typeof p?.id==="string"&&p.id.trim());
+    for(const p of sales)owners.set(p.id,(owners.get(p.id)||0)+1);
+    const hasRemainder=(target,amount)=>plus(target)!==null&&finite(amount)!==null&&Number(amount)<Number(target);
+    for(const p of sales)for(const [i,fill] of Object.entries(p.fills||{})){
+      if(!fill||!/^\d+$/.test(i))continue;
+      const e=fill.execution;
+      const partial=p.checked?.[i]!==true||hasRemainder(e?.plannedQty,e?.qty)||
+        hasRemainder(fill.plannedQty,fill.qty)||hasRemainder(fill.plannedValue,fill.value)||
+        Array.isArray(e?.rows)&&e.rows.some(r=>hasRemainder(r?.plannedQty,r?.qty));
+      put(`sell:${p.id}:${i}`,owners.get(p.id)===1?{partial}:null);
+    }
+  }
   // 재매수는 계좌의 통화가 아니라 원장 키가 가리키는 종목의 rebuyAssetBuyFill 계약을 쓴다.
   if(typeof state==="object"){
     const list=rebuyItems(state),owners=new Map();
     for(const r of list){const owner=rebuyTradeOwner(r);owners.set(owner,(owners.get(owner)||0)+1);}
     for(const r of list){
       const owner=rebuyTradeOwner(r),scope=rebuyAverageScope(r);
-      for(const stage of stagesOf(r)){
-        if(!stage?.name)continue;
-        const fills=stage.done?[stage]:Array.isArray(stage.buys)?stage.buys:[];
-        for(const [i,b] of fills.entries())if(b)put(`rebuy:${owner}:${stage.name}:${i}`,
-          owners.get(owner)===1&&linkTicker(scope.ticker)?{...scope,recordedCurrency:b.tradeCurrency,partial:b.partial===true}:null);
+      const rebuyPrefix=`rebuy:${owner}:`;rebuyPrefixes.add(rebuyPrefix);
+      const known=owners.get(owner)===1&&linkTicker(scope.ticker);
+      for(const [i,cut] of (Array.isArray(r.cuts)?r.cuts:[]).entries())
+        if(cut)put(`cut:${owner}:${i}`,known?{partial:cut.partial===true}:null);
+      // 원장 키와 현재 원본 단계명을 같은 별칭으로 읽는다. 편집으로 단계명만 먼저
+      // 정규화됐어도 연결되며, 다른 단계의 별칭 충돌은 put에서 모호한 키로 남긴다.
+      for(const stage of Array.isArray(r.stages)?r.stages:[]){
+        if(typeof stage?.name!=="string"||!stage.name)continue;
+        const name=stageName(stage.name),fills=stage.done?[stage]:Array.isArray(stage.buys)?stage.buys:[];
+        for(const [i,b] of fills.entries())if(b)put(`${rebuyPrefix}${name}:${i}`,
+          known?{...scope,recordedCurrency:b.tradeCurrency,partial:b.partial===true}:null);
       }
     }
   }
@@ -743,7 +764,25 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
       if(planRow?.targetId&&accounts.has(planRow.targetId))return out;
       continue;
     }
-    const at=time(rec.at),seen=new Set(),source=sourceBuys.get(key);
+    let sourceKey=key;
+    if(side==="rebuy"){
+      const end=key.lastIndexOf(":"),matches=new Set(sourceTrades.has(key)?[key]:[]);
+      // ID와 사용자 정의 이름 모두 콜론을 포함할 수 있다. 등록된 ID 뒤의 단계명
+      // 전체만 정규화하고, 같은 원본과 연결되는 두 원장도 별개로 재생하지 않는다.
+      for(let i=key.indexOf(":",6);i>=0&&i<end;i=key.indexOf(":",i+1)){
+        const prefix=key.slice(0,i+1);
+        if(!rebuyPrefixes.has(prefix))continue;
+        const alias=prefix+stageName(key.slice(i+1,end))+key.slice(end);
+        if(sourceTrades.has(alias))matches.add(alias);
+      }
+      if(matches.size>1)return out;
+      sourceKey=matches.values().next().value??key;
+      if(sourceTrades.has(sourceKey)){
+        if(readRebuySources.has(sourceKey))return out;
+        readRebuySources.add(sourceKey);
+      }
+    }
+    const at=time(rec.at),seen=new Set(),source=sourceTrades.get(sourceKey);
     if(!Number.isFinite(at)||source===null)return out;
     let event=events.get(at);
     if(!event)events.set(at,event={at,keys:[],parts:[]});
@@ -752,6 +791,9 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
       const a=accounts.get(entry.id),delta=finite(entry.shares),price=plus(entry.execPrice??rec.execPrice??rec.tradePrice??rec.price);
       if(seen.has(entry.id)||entry.converted||delta===null||finite(entry.amount)||buy&&delta<0||sell&&delta>0)return out;
       seen.add(entry.id);
+      // 0주로 남은 정정도 방향은 보존한다. 실제 증감 재생에는 넣지 않되, 뒤 반대
+      // 거래와 섞이면 현재 원가를 그 앞까지 역산할 수 없다는 근거로만 쓴다.
+      if(delta||finite(entry.exact)||source?.partial)a.actions.push({at,buy});
       if(!delta)continue;
       const codes=[source?.ticker,rec.ticker].filter(Boolean);
       // 재매수는 기록된 실제 코드 자체가 체결 통화를 정한다. 바뀔 수 있는 현재 카드의 코드와 구분한다.
@@ -762,8 +804,12 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
       const part={a,delta,price,at,fresh:entry.avgFresh===true};
       a.entries.push(part);event.parts.push(part);
     }
-    // 같은 시각을 보존한 증감 정정과 미완료 누적분은 순서를 증명하지 못한다.
-    if(buy&&(related.some(e=>finite(e.exact)!==null&&finite(e.exact)!==finite(e.shares))||source?.partial||planRow?.recorded&&!planRow.done))blocked.add(at);
+    // 원장의 시각은 누적 체결·정정 후에도 최초 값일 수 있다. 계좌 삭제, 0주 반올림으로
+    // 실제 재생할 행이 줄어도, 아래 불확실성은 현재 계좌로 거르기 전 원장을 기준으로 남긴다.
+    const qty=plus(rec.qty);
+    if(entries.length>1||related.some(e=>qty>accounts.get(e.id).unit+1e-10)||
+      entries.some(e=>finite(e?.exact)!==null&&finite(e.exact)!==finite(e.shares))||
+      source?.partial||planRow?.recorded&&!planRow.done)blocked.add(at);
   }
   if(!accounts.size||!events.size)return out;
   const timeline=[...events.values()].sort((a,b)=>a.at-b.at);
@@ -789,8 +835,8 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
       // 매수 원가·매도 시 보유 수량이 달라진다. 현재 평단에서 이렇게 역산하면 그보다
       // 앞선 완료점까지 오염된다. 최초 0주처럼 독립된 원가 기준이 없으면 포기한다.
       let uncertainBuy=false,uncertainSale=false;
-      for(const p of a.entries){
-        if(p.delta>0){if(uncertainSale)return out;uncertainBuy||=uncertain(events.get(p.at));}
+      for(const p of a.actions.sort((x,y)=>x.at-y.at)){
+        if(p.buy){if(uncertainSale)return out;uncertainBuy||=uncertain(events.get(p.at));}
         else {if(uncertainBuy)return out;uncertainSale||=uncertain(events.get(p.at));}
       }
       // 0으로 청산되면 현재 평단에서 청산 전 원가를 역산할 수 없다. 최초 수량도 0이면
@@ -1249,7 +1295,7 @@ function renderPurchases(replay){
     const rawQuote=quoteOf(it),reference=rawQuote?.currency===cur?rawQuote.close:null;
     const accounts=targetsOf(it,plan,s),accountItems=accounts.map(r=>r.it);
     const snapshots=rows.map(r=>(r.line?purchaseBuys(plan)[r.line.key]:r.stage)?.completionSnapshot);
-    const estimated=rows.some((r,i)=>r.done&&!snapshots[i])&&rows.some(r=>!r.done)
+    const estimated=rows.some((r,i)=>r.done&&!snapshots[i])
       ?purchaseEstimatedSnapshots(rows,accountItems,s.fx,doc.allocation?.trades,typeof state==="object"&&Array.isArray(state.splitLog)?state.splitLog:[])
       :new Map();
     const past=rows.map((r,i)=>{
