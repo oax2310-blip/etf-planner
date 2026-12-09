@@ -5705,17 +5705,35 @@ test('재완료 무효화 검증은 자산 화면과 플래너의 통합 기록 
     averagePrice:9900,buyPlan:{stages:[{id:'s',price:10000,shares:2,done:true,actual:2,completionSnapshot:marker}]}}])});
   const base=readPair(init);
   base[1].allocation.trades={[key]:{at:first,qty:2,price:10000,value:2,items:[{id:'acct',shares:2,execPrice:10000}]}};
-  for(const route of ['assets','planner'])for(const wrong of [false,true])for(const swap of [false,true]){
+  const other='buy:acct:other',after='2026-12-11T16:00:00Z',before='2026-12-11T14:00:00Z';
+  const trade=(at,qty)=>({at,qty,price:10000,value:qty,items:[{id:'acct',shares:qty,execPrice:10000}]});
+  for(const route of ['assets','planner'])for(const mode of ['fresh','holding','continued','moved-earlier','moved-later','unknown','no-selected-ledger'])for(const swap of [false,true]){
     const left=plain(base),right=plain(base);
     left[1].allocation.savedAt='2026-12-12T15:00:00.000Z';
     right[1].allocation.savedAt=newAt;
     right[1].allocation.trades[key].at=newAt;
     stage(right[1]).completionSnapshot=real;
+    const shared=plain(base),wrong=mode==='holding';
+    if(mode==='no-selected-ledger'){
+      delete left[1].allocation.trades[key];
+      right[1].allocation.trades[key].at=first;
+    }
+    if(['continued','moved-earlier','moved-later','unknown'].includes(mode)){
+      const a=mode==='moved-later'?before:after,b=mode==='moved-earlier'?before:mode==='unknown'?'2026-12-11T16:00:00':after;
+      for(const pair of [left,right,shared]){
+        const acc=pair[1].allocation;
+        acc.groups[0].items[0].buyPlan.stages.push({id:'other',price:10000,shares:1,plannedShares:2,partial:true,actual:1});
+        acc.trades[other]=trade(a,1);
+      }
+      const acc=left[1].allocation,fill=acc.groups[0].items[0].buyPlan.stages[1];
+      delete fill.partial;Object.assign(fill,{done:true,shares:2,actual:2});
+      acc.trades[other]=trade(b,2);
+    }
     if(wrong)Object.assign(left[1].allocation.groups[0].items[0],{shares:3,averagePrice:11000});
     const [local,remote]=swap?[right,left]:[left,right];
     let server;
     if(route==='assets'){
-      const r=await syncAssetOnly(local,remote,base,ctx=>vm.runInContext(loadFile('purchase-history.js'),ctx));
+      const r=await syncAssetOnly(local,remote,shared,ctx=>vm.runInContext(loadFile('purchase-history.js'),ctx));
       assert.equal(r.status.state,'done');server=r.server;
     }else{
       server=gitRecords(remote);
@@ -5723,13 +5741,17 @@ test('재완료 무효화 검증은 자산 화면과 플래너의 통합 기록 
         [plannerTradeKey]:JSON.stringify(local[0]),[assetTradeKey]:JSON.stringify(local[1]),
       })});
       vm.runInContext(loadFile('purchase-history.js'),h.ctx);
-      connectRecords(h,server,base);
+      connectRecords(h,server,shared);
       await h.ctx.syncNow();
-      assert.deepEqual(readPair(h)[1],server.record(recordsFiles[1]));
+      const device=readPair(h)[1],posted=server.record(recordsFiles[1]);
+      assert.deepEqual(stage(device),stage(posted));
+      assert.deepEqual(device.allocation.trades,posted.allocation.trades);
     }
     const posted=server.record(recordsFiles[1]);
-    assert.equal(posted.allocation.trades[key].at,newAt);
+    assert.equal(posted.allocation.trades?.[key]?.at,mode==='no-selected-ledger'?undefined:newAt);
     assert.equal(posted.allocation.groups[0].items[0].shares,wrong?3:2);
-    assert.deepEqual(stage(posted).completionSnapshot,wrong?[newAt,[['acct','111111','KRW',null,null]]]:real);
+    const visible=['fresh','continued'].includes(mode);
+    assert.deepEqual(stage(posted).completionSnapshot,visible?real:
+      [newAt,[['acct','111111','KRW',null,null]]],`${route}/${mode}/${swap}`);
   }
 });

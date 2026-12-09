@@ -37,7 +37,7 @@ const purchaseHistory=(()=>{
   const fillValues=f=>f&&[f.done,f.b.shares,f.b.actual,f.b.price,f.b.execPrice,f.b.tradePrice,f.b.tradeTicker,f.b.tradeCurrency,f.b.tradeTargetId];
   const hasTradeQty=e=>Number(e?.shares)!==0&&e?.shares!=null||Number(e?.amount)!==0&&e?.amount!=null||Number(e?.exact)>0;
   const tradeValues=e=>[e?.shares,e?.amount,e?.execPrice,e?.avgFresh,e?.exact,e?.converted];
-  // 지난 원장 수정은 새 거래가 아니다. 같은 회차의 잔량 추가만(이전 가격 유지, 수량 증가)
+  // 지난 원장 수정은 새 거래가 아니다. 같은 회차의 잔량 추가만(원장 시각·이전 가격 유지, 수량 증가)
   // 완료 시각 뒤에 새로 채운 것으로 본다. 앱 밖 매매나 수동 자산 수정은 과거를 다시 쓰지 않는다.
   function changes(before,after,oldFills,newFills,includeNew=false){
     const old=before?.trades||{},now=after?.trades||{},changed=[];
@@ -50,7 +50,8 @@ const purchaseHistory=(()=>{
       }
       const sameFill=same(fillValues(f),fillValues(g));
       if(sameFill&&same(a,b))continue;
-      const continuation=f&&g&&!f.done&&plus(f.b.shares)!==null&&Number(g.b.shares)>Number(f.b.shares)&&
+      const beforeAt=ledgerTime(a?.at),afterAt=ledgerTime(b?.at);
+      const continuation=Number.isFinite(beforeAt)&&beforeAt===afterAt&&f&&g&&!f.done&&plus(f.b.shares)!==null&&Number(g.b.shares)>Number(f.b.shares)&&
         ["price","execPrice","tradePrice","tradeTicker","tradeCurrency"].every(k=>same(f.b[k],g.b[k]));
       if(continuation)continue;
       const oldItems=list(a?.items).filter(hasTradeQty),newItems=list(b?.items).filter(hasTradeQty);
@@ -59,7 +60,7 @@ const purchaseHistory=(()=>{
       const both=[...oldItems,...newItems].filter(e=>!oldIds.has(e.id)||live.has(e.id));
       // 원장 자체의 시각이 바뀐 옛 기록은 정정 전후 중 이른 쪽부터 영향을 준다.
       // 두 값 중 증명할 수 없는 것이 있으면 기존의 시각 불명 보호를 적용한다.
-      const beforeAt=ledgerTime(a?.at),afterAt=ledgerTime(b?.at),at=a&&b?Math.min(beforeAt,afterAt):beforeAt;
+      const at=a&&b?Math.min(beforeAt,afterAt):beforeAt;
       const scope=[...new Set(both.filter(e=>{
         const x=oldItems.find(x=>x.id===e.id),y=newItems.find(y=>y.id===e.id);
         return !same(tradeValues(x),tradeValues(y))||!same(a?.price,b?.price)||!same(a?.at,b?.at)||!sameFill;
@@ -132,12 +133,15 @@ const purchaseHistory=(()=>{
         // 일반 병합이 무엇을 골랐든, 이전 무효화를 넘는 실측에는 같은 증거가
         // 필요하다. 원장·회차가 맞아도 보유가 다르면 완료 시각만 남긴다.
         const rejectedAt=date(rejected[0]),selected=merged.allocation.trades?.[key],selectedAt=ledgerTime(selected?.at);
-        const claims=selected?maps.flatMap((map,i)=>{
+        const claims=maps.flatMap((map,i)=>{
           const source=map.get(key),photo=source?.b.completionSnapshot;
           return source?.done&&valid(photo)&&!unavailable(photo)&&date(photo[0])>rejectedAt&&(!Number.isFinite(selectedAt)||date(photo[0])>=selectedAt)&&
-            same(from[i].trades?.[key],selected)&&same(fillValues(source),fillValues(f))?
+            (!selected||same(from[i].trades?.[key],selected))&&same(fillValues(source),fillValues(f))?
             [{photo,usable:selectedAt>rejectedAt&&!affected(photo,events[i])&&!holdingChanged(from[i],source.it,merged.allocation,f.it)}]:[];
-        }).sort((x,y)=>date(y.photo[0])-date(x.photo[0])):[];
+        }).sort((x,y)=>date(y.photo[0])-date(x.photo[0]));
+        // 원장이 사라져도 일치하는 회차의 더 늦은 완료 근거를 무효화 표식에
+        // 남긴다. 그래야 다음 병합에서 옛 원장만 돌아와도 시각이 뒤로 밀리지 않는다.
+        // 원장 없는 표식은 렌더에서 순서의 근거로 삼지 않는다.
         const latest=claims[0]?.photo;
         const peers=latest?claims.filter(c=>c.photo[0]===latest[0]):[];
         const fresh=peers.find(c=>c.usable&&peers.every(other=>same(other.photo,c.photo)));

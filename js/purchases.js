@@ -1328,7 +1328,10 @@ function renderPurchases(replay){
       :new Map();
     const pastAt=rows.map((r,i)=>{
       const recorded=snapshots[i]??estimated.get(r.key);
-      return r.done&&externalData.purchaseCompletion(recorded)?Date.parse(recorded[0]):NaN;
+      if(!r.done||!externalData.purchaseCompletion(recorded))return NaN;
+      // 원장 없이 남은 무효화 표시는 옛 평단의 복원을 막지만, 선택된 완료의 순서는 입증하지 않는다.
+      if(recorded[1].every(row=>row[3]===null&&row[4]===null)&&!doc.allocation?.trades?.[r.key])return NaN;
+      return Date.parse(recorded[0]);
     });
     const past=rows.map((r,i)=>{
       if(!r.done)return null;
