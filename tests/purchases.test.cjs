@@ -7493,11 +7493,34 @@ test('말풍선은 과거 평단 경로를 피하고 최종 레이블 자리가 
   assert.doesNotMatch(html,averageNotice);
 });
 
+const crowdedCurveLayout=()=>curveLayoutFixture({prices:[15225,24696,12741,24309,19075],past:[11852,14597],now:16706,current:5039,
+  basis:[null,null,5765.603773584906,11461.941176470587,13070.886597938144],plotW:255});
+
 test('평단과 기준가 사이에 말풍선을 놓을 자리가 없으면 불투명 SVG 면 앞으로 올린다',()=>{
   const render=setup().ctx.curveForTest;
-  const html=render(curveLayoutFixture({prices:[15225,24696,12741,24309,19075],past:[11852,14597],now:16706,current:5039,
-    basis:[null,null,5765.603773584906,11461.941176470587,13070.886597938144],plotW:255}));
+  const html=render(crowdedCurveLayout());
   assert.match(html,/class="bp-tip c front"/);
   const css=fs.readFileSync(path.join(__dirname,'../css/purchases.css'),'utf8');
   assert.match(css,/\.bp-tip\.front\{z-index:3\}/);
+});
+
+test('선택한 미완료 칩도 피할 자리가 없으면 말풍선을 SVG 앞으로 올린다',()=>{
+  const render=setup().ctx.curveForTest;
+  const html=render({...crowdedCurveLayout(),pick:2});
+  assert.match(html,/data-curve-pick="2" [^>]*aria-pressed="true"/);
+  assert.match(html,/<div class="bp-tip c front"[^>]*><b>12,741원<\/b><span>₩5765<\/span>/);
+});
+
+test('보유 0주로 모두 완료한 곡선은 지난 평단선만 그리고 최종 표시를 만들지 않는다',()=>{
+  const r=setup({manual:true,price:11000,completionHistory:true,seed(_doc,it){
+    Object.assign(it,{shares:0,averagePrice:null});
+    it.buyPlan.stages=[9000,12000].map((price,i)=>({
+      id:`closed-${i}`,price,shares:1,plannedShares:1,actual:price/1e4,done:true,
+      completionSnapshot:[`2026-02-0${i+1}T08:00:00.000Z`,[['a','111111','KRW',i+1,[9000,10500][i]]]]
+    }));
+  }});
+  const html=r.html(),paths=curvePath(html);
+  assert.equal(paths.length,1);
+  assert.equal(curveKnots(paths[0]).length,2,'지난 두 평단만 연결한다');
+  assert.doesNotMatch(html,/최종|NaN|bp-avg-dot/);
 });

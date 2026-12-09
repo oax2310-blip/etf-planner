@@ -1052,8 +1052,10 @@ function purchaseCurveAverageText(value,currency,exact,wholeDollar){
 // 강조 회차(부분 체결 → 도달 미체결 → 다음)가 있으면 그 회차, 아니면 기준가가 있는 첫 미완료 회차를 대표로 고른다.
 // 미완료 기준가가 없으면 묶음의 첫 유효 기준가를 쓰고, 기준가가 있는 점이 둘보다 적으면 카드를 만들지 않는다.
 // 화면: 곡선(세로 22~83px, 높이는 아래 글자 위치에 따라 91~111px)과 아래 회차 칩. 직접 입력 카드에는 제목도 둔다. 기본은 현재가를 곡선 위(강조 회차에 가까운 구간)에 둔다.
-// 칩은 마지막 완료의 기준가·평단을 읽는다. 완료 평단이 없으면 대표 회차 기준가와 가능한 예상 평단을 보인다. 다시 누르거나 카드의 다른 곳을 누르면 현재가로 돌아간다.
-// 위 말풍선은 SVG 뒤에 두되, 현재가·지난 평단 말풍선의 본체가 면이나 평단 표시에 가리고 다른 자리가 없으면 SVG 앞으로 올린다.
+// 모두 완료된 칩은 지난 평단이 있으면 마지막 완료 회차의 기준가·평단을 보인다. 그 밖에는 대표 회차의 기준가와 가능한 예상 평단을 보인다.
+// 다시 누르거나 카드의 다른 곳을 누르면 현재가로 돌아간다.
+// 현재가와 선택한 완료·미완료 칩 모두 겹치지 않는 자리를 찾는다. 위 자리는 기본적으로 SVG 뒤에 두되,
+// 다른 자리가 없고 본체가 면이나 평단 표시에 가리면 SVG 앞으로 올린다.
 // 옆·아래 자리의 말풍선은 기존처럼 곡선 SVG 위에 둔다.
 function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,pastAt,wholeDollar,isWarn,groupDone,pick,plotW,fallback}){
   const groups=[],avgPt=(v,exact)=>purchaseCurveAverageText(v,cur,exact,wholeDollar);
@@ -1216,7 +1218,7 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
   }
   let place=candidates[0]??down,front=false,tipShift=0,tipDrop=0;
   {
-    // 현재가·지난 평단 말풍선의 본체와 꼬리를 함께 검사한다. 고정 글자의 기존 자리를 먼저 존중하고,
+    // 현재가와 선택한 완료·미완료 칩 말풍선의 본체와 꼬리를 함께 검사한다. 고정 글자의 기존 자리를 먼저 존중하고,
     // 피할 수 있으면 평단·기준가 곡선과 점 모두를 피한다. 불가피한 위 자리는 면 앞으로 올린다.
     const initial=labels(),fixed=[[initial.sy,startBox],[initial.ey,endBox],[initial.fy,finBox]]
       .filter(([y])=>y!==undefined).map(([y,box])=>box(y));

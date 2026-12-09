@@ -32,7 +32,7 @@ test('현재가 말풍선은 평단 점이 있는 위쪽 대신 옆으로 옮긴
   assert.deepEqual(labels(html),['₩9000','₩12000','최종 ₩10777']);
 });
 
-test('다른 자리가 막혀 면에 가리는 현재가 말풍선만 앞에 표시한다',()=>{
+test('위 말풍선이 면이나 평단과 겹치고 다른 자리가 없으면 SVG 앞으로 올린다',()=>{
   assert.equal(position(card({held:5000,now:6000})),'l front');
   assert.equal(position(card({held:10000,now:9000})),'l front'); // 본체가 기준가 면 위에 있어도 위쪽의 평단과 충돌
   assert.equal(position(card({held:5000,now:8000})),'l');
