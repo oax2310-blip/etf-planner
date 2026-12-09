@@ -20,9 +20,9 @@ const position=html=>html.match(/<div class="bp-tip ([^"]+)"/)?.[1];
 const labels=html=>[...html.matchAll(/<text [^>]*>([^<]+)<\/text>/g)].map(m=>m[1]);
 
 test('현재가 말풍선은 평단 베지어 선을 피하고 시작·끝·최종 글자를 남긴다',()=>{
-  const html=card({held:5000,now:6000,done:true});
+  const html=card({held:11000,now:10500,done:true});
   assert.equal(position(html),'sl'); // 오른쪽은 평단선이 지나가므로 반대쪽
-  assert.deepEqual(labels(html),['₩9000','₩12000','최종 ₩7000']);
+  assert.deepEqual(labels(html),['₩9000','₩12000','최종 ₩11285']);
 });
 
 test('현재가 말풍선은 평단 점이 있는 위쪽 대신 옆으로 옮긴다',()=>{
