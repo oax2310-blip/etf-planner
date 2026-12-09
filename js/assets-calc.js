@@ -175,6 +175,10 @@ function allocationTargets(alloc){
 const PURCHASE_LINES = MA_LINES;
 const purchaseLineName = movingLineName;
 const purchaseLineNames = lines => [...new Set((Array.isArray(lines?.names)?lines.names:PURCHASE_LINES).map(purchaseLineName).filter(Boolean))];
+const purchaseLineOrderScope = lines => {
+  const names=new Set(purchaseLineNames(lines));
+  return row=>row?.key==="end"||names.has(purchaseLineName(row?.line));
+};
 // 시작선부터 단계 묶음의 나머지를 선택한다. 시간 단위 순서는 시·일·주·월이며 같은 단위는 시작 기간 이상만 포함한다.
 // 종료선을 지정하면 그 선까지 자르고 기본 단계에 없는 종료선도 마지막에 넣는다. 종료선이 앞서면 빈 구간, 같은 선이면 한 단계다.
 // 직접 고른 시작·종료선을 names의 첫·마지막 항목에 넣어 기존 수집 작업이 같은 선을 받는다. 읽기·계산에서는 저장 필드를 만들지 않는다.
@@ -247,7 +251,7 @@ function purchaseTrackingFill(row, it, prices, fx, currency="USD", target=it){
   return {...fill,price,budget:amount,tradeTicker:assetTradeTicker(target),tradePrice:fill.price,tradeCurrency:q.currency};
 }
 // 회차 선택(화면·합계·알림 공통): 체결 기록(완료·부분 체결) + 최고 체결가를 넘는 새 회차.
-// 새 회차는 원시 기준가가 저장된 첫 체결가보다 클 때만 남기며, 체결가나 기준가를 다시 쓰지 않는다.
+// 새 회차는 현재 선택한 선·목표가의 최고 저장 체결가를 넘을 때만 남긴다. 범위 밖 옛 체결은 한계 가격을 정하지 않는다.
 // 원래 키·가격·정렬 가능한 범위 밖·부분 체결 기록은 그대로 읽으며, 목표가(end)는 맨 끝에 놓는다.
 // 부분 체결의 잔량 예산을 먼저 남기고 나머지를 새 회차에 나눈다. 새 예산(left)이 있을 때만 제외한 회차를 안내와 알림 기억 보존을 위해 skipped에 둔다.
 // 각 회차에 최소 1주(실제 추종 ETF도 같은 단위)를 남길 수 있는 최대 회차 수를 고른다. 부족하면 시작~종료 전체 구간에서 회차 간격을 고르게 넓힌다.
@@ -269,7 +273,7 @@ function purchaseLineSelection(plan, entry, trade={}){
   const target=trade.target||(trade.item&&trade.allocation?purchaseTargets(trade.allocation,trade.prices,trade.item,plan)[0]?.it:null)||trade.item;
   const levels=purchaseLineLevels(lines,entry), currency=trade.currency||plan?.currency||(["해외","코인"].includes(entry?.kind)?"USD":"KRW"), step=target?linkStep(target):1;
   const recorded=new Map(records.map(r=>[r.key,r]));
-  const frontier=records.reduce((max,r)=>Math.max(max,r.price??0),0);
+  const frontier=records.filter(purchaseLineOrderScope(lines)).reduce((max,r)=>Math.max(max,r.price??0),0);
   const fresh=levels.filter(r=>!recorded.has(r.key));
   const passed=r=>r.price<=frontier;
   const skipped=left>0?fresh.filter(passed).map(r=>({...r,done:false})):[];
