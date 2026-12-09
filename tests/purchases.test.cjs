@@ -4067,6 +4067,27 @@ test('곡선 카드: 앞 회차 건너뛰고 둘째를 부분 체결해도 선�
   assert.doesNotMatch(c,/class="bp-area-done"/);
   assert.match(c,/class="bp-area-next"/);
 });
+test('곡선 카드: 둘째만 완료하고 셋째 부분 체결 시 첫 구간은 예정이고 둘째만 완료 색이다',()=>{
+  const r=setup({manual:true,price:10500,completionHistory:true,seed(_doc,it){
+    Object.assign(it,{shares:3,averagePrice:10500});
+    it.buyPlan.stages=[10000,9000,8000,7000].map((price,i)=>({id:`s${i}`,price,shares:4}));
+  }});
+  r.change('[data-purchase-shares][data-stage="1"]',4);
+  r.change('[data-purchase-shares][data-stage="2"]',1);
+  assert.deepEqual(Array.from(r.item.buyPlan.stages,s=>s.done?'완료':s.partial?'부분':'미체결'),['미체결','완료','부분','미체결']);
+  const c=r.html().match(/<section class="card bp-chart"[\s\S]*?<\/section>/)[0];
+  const gradient=c.match(/<linearGradient id="bpStroke"[^>]*>(.*?)<\/linearGradient>/s)[1];
+  const stops=[...gradient.matchAll(/offset="([\d.]+)%" style="stop-color:var\(--bpc-(\w+)\)/g)].map(([,x,t])=>[Number(x),t]);
+  const around=x=>[stops.findLast(([o])=>o<=x)?.[1],stops.find(([o])=>o>=x)?.[1]];
+  assert.match(c,/<path d="M12\.0 [^"]+" class="bp-line"/);
+  assert.deepEqual(around(0),['blue','blue'],'첫 회차와 왼쪽 현재가 연장 선분');
+  assert.deepEqual(around(100/3),['mint','mint'],'둘째 완료 기준가');
+  assert.deepEqual(around(200/3),['orange','orange'],'셋째 부분 체결 강조');
+  assert.deepEqual(around(100),['blue','blue'],'넷째 미체결');
+  const mask=(kind)=>c.match(new RegExp(`class="bp-area-${kind}" style="--bp-area-mask:linear-gradient\\(to right,([^"]+)\\)"`))?.[1];
+  assert.match(mask('done')??'',/^transparent 0\.000%,transparent [\d.]+%,#000 [\d.]+%,#000 [\d.]+%,transparent [\d.]+%,transparent 100\.000%$/,'완료 면은 둘째 주변 밴드 한 개');
+  assert.equal(mask('next'),mask('done').replace(/transparent|#000/g, v=>v==='transparent'?'#000':'transparent'),'선의 완료/예정 경계를 면에도 같은 위치로 적용');
+});
 test('저장된 계획 검색: 계획이 둘 이상이면 검색 칸을 두고 이름·계좌·코드로 거르며(띄어 쓴 단어 모두 포함), 결과가 없으면 안내하고 다시 그려도 검색어를 유지한다',()=>{
   const r=setup();assert.doesNotMatch(r.html(),/id="purchasePlanSearch"/,'계획이 하나면 검색 칸 없음');
   r.doc.allocation.groups.push({id:'g2',name:'ISA',items:[{id:'k',name:'가상 미국배당 ETF',ticker:'458730',shares:1,buyPlan:{stages:[{id:'s',price:100,shares:1,amount:0.01}]}},{id:'m',name:'가상 국내 ETF',ticker:'069500',shares:1,buyPlan:{stages:[{id:'s',price:100,shares:1,amount:0.01}]}}]});r.render();

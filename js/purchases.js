@@ -1170,9 +1170,10 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
   const avgEnd=avg?.end>0?avgPts.at(-1)??null:null,flip=!!avgEnd&&avgEnd.y<lastP.y-1;
   let H=Math.ceil(Math.max(BOT+8,avgEnd&&!flip?avgEnd.y+28:0,flip?lastP.y+25:0)); // 아래 빈 곳 없이
   const ai=pts.findIndex(p=>p.focus),warn=ai>=0&&isWarn(focus),fa=ai<0?100:ai/(n-1)*100,sel=Number.isInteger(pick)&&pick>=0&&pick<n?pick:null;
-  const toneOf=k=>complete||groupDone(pts[k].gr.rows)?"mint":k===ai&&warn?"warn":"blue";
+  const doneGroups=pts.map(p=>groupDone(p.gr.rows));
+  const toneOf=k=>complete||doneGroups[k]?"mint":k===ai&&warn?"warn":"blue";
   // 선·면을 나누는 지점: 강조 지점, 강조 기준가가 없으면(기준가 없는 부분 체결 등) 마지막 완료 지점(없으면 -1 = 모두 예정).
-  const cutK=ai>=0?ai:pts.reduce((b,p,k)=>groupDone(p.gr.rows)?k:b,-1),fc=cutK<0?0:cutK/(n-1)*100;
+  const cutK=ai>=0?ai:doneGroups.lastIndexOf(true),fc=cutK<0?0:cutK/(n-1)*100;
   // 선택한 칩은 주 곡선의 같은 기준가 점에, 현재가는 위에서 구한 가격축 위치에 놓는다.
   const mk=(()=>{
     if(sel!==null){
@@ -1190,8 +1191,27 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
   const mint="var(--bpc-mint)",blue="var(--bpc-blue)",orange="var(--bpc-orange)";
   // 첫 미완료 묶음 앞에 현재가를 이으면 첫 stop의 색이 그래프 왼쪽 여백까지 이어진다. 완료 면이 없는 이 구간에는 민트를 쓰지 않는다.
   // 뒤 묶음을 먼저 부분 체결해 강조해도, 실제 완료 묶음이 앞에 없으면 선과 면에 완료 색을 넣지 않는다.
-  const doneBefore=ai>0&&pts.slice(0,ai).some(p=>groupDone(p.gr.rows)),startColor=doneBefore?mint:blue;
-  const stroke=complete?st(0,mint)+st(100,mint)
+  const firstOpen=doneGroups.indexOf(false),doneBefore=ai>0&&doneGroups.slice(0,ai).includes(true),startColor=doneBefore?mint:blue;
+  // 완료 묶음이 미체결 뒤에 있거나 강조가 앞 미체결을 건너뛰면 단일 경계로 칠할 수 없다.
+  // 이때는 완료 상태가 바뀌는 두 기준가의 중간에서 선과 면을 함께 나눈다.
+  const separated=!complete&&firstOpen>=0&&(doneGroups.lastIndexOf(true)>firstOpen||firstOpen>0&&ai>firstOpen);
+  const bands=separated?doneGroups.reduce((list,done,k)=>{
+    if(k===0||done!==doneGroups[k-1]){
+      const from=k===0?0:Math.round((k-.5)/(n-1)*1000)/10;
+      if(k)list.at(-1).to=from;
+      list.push({from,to:100,done});
+    }
+    return list;
+  },[]):null;
+  const bandStroke=({from,to,done})=>{
+    if(done)return st(from,mint)+st(to,mint);
+    if(!warn||fa<from||fa>to)return st(from,blue)+st(to,blue);
+    // 부분 체결·도달 강조는 예정 밴드 안에서만 번진다.
+    const before=fa>from?st(from,blue)+st(Math.max(from,fa-14),blue)+st(fa-Math.min(5,(fa-from)/2),orange):st(from,orange);
+    const after=fa<to?st(fa+Math.min(5,(to-fa)/2),orange)+st(Math.min(to,fa+12),blue)+st(to,blue):st(to,orange);
+    return before+after;
+  };
+  const stroke=bands?bands.map(bandStroke).join(""):complete?st(0,mint)+st(100,mint)
     :ai===0?(warn?st(0,orange)+st(5,orange)+st(12,blue)+st(100,blue):st(0,blue)+st(100,blue))
     :ai<0?(cutK<0?st(0,blue)+st(100,blue):st(0,mint)+st(fc,mint)+st(fc+6,blue)+st(100,blue))
     :warn?st(0,startColor)+st(fa-14,startColor)+st(fa-5,orange)+st(fa+5,orange)+st(fa+12,blue)+st(100,blue)
@@ -1350,9 +1370,15 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
     return `<button class="${cls}" type="button" data-curve-pick="${t.k}" data-curve-plan="${escA(id)}" aria-pressed="${t.k===sel}" aria-label="${escA(t.text)} 기준가${pastOf(pts[t.k])||avgOf(pts[t.k])>0?"와 보유 포함 평단":""} 보기${t.done?" · 매수 완료":""}" style="left:${(X(t.k)/W*100).toFixed(2)}%">${escA(t.text)}</button>`;
   }).join("");
   const areaTop=f(Math.min(...main.map(p=>p.y),current?.y??BOT)/H*100),areaStart=f((split-blend)/W*100),areaEnd=f((split+blend)/W*100);
+  // 선 그라데이션의 경계는 기준가 범위(L~W-R), 면 마스크는 카드 폭 전체(0~W)의 백분율이다.
+  const areaOffset=p=>p===0?0:p===100?100:(L+(W-L-R)*p/100)*100/W;
+  const bandArea=(kind,wantDone)=>{
+    const stops=bands.flatMap(({from,to,done})=>[from,to].map(x=>`${done===wantDone?"#000":"transparent"} ${areaOffset(x).toFixed(3)}%`));
+    return `<span class="bp-area-${kind}" style="--bp-area-mask:linear-gradient(to right,${stops.join(",")})"></span>`;
+  };
   const areaFill=`<div class="bp-area" aria-hidden="true" style="clip-path:url(#bpAreaClip);--bp-area-top:${areaTop}%;--bp-area-start:${areaStart}%;--bp-area-end:${areaEnd}%">
-    ${split>main[0].x+.5?'<span class="bp-area-done"></span>':""}
-    ${split<drawEnd.x-.5?'<span class="bp-area-next"></span>':""}
+    ${bands?bandArea("done",true)+bandArea("next",false):`${split>main[0].x+.5?'<span class="bp-area-done"></span>':""}
+    ${split<drawEnd.x-.5?'<span class="bp-area-next"></span>':""}`}
   </div>`;
   return `<section class="card bp-chart" aria-label="회차 기준가 곡선"><button class="bp-chart-reset" type="button" data-curve-reset="${escA(id)}" aria-label="현재가 보기"></button>${lines?"":'<h2 class="bp-chart-title">회차 기준가</h2>'}<div class="bp-plot">${tip}${areaFill}<svg class="bp-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${n}개 지점의 기준가 곡선${avgD?`과 보유 포함 평단`:""}"><defs><linearGradient id="bpStroke" gradientUnits="userSpaceOnUse" x1="${L}" x2="${W-R}" y1="0" y2="0">${stroke}</linearGradient><clipPath id="bpAreaClip" clipPathUnits="objectBoundingBox"><path transform="scale(${1/W} ${1/H})" d="${area}"/></clipPath></defs>${avgD?`<path d="${avgD}" class="bp-avg"/>`:""}<path d="${mainD}" class="bp-line" stroke="url(#bpStroke)"/>${marks}</svg></div><div class="bp-xaxis">${ticks}</div>${avgCaption}${fallback}</section>`;
 }

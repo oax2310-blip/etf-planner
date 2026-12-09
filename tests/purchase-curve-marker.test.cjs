@@ -218,3 +218,28 @@ test('첫 묶음을 완료하고 두 번째 회차 진행: 완료 민트와 예�
     assert.match(html,/class="bp-area-next"/);
   }
 });
+test('비연속 완료는 강조 기준가가 없거나 첫 미체결이 도달해도 완료 묶음만 각각 칠한다',()=>{
+  const rows=[10000,9000,8000,7000,6000].map((price,i)=>({label:`${i+1}차`,price,done:i===1||i===3}));
+  const colorAt=(html,x)=>{
+    const stops=lineGradient(html);
+    return [stops.findLast(([o])=>o<=x)?.[1],stops.find(([o])=>o>=x)?.[1]];
+  };
+  const options={...fixture({now:10500,noAvg:true}),rows,past:[],pastAt:[]};
+  for(const focus of [null,rows[0]]){
+    const html=render({...options,focus,isWarn:r=>r===focus});
+    for(const [i,color] of (focus?['orange','mint','blue','mint','blue']:['blue','mint','blue','mint','blue']).entries()){
+      assert.deepEqual(colorAt(html,25*i),[color,color],`묶음 ${i+1}과 같은 x를 칠함`);
+    }
+    assert.match(html,/class="bp-area-done" style="--bp-area-mask:linear-gradient\(to right,transparent 0\.000%,[^"]+transparent 100\.000%\)/);
+    assert.equal((html.match(/class="bp-x[^"]*\bdone\b/g)||[]).length,2);
+  }
+});
+test('순차 완료 뒤 미체결을 건너뛰고 강조된 경우 중간 미체결을 완료 색으로 잇지 않는다',()=>{
+  const rows=[10000,9000,8000,7000].map((price,i)=>({label:`${i+1}차`,price,done:i===0}));
+  const html=render({...fixture({now:10500,noAvg:true}),rows,past:[],pastAt:[],focus:rows[2],isWarn:r=>r===rows[2]});
+  const stops=lineGradient(html),colorAt=t=>stops.findLast(([o])=>o<=t)[1];
+  assert.equal(colorAt(0),'mint');
+  assert.equal(colorAt(100/3),'blue');
+  assert.equal(colorAt(200/3),'orange');
+  assert.match(html,/class="bp-area-done" style="--bp-area-mask:linear-gradient\(to right,#000 0\.000%,[^"]+transparent 100\.000%\)/);
+});
