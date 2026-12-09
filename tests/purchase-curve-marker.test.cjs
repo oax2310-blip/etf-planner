@@ -176,3 +176,45 @@ test('극점이 첫 예정 보간 경계면 가짜 교차를 버리고, 바로 �
   assert.deepEqual(knots(stroke(interior,'bp-line')).map(([u])=>u),[24,116.3,208.7,301]);
   assertAverage(interior,tangentX,[24+277*2/3,301]);
 });
+
+function lineGradient(html){
+  const gradient=html.match(/<linearGradient id="bpStroke"[^>]*>(.*?)<\/linearGradient>/s)[1];
+  return [...gradient.matchAll(/offset="([\d.]+)%" style="stop-color:var\(--bpc-(\w+)\)/g)].map(([,offset,color])=>[Number(offset),color]);
+}
+function firstPending({warn=false,partial=false}={}){
+  const rows=[10000,9000,8000].map((price,i)=>({label:`${i+1}차`,price,done:false}));
+  if(partial){
+    rows.forEach((row,i)=>row.line={key:`L${i}:1`,line:`L${i}`});
+    rows.unshift({label:'L0 첫 체결',price:10100,done:true,line:{key:'L0:0',line:'L0'}});
+  }
+  const focus=rows[partial?1:0],now=warn?9500:10500;
+  return {...fixture(),rows,lines:partial,focus,now,avg:{at:[],end:null,now:null},past:[],pastAt:[],isWarn:row=>row===focus&&warn};
+}
+test('첫 묶음 대기: 왼쪽 현재가 선분부터 파랑이고 완료 면이 없다',()=>{
+  for(const partial of [false,true]){
+    const html=render(firstPending({partial}));
+    assert.equal(knots(stroke(html,'bp-line'))[0][0],12,'첫 기준가 왼쪽에 현재가가 추가되는 입력');
+    assert.deepEqual(lineGradient(html),[[0,'blue'],[100,'blue']]);
+    assert.doesNotMatch(html,/class="bp-area-done"/);
+    assert.match(html,/class="bp-area-next"/);
+  }
+});
+test('첫 회차 도달: 왼쪽 현재가 선분부터 주황이고 이후 예정 파랑으로 이어진다',()=>{
+  const html=render(firstPending({warn:true}));
+  assert.equal(knots(stroke(html,'bp-line'))[0][0],12);
+  assert.deepEqual(lineGradient(html),[[0,'orange'],[5,'orange'],[12,'blue'],[100,'blue']]);
+  assert.doesNotMatch(html,/class="bp-area-done"/);
+  assert.match(html,/class="bp-area-next"/);
+});
+test('첫 묶음을 완료하고 두 번째 회차 진행: 완료 민트와 예정 파랑 및 각 색의 면을 유지한다',()=>{
+  const opt=firstPending();opt.rows[0].done=true;opt.focus=opt.rows[1];opt.now=9500;
+  for(const warn of [false,true]){
+    const html=render({...opt,isWarn:row=>warn&&row===opt.focus});
+    const stops=lineGradient(html);
+    assert.deepEqual(stops[0],[0,'mint']);
+    assert.deepEqual(stops.at(-1),[100,'blue']);
+    assert.equal(stops.some(([,c])=>c==='orange'),warn);
+    assert.match(html,/class="bp-area-done"/);
+    assert.match(html,/class="bp-area-next"/);
+  }
+});

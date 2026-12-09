@@ -4051,6 +4051,22 @@ test('곡선 카드 겹: 위 자리 말풍선(z-index 1)은 곡선 SVG(z-index 2
   assert.doesNotMatch(css.match(/\.bp-tip\{[^}]*\}/)[0],/opacity|backdrop-filter/,'반투명 없음');assert.match(css,/\.bp-avg\{[^}]*stroke-dasharray:4 4;/);
   assert.match(css,/\.bp-tip b\{font-size:12px;font-weight:800;/);assert.match(css,/\.bp-tip span\{font-size:11px;font-weight:600;/);
 });
+test('곡선 카드: 앞 회차 건너뛰고 둘째를 부분 체결해도 선과 면에 완료 색이 없다',()=>{
+  const r=setup({manual:true,price:10500,completionHistory:true,seed(_doc,it){
+    Object.assign(it,{shares:3,averagePrice:10500});
+    it.buyPlan.stages=[10000,9000,8000].map((price,i)=>({id:`s${i}`,price,shares:4}));
+  }});
+  r.change('[data-purchase-shares][data-stage="1"]',1);
+  assert.equal(r.item.buyPlan.stages[1].partial,true);
+  assert.ok(r.item.buyPlan.stages.every(s=>!s.done));
+  const c=r.html().match(/<section class="card bp-chart"[\s\S]*?<\/section>/)[0];
+  const gradient=c.match(/<linearGradient id="bpStroke"[^>]*>(.*?)<\/linearGradient>/s)[1];
+  assert.match(gradient,/^<stop offset="0\.0%" style="stop-color:var\(--bpc-blue\)/);
+  assert.match(gradient,/var\(--bpc-orange\)/,'부분 체결 지점 강조 유지');
+  assert.doesNotMatch(gradient,/--bpc-mint/);
+  assert.doesNotMatch(c,/class="bp-area-done"/);
+  assert.match(c,/class="bp-area-next"/);
+});
 test('저장된 계획 검색: 계획이 둘 이상이면 검색 칸을 두고 이름·계좌·코드로 거르며(띄어 쓴 단어 모두 포함), 결과가 없으면 안내하고 다시 그려도 검색어를 유지한다',()=>{
   const r=setup();assert.doesNotMatch(r.html(),/id="purchasePlanSearch"/,'계획이 하나면 검색 칸 없음');
   r.doc.allocation.groups.push({id:'g2',name:'ISA',items:[{id:'k',name:'가상 미국배당 ETF',ticker:'458730',shares:1,buyPlan:{stages:[{id:'s',price:100,shares:1,amount:0.01}]}},{id:'m',name:'가상 국내 ETF',ticker:'069500',shares:1,buyPlan:{stages:[{id:'s',price:100,shares:1,amount:0.01}]}}]});r.render();

@@ -1187,8 +1187,16 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
     return {...main[base],k:base,price:basis[base],avg:avgNow,exact,tone:toneOf(base)};
   })();
   const st=(o,c,a=1)=>`<stop offset="${Math.max(0,Math.min(100,o)).toFixed(1)}%" style="stop-color:${c};stop-opacity:${a}"/>`; // 색은 style(CSS)로 넣어 var()를 모든 브라우저가 읽게 한다
-  const stroke=complete?st(0,"var(--bpc-mint)")+st(100,"var(--bpc-mint)"):ai<0?(cutK<0?st(0,"var(--bpc-blue)")+st(100,"var(--bpc-blue)"):st(0,"var(--bpc-mint)")+st(fc,"var(--bpc-mint)")+st(fc+6,"var(--bpc-blue)")+st(100,"var(--bpc-blue)")):warn?st(0,"var(--bpc-mint)")+st(fa-14,"var(--bpc-mint)")+st(fa-5,"var(--bpc-orange)")+st(fa+5,"var(--bpc-orange)")+st(fa+12,"var(--bpc-blue)")+st(100,"var(--bpc-blue)"):st(0,"var(--bpc-mint)")+st(fa,"var(--bpc-mint)")+st(fa+6,"var(--bpc-blue)")+st(100,"var(--bpc-blue)");
-  const split=complete?W:cutK>=0?main[cutK].x:main[0].x;
+  const mint="var(--bpc-mint)",blue="var(--bpc-blue)",orange="var(--bpc-orange)";
+  // 첫 미완료 묶음 앞에 현재가를 이으면 첫 stop의 색이 그래프 왼쪽 여백까지 이어진다. 완료 면이 없는 이 구간에는 민트를 쓰지 않는다.
+  // 뒤 묶음을 먼저 부분 체결해 강조해도, 실제 완료 묶음이 앞에 없으면 선과 면에 완료 색을 넣지 않는다.
+  const doneBefore=ai>0&&pts.slice(0,ai).some(p=>groupDone(p.gr.rows)),startColor=doneBefore?mint:blue;
+  const stroke=complete?st(0,mint)+st(100,mint)
+    :ai===0?(warn?st(0,orange)+st(5,orange)+st(12,blue)+st(100,blue):st(0,blue)+st(100,blue))
+    :ai<0?(cutK<0?st(0,blue)+st(100,blue):st(0,mint)+st(fc,mint)+st(fc+6,blue)+st(100,blue))
+    :warn?st(0,startColor)+st(fa-14,startColor)+st(fa-5,orange)+st(fa+5,orange)+st(fa+12,blue)+st(100,blue)
+    :doneBefore?st(0,mint)+st(fa,mint)+st(fa+6,blue)+st(100,blue):st(0,blue)+st(100,blue);
+  const split=complete?W:cutK>=0&&(ai<0||doneBefore)?main[cutK].x:main[0].x;
   // 브라우저 다크 색 변환이 카드와 곡선 아래 바탕을 모두 CSS 배경으로 처리하게 한다.
   // 완료·예정 색은 투명하게 옅어지며 경계 좌우 blend(px)에 걸쳐 이어진다.
   const blend=Math.min(36,(W-L-R)/(n-1)*.45);
