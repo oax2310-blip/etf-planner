@@ -7716,3 +7716,114 @@ test('새로 고른 실제 시세를 추종 ETF 현재 평단 환산에도 사�
   r.render();
   assert.match(r.html(),/<div class="bp-tip[^"]*"[^>]*><b>\$105<\/b><span>환산 \$126<\/span>/);
 });
+
+test('이동평균 계획 편집의 현재가·기준일·도달은 메인과 같은 최신 캐시를 쓴다',()=>{
+  for(const sameDay of [false,true])for(const plannerNew of [false,true]){
+    const r=setup({budget:100,end:null,names:['25일선','32일선'],price:plannerNew?9500:10500,
+      ma:{'25일선':10000,'32일선':16000}});
+    const asset=r.prices.stocks['111111'];
+    asset.asOf=sameDay||!plannerNew?'2026-12-09':'2026-12-08';
+    r.prices.updatedAt=plannerNew?'2026-12-09T01:00:00Z':'2026-12-09T02:00:00Z';
+    r.ctx.priceData=structuredClone(r.prices);
+    Object.assign(r.ctx.priceData.stocks['111111'],{close:plannerNew?10500:9500,asOf:sameDay||plannerNew?'2026-12-09':'2026-12-08'});
+    r.ctx.priceData.updatedAt=plannerNew?'2026-12-09T02:00:00Z':'2026-12-09T01:00:00Z';
+    const before=JSON.stringify(r.doc);
+    r.render();
+    assert.match(r.html(),/<strong class="bp-now">₩10500<\/strong>/);
+    assert.equal(r.input('[data-purchase-buy-shares][data-key="32일선:0"]').disabled,true);
+    r.edit();
+    assert.equal(r.element('purchaseDialog').open,true);
+    assert.equal(r.element('lineEndNote').textContent,'32일선 ₩16000 · 현재가 ₩10500 · 12-09');
+    assert.match(r.element('linePreview').innerHTML,/<span class="due"><b>25일선 1차<\/b>/);
+    assert.equal(JSON.stringify(r.doc),before);
+  }
+});
+
+test('이동평균 계획 편집은 한쪽 시세만 있으면 그 시세를, 없으면 도달 없음을 보여 준다',()=>{
+  for(const which of ['asset','planner','none']){
+    const r=setup({currency:'USD',tracking:true,trackingPrice:10000,price:105,budget:1000,end:170,
+      names:['25일선','32일선'],ma:{'25일선':100,'32일선':160},seed(_d,it){it.shares=10;it.averagePrice=12000;}});
+    r.ctx.priceData=structuredClone(r.prices);
+    if(which==='asset')delete r.ctx.priceData.stocks.AAA.close;
+    else delete r.prices.stocks.AAA;
+    if(which==='none')delete r.ctx.priceData.stocks.AAA.close;
+    r.render();r.edit();
+    const note=r.element('lineEndNote').textContent,preview=r.element('linePreview').innerHTML;
+    if(which==='none'){
+      assert.match(r.html(),/<strong class="bp-now">시세 대기<\/strong>/);
+      assert.equal(note,'');assert.doesNotMatch(preview,/class="due"/);
+    }else{
+      assert.match(r.html(),/<strong class="bp-now">\$105<\/strong>/);
+      assert.match(note,/현재가 \$105 · 01-02$/);
+      assert.match(preview,/<span class="due"><b>25일선 1차<\/b> \$100/);
+      assert.match(r.html(),/<span>환산 \$126<\/span>/);
+    }
+  }
+});
+
+test('금 추정가가 있는 새 플래너 시세를 편집 상단과 도달 표시에 같이 쓰고 실제 종가는 유지한다',()=>{
+  const r=goldFixture(),fresh=structuredClone(r.prices);
+  r.ctx.priceData=fresh;
+  Object.assign(r.prices.stocks.GLDM,{close:78,asOf:'2026-11-04'});
+  delete r.prices.stocks.GLDM.estimate;
+  r.render();r.edit();
+  assert.match(r.html(),/<strong class="bp-now">\$81.52<\/strong>/);
+  assert.match(r.element('lineEndNote').textContent,/현재가 \$81.52 · 11-05$/);
+  assert.match(r.element('linePreview').innerHTML,/<span class="due"><b>25선 1차<\/b>/);
+  assert.match(r.element('lineResult').innerHTML,/실제 종가 \$80/);
+  assert.equal(fresh.stocks.GLDM.close,80);
+});
+
+test('자산 시세와 저장 통화가 없는 옛 해외 돌파 계획도 플래너의 유효한 달러 시세를 쓴다',()=>{
+  const r=setup({currency:'USD',price:105,budget:1000,end:170,
+    names:['25일선','32일선'],ma:{'25일선':100,'32일선':160}});
+  r.ctx.priceData=structuredClone(r.prices);
+  delete r.prices.stocks.AAA;delete r.item.buyPlan.currency;
+  const before=JSON.stringify(r.doc);
+  r.render();r.edit();
+  assert.match(r.html(),/<strong class="bp-now">\$105<\/strong>/);
+  assert.match(r.element('lineEndNote').textContent,/현재가 \$105 · 01-02$/);
+  assert.match(r.element('linePreview').innerHTML,/<span class="due"><b>25일선 1차<\/b> \$100/);
+  assert.equal(JSON.stringify(r.doc),before);
+});
+
+test('자산 실제 종가가 새로우면 옛 플래너 금 추정가를 현재가 안내나 도달 판정에 쓰지 않는다',()=>{
+  const r=goldFixture();
+  r.ctx.priceData=structuredClone(r.prices);
+  Object.assign(r.prices.stocks.GLDM,{close:79,asOf:'2026-11-06'});
+  delete r.prices.stocks.GLDM.estimate;
+  r.render();r.edit();
+  assert.match(r.html(),/<strong class="bp-now">\$79<\/strong>/);
+  assert.match(r.element('lineEndNote').textContent,/현재가 \$79 · 11-06$/);
+  assert.doesNotMatch(r.element('linePreview').innerHTML,/class="due"/);
+  assert.doesNotMatch(r.html()+r.element('lineResult').innerHTML,/<p class="gold-estimate">한국장 추정/);
+});
+
+test('같은 날짜·종가라도 최신 자산 시세에 옛 한국장 금 추정가를 덧붙이지 않는다',()=>{
+  const r=goldFixture();
+  r.ctx.priceData=structuredClone(r.prices);
+  r.prices.updatedAt=new Date(Date.parse(r.ctx.priceData.updatedAt)+60*1000).toISOString();
+  delete r.prices.stocks.GLDM.estimate;
+  r.render();r.edit();
+  assert.match(r.html(),/<strong class="bp-now">\$80<\/strong>/);
+  assert.match(r.element('lineEndNote').textContent,/현재가 \$80 · 11-05$/);
+  assert.doesNotMatch(r.element('linePreview').innerHTML,/class="due"/);
+  assert.doesNotMatch(r.html()+r.element('lineResult').innerHTML,/<p class="gold-estimate">한국장 추정/);
+});
+
+test('계획 편집 중 시세가 도착하면 입력을 보존하고 열린 미리보기의 가격·기준일·도달을 갱신한다',()=>{
+  const r=setup({budget:100,end:null,names:['25일선','32일선'],price:9500,
+    ma:{'25일선':10000,'32일선':16000}});
+  r.initialize();r.edit();
+  r.form.lineBudget.value='77';r.form.lineBudget.oninput();
+  assert.match(r.element('lineEndNote').textContent,/현재가 ₩9500 · 01-02$/);
+  assert.doesNotMatch(r.element('linePreview').innerHTML,/class="due"/);
+  const before=JSON.stringify(r.doc);
+  r.ctx.priceData=structuredClone(r.prices);
+  Object.assign(r.ctx.priceData.stocks['111111'],{close:10500,asOf:'2026-01-03'});
+  r.emit('change');
+  assert.match(r.element('lineEndNote').textContent,/현재가 ₩10500 · 01-03$/);
+  assert.match(r.element('linePreview').innerHTML,/<span class="due"><b>25일선 1차<\/b>/);
+  assert.equal(r.form.lineBudget.value,'77');
+  assert.equal(JSON.stringify(r.doc),before);
+});
