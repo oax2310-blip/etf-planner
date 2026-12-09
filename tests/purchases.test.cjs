@@ -6897,3 +6897,26 @@ test('옛 오프셋 원장은 백업 복원과 재로딩에서 표시를 보존�
   assert.match(opened.html(),/1차 완료 평단/);
   assert.equal(JSON.parse(opened.storage.get(completionAssetKey)).allocation.trades[key].at,offset);
 });
+
+test('환산 매수 분할은 실제 종목의 원장과 회차 수량을 바꾸되 계획 기준가는 유지한다',()=>{
+  const r=completionSetup({currency:'USD',manual:true,tracking:true,price:120,trackingPrice:15000,realStore:true,cachedPrices:true,completionHistory:true,seed(doc,it){
+    Object.assign(it,{shares:3,averagePrice:12000});
+    it.buyPlan.stages=[
+      {id:'first',price:100,shares:2,plannedShares:2,done:true,actual:2.4,tradeTicker:'222222',tradePrice:12000,
+        tradeCurrency:'KRW',tradeTargetId:'a',completionSnapshot:['2026-12-07T13:00:00.000Z',[['a','222222','KRW',3,12000]]]},
+      {id:'next',price:140,shares:1}];
+    doc.allocation.trades={'buy:a:first':{at:'2026-12-07T13:00:00.000Z',price:12000,qty:2,value:2.4,
+      items:[{id:'a',shares:2,execPrice:12000}]}};
+  }});
+  const base=JSON.parse(r.storage.get(completionAssetKey)),spec={ticker:'222222',from:1,to:2,exDate:'2026-12-08'};
+  const converted=structuredClone(r.split.applySplit(r.ctx.state,base,r.split.splitPreview(r.ctx.state,base,spec),{}).assetsDoc);
+  converted.allocation.savedAt='2026-12-09T15:00:00.000Z';
+  assert.equal(snapshotStage(converted,0).price,100);
+  assert.equal(snapshotStage(converted,0).shares,4);
+  assert.equal(converted.allocation.trades['buy:a:first'].items[0].execPrice,6000);
+  for(const [l,rhs] of [[base,converted],[converted,base]]){
+    Object.assign(r.ctx,{l,rhs,base});
+    const doc=vm.runInContext('externalData.assets(purchaseHistory.merge(l,rhs,base).doc)',r.ctx);
+    assert.deepEqual(structuredClone(snapshotStage(doc,0).completionSnapshot),snapshotStage(converted,0).completionSnapshot);
+  }
+});

@@ -5762,7 +5762,7 @@ async function publishCurveCompletionFixture(route,local,remote,base){
     let deviceStorage;
     const r=await syncAssetOnly(local,remote,base,(ctx,storage)=>{
       deviceStorage=storage;
-      vm.runInContext(loadFile('purchase-history.js'),ctx);
+      vm.runInContext(loadFile('split-adjust.js')+'\n'+loadFile('purchase-history.js'),ctx);
     });
     assert.equal(r.status.state,'done');
     const posted=r.server.record(recordsFiles[1]),device=JSON.parse(deviceStorage.getItem(assetTradeKey)).allocation;
@@ -5774,7 +5774,7 @@ async function publishCurveCompletionFixture(route,local,remote,base){
   const h=makePlanHarness({realStorage:true,storage:makeStorage({
     [plannerTradeKey]:JSON.stringify(local[0]),[assetTradeKey]:JSON.stringify(local[1]),
   })});
-  vm.runInContext(loadFile('purchase-history.js'),h.ctx);
+  vm.runInContext(loadFile('split-adjust.js')+'\n'+loadFile('purchase-history.js'),h.ctx);
   connectRecords(h,server,base);
   await h.ctx.syncNow();
   const posted=server.record(recordsFiles[1]);
@@ -5830,6 +5830,23 @@ test('4차 연이은 실제 분할 중간본·최종본의 동일 완료 실측�
       assert.equal(posted.allocation.trades[key].qty,12,`${route}/${start}/${swap}`);
       assert.equal(stage.shares,12,`${route}/${start}/${swap}`);
       assert.deepEqual(stage.completionSnapshot,expected.completionSnapshot,`${route}/${start}/${swap}`);
+    });
+  }
+  for(const route of ['assets','planner'])for(const mode of ['mid-cost','copy-only','final-time'])for(const swap of [false,true]){
+    await t.test(`${route}/${mode}/${swap}`,async()=>{
+      const a=plain(pairs[mode==='mid-cost'?1:0]),b=plain(pairs[mode==='copy-only'?0:2]);
+      a[1].allocation.savedAt='2026-12-12T15:00:00.000Z';
+      b[1].allocation.savedAt='2026-12-13T15:00:00.000Z';
+      if(mode==='mid-cost')a[1].allocation.trades[key].items[0].execPrice=99;
+      if(mode==='copy-only')item(b).buyPlan.stages[0].completionSnapshot=plain(item(pairs[2]).buyPlan.stages[0].completionSnapshot);
+      if(mode==='final-time')b[1].allocation.trades[key].at=at.replace('15:00','14:59');
+      const posted=await publishCurveCompletionFixture(route,...(swap?[b,a]:[a,b]),base);
+      const stage=item([null,posted]).buyPlan.stages[0],rec=posted.allocation.trades[key];
+      assert.equal(rec.qty,mode==='copy-only'?2:12);
+      assert.equal(stage.shares,rec.qty);
+      assert.equal(rec.items[0].execPrice,b[1].allocation.trades[key].items[0].execPrice);
+      assert.equal(rec.at,b[1].allocation.trades[key].at);
+      assert.equal(stage.completionSnapshot,undefined);
     });
   }
 });
