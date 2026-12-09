@@ -1120,10 +1120,14 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
     // 수평 구간은 중앙에 가까운 점을, 나머지는 y 극점으로 나눈 단조 구간에서 모든 교차를 찾는다.
     // 실제 구간 끝이 이분법의 부동소수점 오차 때문에 안쪽으로 들어온 것처럼 보이는 경우만 제외한다.
     const left=priorX,right=nextX,roundoff=Number.EPSILON*W*8;
+    // 극점의 y를 접점으로 판정했으면 같은 오차를 부호 변화로 다시 세지 않는다.
+    const yRoundoff=Number.EPSILON*BOT*8,side=dy=>Math.abs(dy)<=yRoundoff?0:Math.sign(dy);
     for(const q of mainCurves){
-      if(q[3].x<left||q[0].x>right||q.every(p=>p.y<y-1e-9)||q.every(p=>p.y>y+1e-9))continue;
+      if(q[3].x<left||q[0].x>right)continue;
+      const sides=q.map(p=>side(p.y-y));
+      if(sides.every(d=>d<0)||sides.every(d=>d>0))continue;
       const accept=x=>{if(x-left>roundoff&&right-x>roundoff&&(crossing===null||Math.abs(x-middle)<Math.abs(crossing-middle)))crossing=x;};
-      if(q.every(p=>Math.abs(p.y-y)<1e-9)){
+      if(sides.every(d=>d===0)){
         const l=Math.max(q[0].x,left),r=Math.min(q[3].x,right),x=Math.max(l,Math.min(r,middle));
         accept(x>left&&x<right?x:(l+r)/2);
         continue;
@@ -1133,9 +1137,9 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
       const ts=[0,...turns.filter(t=>t>0&&t<1).sort((l,r)=>l-r),1];
       for(let i=1;i<ts.length;i++){
         let l=ts[i-1],r=ts[i];
-        const ly=at(q,l).y-y,ry=at(q,r).y-y;
-        if(Math.abs(ly)<1e-9)accept(at(q,l).x);
-        if(Math.abs(ry)<1e-9)accept(at(q,r).x);
+        const ly=side(at(q,l).y-y),ry=side(at(q,r).y-y);
+        if(!ly)accept(at(q,l).x);
+        if(!ry)accept(at(q,r).x);
         if(ly*ry>=0)continue;
         for(let j=0;j<52;j++){const t=(l+r)/2;if((at(q,t).y-y)*ly>0)l=t;else r=t;}
         accept(at(q,(l+r)/2).x);

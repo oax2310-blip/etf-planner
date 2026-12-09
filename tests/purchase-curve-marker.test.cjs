@@ -143,3 +143,36 @@ test('묶음 안에서 보간된 첫 예정 x 자체의 교차는 현재 지점�
   assert.deepEqual(knots(stroke(html,'bp-avg')).map(([u])=>u),[24,x,162.5,301]);
   assert.ok(x>24&&x<162.5);
 });
+
+test('극점이 첫 예정 보간 경계면 가짜 교차를 버리고, 바로 안쪽의 실제 교차는 유지한다',()=>{
+  const rows=[10000,10800,10800,10800,10000].map((price,i)=>({price,done:i<2,label:`${i+1}차`,
+    line:{line:['A','B','C','C','D'][i],key:`line:${i}`}}));
+  const options={...fixture(),rows,lines:true,focus:rows[3],past:[{v:10000},{v:10800}],pastAt:[0,1]};
+  const at=[null,null,15013,15012,15011];
+  const markup=(now,forecast=at)=>render({...options,now,avg:{at:forecast,now:15010,end:15011}});
+  const assertAverage=(html,x,future)=>{
+    const xs=knots(stroke(html,'bp-avg')).map(([u])=>u);
+    const expected=[24,24+277/3,x,...future];
+    assert.equal(xs.length,expected.length);
+    assert.ok(xs.every((u,i)=>Math.abs(u-expected[i])<=.051&&(!i||u>xs[i-1])),'지난·현재·예정 점이 순서대로 같은 위치에 있다');
+    assert.equal(xs[2],x);
+    assert.equal(marks(html,'bp-avg-dot').at(-1)[0],x);
+  };
+
+  const boundary=markup(10900),[x]=assertMarker(boundary,10900,10000,15013);
+  assert.equal(x,139.4,'열린 구간의 끝에 닿을 뿐이면 가운데에 현재가 절점을 연결한다');
+  assert.deepEqual(knots(stroke(boundary,'bp-line')).map(([u])=>u),[24,116.3,x,208.7,301]);
+  assertAverage(boundary,x,[162.5,24+277*2/3,301]);
+
+  for(const price of [10899.99,10900-1e-8]){
+    const html=markup(price),[realX]=assertMarker(html,price,10000,15013);
+    assert.ok(realX>161&&realX<162.5,'극점에 가까워도 안쪽의 실제 교차를 쓴다');
+    assert.deepEqual(knots(stroke(html,'bp-line')).map(([u])=>u),[24,116.3,208.7,301]);
+    assertAverage(html,realX,[162.5,24+277*2/3,301]);
+  }
+
+  const interior=markup(10900,[null,null,null,15012,15011]),[tangentX]=assertMarker(interior,10900,10000,15012);
+  assert.equal(tangentX,162.5,'극점 자체가 열린 구간 안에 있으면 접점으로 사용한다');
+  assert.deepEqual(knots(stroke(interior,'bp-line')).map(([u])=>u),[24,116.3,208.7,301]);
+  assertAverage(interior,tangentX,[24+277*2/3,301]);
+});
