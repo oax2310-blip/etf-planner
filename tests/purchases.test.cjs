@@ -971,7 +971,9 @@ test('요약 카드: 비트코인 달러 가격은 회차표처럼 센트 없이
   const card=summaryCard,r=setup({bitcoin:true,currency:'USD',price:77432.08,budget:1000,end:null,names:['25일선','32일선'],ma:{'25일선':81359.52,'32일선':87415.25}}),before=JSON.stringify(r.doc);
   assert.match(card(r),/<strong class="bp-now">\$77,432<\/strong><span class="bp-next">다음 25일선 1차 \+5\.1%<\/span>/);
   assert.match(card(r),/<span class="bp-shares">체결 <b>0 BTC<\/b> · 남은 <b>0\.\d+ BTC<\/b><\/span>/);
-  assert.match(card(r),/<div class="bp-tip (?:l(?: below)?|s[lr])"[^>]*><b>\$77,432<\/b>/,'현재가가 곡선 범위 밖이면 가격이 가장 가까운 점(첫 점)');assert.doesNotMatch(card(r),/text-anchor="start">\$81,360/,'첫 점에 표식이 있으면 시작 글자 숨김');assert.match(card(r),/class="bp-t blue" text-anchor="end">\$87,415<\/text>/);
+  assert.match(card(r),/<div class="bp-tip [^"]+"[^>]*><b>\$77,432<\/b>/,'범위 밖 현재가도 센트 없이 표시');
+  assert.match(card(r),/<path d="M12\.0 83\.0[^"]+" class="bp-line"/,'현재가가 첫 기준가 앞에서 곡선에 이어짐');
+  assert.match(card(r),/text-anchor="start">\$81,360<\/text>/,'별도 시작 기준가는 유지');assert.match(card(r),/class="bp-t blue" text-anchor="end">\$87,415<\/text>/);
   assert.equal(JSON.stringify(r.doc),before,'화면 표시만 바꾼다');
   const stock=setup({currency:'USD',price:90.5,budget:100,end:null,names:['25일선'],ma:{'25일선':100.25}});
   assert.match(card(stock),/<span class="bp-shares">체결 <b>0주<\/b> · 남은 <b>\d+주<\/b><\/span>/);assert.doesNotMatch(card(stock),/bp-chart/,'기준가 지점이 하나면 곡선 카드를 만들지 않는다');
@@ -3255,7 +3257,7 @@ test('곡선의 현재·최종 평단은 가중 합산의 정확한 센트 경�
     r.item.buyPlan.stages=[{id:'first',price:100,shares:1,actual:10,done:true},{id:'next',price:105,shares:1,actual:10.5,done:true}];
     const saved=JSON.stringify(r.doc);r.render();
     assert.equal(curveTipAverage(r),shown);assert.equal(curveAverage(r),shown);
-    assert.match(r.html(),new RegExp('최종 \\$'+shown.toFixed(2).replace('.','\\.')));
+    assert.match(r.html(),new RegExp('최종 (?:평단\\(보유 포함\\) <b>)?\\$'+shown.toFixed(2).replace('.','\\.')));
     assert.equal(JSON.stringify(r.doc),saved);
   }
 });
@@ -3730,7 +3732,7 @@ test('기준가가 없는 부분 체결 회차가 강조여도 곡선 점으로 
   const r=setup({manual:true,price:10500});r.item.buyPlan.stages=[{id:'s1',price:null,shares:3,plannedShares:10,partial:true,actual:3},{id:'s2',price:12000,shares:10,amount:12}];r.render();
   assert.doesNotMatch(r.html(),/bp-chart|₩null|NaN|undefined/);
   r.item.buyPlan.stages.push({id:'s3',price:13000,shares:10,amount:13});r.render();
-  assert.match(r.html(),/class="card bp-chart"/);assert.doesNotMatch(r.html(),/₩null|NaN/);assert.match(r.html(),/<div class="bp-tip (?:[lcr](?: below)?|s[lr])"[^>]*><b>₩10500<\/b>/,'기준가 없는 강조 회차는 점으로 쓰지 않고, 말풍선은 현재가');
+  assert.match(r.html(),/class="card bp-chart"/);assert.doesNotMatch(r.html(),/₩null|NaN/);assert.match(r.html(),/<div class="bp-tip [^"]+"[^>]*><b>₩10500<\/b>/,'기준가 없는 강조 회차는 점으로 쓰지 않고, 말풍선은 현재가');
 });
 test('부분 체결과 도달 미체결이 함께 있으면 곡선 말풍선은 부분 체결 회차를 가리킨다',()=>{
   const r=setup({budget:100,end:null,names:['25일선','32일선'],price:12500,ma:{'25일선':10000,'32일선':16000}});
@@ -3944,7 +3946,7 @@ const curveFixture=()=>{
   for(const fill of Object.values(r.item.buyPlan.buys))delete fill.completionSnapshot; // 같은 원장 시각이라 추정도 하지 않는 위치 검증용
   r.item.averagePrice=11000;r.render();
   const chart=()=>r.html().match(/<section class="card bp-chart"[\s\S]*?<\/section>/)[0],chip=label=>r.inputs('[data-curve-pick]').find(x=>new RegExp(`^${label}`).test(r.html().match(new RegExp(`data-curve-pick="${x.dataset.curvePick}"[^>]*>([^<]+)<`))[1]));
-  const tip=()=>chart().match(/<div class="bp-tip ([lcr]|s[lr])(?: below)?" style="left:([\d.]+)%;top:([\d.]+)%"><b>([^<]+)<\/b>(?:<span>([^<]+)<\/span>)?/);
+  const tip=()=>chart().match(/<div class="bp-tip ([lcr]|s[lr])(?: below| front)?" style="left:([\d.]+)%;top:([\d.]+)%"><b>([^<]+)<\/b>(?:<span>([^<]+)<\/span>)?/);
   return {r,chart,chip,tip};
 };
 test('이동평균선 곡선 카드는 제목을 숨긴다',()=>{
@@ -4117,7 +4119,10 @@ test('곡선 카드: 현재가 표식이 시작 가격의 기본 자리를 덮�
   assert.ok(cx<60,`현재가 10300은 시작점(10000) 바로 옆: ${cx}`);
   const labelY=()=>Number(html().match(/y="([\d.]+)" class="bp-t mint" text-anchor="start">₩10000<\/text>/)?.[1]);
   assert.ok(labelY()<59,'시작 가격은 표식보다 위로 이동');
-  r.prices.stocks['111111'].close=11300;r.render();assert.ok(labelY()>59,'표식이 멀면 기준점 가까이에 표시');
+  for(const row of r.item.buyPlan.stages.slice(0,3))Object.assign(row,{done:true,actual:row.amount});
+  r.prices.stocks['111111'].close=11300;r.render();
+  const far=Number(html().match(/<circle cx="([\d.]+)" cy="[\d.]+" r="12" class="bp-halo/)[1]);
+  assert.ok(far>120&&labelY()>59,'완료·예정 사이로 표식이 옮겨가면 시작 가격은 기준점 가까이에 표시');
   r.inputs('[data-curve-pick]')[0].onclick();
   assert.doesNotMatch(html(),/text-anchor="start">₩10000</,'시작 회차 선택 시 숨김');
 });
@@ -7417,12 +7422,13 @@ function singleAverageHistory({gap=false,noPast=false,late=false,blocked=false}=
 
 test('평단 점선 하나가 지난 값·현재·예상을 x순으로 잇고 빈 완료 값은 건너뛴다',()=>{
   for(const [flags,indices] of [[{},[0,1,2]],[{gap:true},[0,2]],[{noPast:true},[]],[{late:true},[0]]]){
-    const r=singleAverageHistory(flags),html=r.html(),[basis]=curvePath(html,'bp-line'),paths=curvePath(html);
-    const x=curveKnots(basis).map(([v])=>v),next=flags.late?1:3;
+    const r=singleAverageHistory(flags),html=r.html(),paths=curvePath(html);
+    const x=Array.from({length:5},(_,i)=>Number((24+277*i/4).toFixed(1))),next=flags.late?1:3;
+    const current=Number(html.match(/<circle cx="([\d.]+)" [^>]*class="bp-core /)[1]);
     assert.equal(paths.length,1);
     assert.equal((paths[0].match(/M/g)||[]).length,1,'빈 회차도 선을 나누지 않는다');
-    const path=curveKnots(paths[0]),start=flags.late?0:2;
-    assert.deepEqual(path.map(p=>p[0]),[...indices.map(i=>x[i]),Number((24+277*(start+next)/8).toFixed(1)),...x.slice(next).filter((_,i)=>!(flags.late&&i===1))]);
+    const path=curveKnots(paths[0]);
+    assert.deepEqual(path.map(p=>p[0]),[...indices.map(i=>x[i]),current,...x.slice(next).filter((_,i)=>!(flags.late&&i===1))]);
     assert.ok(path.every(([v],i)=>!i||path[i-1][0]<v));
     assert.equal((html.match(/class="bp-avg-dot"/g)||[]).length,2,'현재와 최종 점만 남김');
     assert.doesNotMatch(html,averageNotice);

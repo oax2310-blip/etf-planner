@@ -1052,7 +1052,8 @@ function purchaseCurveAverageText(value,currency,exact,wholeDollar){
 // 강조 회차(부분 체결 → 도달 미체결 → 다음)가 있으면 그 회차, 아니면 기준가가 있는 첫 미완료 회차를 대표로 고른다.
 // 미완료 기준가가 없으면 묶음의 첫 유효 기준가를 쓰고, 기준가가 있는 점이 둘보다 적으면 카드를 만들지 않는다.
 // 화면: 곡선(세로 22~83px, 높이는 아래 글자 위치에 따라 91~111px)과 아래 회차 칩. 직접 입력 카드에는 제목도 둔다. 기본은 현재가를 곡선 위(강조 회차에 가까운 구간)에 둔다.
-// 모두 완료된 칩은 지난 평단이 있으면 마지막 완료 회차의 기준가·평단을 보인다. 그 밖에는 대표 회차의 기준가와 가능한 예상 평단을 보인다.
+// 모두 완료된 묶음은 지난 평단이 있으면 마지막 완료 회차의 기준가를 선과 칩에 함께 쓴다. 그 밖에는 기존 대표 회차를 쓴다.
+// 현재가는 지난·예정 평단 사이에서 실제 가격 높이의 곡선 교차점에 놓는다. 교차하지 않으면 표시 경로만 현재가를 지나게 한다.
 // 다시 누르거나 카드의 다른 곳을 누르면 현재가로 돌아간다.
 // 현재가와 선택한 완료·미완료 칩 모두 겹치지 않는 자리를 찾는다. 위 자리는 기본적으로 SVG 뒤에 두되,
 // 다른 자리가 없고 본체가 면이나 평단 표시에 가리면 SVG 앞으로 올린다.
@@ -1087,17 +1088,17 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
     return X(k-1)+(X(k)-X(k-1))*(i-pts[k-1].i)/(pts[k].i-pts[k-1].i);
   };
   const future=avg?.at?rows.flatMap((r,i)=>!r.done&&avg.at[i]>0?[{x:rowX(i),v:avg.at[i],i}]:[]):[];
-  const nextX=future[0]?.x??(W-4);
+  const nextRow=rows.findIndex(r=>!r.done&&r.price>0);
+  const nextX=future[0]?.x??(nextRow<0?W-4:rowX(nextRow));
   const pastOf=p=>groupDone(p.gr.rows)?past[p.pastIndex]:null;
+  // 묶음의 x와 색 경계는 기존 인덱스로 유지하고, 기준가만 칩이 읽는 마지막 완료 회차와 일치시킨다.
+  const basis=pts.map(p=>pastOf(p)&&rows[p.pastIndex].price>0?rows[p.pastIndex].price:p.row.price);
   // 지난 값이 비면 건너뛰고, 예정 구간 안의 완료 칩은 말풍선에서만 읽는다.
   // 셋 모두 계산이 준 현재 환산 비율 그대로 같은 가격축을 쓴다.
   const history=avg?.reason?[]:pts.flatMap((p,k)=>{const value=pastOf(p);return value&&X(k)<nextX?[{x:X(k),v:value.v}]:[];});
   const priorX=pts.reduce((x,p,k)=>p.row.done&&X(k)<nextX?Math.max(x,X(k)):x,history.at(-1)?.x??0);
-  const present=avg?.now>0?{x:(priorX+nextX)/2,v:avg.now}:null;
-  const forecast=[...(present?[present]:[]),...future];
-  const average=[...history,...forecast].sort((a,b)=>a.x-b.x);
-  const avgOf=(p,values=avg)=>p.row.done?null:values?.at?.[p.i]??null;
-  const vals=[...pts.map(p=>p.row.price),...average.map(p=>p.v),...pts.map(p=>pastOf(p)?rows[p.pastIndex].price:null),present?now:null].filter(v=>v>0),lo=Math.min(...vals),hi=Math.max(...vals),flat=!(hi-lo>Math.abs(hi)*1e-9);
+  const middle=(priorX+nextX)/2,avgOf=(p,values=avg)=>p.row.done?null:values?.at?.[p.i]??null;
+  const vals=[...basis,...history.map(p=>p.v),...future.map(p=>p.v),avg?.now,now].filter(v=>v>0),lo=Math.min(...vals),hi=Math.max(...vals),flat=!(hi-lo>Math.abs(hi)*1e-9);
   const Y=v=>flat?(TOP+BOT)/2:BOT-(BOT-TOP)*(v-lo)/(hi-lo);
   const ctrl=(list,k,monotone=false)=>{
     const a=list[Math.max(0,k-1)],b=list[k],c=list[k+1],e=list[Math.min(list.length-1,k+2)];
@@ -1108,28 +1109,78 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
     return [b,{x:firstX,y:clampY(y1)},{x:Math.max(firstX,x2),y:clampY(y2)},c];
   };
   const at=(q,t)=>{const u=1-t,w=[u*u*u,3*u*u*t,3*u*t*t,t*t*t];return {x:w.reduce((n,c,i)=>n+c*q[i].x,0),y:w.reduce((n,c,i)=>n+c*q[i].y,0)};};
-  const curve=(list,keepFlat=false)=>`M${f(list[0].x)} ${f(list[0].y)}`+list.slice(1).map((_,k)=>{const q=ctrl(list,k,keepFlat);return ` C${f(q[1].x)} ${f(q[1].y)} ${f(q[2].x)} ${f(q[2].y)} ${f(q[3].x)} ${f(q[3].y)}`;}).join("");
-  const main=pts.map((p,k)=>({x:X(k),y:Y(p.row.price)})),avgPts=average.map(p=>({x:p.x,y:Y(p.v)}));
-  const mainD=curve(main),avgD=avgPts.length>=2?curve(avgPts,true):"",lastP=main.at(-1);
+  const segments=(list,monotone=false)=>list.slice(1).map((_,k)=>ctrl(list,k,monotone));
+  const curve=(segments,fx=f)=>`M${fx(segments[0][0].x)} ${f(segments[0][0].y)}`+segments.map(q=>
+    " C"+q.slice(1).map(p=>`${fx(p.x)} ${f(p.y)}`).join(" ")).join("");
+  const main=basis.map((price,k)=>({x:X(k),y:Y(price)})),mainCurves=segments(main),lastP=main.at(-1);
+  let current=null;
+  if(now>0){
+    const y=Y(now);
+    let crossing=null;
+    // 수평 구간은 중앙에 가까운 점을, 나머지는 y 극점으로 나눈 단조 구간에서 모든 교차를 찾는다.
+    // 실제 구간 끝이 이분법의 부동소수점 오차 때문에 안쪽으로 들어온 것처럼 보이는 경우만 제외한다.
+    const left=priorX,right=nextX,roundoff=Number.EPSILON*W*8;
+    for(const q of mainCurves){
+      if(q[3].x<left||q[0].x>right||q.every(p=>p.y<y-1e-9)||q.every(p=>p.y>y+1e-9))continue;
+      const accept=x=>{if(x-left>roundoff&&right-x>roundoff&&(crossing===null||Math.abs(x-middle)<Math.abs(crossing-middle)))crossing=x;};
+      if(q.every(p=>Math.abs(p.y-y)<1e-9)){
+        const l=Math.max(q[0].x,left),r=Math.min(q[3].x,right),x=Math.max(l,Math.min(r,middle));
+        accept(x>left&&x<right?x:(l+r)/2);
+        continue;
+      }
+      const d=q.slice(1).map((p,i)=>p.y-q[i].y),a=d[0]-2*d[1]+d[2],b=2*(d[1]-d[0]),c=d[0],disc=b*b-4*a*c;
+      const turns=Math.abs(a)<1e-10?(Math.abs(b)<1e-10?[]:[-c/b]):disc<0?[]:[(-b-Math.sqrt(disc))/(2*a),(-b+Math.sqrt(disc))/(2*a)];
+      const ts=[0,...turns.filter(t=>t>0&&t<1).sort((l,r)=>l-r),1];
+      for(let i=1;i<ts.length;i++){
+        let l=ts[i-1],r=ts[i];
+        const ly=at(q,l).y-y,ry=at(q,r).y-y;
+        if(Math.abs(ly)<1e-9)accept(at(q,l).x);
+        if(Math.abs(ry)<1e-9)accept(at(q,r).x);
+        if(ly*ry>=0)continue;
+        for(let j=0;j<52;j++){const t=(l+r)/2;if((at(q,t).y-y)*ly>0)l=t;else r=t;}
+        accept(at(q,(l+r)/2).x);
+      }
+    }
+    // 중간 x에 다른 기준가 점이 있으면 0폭 구간이 생기지 않게 그 바로 옆에 놓는다.
+    const x=crossing??(main.some(p=>Math.abs(p.x-middle)<.1)?middle+Math.min(.2,(right-middle)/2):middle);
+    current={x,y};
+    if(crossing===null){
+      // 칩·색은 원래 main 배열을 보고, 교차가 없을 때 바뀐 구간만 범위가 제한된 제어점으로 그린다.
+      const i=main.findIndex(p=>p.x>=current.x);
+      if(i<0)mainCurves.push(ctrl([...main,current],main.length-1,true));
+      else if(i===0)mainCurves.unshift(ctrl([current,...main],0,true));
+      else{
+        const drawn=[...main.slice(0,i),current,...main.slice(i)];
+        mainCurves.splice(i-1,1,ctrl(drawn,i-1,true),ctrl(drawn,i,true));
+      }
+    }
+  }
+  const present=avg?.now>0?{x:current?.x??middle,v:avg.now}:null;
+  const avgPts=[...history,...(present?[present]:[]),...future].map(p=>({x:p.x,y:Y(p.v)}));
+  // 엄격한 순서를 0.1px 반올림이 지우는 경우에만 평단선과 표식의 x 자릿수를 늘린다.
+  let digits=1;
+  if(current)while(digits<15&&[priorX,nextX].some(x=>x.toFixed(digits)===current.x.toFixed(digits)))digits++;
+  const fx=x=>x.toFixed(digits);
+  const avgCurves=segments(avgPts,true),mainD=curve(mainCurves),avgD=avgCurves.length?curve(avgCurves,fx):"";
+  const drawStart=mainCurves[0][0],drawEnd=mainCurves.at(-1)[3];
   const avgEnd=avg?.end>0?avgPts.at(-1)??null:null,flip=!!avgEnd&&avgEnd.y<lastP.y-1;
   let H=Math.ceil(Math.max(BOT+8,avgEnd&&!flip?avgEnd.y+28:0,flip?lastP.y+25:0)); // 아래 빈 곳 없이
   const ai=pts.findIndex(p=>p.focus),warn=ai>=0&&isWarn(focus),fa=ai<0?100:ai/(n-1)*100,sel=Number.isInteger(pick)&&pick>=0&&pick<n?pick:null;
   const toneOf=k=>complete||groupDone(pts[k].gr.rows)?"mint":k===ai&&warn?"warn":"blue";
   // 선·면을 나누는 지점: 강조 지점, 강조 기준가가 없으면(기준가 없는 부분 체결 등) 마지막 완료 지점(없으면 -1 = 모두 예정).
   const cutK=ai>=0?ai:pts.reduce((b,p,k)=>groupDone(p.gr.rows)?k:b,-1),fc=cutK<0?0:cutK/(n-1)*100;
-  // 표식: 칩을 고르면 회차 기준가, 아니면 평단과 같은 현재 x. 평단이 없는 경우 기존 기준가 곡선 위 현재가를 찾는다.
+  // 선택한 칩은 주 곡선의 같은 기준가 점에, 현재가는 위에서 구한 가격축 위치에 놓는다.
   const mk=(()=>{
     if(sel!==null){
-      const p=pts[sel],historical=pastOf(p),price=historical&&rows[p.pastIndex].price>0?rows[p.pastIndex].price:p.row.price;
-      return {x:main[sel].x,y:Y(price),k:sel,price,avg:historical?.v??avgOf(p),exact:historical?.exact??avgOf(p,avg?.exact),converted:historical?.converted,historical:!!historical,tone:toneOf(sel)};
+      const p=pts[sel],historical=pastOf(p);
+      return {...main[sel],k:sel,price:basis[sel],avg:historical?.v??avgOf(p),exact:historical?.exact??avgOf(p,avg?.exact),converted:historical?.converted,historical:!!historical,tone:toneOf(sel)};
     }
     const base=ai>=0?ai:n-1,avgNow=avg?.now??avgOf(pts[base]),exact=avg?.now>0?avg.exact?.now:avgOf(pts[base],avg?.exact),tone=complete?"mint":warn?"warn":"blue";
-    if(present&&now>0)return {x:present.x,y:Y(now),k:null,price:now,avg:avg.now,exact,tone};
-    if(!(now>0))return {x:main[base].x,y:main[base].y,k:base,price:pts[base].row.price,avg:avgNow,exact,tone:toneOf(base)};
-    const ty=Y(now);let best=null;
-    for(let k=0;k<n-1;k++){const q=ctrl(main,k);let prev=at(q,0);for(let i=1;i<=48;i++){const cur=at(q,i/48);if((prev.y-ty)*(cur.y-ty)<=0){const t=prev.y===cur.y?0:(ty-prev.y)/(cur.y-prev.y),x=prev.x+(cur.x-prev.x)*t,d=Math.abs(k+.5-base);if(!best||d<best.d)best={x,y:ty,d};break;}prev=cur;}}
-    if(best){const k=main.findIndex(p=>Math.abs(p.x-best.x)<.5);return {x:best.x,y:best.y,k:k>=0?k:null,price:now,avg:avgNow,exact,tone};}
-    const k=pts.reduce((b,p,i)=>Math.abs(p.row.price-now)<Math.abs(pts[b].row.price-now)?i:b,0);return {x:main[k].x,y:main[k].y,k,price:now,avg:avgNow,exact,tone};
+    if(current){
+      const k=main.findIndex(p=>Math.abs(p.x-current.x)<.05&&Math.abs(p.y-current.y)<.05);
+      return {...current,k:k<0?null:k,price:now,avg:avgNow,exact,tone};
+    }
+    return {...main[base],k:base,price:basis[base],avg:avgNow,exact,tone:toneOf(base)};
   })();
   const st=(o,c,a=1)=>`<stop offset="${Math.max(0,Math.min(100,o)).toFixed(1)}%" style="stop-color:${c};stop-opacity:${a}"/>`; // 색은 style(CSS)로 넣어 var()를 모든 브라우저가 읽게 한다
   const stroke=complete?st(0,"var(--bpc-mint)")+st(100,"var(--bpc-mint)"):ai<0?(cutK<0?st(0,"var(--bpc-blue)")+st(100,"var(--bpc-blue)"):st(0,"var(--bpc-mint)")+st(fc,"var(--bpc-mint)")+st(fc+6,"var(--bpc-blue)")+st(100,"var(--bpc-blue)")):warn?st(0,"var(--bpc-mint)")+st(fa-14,"var(--bpc-mint)")+st(fa-5,"var(--bpc-orange)")+st(fa+5,"var(--bpc-orange)")+st(fa+12,"var(--bpc-blue)")+st(100,"var(--bpc-blue)"):st(0,"var(--bpc-mint)")+st(fa,"var(--bpc-mint)")+st(fa+6,"var(--bpc-blue)")+st(100,"var(--bpc-blue)");
@@ -1143,8 +1194,7 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
   // 현재가의 말풍선은 현재 보유 평단이다. 아직 살 분량이 들어간 곡선 위에 다른 값을 가리키는 점을 얹지 않는다.
   const avgMark=present&&present.x!==avgEnd?.x?{x:present.x,y:Y(present.v)}:null;
   const dotBoxes=[avgEnd,avgMark].filter(Boolean).map(({x,y})=>[x-3.6,y-3.6,x+3.6,y+3.6]);
-  const segments=(list,monotone=false)=>list.slice(1).map((_,k)=>ctrl(list,k,monotone));
-  const mainCurves=segments(main),avgCurves=avgD?segments(avgPts,true):[],curves=[...mainCurves,...avgCurves];
+  const curves=[...mainCurves,...avgCurves];
   const mid=(a,b)=>({x:(a.x+b.x)/2,y:(a.y+b.y)/2});
   // 베지어 곡선은 제어점의 범위 안에 있다. 글자 상자와 만나는 부분만 나눠 좁혀 간다.
   function curveHits(q,box,depth=0){
@@ -1191,7 +1241,7 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
     return positions[0][1]>0?scan(last,-1):scan(first,1);
   }
   const txt=(x,y,t,cls,anchor)=>`<text x="${f(x)}" y="${f(y)}" class="${cls}" text-anchor="${anchor}">${t}</text>`;
-  const startText=rowPt(pts[0].row.price),endText=rowPt(pts.at(-1).row.price);
+  const startText=rowPt(basis[0]),endText=rowPt(basis.at(-1));
   const labelBox=(l,r)=>y=>[l,y-12,r,y+4]; // 12px Pretendard의 기준선 아래까지 포함한다.
   const startBox=labelBox(2,2+textW(startText)),endBox=labelBox(W-textW(endText),W);
   const finText=avgEnd?`최종 ${avgPt(avg.end,avg.exact?.end)}`:"",finBox=labelBox(W-textW(finText),W);
@@ -1208,7 +1258,7 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
   }
   // 위 자리에서 본체가 면의 영역에 들어가면, 곡선 자체와 만나지 않아도 면에 통째로 가릴 수 있다.
   function coversArea(box){
-    const [l,t,r,b]=box,left=Math.max(l,main[0].x),right=Math.min(r,lastP.x);
+    const [l,t,r,b]=box,left=Math.max(l,drawStart.x),right=Math.min(r,drawEnd.x);
     if(left>=right||b<0||t>H)return false;
     if(mainCurves.some(q=>curveHits(q,box)))return true;
     const x=(left+right)/2,q=mainCurves.find(q=>q[3].x>=x);
@@ -1264,7 +1314,7 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
       H=Math.max(H,Math.ceil(place[1][3]+3));
     }
   }
-  const area=`${mainD} L${f(lastP.x)} ${H} L${f(main[0].x)} ${H}Z`;
+  const area=`${mainD} L${f(drawEnd.x)} ${H} L${f(drawStart.x)} ${H}Z`;
   tipBox=place[1];
   const {sy,ey,fy}=labels();
   let marks="";
@@ -1272,9 +1322,9 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
   if(sy!==undefined)marks+=txt(2,sy,escA(startText),"bp-t mint","start");
   if(ey!==undefined)marks+=txt(W,ey,escA(endText),`bp-t ${complete?"mint":"blue"}`,"end");
   if(avgEnd){const e=avgEnd;
-    marks+=`<circle cx="${f(e.x)}" cy="${f(e.y)}" r="3.6" class="bp-avg-dot"/>`+(fy===undefined?"":txt(W,fy,escA(finText),"bp-t mint","end"));}
-  if(avgMark)marks+=`<circle cx="${f(avgMark.x)}" cy="${f(avgMark.y)}" r="3.6" class="bp-avg-dot"/>`;
-  marks+=`<circle cx="${f(mk.x)}" cy="${f(mk.y)}" r="12" class="bp-halo ${mk.tone}"/><circle cx="${f(mk.x)}" cy="${f(mk.y)}" r="6.5" class="bp-core ${mk.tone}"/>`;
+    marks+=`<circle cx="${fx(e.x)}" cy="${f(e.y)}" r="3.6" class="bp-avg-dot"/>`+(fy===undefined?"":txt(W,fy,escA(finText),"bp-t mint","end"));}
+  if(avgMark)marks+=`<circle cx="${fx(avgMark.x)}" cy="${f(avgMark.y)}" r="3.6" class="bp-avg-dot"/>`;
+  marks+=`<circle cx="${fx(mk.x)}" cy="${f(mk.y)}" r="12" class="bp-halo ${mk.tone}"/><circle cx="${fx(mk.x)}" cy="${f(mk.y)}" r="6.5" class="bp-core ${mk.tone}"/>`;
   const pos=`left:${((mk.x+tipShift)/W*100).toFixed(2)}%`;
   const tip=`<div class="bp-tip ${place[0]==="up"?align:place[0]==="down"?`${align} below`:place[0]}${front?" front":""}" style="${pos};top:${((mk.y+tipDrop)/H*100).toFixed(2)}%${tipShift?`;--bp-tip-arrow-shift:${f(-tipShift)}px`:""}"><b>${escA(priceText)}</b>${avgText?`<span>${escA(avgText)}</span>`:""}<i aria-hidden="true"></i></div>`;
   const label=p=>p.gr.key==="end"?"목표가":p.row.line?bpShort(movingLineText(p.row.line.line)):movingLineText(p.row.label);
@@ -1287,10 +1337,10 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
     const cls=["bp-x",t.k===0&&"first",t.k===n-1&&"last",t.done&&"done",t.k===sel&&`sel ${toneOf(t.k)}`].filter(Boolean).join(" ");
     return `<button class="${cls}" type="button" data-curve-pick="${t.k}" data-curve-plan="${escA(id)}" aria-pressed="${t.k===sel}" aria-label="${escA(t.text)} 기준가${pastOf(pts[t.k])||avgOf(pts[t.k])>0?"와 보유 포함 평단":""} 보기${t.done?" · 매수 완료":""}" style="left:${(X(t.k)/W*100).toFixed(2)}%">${escA(t.text)}</button>`;
   }).join("");
-  const areaTop=f(Math.min(...main.map(p=>p.y))/H*100),areaStart=f((split-blend)/W*100),areaEnd=f((split+blend)/W*100);
+  const areaTop=f(Math.min(...main.map(p=>p.y),current?.y??BOT)/H*100),areaStart=f((split-blend)/W*100),areaEnd=f((split+blend)/W*100);
   const areaFill=`<div class="bp-area" aria-hidden="true" style="clip-path:url(#bpAreaClip);--bp-area-top:${areaTop}%;--bp-area-start:${areaStart}%;--bp-area-end:${areaEnd}%">
     ${split>main[0].x+.5?'<span class="bp-area-done"></span>':""}
-    ${split<lastP.x-.5?'<span class="bp-area-next"></span>':""}
+    ${split<drawEnd.x-.5?'<span class="bp-area-next"></span>':""}
   </div>`;
   return `<section class="card bp-chart" aria-label="회차 기준가 곡선"><button class="bp-chart-reset" type="button" data-curve-reset="${escA(id)}" aria-label="현재가 보기"></button>${lines?"":'<h2 class="bp-chart-title">회차 기준가</h2>'}<div class="bp-plot">${tip}${areaFill}<svg class="bp-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${n}개 지점의 기준가 곡선${avgD?`과 보유 포함 평단`:""}"><defs><linearGradient id="bpStroke" gradientUnits="userSpaceOnUse" x1="${L}" x2="${W-R}" y1="0" y2="0">${stroke}</linearGradient><clipPath id="bpAreaClip" clipPathUnits="objectBoundingBox"><path transform="scale(${1/W} ${1/H})" d="${area}"/></clipPath></defs>${avgD?`<path d="${avgD}" class="bp-avg"/>`:""}<path d="${mainD}" class="bp-line" stroke="url(#bpStroke)"/>${marks}</svg></div><div class="bp-xaxis">${ticks}</div>${avgCaption}${fallback}</section>`;
 }
