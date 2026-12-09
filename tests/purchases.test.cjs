@@ -6845,3 +6845,55 @@ test('분할 병합은 쓰기 경로와 동일한 순서의 곱셈으로 경계 
   const doc=vm.runInContext('externalData.assets(purchaseHistory.merge(split,base,base).doc)',r.ctx);
   assert.deepEqual(structuredClone(snapshotStage(doc,0).completionSnapshot),snapshotStage(split,0).completionSnapshot);
 });
+
+test('양쪽에서 분할을 다른 횟수만큼 적용하면 실제 연결되는 중간 분할만 통과시킨다',()=>{
+  const r=completionSetup(),at='2026-12-07T13:00:00.000Z',key='buy:a:first';
+  r.at(at);fillCompletion(r,0,2);
+  const base=JSON.parse(r.storage.get(completionAssetKey));
+  const apply=(d,to,exDate)=>{
+    const spec={ticker:'AAA',from:1,to,exDate};
+    return structuredClone(r.split.applySplit(r.ctx.state,d,r.split.splitPreview(r.ctx.state,d,spec),{}).assetsDoc);
+  };
+  const middle=apply(base,2,'2026-12-11'),last=apply(middle,3,'2026-12-12');
+  last.allocation.savedAt='2026-12-13T15:00:00.000Z';
+  middle.allocation.savedAt='2026-12-12T15:00:00.000Z';
+  const goal=snapshotStage(last,0).completionSnapshot;
+  assert.deepEqual(goal,[at,[['a','AAA','USD',18,16.6667]],['AAA:2026-12-11:1:2','AAA:2026-12-12:1:3']]);
+  for(const [kind,ok,edit] of [
+    ['0→2',true,()=>structuredClone(base)],
+    ['1→2',true,()=>structuredClone(middle)],
+    ['2→2',true,()=>structuredClone(last)],
+    ['가격 위조',false,()=>{const d=structuredClone(middle);snapshotStage(d,0).completionSnapshot[1][0][4]=51;return d;}],
+    ['순서 불일치',false,()=>apply(base,3,'2026-12-12')],
+    ['중간 원장의 최초 시각 불일치',false,()=>{const d=structuredClone(middle);d.allocation.trades[key].at='2026-12-07T12:00:00.000Z';return d;}],
+    ['취소 후 남은 기록',false,()=>{const d=structuredClone(middle);delete snapshotStage(d,0).completionSnapshot;return d;}]
+  ]){
+    const peer=edit();
+    for(const [left,right] of [[last,peer],[peer,last]]){
+      const original=JSON.stringify([left,right,base]);
+      Object.assign(r.ctx,{left,right,base});
+      const doc=vm.runInContext('externalData.assets(purchaseHistory.merge(left,right,base).doc)',r.ctx);
+      assert.equal(doc.allocation.trades[key].qty,12,kind);
+      assert.equal(snapshotStage(doc,0).shares,12,kind);
+      assert.deepEqual(structuredClone(snapshotStage(doc,0).completionSnapshot),ok?goal:undefined,kind);
+      assert.equal(JSON.stringify([left,right,base]),original);
+    }
+  }
+});
+
+test('옛 오프셋 원장은 백업 복원과 재로딩에서 표시를 보존하고 새 체결은 UTC를 기록한다',async()=>{
+  const r=completionSetup(),at='2026-12-09T15:00:00.000Z',offset='2026-12-10T00:00:00+09:00';
+  r.at(at);fillCompletion(r,0,2);
+  const existing=JSON.parse(r.storage.get(completionAssetKey)),key='buy:a:first';
+  assert.equal(existing.allocation.trades[key].at,at,'일반 입력은 ISO UTC');
+  existing.allocation.trades[key].at=offset;
+  const copy=JSON.stringify(existing);
+  assert.equal(await r.store.restore(existing),true);
+  assert.equal(JSON.stringify(existing),copy,'백업 원본을 다시 쓰지 않음');
+  const restored=JSON.parse(r.storage.get(completionAssetKey));
+  assert.equal(restored.allocation.trades[key].at,offset);
+  assert.deepEqual(snapshotStage(restored,0).completionSnapshot,snapshotStage(existing,0).completionSnapshot);
+  const opened=completionSetup({seed(doc){doc.allocation=structuredClone(restored.allocation);}});
+  assert.match(opened.html(),/1차 완료 평단/);
+  assert.equal(JSON.parse(opened.storage.get(completionAssetKey)).allocation.trades[key].at,offset);
+});

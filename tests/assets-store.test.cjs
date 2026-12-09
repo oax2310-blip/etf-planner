@@ -1012,3 +1012,46 @@ test('잔량을 늘린 원장도 시각이 바뀌거나 불명이면 정정 전�
     }
   }
 });
+
+test('동일 절대시각의 오프셋 표기만 달라도 같은 재완료 실측 충돌로 판정한다',()=>{
+  const h=setup(),ctx=vm.createContext(h.context),key='buy:a:s';
+  const utc='2026-12-11T15:00:00.000Z',offset='2026-12-12T00:00:00+09:00',old='2026-12-09T15:00:00.000Z';
+  const item=d=>d.allocation.groups[0].items[0],fill=d=>item(d).buyPlan.stages[0];
+  const make=(at,avg,stamp,photo=true)=>{
+    const d=fake();
+    Object.assign(item(d),{ticker:'TEST',shares:2,averagePrice:avg,buyPlan:{currency:'USD',stages:[
+      {id:'s',done:true,shares:2,plannedShares:2,price:100,actual:20,
+        ...(photo?{completionSnapshot:[utc,[['a','TEST','USD',2,avg]]]}:{})}
+    ]}});
+    Object.assign(d.allocation,{savedAt:stamp,trades:{[key]:{at,qty:2,price:100,items:[{id:'a',shares:2,execPrice:100}]}}});
+    return d;
+  };
+  const base=make(old,100,old,false);
+  base.allocation.trades[key].items[0].execPrice=95;
+  for(const [rightAt,rightPrice,rightAvg,shown,reorder] of [
+    [utc,100,98,false],[offset,100,98,false],[offset,100,98,false,true],[offset,100,99,true],
+    ['2026-12-12T00:00:00.0000+09:00',100,98,false],['2026-12-12T00:00:00.0001+09:00',100,98,true],
+    ['2026-12-11T15:00:00.001Z',100,98,true],[offset,101,98,true]
+  ]){
+    const left=make(utc,99,'2026-12-13T15:00:00.000Z'),right=make(rightAt,rightAvg,utc);
+    right.allocation.trades[key].items[0].execPrice=rightPrice;
+    if(reorder){
+      const reversed=o=>Object.fromEntries(Object.entries(o).reverse());
+      right.allocation.trades[key]=reversed(right.allocation.trades[key]);
+      right.allocation.trades[key].items[0]=reversed(right.allocation.trades[key].items[0]);
+    }
+    for(const [l,r] of [[left,right],[right,left]]){
+      const original=JSON.stringify([l,r,base]);
+      Object.assign(ctx,{l,r,base});
+      const raw=vm.runInContext('externalData.assets(mergeAssets(l,r,base).doc)',ctx);
+      assert.equal(raw.allocation.trades[key].at,utc);
+      assert.equal(raw.allocation.trades[key].items[0].execPrice,100);
+      assert.equal(item(raw).averagePrice,99);
+      const result=vm.runInContext('externalData.assets(purchaseHistory.merge(l,r,base).doc)',ctx);
+      assert.equal(JSON.stringify([l,r,base]),original);
+      assert.equal(result.allocation.trades[key].at,utc,'저장 시각 표현은 변경하지 않음');
+      assert.deepEqual(structuredClone(fill(result).completionSnapshot),shown?clone(fill(left).completionSnapshot):undefined,
+        `${rightAt}/${rightPrice}/${rightAvg}`);
+    }
+  }
+});

@@ -5756,3 +5756,80 @@ test('재완료 무효화 검증은 자산 화면과 플래너의 통합 기록 
     assert.deepEqual(stage(posted).completionSnapshot,visible?real:undefined,`${route}/${mode}/${swap}`);
   }
 });
+
+async function publishCurveCompletionFixture(route,local,remote,base){
+  if(route==='assets'){
+    let deviceStorage;
+    const r=await syncAssetOnly(local,remote,base,(ctx,storage)=>{
+      deviceStorage=storage;
+      vm.runInContext(loadFile('purchase-history.js'),ctx);
+    });
+    assert.equal(r.status.state,'done');
+    const posted=r.server.record(recordsFiles[1]),device=JSON.parse(deviceStorage.getItem(assetTradeKey)).allocation;
+    assert.deepEqual(device.groups,posted.allocation.groups);
+    assert.deepEqual(device.trades,posted.allocation.trades);
+    return posted;
+  }
+  const server=gitRecords(remote);
+  const h=makePlanHarness({realStorage:true,storage:makeStorage({
+    [plannerTradeKey]:JSON.stringify(local[0]),[assetTradeKey]:JSON.stringify(local[1]),
+  })});
+  vm.runInContext(loadFile('purchase-history.js'),h.ctx);
+  connectRecords(h,server,base);
+  await h.ctx.syncNow();
+  const posted=server.record(recordsFiles[1]);
+  const device=readPair(h)[1].allocation;
+  assert.deepEqual(device.groups,posted.allocation.groups);
+  assert.deepEqual(device.trades,posted.allocation.trades);
+  return posted;
+}
+
+test('4차 같은 절대 원장 시각인데 서로 다른 완료 평단이면 양쪽 통합 게시 모두 실측을 지운다',async t=>{
+  const key='buy:acct:s',at='2026-12-11T15:00:00.000Z',offset='2026-12-12T00:00:00+09:00';
+  const item=pair=>pair[1].allocation.groups[0].items[0];
+  const init=makePlanHarness({realStorage:true,alloc:testAllocation([{...testAsset('acct','FAKEA',2),
+    averagePrice:100,buyPlan:{stages:[{id:'s',price:99,shares:2,done:true,actual:0.0198}]}}])});
+  const base=readPair(init);
+  base[1].allocation.trades={[key]:{at:'2026-12-09T15:00:00.000Z',qty:2,price:99,items:[{id:'acct',shares:2,execPrice:99}]}};
+  for(const route of ['assets','planner'])for(const swap of [false,true]){
+    await t.test(`${route}/${swap}`,async()=>{
+      const a=plain(base),b=plain(base);
+      a[1].allocation.savedAt='2026-12-13T15:00:00.000Z';
+      b[1].allocation.savedAt='2026-12-12T15:00:00.000Z';
+      a[1].allocation.trades[key].at=at;
+      b[1].allocation.trades[key].at=offset;
+      item(a).averagePrice=99;item(b).averagePrice=98;
+      for(const [pair,cost] of [[a,99],[b,98]])item(pair).buyPlan.stages[0].completionSnapshot=[at,[['acct','FAKEA','USD',2,cost]]];
+      const posted=await publishCurveCompletionFixture(route,...(swap?[b,a]:[a,b]),base);
+      assert.equal(posted.allocation.trades[key].at,at,`${route}/${swap}`);
+      assert.equal(item([null,posted]).averagePrice,99,`${route}/${swap}`);
+      assert.equal(item([null,posted]).buyPlan.stages[0].completionSnapshot,undefined,`${route}/${swap}`);
+    });
+  }
+});
+
+test('4차 연이은 실제 분할 중간본·최종본의 동일 완료 실측을 양쪽 통합 게시에서 보존한다',async t=>{
+  const key='buy:acct:s',at='2026-11-09T15:00:00.000Z';
+  const item=pair=>pair[1].allocation.groups[0].items[0];
+  const photo=[at,[['acct','111111','KRW',3,100]]];
+  const init=makePlanHarness({realStorage:true,alloc:testAllocation([{...testAsset('acct','111111',3),
+    averagePrice:100,buyPlan:{stages:[{id:'s',price:100,shares:2,done:true,actual:0.02,completionSnapshot:photo}]}}])});
+  const base=readPair(init);
+  base[1].allocation.trades={[key]:{at,qty:2,price:100,value:0.02,items:[{id:'acct',shares:2,execPrice:100}]}};
+  const runner=splitRunner(),steps=[[1,2,{}],[1,3,{}]];
+  const pairs=[base,applySplitSeq(runner,plain(base),steps.slice(0,1),true,'curve'),applySplitSeq(runner,plain(base),steps,true,'curve')];
+  assert.deepEqual(pairs.map(pair=>pair[1].allocation.trades[key].qty),[2,4,12]);
+  assert.deepEqual(pairs.map(pair=>item(pair).buyPlan.stages[0].completionSnapshot[1][0][3]),[3,6,18]);
+  for(const route of ['assets','planner'])for(const start of [1,0,2])for(const swap of [false,true]){
+    await t.test(`${route}/${start}/${swap}`,async()=>{
+      const a=plain(pairs[start]),b=plain(pairs[2]);
+      a[1].allocation.savedAt='2026-12-12T15:00:00.000Z';
+      b[1].allocation.savedAt='2026-12-13T15:00:00.000Z';
+      const posted=await publishCurveCompletionFixture(route,...(swap?[b,a]:[a,b]),base);
+      const stage=item([null,posted]).buyPlan.stages[0],expected=item(pairs[2]).buyPlan.stages[0];
+      assert.equal(posted.allocation.trades[key].qty,12,`${route}/${start}/${swap}`);
+      assert.equal(stage.shares,12,`${route}/${start}/${swap}`);
+      assert.deepEqual(stage.completionSnapshot,expected.completionSnapshot,`${route}/${start}/${swap}`);
+    });
+  }
+});
