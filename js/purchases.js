@@ -223,8 +223,8 @@ function purchaseNotes(plan,it){
   const lines=plan.lines;if(!lines)return notes;
   const entry=lineEntry(it),selection=purchaseLineSelection(plan,entry,lineOptions(it,plan)),buys=purchaseBuys(plan),skippedKeys=new Set(selection.skipped.map(r=>r.key));
   const names=purchaseLineNames(lines),known=lineKnown(lines,entry),missing=names.filter(n=>!known.includes(n)),last=names[names.length-1];
-  const levels=purchaseLineLevels(lines,entry).filter(r=>!skippedKeys.has(r.key)),open=selection.rows.filter(r=>!r.done);
-  if(open.length&&levels.filter(r=>!buys[r.key]).length>selection.rows.filter(r=>!buys[r.key]).length)add("spaced",[lines.budget,names],"예산에 맞춰 회차 간격을 넓혀 고르게 나눴습니다.");
+  const levels=purchaseLineLevels(lines,entry).filter(r=>!skippedKeys.has(r.key));
+  if(selection.left>0&&selection.rows.some(r=>!r.done&&!buys[r.key])&&levels.filter(r=>!buys[r.key]).length>selection.rows.filter(r=>!buys[r.key]).length)add("spaced",[lines.budget,names],"예산에 맞춰 회차 간격을 넓혀 고르게 나눴습니다.");
   const above=purchaseLinesAboveLast(lines,entry);
   if(above.length)add("aboveLast",above,aboveLastNote(lines,entry,v=>priceText(v,cur)));
   if(selection.skipped.length)add("skipped",[...new Set(selection.skipped.map(r=>r.line))],skippedPurchaseText(selection.skipped));
@@ -2151,7 +2151,7 @@ function renderLines(){
   const moneyValid=[f.lineBudget,...(priced?[f.lineEnd]:[])].map(x=>moneyInputValidate(x)).every(Boolean);
   if(!moneyValid){box.innerHTML=hint("금액과 가격의 입력 범위를 확인해 주세요.");return;}
   el("lineBudgetNote").textContent=goal===null?"자산 배분에 목표 비중을 넣으면 계산합니다":`목표 ${pc(target)} ${man(goal)} − 전체 계좌 보유 ${man(value)}${spent?` + 체결 ${man(spent)}`:""} = ${man(auto)}${numIn(f.lineBudget.value)!==auto?" · 직접 고친 금액":""}`;
-  const draft=linesDraft(), {rows,skipped}=purchaseLineSelection({lines:draft,buys:purchaseDraft.buys},entry,{...lineOptions(it,purchaseDraft),currency:cur}), open=rows.filter(r=>!r.done), known=lineKnown(draft,entry);
+  const draft=linesDraft(), {rows,skipped,left}=purchaseLineSelection({lines:draft,buys:purchaseDraft.buys},entry,{...lineOptions(it,purchaseDraft),currency:cur}), open=rows.filter(r=>!r.done), known=lineKnown(draft,entry);
   const skippedKeys=new Set(skipped.map(r=>r.key));
   const out=[];
   if(!lineStartDraft())out.push(`<span class="ladder-error">시작선 기간은 1~400의 정수로 넣으세요.</span>`);
@@ -2166,7 +2166,7 @@ function renderLines(){
     out.push(`<b>${escA(startText(lineStartDraft()))}</b>부터 계산하고 기준가가 낮은 회차부터 매수합니다.`);
     if(draft.end===undefined)out.push(`<b>${escA(startText(draft.names[draft.names.length-1]))}</b>의 도달 회차까지 매수합니다.`);
     out.push(`<b>${open.length}회</b>${partial?` · 부분 체결 ${partial}회`:open.length?` · <b>${perRoundText(open)}</b>${cur==="USD"&&rate&&open.every(r=>r.amount===open[0].amount)?` <small>(약 ${priceText(open[0].amount*1e4/rate,"USD")})</small>`:""}`:""}${spent?` · 체결 ${man(spent)}`:""}`);
-    if(open.length&&purchaseLineLevels(draft,entry).filter(r=>!purchaseBuys(purchaseDraft)[r.key]&&!skippedKeys.has(r.key)).length>rows.filter(r=>!purchaseBuys(purchaseDraft)[r.key]).length)out.push('<small>예산에 맞춰 회차 간격을 넓혀 고르게 나눴습니다.</small>');
+    if(left>0&&open.some(r=>!purchaseBuys(purchaseDraft)[r.key])&&purchaseLineLevels(draft,entry).filter(r=>!purchaseBuys(purchaseDraft)[r.key]&&!skippedKeys.has(r.key)).length>rows.filter(r=>!purchaseBuys(purchaseDraft)[r.key]).length)out.push('<small>예산에 맞춰 회차 간격을 넓혀 고르게 나눴습니다.</small>');
     const aboveNote=aboveLastNote(draft,entry,v=>priceText(v,cur));if(aboveNote)out.push(`<small>${escA(aboveNote)}</small>`);
     if(skipped.length)out.push(`<small>${escA(skippedPurchaseText(skipped))}</small>`);
     if(draft.startLine&&!known.includes(draft.startLine))out.push(`<small>시작 이동평균선의 시세를 기다립니다. 저장하면 선택한 선의 시세를 수집하고, 시세가 채워진 뒤 매수 회차를 계산합니다.</small>`);
@@ -2391,16 +2391,10 @@ function purchaseLinesConfigured(it,allocation,assetPrices){
   // 기준선은 플래너 시세에서, 보유 평가·환율·추종 ETF 주수는 회차표와 같은 자산 시세에서 읽는다.
   const target=purchaseTargets(allocation,assetPrices,it,plan)[0]?.it||it;
   const trade={item:it,allocation,prices:assetPrices,currency,target,fx:assetFx(assetPrices,allocation)};
-  const selection=purchaseLineSelection(plan,quote,trade);
-  const rows=selection.rows;
-  const isOn=r=>!r.done&&purchaseAlertOn(plan,r)&&
-    (r.remainingShares>0||purchaseTrackingFill(r,it,assetPrices,trade.fx,currency,target)?.shares!==0);
-  if(rows.some(isOn))return true;
-  // 가격 경계 아래 잠시 빠진 회차도 시세가 오르면 돌아온다. 남은 예산이 있다면 켜 둔 설정을 계속 표시한다.
-  const reserved=rows.reduce((sum,r)=>sum+(r.actual||0)+(r.remainingShares>0?r.amount||0:0),0);
-  if(purchaseBudget(plan,trade)>reserved&&selection.skipped.some(isOn))return true;
-  const spent=rows.reduce((sum,r)=>sum+(r.actual||0)+(r.remainingShares>0?r.amount||0:0),0);
-  if(purchaseBudget(plan,trade)<=spent)return false;
+  const {rows,skipped,left}=purchaseLineSelection(plan,quote,trade);
+  const isOn=(r,hidden)=>purchaseAlertOn(plan,r)&&purchaseLineAlertEligible(r,hidden,trade);
+  if(rows.some(r=>isOn(r,false))||skipped.some(r=>isOn(r,true)))return true;
+  if(left<=0)return false;
   const names=purchaseLineNames(lines),ma=name=>plus(quote?.ma?.[name]),end=plus(lines.end);
   const waiting=!!(lines.startLine&&!ma(purchaseLineName(lines.startLine))||!end&&!ma(names.at(-1)));
   const buys=purchaseBuys(plan),pending=key=>!buys[key]&&purchaseAlertOn(plan,{key});

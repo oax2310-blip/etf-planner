@@ -249,7 +249,7 @@ function purchaseTrackingFill(row, it, prices, fx, currency="USD", target=it){
 // 회차 선택(화면·합계·알림 공통): 체결 기록(완료·부분 체결) + 최고 체결가를 넘는 새 회차.
 // 새 회차는 원시 기준가가 저장된 첫 체결가보다 클 때만 남기며, 체결가나 기준가를 다시 쓰지 않는다.
 // 원래 키·가격·정렬 가능한 범위 밖·부분 체결 기록은 그대로 읽으며, 목표가(end)는 맨 끝에 놓는다.
-// 부분 체결의 잔량 예산을 먼저 남기고 나머지를 새 회차에 나눈다. 제외한 새 회차는 안내와 알림 기억 보존을 위해 skipped에 둔다.
+// 부분 체결의 잔량 예산을 먼저 남기고 나머지를 새 회차에 나눈다. 새 예산(left)이 있을 때만 제외한 회차를 안내와 알림 기억 보존을 위해 skipped에 둔다.
 // 각 회차에 최소 1주(실제 추종 ETF도 같은 단위)를 남길 수 있는 최대 회차 수를 고른다. 부족하면 시작~종료 전체 구간에서 회차 간격을 고르게 넓힌다.
 // 체결한 회차도 간격 계산에 포함해 건너뛴 앞 회차를 다시 만들지 않는다. 금액은 최소 매수액을 먼저 확보하고 나머지를 가능한 한 같게 나눈다.
 // trade는 화면·알림이 쓰는 실제 종목·시세·환율·계획 통화. 필요한 시세나 환율이 없으면 기존 균등 예산을 유지하며 수량을 추정하지 않는다.
@@ -263,14 +263,16 @@ function purchaseLineSelection(plan, entry, trade={}){
     return {key,...at,price:plus(b.price),...(shares!==null?{shares}:{}),done:!remaining,actual:Math.max(0,finite(b.actual)||0),
       ...(planned?{plannedShares:planned,remainingShares:remaining,next:b.next??null,amount:remaining*(plus(b.plannedActual)??plus(b.actual)??0)/(planned||1)}:{})};
   }).filter(Boolean);
-  const budget=purchaseBudget(plan,trade), spent=records.reduce((s,r)=>s+r.actual,0), reserved=records.filter(r=>!r.done).reduce((s,r)=>s+r.amount,0), left=Math.max(0,budget-spent-reserved);
+  const budget=purchaseBudget(plan,trade), spent=records.reduce((s,r)=>s+r.actual,0), reserved=records.filter(r=>!r.done).reduce((s,r)=>s+r.amount,0);
+  // 체결 금액의 저장 정밀도(만원 소수 8자리)로 차감해 양수인 산술 잡음을 남은 예산으로 보지 않는다.
+  const left=Math.max(0,Number((budget-spent-reserved).toFixed(8)));
   const target=trade.target||(trade.item&&trade.allocation?purchaseTargets(trade.allocation,trade.prices,trade.item,plan)[0]?.it:null)||trade.item;
   const levels=purchaseLineLevels(lines,entry), currency=trade.currency||plan?.currency||(["해외","코인"].includes(entry?.kind)?"USD":"KRW"), step=target?linkStep(target):1;
   const recorded=new Map(records.map(r=>[r.key,r]));
   const frontier=records.reduce((max,r)=>Math.max(max,r.price??0),0);
   const fresh=levels.filter(r=>!recorded.has(r.key));
   const passed=r=>r.price<=frontier;
-  const skipped=fresh.filter(passed).map(r=>({...r,done:false,amount:left/fresh.length}));
+  const skipped=left>0?fresh.filter(passed).map(r=>({...r,done:false})):[];
   let open=left>0?fresh.filter(r=>!passed(r)):[];
   const amounts=new Map(), costs=new Map();
   const cost=r=>{
@@ -312,7 +314,7 @@ function purchaseLineSelection(plan, entry, trade={}){
       amounts.set(r.key,amount);remaining-=amount;
     });
   }
-  return {rows:[...records,...open.map(x=>({...x,done:false,amount:amounts.get(x.key)??left/open.length}))].sort(purchaseLinePriceOrder),skipped};
+  return {rows:[...records,...open.map(x=>({...x,done:false,amount:amounts.get(x.key)??left/open.length}))].sort(purchaseLinePriceOrder),skipped,left};
 }
 // 기존 호출 계약은 회차 배열 그대로 유지한다. 화면 안내가 필요하면 purchaseLineSelection의 skipped를 함께 읽는다.
 function purchaseLineRows(plan, entry, trade={}){
@@ -350,12 +352,17 @@ function purchaseQuoteKind(ticker){
   const t=String(ticker||"").trim().toUpperCase();
   return t==="BTC-USD"?"코인":t==="KS200"||/^[AQ]\d{6}$|^\d[0-9A-Z]{5}$/.test(t)?"국내":/^[A-Z][A-Z0-9.\-/]{0,11}$/.test(t)?"해외":null;
 }
+// 숨김 회차는 예산이 남아 재편입 가능한 설정이다. 실행용 수량은 재편입할 때 다시 계산한다.
+function purchaseLineAlertEligible(row, hidden, trade){
+  return !row.done&&(hidden||row.remainingShares>0||
+    purchaseTrackingFill(row,trade.item,trade.prices,trade.fx,trade.currency,trade.target)?.shares!==0);
+}
 // 분할매수 회차 휴대폰 알림 규칙(js/trade-alerts.js buildTradeAlertRules와 같은 모양): 종목 코드가 있고 가격이 있는 미완료 회차 중 알림을 켠 것.
 // quiet=true(수집 작업만)면 알림을 끈 미완료 회차도 notify:false로 더한다(도달 알림 없이 미체결 재알림만). 체결이 없는 매수대기는 켤 때만.
 // 직접 입력 회차는 바로 앞 미완료 회차를 after로 잇는다(알림 OFF도 포함).
 // 수집기는 선행 회차의 가격 도달을 기억한 뒤 후행 최초·재도달·재알림을 허용한다. 전량 체결을 기다리지 않으며 한 시세에서 여러 회차 도달도 가능하다.
 // 도달 후 가격이 되돌아가도 순서 해제 이력은 유지한다. 가격 없는 미완료 회차는 후행을 막으며 매수대기에는 순서 제한을 두지 않는다.
-// 이동평균선 돌파의 실제 판정은 화면과 같은 기준가순이다. 매수한 가격 이하인 미체결 회차는 hidden:true로만 내보낸다.
+// 이동평균선 돌파의 실제 판정은 화면과 같은 기준가순이다. 새 회차 예산이 남으면 매수한 가격 이하인 미체결 회차를 hidden:true로만 내보낸다.
 // 동일한 종가의 상승 조건이 가격순인 이동평균 회차에는 after가 필요 없다. 순서가 바뀌어도 새 선행 조건이 기존 도달 기억을 지우지 않는다.
 // 계획 통화(달러 계획만 currency 저장, 없으면 시세 통화 → 원화)가 종목 코드 시장 통화와 다르면 보내지 않는다.
 // 이동평균선 돌파 회차는 지금 이동평균 가격으로(이력은 단계 이름·회차로 이어져 이평선이 움직여도 다시 알리지 않음), 직접 입력 회차는 가격·방향을 바꾸면 이력이 새로.
@@ -384,7 +391,7 @@ function purchaseAlertRules(assets, prices, quiet=false){
       const hiddenKeys=new Set(selected.skipped.map(r=>r.key));
       for(const r of [...selected.rows,...selected.skipped].sort(purchaseLinePriceOrder)){
         const hidden=hiddenKeys.has(r.key);
-        if(r.done||!r.price||!hidden&&!(r.remainingShares>0)&&purchaseTrackingFill(r,it,prices,trade.fx,trade.currency,trade.target)?.shares===0)continue;
+        if(!r.price||!purchaseLineAlertEligible(r,hidden,trade))continue;
         const label=`분할매수 ${purchaseLineLabel(r)}`,revision=r.key==="end"?["end",r.price]:[r.line,r.t,r.next],on=purchaseAlertOn(plan,r);
         if(on||quiet)add(r.key,label,r.price,"up",revision,on,null,hidden);
       }

@@ -1059,6 +1059,55 @@ test('분할매수 대기 중 같은 종목의 미완료 계좌를 하나만 세
   assert.equal(second.buyPlan.stages[0].notify,undefined);
 });
 
+test('예산을 모두 쓴 돌파 계획은 완료 카드와 편집 미리보기에서 재편입을 안내하지 않는다',()=>{
+  const r=setup({budget:100,names:['25일선','50일선'],end:null,price:12000,ma:{'25일선':10000,'50일선':12000},seed(doc,item){
+    item.buyPlan.lines.startLine='25일선';
+    item.buyPlan.buys={'50일선:0':{price:12000,shares:83,plannedShares:83,actual:100}};
+    item.buyPlan.notify={stages:true};
+  }});
+  const before=JSON.stringify(r.doc),notice=/이미 체결한 최고 기준가 이하/;
+  r.edit();
+  assert.doesNotMatch(r.html(),notice);
+  assert.doesNotMatch(r.element('lineResult').innerHTML,notice);
+  assert.equal(r.input('[data-purchase-alert-all]').getAttribute('aria-checked'),'false');
+  assert.equal(r.rules().length,0);
+  assert.equal(JSON.stringify(r.doc),before);
+});
+
+test('확정 잔량만 남은 돌파 계획은 체결을 유지하고 새 예산 간격을 안내하지 않는다',()=>{
+  const r=setup({budget:120,names:['25일선','50일선'],end:null,price:12000,ma:{'50일선':12000},seed(doc,item){
+    item.buyPlan.notify={stages:true};
+  }});
+  r.change('[data-purchase-buy-shares][data-key="50일선:0"]',50);
+  const fill=r.item.buyPlan.buys['50일선:0'];
+  assert.deepEqual([fill.shares,fill.plannedShares,fill.actual,fill.plannedActual],[50,100,60,120]);
+  r.prices.stocks[r.item.ticker].ma['25일선']=10000;r.render();r.edit();
+  const notice=/예산에 맞춰 회차 간격을 넓혀|이미 체결한 최고 기준가 이하/;
+  assert.doesNotMatch(r.html(),notice);
+  assert.doesNotMatch(r.element('lineResult').innerHTML,notice);
+  assert.match(r.element('lineResult').innerHTML,/부분 체결 1회/);
+  assert.deepEqual(Array.from(r.rules(),x=>[x.id,!!x.hidden]),[['trade:buy:a:50일선:0',false]]);
+});
+
+test('여러 숨김 회차는 각각의 안분액이 아니라 숨김 규칙 설정대로 스위치를 표시하고 끌 수 있다',()=>{
+  const r=setup({budget:100,names:['25일선','50일선','60일선','80일선'],end:null,price:62000,ma:{
+    '25일선':50000,'50일선':55000,'60일선':58000,'80일선':65000
+  },seed(doc,item){
+    item.buyPlan.buys={'80일선:0':{price:65000,shares:14,plannedShares:14,actual:90}};
+    item.buyPlan.notify={stages:true};
+  }});
+  const switch_=()=>r.input('[data-purchase-alert-all]');
+  assert.equal(r.rules().filter(x=>x.hidden).length,9);
+  assert.equal(switch_().getAttribute('aria-checked'),'true');
+  assert.equal(switch_().dataset.on,'off');
+  switch_().onclick();
+  assert.equal(switch_().getAttribute('aria-checked'),'false');
+  assert.equal(r.rules().length,0);
+  const quote=r.prices.stocks[r.item.ticker];quote.ma['25일선']=67000;quote.ma['80일선']=75000;
+  r.render();assert.ok(r.input('[data-purchase-buy-shares][data-key="25일선:0"]'),'시세가 오른 회차가 다시 편입된다');
+  assert.equal(r.rules().length,0,'기준가가 다시 올라온 뒤에도 끈 설정 유지');
+});
+
 test('마지막 이평선 시세가 빠져도 미체결 목표가가 있으면 분할매수 알림을 표시한다',()=>{
   const r=setup({names:['25일선','60일선'],ma:{'25일선':9000},budget:50,end:15000});
   const plan=r.item.buyPlan,quote=r.prices.stocks[r.item.ticker];

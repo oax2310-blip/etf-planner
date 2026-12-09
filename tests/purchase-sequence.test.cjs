@@ -37,6 +37,35 @@ test('가격으로 빠진 회차는 ON·OFF 모두 숨김 규칙으로 남고 �
   }
 });
 
+test('예산 소진 또는 고정 잔량 예약으로 새 예산이 0이면 숨김 규칙을 내보내지 않는다',()=>{
+  const entry={kind:'국내',asOf:'2026-01-02',close:12000,ma:{'25일선':10000,'50일선':12000}};
+  const prices={stocks:{'111111':entry}};
+  for(const partial of [false,true]){
+    const plan={lines:{names:['25일선','50일선'],budget:100},notify:{stages:true},buys:{
+      '50일선:0':{price:12000,...(partial?{shares:50,plannedShares:100,actual:50,plannedActual:100}:{shares:83,plannedShares:83,actual:100})}
+    }};
+    const doc=assets(item('a','111111',plan)),before=JSON.stringify(doc);
+    assert.deepEqual(keys(purchaseLineSelection(plan,entry).skipped),[]);
+    const expected=partial?[['trade:buy:a:50일선:0',false]]:[];
+    for(const quiet of [false,true])
+      assert.deepEqual(purchaseAlertRules(doc,prices,quiet).map(r=>[r.id,!!r.hidden]),expected);
+    assert.equal(JSON.stringify(doc),before);
+  }
+});
+
+test('8자리 원장 잔액의 부동소수점 오차는 완료로, 실제 한 단위의 잔액은 미완료로 계산한다',()=>{
+  const plan={lines:{names:['25일선','50일선'],end:7000,budget:.8},notify:{stages:true},buys:{
+    '25일선:0':{price:1000,shares:1,actual:.1},end:{price:7000,shares:1,actual:.7}
+  }};
+  const entry={kind:'국내',asOf:'2026-01-02',close:7000,ma:{'25일선':1000,'50일선':5000}};
+  const stats=()=>purchaseLineSelection(plan,entry);
+  assert.equal(stats().left,0);
+  assert.deepEqual(stats().skipped,[]);
+  plan.lines.budget=.80000001;
+  assert.equal(stats().left,.00000001);
+  assert.ok(stats().skipped.length>0);
+});
+
 const progressPlan=()=>({lines:{names:['60선','80선','80일선','100일선'],budget:1,end:200},notify:{stages:true}});
 const progressQuote=()=>({kind:'국내',asOf:'2026-01-02',close:150,ma:{'60선':100,'80선':100.008,'80일선':140,'100일선':170}});
 
@@ -97,7 +126,7 @@ test('목표가 이하 진도·예산 0·가격 없는 옛 체결과 완료 목�
   plan.lines.end=10500;plan.buys={'25주선:0':{actual:100,price:10500}};
   let selection=purchaseLineSelection(plan,entry);
   assert.deepEqual(keys(selection.rows),['25주선:0']);
-  assert.deepEqual(keys(selection.skipped),['60개월선:0','end'],'예산이 없어도 지난 회차 키는 남긴다');
+  assert.deepEqual(keys(selection.skipped),[],'예산을 소진하면 지난 회차도 끝낸다');
   plan.buys={end:{actual:.5,price:9000},'25주선:0':{actual:.1}};
   selection=purchaseLineSelection(plan,entry);
   assert.deepEqual(keys(selection.rows),['60개월선:0','25주선:0','end']);
