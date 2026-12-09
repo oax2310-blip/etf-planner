@@ -653,13 +653,19 @@ function purchaseHistoricalQuote(id,code){
     !row?.dismissed&&linkTicker(row?.ticker)===linkTicker(code)&&!(manualAt>Date.parse(row.appliedAt))))return null;
   return quote;
 }
+// 저장 검증이 허용하는 미입력 값과 0주만 있는 스냅샷은 평단 계산의 근거가 아니다.
+function purchaseHistoricalHoldings(snapshot){
+  if(!externalData.purchaseCompletion(snapshot))return null;
+  const positions=snapshot[1];
+  if(positions.some(row=>row[3]===null||row[3]>0&&row[4]===null))return null;
+  const holdings=positions.filter(row=>row[3]>0);
+  return holdings.length?holdings:null;
+}
 // 완료할 때 저장한 실제 계좌만 읽는다. 계좌를 옮기거나 지워도 현재 계좌에서 과거 수량을 다시 만들지 않는다.
 function purchaseHistoricalAverage(snapshot,it,cur,now,fx){
-  if(!externalData.purchaseCompletion(snapshot))return null;
-  const [at,positions,units=[]]=snapshot;
-  if(positions.some(row=>row[3]===null||row[3]>0&&row[4]===null))return null;
-  const holdings=positions.filter(row=>row[3]>0),ticker=linkTicker(it.ticker);
-  if(!holdings.length)return null;
+  const holdings=purchaseHistoricalHoldings(snapshot);
+  if(!holdings)return null;
+  const [at,,units=[]]=snapshot,ticker=linkTicker(it.ticker);
   // 분할 적용에서 이 완료 기록을 제외하면 옛 단위가 남는다. 옛 수량·평단으로 새 시세를 환산하지 않는다.
   const required=new Map(), actual=new Set(holdings.map(([,code])=>linkTicker(code)));
   for(const row of typeof state==="object"&&Array.isArray(state.splitLog)?state.splitLog:[]){
@@ -864,11 +870,11 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
       const part={a,delta,price,at,needsBasis,fresh:entry.avgFresh===true};
       a.entries.push(part);event.parts.push(part);
     }
-    // 완료 순서를 입증하는 기준과 결제액을 입증하는 기준은 별개다. 대표 체결가와 개별
-    // 체결가가 달라도 전체 행의 단위·실제 단가·합계 수량을 확인하면 결제액 대조는 가능하다.
-    // 회차·원장 어느 한쪽의 반증도 다른 금액으로 덮지 않고, 옛 거래에 현재 환율을 쓰지 않는다.
-    if(paymentCost>0&&(entries.length===1||
-      homogeneous&&qty!==null&&!shareMismatch(accounts.get(related[0].id),qty,combined))){
+    // 완료 순서·총수량 표식과 달리, 원화 결제액의 반증에는 실제 반영 행의 수량과
+    // 단가를 쓴다. 미명시 해외 체결에서 원장 일부만 연결돼 있으면 전체 결제액과
+    // 비교할 수 없으므로 통화를 추정하지 않는다. 현재 환율로 옛 금액을 역산하지 않는다.
+    if(paymentCost>0){
+      if(!homogeneous)return fail(currencyMissing);
       const wonValues=[source.actual,plus(rec.value)];
       if([paymentCost,orderCost].some(cost=>cost>0&&Number.isFinite(cost)&&wonValues.some(won=>
         won!==null&&Math.abs(won*1e4-cost)<=cost*0.0005)))return fail(currencyMissing);
@@ -1404,8 +1410,8 @@ function renderPurchases(replay){
     </div>`;
     const rawQuote=quoteOf(it),reference=rawQuote?.currency===cur?rawQuote.close:null;
     const accounts=targetsOf(it,plan,s),accountItems=accounts.map(r=>r.it);
-    const measured=rows.map(r=>r.done?purchaseHistoricalAverage(
-      (r.line?purchaseBuys(plan)[r.line.key]:r.stage)?.completionSnapshot,it,cur,reference,s.fx):null);
+    const measuredSnapshots=rows.map(r=>r.done?(r.line?purchaseBuys(plan)[r.line.key]:r.stage)?.completionSnapshot:null);
+    const measured=measuredSnapshots.map(snapshot=>purchaseHistoricalAverage(snapshot,it,cur,reference,s.fx));
     const estimated=rows.some((r,i)=>r.done&&!measured[i])
       ?purchaseEstimatedSnapshots(rows,accountItems,s.fx,doc.allocation?.trades,typeof state==="object"&&Array.isArray(state.splitLog)?state.splitLog:[])
       :null;
@@ -1488,8 +1494,12 @@ function renderPurchases(replay){
       return `<div class="bp-due"><div class="bp-due-head"><i class="bp-pulse"></i><b>기준가 도달 · 체결 대기</b><span><em>${qtyOf(sum,dueRows[0].tradeItem)}</em>${amt!==null?` · 약 ${wonAmount(amt)}`:""}</span></div>${dueRows.slice(0,3).map(r=>`<div class="bp-due-row"><div><b>${label(r)}</b><small>기준가 ${rowPt(r.price)} · 현재 <i>${gapOf(r)}</i></small></div><span class="q">${qtyOf(r.plannedShares||0,r.tradeItem)}</span><button class="btn bp-act-btn" type="button" data-purchase-act="${id}" ${r.attr}${blockedOf(r)?" disabled":""}>체결</button></div>`).join("")}${dueRows.length>3?`<p class="bp-due-more">외 ${dueRows.length-3}회는 아래 회차표에서 체결하세요</p>`:""}${next&&nextGap?`<p class="bp-due-foot">그다음 <b>${escA(movingLineText(next.label))} ${rowPt(next.price)}</b> · ${nextGap.text} 남음</p>`:""}</div>`;})():"";
     const fallback=complete&&!unit?`<p class="price-chart-fallback">${escA(purchaseChartData.fallbackMessage(history))}</p>`:"";
     const avg=unit?{}:purchaseAverages({rows,items:accountItems,it,sum,now:reference,cur,fx:s.fx,trades:doc.allocation?.trades});
-    const pastHint=rows.some((r,i)=>r.done&&!past[i])&&
-      `<p class="bp-average-note">${escA(`지난 평단 · ${estimated?.reason??"당시 평단을 확인할 수 없는 회차 제외"}`)}</p>`;
+    const pastExcluded=rows.some((r,i)=>r.done&&!past[i]);
+    // 계산할 보유 내역이 있어도 환산·시세·분할로 표시할 수 없는 회차는 기록 부족으로 단정하지 않는다.
+    const unavailableSnapshot=rows.some((r,i)=>r.done&&!past[i]&&(
+      purchaseHistoricalHoldings(estimated?.snapshots.get(r.key))||purchaseHistoricalHoldings(measuredSnapshots[i])));
+    const pastReason=(unavailableSnapshot?null:estimated?.reason)??"당시 평단을 확인할 수 없는 회차 제외";
+    const pastHint=pastExcluded&&`<p class="bp-average-note">${escA(`지난 평단 · ${pastReason}`)}</p>`;
     const avgHint=[avg.reason&&`예상 평단 · ${avg.reason}`,
       past.some(p=>p?.estimated)&&"지난 평단 · 체결 기록으로 추정한 회차 포함"
     ].filter(Boolean).map(hint=>`<p class="bp-average-note">${escA(hint)}</p>`).join("")+(pastHint||"");

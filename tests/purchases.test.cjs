@@ -7265,3 +7265,103 @@ test('계좌별 매입원가가 불명확한 다계좌 원장은 앞 회차 평�
     assert.equal(JSON.stringify(r.doc),before);
   }
 });
+
+test('완전한 다계좌 원장의 원화 결제액 대조는 원장 총수량 표식과 독립적이다',()=>{
+  for(const [qty,linked,explicit,won] of [[undefined,true,false,true],[6,true,false,true],[5,false,false,true],
+    [5,false,false,false],[undefined,true,false,false],[6,true,false,false],[5,false,true,true]]){
+    const r=setup({manual:true,currency:'USD',price:95,completionHistory:true,seed(doc,it){
+      it.shares=14;it.averagePrice=1450/14;
+      if(linked){
+        it.buyPlan.buyPriority=['a','b'];
+        doc.allocation.groups[0].items.push({id:'b',ticker:'AAA',shares:12,averagePrice:105});
+      }
+      it.buyPlan.stages=[
+        {id:'first',price:100,shares:1,plannedShares:1,done:true,actual:10,tradeCurrency:'USD'},
+        {id:'second',price:108,shares:5,plannedShares:5,done:true,actual:won?(linked?.054:.05):54},
+        {id:'next',price:140,shares:1}
+      ];
+      doc.allocation.trades={
+        'buy:a:first':{at:'2026-02-02T16:00:00Z',qty:1,currency:'USD',price:100,items:[{id:'a',shares:1,execPrice:100}]},
+        'buy:a:second':{at:'2026-02-03T16:00:00Z',...(qty!==undefined?{qty}:{}),price:108,
+          ...(explicit?{currency:'USD'}:{}),items:[{id:'a',shares:3,execPrice:100},{id:'b',shares:2,execPrice:120}]}
+      };
+    }});
+    r.chartSource({purchaseCharts:{AAA:{daily:['2026-02-02,100,125,98,102,1000','2026-02-03,100,121,99,120,1000']}}});
+    const before=JSON.stringify(r.doc),label=[qty,linked,explicit,won].join('/');
+    r.render();
+    if(explicit||linked&&!won)assert.ok(estimatedDot(r.html(),0),label);
+    else{
+      assert.equal(estimatedDot(r.html(),0),undefined,label);
+      assert.match(r.html(),/지난 평단 · 통화 근거 없음/,label);
+    }
+    assert.equal(JSON.stringify(r.doc),before);
+  }
+});
+
+test('유효한 실측·원장 스냅샷의 환율·시세·분할 제외는 곡선·봉·차트 없음에서 한 번만 안내한다',()=>{
+  for(const [source,missing] of [['estimated','fx'],['estimated','quote'],['measured','fx'],['measured','split']]){
+    for(const view of ['곡선','봉','차트 없음']){
+      const r=legacyCurveLedger({tracking:true});
+      if(source==='measured'){
+        for(const b of r.item.buyPlan.stages.filter(s=>s.done)){
+          const rec=r.doc.allocation.trades['buy:a:'+b.id];
+          b.completionSnapshot=[rec.at,[['a','222222','KRW',1,14000],['empty','222222','KRW',0,null]]];
+        }
+        r.doc.allocation.trades={};
+      }
+      if(view!=='곡선')r.item.buyPlan.stages.pop();
+      if(view==='봉')r.chartSource(sampleChart(r.item.ticker,500));
+      if(view==='차트 없음')r.item.buyPlan.stages.pop();
+      if(missing==='fx')r.prices.fx.close=null;
+      if(missing==='quote')delete r.prices.stocks['222222'];
+      if(missing==='split')r.ctx.state.splitLog=[{ticker:'222222',exDate:'2026-02-07',appliedAt:'2026-02-07T08:00:00.000Z',from:1,to:2}];
+      const before=JSON.stringify(r.doc),label=[source,missing,view].join('/');
+      r.render();
+      const html=r.html();
+      assert.equal(html.includes('class="card bp-chart"'),view==='곡선',label);
+      assert.equal(html.includes('data-purchase-price-chart'),view==='봉',label);
+      assert.doesNotMatch(html,/data-completed-average=/,label);
+      assert.deepEqual(html.match(/지난 평단 · [^<]+/g),['지난 평단 · 당시 평단을 확인할 수 없는 회차 제외'],label);
+      assert.equal(JSON.stringify(r.doc),before);
+    }
+  }
+});
+
+for(const [kind,reason] of [
+  ['평균매수가 미입력','계좌 평균매수가 미입력'],
+  ['금액 관리','수량 없는 금액 관리 계좌'],
+  ['다계좌 일부 평균매수가 미입력','계좌 평균매수가 미입력'],
+  ['다계좌 일부 금액 관리','수량 없는 금액 관리 계좌']
+]){
+  test('불완전한 실측 스냅샷은 지난 평단 제외 사유를 가리지 않는다: '+kind,()=>{
+    const r=setup({manual:true,completionHistory:true,seed(doc,it){
+      it.shares=5;
+      it.buyPlan.stages=[{id:'first',price:10000,shares:1},{id:'next',price:12000,shares:1}];
+      if(kind==='금액 관리'){
+        delete it.shares;it.amount=5;
+      }else if(kind.startsWith('다계좌')){
+        it.averagePrice=10000;it.buyPlan.buyPriority=['a','b'];
+        doc.allocation.groups[0].items.push({id:'b',ticker:'111111',...(kind.endsWith('금액 관리')?{amount:5}:{shares:2})});
+      }
+    }});
+    r.change('[data-purchase-done][data-stage="0"]',true);
+    const snapshot=r.item.buyPlan.stages[0].completionSnapshot;
+    assert.ok(snapshot,kind);
+    r.ctx.captured=snapshot;
+    assert.equal(vm.runInContext('externalData.purchaseCompletion(captured)',r.ctx),true,kind);
+    const accounts=structuredClone(snapshot[1]);
+    assert.deepEqual(accounts,kind==='금액 관리'?[['a','111111','KRW',null,null]]:
+      kind.startsWith('다계좌')?[['a','111111','KRW',6,10000],['b','111111','KRW',kind.endsWith('금액 관리')?null:2,null]]:
+      [['a','111111','KRW',6,null]],kind);
+    assert.deepEqual(r.html().match(/지난 평단 · [^<]+/g),['지난 평단 · '+reason],kind);
+    assert.doesNotMatch(r.html(),/data-completed-average=/,kind);
+  });
+}
+
+test('0주 실측 스냅샷은 평균 계산의 근거가 아니며 구체적인 원장 제외 사유를 유지한다',()=>{
+  const r=legacyCurveLedger({holdings:0,edit(doc,it){
+    it.buyPlan.stages[0].completionSnapshot=['2026-02-01T08:00:00.000Z',[['a','111111','KRW',0,null]]];
+  }});
+  assert.deepEqual(r.html().match(/지난 평단 · [^<]+/g),['지난 평단 · 원장과 계좌 수량 불일치']);
+  assert.doesNotMatch(r.html(),/data-completed-average=/);
+});
