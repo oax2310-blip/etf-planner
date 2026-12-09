@@ -6282,24 +6282,66 @@ test('계획을 이전한 옛 원장의 전체 수량을 일부 계좌 증감으
     assert.equal(estimatedDot(r.html(),1),expected);
   }
 });
-test('옛 백업에서 0주로 정정한 손절도 뒤 매수와 섞이면 이전 원가 대조에 쓰지 않는다',()=>{
+function legacyZeroSale({key='cut:rounding:0',qty=1,items=[{id:'a',shares:0,exact:-.333333333333}],averagePrice=12888.8888889}={}){
   const r=setup({manual:true,price:8000,completionHistory:true,seed(doc,it){
     // 2주@10000 → 매수 1주@14000 → 손절 1주 → 매수 1주@16000.
     // 옛 편집으로 손절 반영 1주를 되돌렸지만 평단은 정정 전 12888.8888889 그대로인 백업.
-    Object.assign(it,{shares:4,averagePrice:12888.8888889});
+    Object.assign(it,{shares:4,averagePrice});
     it.buyPlan.stages=[{id:'first',price:14000,shares:1,done:true,actual:1.4},
       {id:'second',price:16000,shares:1,done:true,actual:1.6},{id:'next',price:18000,shares:1}];
     doc.allocation.trades={
       'buy:a:first':{at:'2026-02-01T08:00:00Z',qty:1,currency:'KRW',price:14000,items:[{id:'a',shares:1}]},
-      'cut:rounding:0':{at:'2026-02-02T08:00:00Z',qty:1,price:9000,items:[{id:'a',shares:0,exact:-.333333333333}]},
+      [key]:{at:'2026-02-02T08:00:00Z',qty,price:9000,items},
       'buy:a:second':{at:'2026-02-03T08:00:00Z',qty:1,currency:'KRW',price:16000,items:[{id:'a',shares:1}]}
     };
   }});
   r.render();
+  return r;
+}
+
+test('옛 백업에서 0주로 정정한 손절도 뒤 매수와 섞이면 이전 원가 대조에 쓰지 않는다',()=>{
+  const r=legacyZeroSale();
   assert.equal(estimatedDot(r.html(),0),undefined);
   assert.equal(estimatedDot(r.html(),1),undefined);
   assert.match(r.html(),historicalAverageNote);
 });
+
+for(const side of ['cut','sell']){
+  for(const [name,qty,items] of [
+    ['삭제 계좌',1,[{id:'a',shares:0},{id:'removed',shares:-1}]],
+    ['계좌 단위 초과',2,[{id:'a',shares:0}]],
+    ['계좌 체결량과 실제 증감 불일치',1,[{id:'a',shares:0,qty:1}]]
+  ]){
+    test(`옛 ${side} 0주 원장: ${name} 근거도 이전 평단 역산을 막는다`,()=>{
+      const r=legacyZeroSale({key:`${side}:rounding:0`,qty,items});
+      assert.equal(estimatedDot(r.html(),0),undefined,'11851원으로 오염된 최초 추정점을 표시하지 않는다');
+      assert.equal(estimatedDot(r.html(),1),undefined);
+      assert.match(r.html(),historicalAverageNote);
+    });
+  }
+}
+test('불확실성 근거 없는 0주 행은 정상적인 이전·이후 추정점을 막지 않는다',()=>{
+  for(const entry of [{id:'a',shares:0},{id:'a',shares:0,qty:0}]){
+    const r=legacyZeroSale({items:[entry],averagePrice:12500});
+    assert.equal(estimatedDot(r.html(),0),'1차 추정 평단 · ₩11333');
+    assert.equal(estimatedDot(r.html(),1),'2차 추정 평단 · ₩12500');
+    assert.doesNotMatch(r.html(),historicalAverageNote);
+  }
+});
+
+for(const side of ['buy','rebuy']){
+  test(`옛 ${side} 0주 원장도 뒤 매도와 섞이면 이전 평단 역산을 막는다`,()=>{
+    const r=legacyZeroSale({items:[{id:'a',shares:-1}],averagePrice:12888.8888889});
+    r.item.shares=3;
+    const trades=r.doc.allocation.trades;
+    trades[`${side}:rounding:0`]={at:'2026-02-02T07:00:00Z',qty:2,currency:'KRW',price:12000,
+      items:[{id:'a',shares:0}]};
+    r.render();
+    assert.equal(estimatedDot(r.html(),0),undefined,'불확실한 0주 매수도 뒤 매도와 엮이면 기초 원가의 근거가 아니다');
+    assert.equal(estimatedDot(r.html(),1),undefined);
+    assert.match(r.html(),historicalAverageNote);
+  });
+}
 
 test('재매수 별칭은 콜론으로 끝나는 조각이 아니라 단계명 전체만 정규화한다',()=>{
   const r=legacyCurveLedger({edit(_doc,it,trades){

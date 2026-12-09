@@ -690,7 +690,7 @@ function purchaseHistoricalAverage(snapshot,it,cur,now,fx){
 // 오래된 원장의 시각은 정정·잔량 반영에서 그대로 남을 수 있다. 부분 체결/반올림의 흔적이 있거나
 // 순서가 모호하면 완료 시각으로 사용하지 않는다. 앱 밖 매매·수동 정정 또는 흔적 없는 분할 체결은 알 수 없다.
 function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
-  const out=new Map(),plans=new Map(rows.map(r=>[r.key,r])),accounts=new Map(),events=new Map(),blocked=new Set();
+  const out=new Map(),plans=new Map(rows.map(r=>[r.key,r])),accounts=new Map(),events=new Map();
   // #574 병합 뒤 빠진 완료 스냅샷은 정정 후 무효화됐을 수 있다. 옛 체결 표시로 되살리지 않는다.
   const snapshotStart=Date.parse("2026-12-08T02:39:23Z");
   if(plans.size!==rows.length)return out;
@@ -785,15 +785,23 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
     const at=time(rec.at),seen=new Set(),source=sourceTrades.get(sourceKey);
     if(!Number.isFinite(at)||source===null)return out;
     let event=events.get(at);
-    if(!event)events.set(at,event={at,keys:[],parts:[]});
+    if(!event)events.set(at,event={at,keys:[],parts:[],uncertain:false});
     event.keys.push(key);
+    // 누적 체결·정정 원장은 최초 시각을 유지할 수 있다. 삭제 계좌와 0주 행을 빼기 전
+    // 원장으로 불확실성을 한 번 판정해 완료점 선택과 기초 원가 역산에 같이 쓴다.
+    // 통합 원장에 체결량만 남고 실제 계좌 증감이 0인 행도 체결 시점을 증명하지 못한다.
+    const qty=plus(rec.qty);
+    event.uncertain||=entries.length>1||related.some(e=>qty>accounts.get(e.id).unit+1e-10)||
+      entries.some(e=>finite(e?.exact)!==null&&finite(e.exact)!==finite(e.shares)||
+        finite(e?.shares)===0&&plus(e.qty)!==null)||
+      !!(source?.partial||planRow?.recorded&&!planRow.done);
     for(const entry of related){
       const a=accounts.get(entry.id),delta=finite(entry.shares),price=plus(entry.execPrice??rec.execPrice??rec.tradePrice??rec.price);
       if(seen.has(entry.id)||entry.converted||delta===null||finite(entry.amount)||buy&&delta<0||sell&&delta>0)return out;
       seen.add(entry.id);
       // 0주로 남은 정정도 방향은 보존한다. 실제 증감 재생에는 넣지 않되, 뒤 반대
       // 거래와 섞이면 현재 원가를 그 앞까지 역산할 수 없다는 근거로만 쓴다.
-      if(delta||finite(entry.exact)||source?.partial)a.actions.push({at,buy});
+      if(delta||finite(entry.exact)||event.uncertain)a.actions.push({at,buy});
       if(!delta)continue;
       const codes=[source?.ticker,rec.ticker].filter(Boolean);
       // 재매수는 기록된 실제 코드 자체가 체결 통화를 정한다. 바뀔 수 있는 현재 카드의 코드와 구분한다.
@@ -804,16 +812,10 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
       const part={a,delta,price,at,fresh:entry.avgFresh===true};
       a.entries.push(part);event.parts.push(part);
     }
-    // 원장의 시각은 누적 체결·정정 후에도 최초 값일 수 있다. 계좌 삭제, 0주 반올림으로
-    // 실제 재생할 행이 줄어도, 아래 불확실성은 현재 계좌로 거르기 전 원장을 기준으로 남긴다.
-    const qty=plus(rec.qty);
-    if(entries.length>1||related.some(e=>qty>accounts.get(e.id).unit+1e-10)||
-      entries.some(e=>finite(e?.exact)!==null&&finite(e.exact)!==finite(e.shares))||
-      source?.partial||planRow?.recorded&&!planRow.done)blocked.add(at);
   }
   if(!accounts.size||!events.size)return out;
   const timeline=[...events.values()].sort((a,b)=>a.at-b.at);
-  const uncertain=e=>blocked.has(e.at)||e.parts.length>1||e.parts.some(p=>Math.abs(p.delta)>p.a.unit+1e-10);
+  const uncertain=e=>e.uncertain||e.parts.length>1||e.parts.some(p=>Math.abs(p.delta)>p.a.unit+1e-10);
   // 다른 키에 같은 시각이 기록된 경우 양쪽을 어느 순서로 반영했는지 모른다.
   if(timeline.some(e=>e.keys.length>1))return out;
   const shareZero=value=>Math.abs(value)<1e-9?0:value;
