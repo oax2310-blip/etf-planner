@@ -815,11 +815,11 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
     event.uncertain||=entries.length>1&&(!homogeneous||entries.some(e=>finite(e.shares)===0))||
       entries.some(e=>finite(e?.exact)!==null&&finite(e.exact)!==finite(e.shares)||
         finite(e?.shares)===0&&plus(e.qty)!==null);
-    let paymentCost=0,orderCost=0;
+    let paymentCost=0,orderCost=0,paymentPricesKnown=true;
     for(const entry of related){
       const a=accounts.get(entry.id),delta=finite(entry.shares);
-      const ledgerExec=plus(entry.execPrice??rec.execPrice), roundExec=buy?source?.execPrice:null;
-      const price=ledgerExec??(entries.length===1?roundExec:null)??plus(rec.tradePrice??rec.price);
+      const ledgerExec=plus(entry.execPrice)??plus(rec.execPrice), roundExec=buy?source?.execPrice:null;
+      const price=ledgerExec??(entries.length===1?roundExec:null)??plus(rec.tradePrice)??plus(rec.price);
       if(entry.converted)return fail("원장에 환산 수량 포함");
       if(seen.has(entry.id)||delta===null||finite(entry.amount)||buy&&delta<0||sell&&delta>0)return fail(quantityMismatch);
       seen.add(entry.id);
@@ -846,6 +846,8 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
           const direct=side==="buy"&&source?.directCode===a.code,kind=purchaseQuoteKind(a.code);
           if(direct&&kind==="해외"&&a.currency==="USD"){
             paymentCost+=price*delta;
+            // 원장에 실제 단가가 없는데 회차의 대표 단가만 있으면 다계좌 비용을 입증하지 못한다.
+            if(entries.length>1&&roundExec&&!ledgerExec)paymentPricesKnown=false;
             // 단일 행에서는 회차와 원장이 같은 체결 총량을 기록했을 때만 그 총량의
             // 결제액도 대조한다. 실제 반영 수량 자체를 주문 수량으로 바꾸지는 않는다.
             if(entries.length===1&&qty!==null&&source.shares!==null&&!shareMismatch(a,qty,source.shares))
@@ -861,11 +863,11 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
       const part={a,delta,price,at,needsBasis,fresh:entry.avgFresh===true};
       a.entries.push(part);event.parts.push(part);
     }
-    // 일봉과 별개로 원화 결제액이 수량×가격의 합계와 일치하면 반증이다. 다계좌는
-    // 전체 행과 총수량의 단위가 일치할 때만 대조한다. 회차·원장 어느 한쪽의 반증도
-    // 다른 금액으로 덮지 않고, 현재 환율로 옛 결제액을 환산하지 않는다.
+    // 완료 순서를 입증하는 기준과 결제액을 입증하는 기준은 별개다. 대표 체결가와 개별
+    // 체결가가 달라도 전체 행의 단위·실제 단가·합계 수량을 확인하면 결제액 대조는 가능하다.
+    // 회차·원장 어느 한쪽의 반증도 다른 금액으로 덮지 않고, 옛 거래에 현재 환율을 쓰지 않는다.
     if(paymentCost>0&&(entries.length===1||
-      homogeneous&&qty!==null&&!event.uncertain&&!shareMismatch(accounts.get(related[0].id),qty,combined))){
+      homogeneous&&paymentPricesKnown&&qty!==null&&!shareMismatch(accounts.get(related[0].id),qty,combined))){
       const wonValues=[source.actual,plus(rec.value)];
       if([paymentCost,orderCost].some(cost=>cost>0&&Number.isFinite(cost)&&wonValues.some(won=>
         won!==null&&Math.abs(won*1e4-cost)<=cost*0.0005)))return fail(currencyMissing);
@@ -1204,7 +1206,7 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
     for(let i=0;i<14;i++){const m=(a+z)/2;if(at(q,m).x<x)a=m;else z=m;}
     return b>=at(q,(a+z)/2).y;
   }
-  let place=candidates[0]??down,front=false,tipShift=0;
+  let place=candidates[0]??down,front=false,tipShift=0,tipDrop=0;
   if(sel===null||mk.historical){
     // 현재가·지난 평단 말풍선의 본체와 꼬리를 함께 검사한다. 고정 글자의 기존 자리를 먼저 존중하고,
     // 피할 수 있으면 평단·기준가 곡선과 점 모두를 피한다. 불가피한 위 자리는 면 앞으로 올린다.
@@ -1228,6 +1230,21 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
     // 칩 줄에 닿는 경우에만 그래프 아래 공간을 늘려, 말풍선이 점을 덮지 않게 한다.
     const lower=!safe.length&&sel===null&&history.length&&options.find(o=>o.candidate===down&&o.overflow&&!o.marks&&!o.blocked);
     if(lower){place=down;H=Math.ceil(down[1][3]+3);}
+    else if(!safe.length&&mk.historical){
+      // 완료점을 고르면 말풍선을 앞으로 올려 점을 가리는 대신, 아래에서 실제로
+      // 빈 첫 자리를 찾는다. 그 자리가 칩 줄 밖이면 필요한 만큼만 높이를 늘린다.
+      const [l,t,r,b]=down[1];
+      tipShift=Math.max(-4-l,Math.min(0,W+4-r));
+      const l2=l+tipShift,r2=r+tipShift;
+      const limit=Math.max(0,Math.ceil(Math.max(H,...curves.flatMap(q=>q.map(p=>p.y)))+4-t));
+      const clearBelow=offset=>{
+        const box=[l2-2,t+offset-2,r2+2,b+offset+2];
+        return !dotBoxes.some(dot=>hit(box,dot))&&!curves.some(q=>curveHits(q,box));
+      };
+      while(tipDrop<limit&&!clearBelow(tipDrop))tipDrop++;
+      place=["down",[l2,t+tipDrop,r2,b+tipDrop]];
+      H=Math.max(H,Math.ceil(place[1][3]+3));
+    }
     else if(chosen){place=chosen.candidate;front=place[0]==="up"&&(chosen.cover||chosen.marks>0);}
     else{
       tipShift=Math.max(-4-down[1][0],Math.min(0,W+4-down[1][2]));
@@ -1248,7 +1265,7 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
   if(avgMark)marks+=`<circle cx="${f(avgMark.x)}" cy="${f(avgMark.y)}" r="3.6" class="bp-avg-dot"/>`;
   marks+=`<circle cx="${f(mk.x)}" cy="${f(mk.y)}" r="12" class="bp-halo ${mk.tone}"/><circle cx="${f(mk.x)}" cy="${f(mk.y)}" r="6.5" class="bp-core ${mk.tone}"/>`;
   const pos=`left:${((mk.x+tipShift)/W*100).toFixed(2)}%`;
-  const tip=`<div class="bp-tip ${place[0]==="up"?align:place[0]==="down"?`${align} below`:place[0]}${front?" front":""}" style="${pos};top:${(mk.y/H*100).toFixed(2)}%${tipShift?`;--bp-tip-arrow-shift:${f(-tipShift)}px`:""}"><b>${escA(priceText)}</b>${avgText?`<span>${escA(avgText)}</span>`:""}<i aria-hidden="true"></i></div>`;
+  const tip=`<div class="bp-tip ${place[0]==="up"?align:place[0]==="down"?`${align} below`:place[0]}${front?" front":""}" style="${pos};top:${((mk.y+tipDrop)/H*100).toFixed(2)}%${tipShift?`;--bp-tip-arrow-shift:${f(-tipShift)}px`:""}"><b>${escA(priceText)}</b>${avgText?`<span>${escA(avgText)}</span>`:""}<i aria-hidden="true"></i></div>`;
   const label=p=>p.gr.key==="end"?"목표가":p.row.line?bpShort(movingLineText(p.row.line.line)):movingLineText(p.row.label);
   // x축 회차 칩(버튼): 고른 회차(없으면 강조) → 처음 → 끝 → 나머지 순으로, 그래프 실제 폭 기준 글자 너비를 어림해 이미 놓인 칩과 겹치지 않는 것만 둔다.
   const tick=k=>({k,done:groupDone(pts[k].gr.rows),text:label(pts[k])});

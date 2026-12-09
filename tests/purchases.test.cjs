@@ -7087,7 +7087,7 @@ test('지난 평단을 못 그리면 0.05% 초과 평단 차이와 수량 없는
 });
 
 test('지난 평단점이 몰리면 현재가 말풍선을 칩 위에 여유를 내 아래로 배치한다',()=>{
-  const names=Array.from({length:11},(_,i)=>`${10+i*5}일선`),ma=Object.fromEntries(names.map((n,i)=>[n,9950+i*30]));
+  const names=Array.from({length:10},(_,i)=>`${10+i*5}일선`),ma=Object.fromEntries(names.map((n,i)=>[n,9950+i*30]));
   const r=setup({budget:30000,end:null,price:9500,names,ma,completionHistory:true,seed(doc,it){
     const alt={id:'b',ticker:'111111',shares:500,averagePrice:10010};
     doc.allocation.groups[0].items.push(alt);it.buyPlan.buyPriority=['a','b'];
@@ -7106,6 +7106,15 @@ test('지난 평단점이 몰리면 현재가 말풍선을 칩 위에 여유를 
   assert.match(html,/<div class="bp-tip [lcr] below"/);
   const h=Number(html.match(/class="bp-svg" viewBox="0 0 325 (\d+)"/)?.[1]);
   assert.ok(h>130,'말풍선과 칩 줄 사이에 공간을 확보');
+  const before=JSON.stringify(r.doc);
+  r.input('[data-curve-pick="9"]').onclick(); // 가격이 가장 높은 마지막 완료 묶음
+  const selected=r.html(),tip=selected.match(/class="bp-tip [lcr] below" style="[^"]*top:([\d.]+)%/);
+  assert.ok(tip,'55일선 말풍선을 점 위가 아니라 아래의 빈 자리로 이동');
+  const height=Number(selected.match(/class="bp-svg" viewBox="0 0 325 (\d+)"/)?.[1]);
+  const maxDot=Math.max(...[...selected.matchAll(/cy="([\d.]+)" r="3\.6" class="bp-avg-dot/g)].map(match=>Number(match[1])+3.6));
+  assert.ok(Number(tip[1])*height/100+17>maxDot,'말풍선 본체가 평단점 아래에 놓임');
+  assert.match(selected,/<span>추정 ₩10014<\/span>/);
+  assert.equal(JSON.stringify(r.doc),before);
 });
 
 test('기준가 묶음 하나로 곡선과 봉이 없으면 지난 평단 제외 이유만 회차표에 한 번 표시한다',()=>{
@@ -7154,4 +7163,66 @@ test('해외 통화 대조는 현재 보유로 이어지는 마지막 0주 이�
     assert.equal(estimatedDot(r.html(),0),missing==='second'?'1차 추정 평단 · $100':undefined);
     assert.equal(estimatedDot(r.html(),1),missing==='second'?'2차 추정 평단 · $120':undefined);
   }
+});
+
+test('다계좌 완료 순서가 불확실해도 원화 결제액 반증은 앞 평단의 역산을 막는다',()=>{
+  for(const wonOf of ['actual','value','neither']){
+    const r=setup({manual:true,currency:'USD',price:95,completionHistory:true,seed(doc,it){
+      it.shares=14;it.averagePrice=(10*105+4*100)/14;
+      it.buyPlan.buyPriority=['a','b'];
+      doc.allocation.groups[0].items.push({id:'b',ticker:'AAA',shares:12,averagePrice:(10*102+2*120)/12});
+      it.buyPlan.stages=[
+        {id:'first',price:100,shares:1,plannedShares:1,done:true,actual:10,tradeCurrency:'USD'},
+        {id:'second',price:108,execPrice:100,shares:5,plannedShares:5,done:true,actual:wonOf==='actual'?.054:54},
+        {id:'next',price:140,shares:1}
+      ];
+      doc.allocation.trades={
+        'buy:a:first':{at:'2026-02-02T16:00:00Z',qty:1,currency:'USD',price:100,items:[{id:'a',shares:1,execPrice:100}]},
+        'buy:a:second':{at:'2026-02-03T16:00:00Z',qty:5,price:108,value:wonOf==='value'?.054:54,
+          items:[{id:'a',shares:3,execPrice:100},{id:'b',shares:2,execPrice:120}]}
+      };
+    }});
+    r.chartSource({purchaseCharts:{AAA:{daily:['2026-02-02,100,125,98,102,1000','2026-02-03,100,121,99,120,1000']}}});
+    const before=JSON.stringify(r.doc);r.render();
+    assert.equal(!!estimatedDot(r.html(),0),wonOf==='neither',wonOf);
+    assert.equal(estimatedDot(r.html(),1),undefined,wonOf);
+    if(wonOf!=='neither')assert.match(r.html(),/지난 평단 · 통화 근거 없음/,wonOf);
+    assert.equal(JSON.stringify(r.doc),before);
+  }
+});
+
+test('옛 원장 행 체결가가 0이어도 유효한 상위 원장 체결가와 회차의 충돌을 확인한다',()=>{
+  for(const rowExec of [undefined,0,110,105]){
+    const r=setup({manual:true,currency:'USD',price:95,completionHistory:true,seed(doc,it){
+      it.shares=12;it.averagePrice=(1000+100+110)/12;
+      it.buyPlan.stages=[
+        {id:'first',price:100,shares:1,plannedShares:1,done:true,actual:10,tradeCurrency:'USD'},
+        {id:'second',price:105,execPrice:105,shares:1,plannedShares:1,done:true,actual:10.5,tradeCurrency:'USD'},
+        {id:'next',price:140,shares:1}
+      ];
+      doc.allocation.trades={
+        'buy:a:first':{at:'2026-02-02T16:00:00Z',qty:1,currency:'USD',price:100,items:[{id:'a',shares:1,execPrice:100}]},
+        'buy:a:second':{at:'2026-02-03T16:00:00Z',qty:1,currency:'USD',price:105,execPrice:110,
+          items:[{id:'a',shares:1,...(rowExec===undefined?{}:{execPrice:rowExec})}]}
+      };
+    }});
+    const before=JSON.stringify(r.doc);
+    if(rowExec===105){
+      assert.match(estimatedDot(r.html(),1),/2차 추정 평단/,'유효한 계좌 행 단가가 상위 단가보다 우선');
+    }else{
+      assert.equal(estimatedDot(r.html(),0),'1차 추정 평단 · $100',rowExec);
+      assert.equal(estimatedDot(r.html(),1),undefined,rowExec);
+      assert.match(r.html(),/지난 평단 · 원장과 회차 체결가 불일치/);
+    }
+    assert.equal(JSON.stringify(r.doc),before);
+  }
+});
+
+test('체결가 없는 옛 원장에서 가격 0은 유효한 기준 가격을 가리지 않는다',()=>{
+  const r=directLegacyHistory({currency:'USD'});
+  const rec=r.doc.allocation.trades['buy:a:first'];
+  Object.assign(rec,{currency:'USD',execPrice:0,tradePrice:0});rec.items[0].execPrice=0;
+  const before=JSON.stringify(r.doc);r.render();
+  assert.equal(estimatedDot(r.html(),0),'1차 추정 평단 · $100');
+  assert.equal(JSON.stringify(r.doc),before);
 });
