@@ -5541,7 +5541,7 @@ test('다른 기기의 완료 이후 이전 원장 가격 정정이 선택되면
   const r=await syncAssetOnly(left,right,base,ctx=>vm.runInContext(loadFile('purchase-history.js'),ctx));
   assert.equal(r.status.state,'done');
   const posted=r.server.record(recordsFiles[1]),saved=posted.allocation.groups[0].items[0];
-  assert.equal(saved.buyPlan.stages[0].completionSnapshot,undefined);
+  assert.deepEqual(saved.buyPlan.stages[0].completionSnapshot,[at,[['acct','111111','KRW',null,null]]]);
   assert.equal(saved.buyPlan.stages[0].execPrice,9000);
   assert.equal(saved.note,'메모 수정');
 });
@@ -5563,7 +5563,7 @@ test('새 완료점과 다른 기기의 금액 보유·신규 연결 계좌가 �
     assert.equal(status.state,'done',change);
     const posted=server.record(recordsFiles[1]),saved=posted.allocation.groups[0].items[0],stage=saved.buyPlan.stages[0];
     assert.equal(saved.shares,2,change);assert.equal(stage.done,true,change);
-    assert.equal(!!stage.completionSnapshot,change==='unrelated',change);
+    assert.equal(stage.completionSnapshot[1][0][3],change==='unrelated'?2:null,change);
     assert.equal(posted.allocation.groups[0].items[change==='amount'?1:2][change==='amount'?'amount':'shares'],5,change);
   }
 });

@@ -468,3 +468,17 @@ test('옵션 완료 기록의 검증은 실제 UTC 시각·수량·평단·계�
     else assert.throws(()=>api.externalData.assets(next),/completionSnapshot/);
   }
 });
+
+test('미확인 완료 스냅샷은 단위 보정에서도 숫자 평단이나 수량으로 되살리지 않는다',()=>{
+  const photo=['2026-02-01T15:00:00.000Z',[['i','TESTALT','USD',null,null]]];
+  const doc=assets([{id:'i',ticker:'TESTALT',shares:3,buyPlan:{stages:[
+    {id:'s',price:50,shares:1,done:true,completionSnapshot:plain(photo)}
+  ]}}]);
+  const {splitPreview,applySplit,externalData}=api,planner={plans:[]};
+  const preview=splitPreview(planner,doc,{ticker:'TESTALT',from:1,to:3,exDate:'2026-02-03'});
+  const result=applySplit(planner,doc,preview,{});
+  externalData.assets(result.assetsDoc);
+  const i=result.assetsDoc.allocation.groups[0].items[0];
+  assert.equal(i.shares,9);
+  assert.deepEqual(plain(i.buyPlan.stages[0].completionSnapshot),photo);
+});

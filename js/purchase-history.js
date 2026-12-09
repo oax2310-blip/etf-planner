@@ -73,42 +73,82 @@ const purchaseHistory=(()=>{
     return !same(amounts(from,oldPlan),amounts(to,newPlan));
   }
   const affected=(value,events)=>events.some(({at,scope})=>(!Number.isFinite(at)||at<=date(value[0]))&&value[1].some(acc=>scope.has(acc[0])));
+  // 완료는 유지됐지만 당시 평단을 다시 증명할 수 없다. 기존 검증 형식의 미확인
+  // 수량·평단(null)만 남겨 개별 체결 시각이 없는 옛 원장으로의 폴백을 막는다.
+  const valid=s=>externalData.purchaseCompletion(s);
+  const unavailable=s=>valid(s)&&s[1].every(([, , ,qty,avg])=>qty===null&&avg===null);
+  const withoutAverage=s=>[s[0],s[1].map(([id,ticker,currency])=>[id,ticker,currency,null,null])];
+  function invalidateFill(fill){
+    const s=fill.completionSnapshot;
+    if(valid(s)&&!unavailable(s))fill.completionSnapshot=withoutAverage(s);
+  }
   // 새 기록은 이미 변경 후 상태다. 기존 기록만 정정으로 무효화한다.
   function invalidate(before,after){
     if(!after)return;
     const B=fills(before),A=fills(after);
-    if(![...A.values()].some(f=>externalData.purchaseCompletion(f?.b.completionSnapshot)))return;
+    if(![A,B].some(map=>[...map.values()].some(f=>valid(f?.b.completionSnapshot))))return;
     const events=changes(before,after,B,A);
     for(const [key,f] of A){
-      const s=f?.b.completionSnapshot;
-      if(externalData.purchaseCompletion(s)&&(!f.done||same(B.get(key)?.b.completionSnapshot,s)&&affected(s,events)))delete f.b.completionSnapshot;
+      if(!f)continue;
+      const s=f.b.completionSnapshot,prior=B.get(key)?.b.completionSnapshot;
+      if(!f.done){if(valid(s))delete f.b.completionSnapshot;continue;}
+      if(!valid(s)){if(valid(prior))f.b.completionSnapshot=withoutAverage(prior);continue;}
+      if(same(prior,s)&&affected(s,events))invalidateFill(f.b);
     }
   }
   function merge(local,remote,base,choices){
     const result=mergeAssets(local,remote,base,choices),merged=result.doc;
     if(!local?.allocation||!remote?.allocation||!merged.allocation)return result;
-    const M=fills(merged.allocation);
-    if(![...M.values()].some(f=>externalData.purchaseCompletion(f?.b.completionSnapshot)))return result;
-    const L=fills(local.allocation),R=fills(remote.allocation),B=fills(base?.allocation);
+    const M=fills(merged.allocation),L=fills(local.allocation),R=fills(remote.allocation),B=fills(base?.allocation);
+    if(![M,L,R,B].some(map=>[...map.values()].some(f=>valid(f?.b.completionSnapshot))))return result;
     const from=[local.allocation,remote.allocation],maps=[L,R];
     const events=from.map((a,i)=>changes(a,merged.allocation,maps[i],M,true));
     const stale=base?.allocation?changes(base.allocation,merged.allocation,B,M):[];
     let copy;
+    const write=(key,value)=>{
+      // mergeAssets 결과가 원본 참조를 포함할 수 있으므로 수정은 사본에만 한다.
+      if(!copy){result.doc=JSON.parse(JSON.stringify(merged));copy=fills(result.doc.allocation);}
+      const fill=copy.get(key);
+      if(!fill)return;
+      if(value)fill.b.completionSnapshot=value;
+      else delete fill.b.completionSnapshot;
+    };
     for(const [key,f] of M){
-      const s=f?.b.completionSnapshot;if(!externalData.purchaseCompletion(s))continue;
-      const [l,r,b]=[L,R,B].map(m=>m.get(key)?.b.completionSnapshot);
+      if(!f)continue;
+      const s=f.b.completionSnapshot,[l,r,b]=[L,R,B].map(m=>m.get(key)?.b.completionSnapshot);
+      if(!f.done){if(valid(s))write(key,null);continue;}
+      const rejectedAt=[s,l,r,b].filter(unavailable).reduce((max,x)=>Math.max(max,date(x[0])),0);
+      const selected=merged.allocation.trades?.[key],selectedAt=date(selected?.at);
+      // 구역 저장 시각과 원장은 별도로 병합된다. 늦게 저장한 옛 무효화뿐 아니라
+      // 옛 앱이 들고 있던 같은 시각의 실측도, 실제 채택된 새 원장보다 앞서지 않는다.
+      if(rejectedAt&&(!valid(s)||date(s[0])<=rejectedAt)&&selectedAt>rejectedAt){
+        const fresh=maps.flatMap((map,i)=>{
+          const source=map.get(key),photo=source?.b.completionSnapshot;
+          return source?.done&&valid(photo)&&!unavailable(photo)&&date(photo[0])>=selectedAt&&
+            same(from[i].trades?.[key],selected)&&same(fillValues(source),fillValues(f))&&
+            !affected(photo,events[i])&&!holdingChanged(from[i],source.it,merged.allocation,f.it)?[photo]:[];
+        }).sort((x,y)=>date(y[0])-date(x[0]))[0];
+        if(fresh){write(key,JSON.parse(JSON.stringify(fresh)));continue;}
+      }
+      if(unavailable(s))continue;
+      // 같은 완료의 무효화는 반대 기기의 실측보다 우선한다. 다른 시각의
+      // 새 완료 스냅샷이 선택된 경우에는 과거 무효화를 덮어씌우지 않는다.
+      const rejected=[l,r,b].filter(x=>unavailable(x)&&(!valid(s)||x[0]===s[0]))
+        .reduce((latest,x)=>!latest||x[0]>latest[0]?x:latest,null);
+      if(rejected){write(key,withoutAverage(rejected));continue;}
+      if(!valid(s)){
+        // 구버전 기기가 같은 회차의 완료를 유지하면서 필드 자체를 지운 경우.
+        const prior=[b,l,r].find(valid);
+        if(prior)write(key,withoutAverage(prior));
+        continue;
+      }
       const matching=maps.some((map,i)=>{
         const witness=map.get(key);
         return same(witness?.b.completionSnapshot,s)&&same(fillValues(witness),fillValues(f))&&!affected(s,events[i])&&
           (b||!holdingChanged(from[i],witness.it,merged.allocation,f.it));
       });
       // 한쪽이 버린 과거 기록(취소·정정)을 반대쪽의 다른 편집이나 분할 과정으로 되살리지 않는다.
-      if(!f.done||b&&(!l||!r||same(b,s)&&affected(s,stale))||!matching){
-        // mergeAssets가 내준 객체에 원본 참조가 있을 수 있다. 삭제는 사본에만 한다.
-        if(!copy){result.doc=JSON.parse(JSON.stringify(merged));copy=fills(result.doc.allocation);}
-        const fill=copy.get(key);
-        if(fill)delete fill.b.completionSnapshot;
-      }
+      if(valid(b)&&b[0]===s[0]&&(!l||!r||same(b,s)&&affected(s,stale))||!matching)write(key,withoutAverage(s));
     }
     return result;
   }
@@ -118,5 +158,5 @@ const purchaseHistory=(()=>{
   }
   const planHasCompletion=p=>!!p&&[...list(p.stages),...Object.values(purchaseBuys(p))].some(b=>b?.completionSnapshot);
   const hasCompletion=a=>items(a).some(({buyPlan})=>planHasCompletion(buyPlan));
-  return {capture,invalidate,merge,snapshotChanged,hasCompletion,planHasCompletion};
+  return {capture,invalidate,invalidateFill,merge,snapshotChanged,hasCompletion,planHasCompletion};
 })();

@@ -691,6 +691,8 @@ function purchaseHistoricalAverage(snapshot,it,cur,now,fx){
 // 순서가 모호하면 완료 시각으로 사용하지 않는다. 앱 밖 매매·수동 정정 또는 흔적 없는 분할 체결은 알 수 없다.
 function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
   const out=new Map(),plans=new Map(rows.map(r=>[r.key,r])),accounts=new Map(),events=new Map();
+  // 부동소수점 오차만 허용한다. BTC 최소 단위 1사토시는 오차로 삼지 않는다.
+  const shareMismatch=(a,x,y)=>Math.abs(x-y)>Math.min(1e-8,a.unit/2);
   // #574 병합 뒤 빠진 완료 스냅샷은 정정 후 무효화됐을 수 있다. 옛 체결 표시로 되살리지 않는다.
   const snapshotStart=Date.parse("2026-12-08T02:39:23Z");
   if(plans.size!==rows.length)return out;
@@ -709,7 +711,7 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
   for(const {it} of purchaseItems()){
     const plan=it.buyPlan;if(!plan)continue;
     const prefix=`buy:${it.id}:`,origin=(b,partial)=>uniqueItem(it.id)?.it===it?
-      {ticker:b?.tradeTicker,currency:purchaseExecutionCurrency(plan,it,b),recordedCurrency:b?.tradeCurrency,partial}:null;
+      {ticker:b?.tradeTicker,currency:purchaseExecutionCurrency(plan,it,b),recordedCurrency:b?.tradeCurrency,execPrice:plus(b?.execPrice),partial}:null;
     for(const [key,b] of Object.entries(purchaseBuys(plan)))
       put(prefix+key,origin(b,plus(b?.plannedShares)>(finite(b?.shares)??0)));
     for(const [i,b] of (Array.isArray(plan.stages)?plan.stages:[]).entries())
@@ -791,7 +793,7 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
     // 원장으로 불확실성을 한 번 판정해 완료점 선택과 기초 원가 역산에 같이 쓴다.
     // 통합 원장에 체결량만 남고 실제 계좌 증감이 0인 행도 체결 시점을 증명하지 못한다.
     const qty=plus(rec.qty);
-    event.uncertain||=entries.length>1||related.some(e=>qty>accounts.get(e.id).unit+1e-10)||
+    event.uncertain||=entries.length>1||
       entries.some(e=>finite(e?.exact)!==null&&finite(e.exact)!==finite(e.shares)||
         finite(e?.shares)===0&&plus(e.qty)!==null)||
       !!(source?.partial||planRow?.recorded&&!planRow.done);
@@ -799,9 +801,17 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
       const a=accounts.get(entry.id),delta=finite(entry.shares),price=plus(entry.execPrice??rec.execPrice??rec.tradePrice??rec.price);
       if(seen.has(entry.id)||entry.converted||delta===null||finite(entry.amount)||buy&&delta<0||sell&&delta>0)return out;
       seen.add(entry.id);
+      // 합계와 계좌 증감의 불일치는 다주 체결 자체와 다르다. 0주에 단일 단위를
+      // 기록한 옛 원장은 별도 정정 증거가 없으면 단순 미반영으로 남겨 둔다.
+      if(qty!==null&&(delta?shareMismatch(a,qty,Math.abs(delta)):qty>a.unit+1e-10))event.uncertain=true;
+      // 계획에 별도로 입력한 평균 체결가가 최초 원장가와 다르면 옛 여러 단위의
+      // 체결가 정정 흔적이다. 스냅샷 무효화 뒤 최초 시각으로 다시 그리지 않는다.
+      const original=plus(rec.tradePrice??rec.price);
+      if(buy&&source?.execPrice&&(price!==source.execPrice||
+        delta>a.unit+1e-10&&original&&price!==original))event.uncertain=true;
       // 0주로 남은 정정도 방향은 보존한다. 실제 증감 재생에는 넣지 않되, 뒤 반대
       // 거래와 섞이면 현재 원가를 그 앞까지 역산할 수 없다는 근거로만 쓴다.
-      if(delta||finite(entry.exact)||event.uncertain)a.actions.push({at,buy});
+      if(delta||finite(entry.exact)||event.uncertain)a.actions.push({event,buy,many:Math.abs(delta)>a.unit+1e-10});
       if(!delta)continue;
       const codes=[source?.ticker,rec.ticker].filter(Boolean);
       // 재매수는 기록된 실제 코드 자체가 체결 통화를 정한다. 바뀔 수 있는 현재 카드의 코드와 구분한다.
@@ -815,10 +825,20 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
   }
   if(!accounts.size||!events.size)return out;
   const timeline=[...events.values()].sort((a,b)=>a.at-b.at);
-  const uncertain=e=>e.uncertain||e.parts.length>1||e.parts.some(p=>Math.abs(p.delta)>p.a.unit+1e-10);
   // 다른 키에 같은 시각이 기록된 경우 양쪽을 어느 순서로 반영했는지 모른다.
   if(timeline.some(e=>e.keys.length>1))return out;
   const shareZero=value=>Math.abs(value)<1e-9?0:value;
+  for(const a of accounts.values()){
+    a.actions.sort((x,y)=>x.event.at-y.event.at);
+    // 체결량이 여러 단위라고 해서 매수끼리의 원가 합산이 틀리진 않는다. 다만 최초
+    // 시각에 쌓인 양이 같은 계좌의 뒤 반대 거래를 넘어갔을 가능성은 가려낼 수 없다.
+    let laterBuy=false,laterSale=false;
+    for(let i=a.actions.length-1;i>=0;i--){
+      const {event,buy,many}=a.actions[i];
+      if(many&&(buy?laterSale:laterBuy))event.uncertain=true;
+      if(buy)laterBuy=true;else laterSale=true;
+    }
+  }
   for(const a of accounts.values()){
     // 체결 증감이 있으면 미입력 수량이나 옛 음수를 현재 0주로 읽지 않는다.
     if(a.shares===null&&a.entries.length)return out;
@@ -837,9 +857,9 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
       // 매수 원가·매도 시 보유 수량이 달라진다. 현재 평단에서 이렇게 역산하면 그보다
       // 앞선 완료점까지 오염된다. 최초 0주처럼 독립된 원가 기준이 없으면 포기한다.
       let uncertainBuy=false,uncertainSale=false;
-      for(const p of a.actions.sort((x,y)=>x.at-y.at)){
-        if(p.buy){if(uncertainSale)return out;uncertainBuy||=uncertain(events.get(p.at));}
-        else {if(uncertainBuy)return out;uncertainSale||=uncertain(events.get(p.at));}
+      for(const {event,buy} of a.actions){
+        if(buy){if(uncertainSale)return out;uncertainBuy||=event.uncertain;}
+        else {if(uncertainBuy)return out;uncertainSale||=event.uncertain;}
       }
       // 0으로 청산되면 현재 평단에서 청산 전 원가를 역산할 수 없다. 최초 수량도 0이면
       // 아래 순방향 재생만으로 각 보유 구간을 복원할 수 있다.
@@ -856,29 +876,28 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
   for(const event of timeline){
     for(const p of event.parts){
       const a=p.a,next=shareZero(a.replayQty+p.delta);
-      if(next<0||Math.abs(next-p.after)>1e-8)return new Map();
+      if(next<0||shareMismatch(a,next,p.after))return new Map();
       if(!next)a.replayAverage=null;
       else if(p.delta>0)a.replayAverage=(a.replayQty*(a.replayAverage??0)+p.delta*p.price)/next;
       a.replayQty=next;
       if(next>0&&(!(a.replayAverage>0)||!Number.isFinite(a.replayAverage)))return new Map();
     }
-    // 최초 at은 여러 날에 나눠 채워도 바뀌지 않는다. 한 번에 입력한 것처럼 보이는
-    // 여러 단위나 여러 계좌 증감은 그 시각의 완료와 이후 회차의 순서를 증명하지 못한다.
-    // 앞선 단일 단위 완료점까지 감추지는 않지만 이 시점부터는 스냅샷만 쓴다.
-    ambiguous||=uncertain(event);
+    // 배열의 첫 체결 시각보다 실제 완료가 늦을 수 있다. 확실한 순서 모순이나
+    // 반대 거래와 섞일 가능성이 있는 시점부터는 실측 스냅샷만 쓴다.
+    ambiguous||=event.uncertain;
     const r=plans.get(event.keys[0]),rec=trades[event.keys[0]];
     if(ambiguous||event.at>=snapshotStart||
       !r?.done||!event.parts.length||!r.targetId||!event.parts.some(p=>p.a.id===r.targetId)||
       event.parts.some(p=>p.delta<=0)||rec.items.length!==event.parts.length||
-      !(r.shares>0)||Math.abs((plus(rec.qty)??Infinity)-r.shares)>1e-8||
-      Math.abs(event.parts.reduce((sum,p)=>sum+p.delta,0)-r.shares)>1e-8)continue;
+      !(r.shares>0)||shareMismatch(event.parts[0].a,plus(rec.qty)??Infinity,r.shares)||
+      shareMismatch(event.parts[0].a,event.parts[0].delta,r.shares))continue;
     out.set(r.key,[new Date(event.at).toISOString(),[...accounts.values()].map(a=>
       [a.id,a.code,a.currency,a.replayQty,a.replayQty>0?a.replayAverage:null])]);
   }
   // 수량은 저장 단위 안에서 대조한다. 독립된 원가 근거(최초 0주)가 있을 때 현재 평단과
   // 0.05% 넘게 차이 나면 원장이 모자라거나 직접 정정된 것으로 보고 숨긴다. 양수 최초 보유의
   // 원가는 현재 평단에서 역산하므로 이 대조만으로 외부 정정을 검출할 수는 없다.
-  for(const a of accounts.values())if(Math.abs(a.replayQty-a.shares)>1e-8||
+  for(const a of accounts.values())if(shareMismatch(a,a.replayQty,a.shares)||
     a.shares>0&&Math.abs(a.replayAverage-a.average)>a.average*0.0005)return new Map();
   return out;
 }
@@ -967,8 +986,8 @@ function purchaseCurveAverageText(value,currency,exact,wholeDollar){
 // 강조 회차(부분 체결 → 도달 미체결 → 다음)가 있으면 그 회차, 아니면 기준가가 있는 첫 미완료 회차를 대표로 고른다.
 // 미완료 기준가가 없으면 묶음의 첫 유효 기준가를 쓰고, 기준가가 있는 점이 둘보다 적으면 카드를 만들지 않는다.
 // 화면: 곡선(세로 22~83px, 높이는 아래 글자 위치에 따라 91~111px)과 아래 회차 칩. 직접 입력 카드에는 제목도 둔다. 기본은 현재가를 곡선 위(강조 회차에 가까운 구간)에 둔다.
-// 회차 칩을 누르면 그 회차 기준가·예상 평단을 말풍선(숫자 2줄)으로 보인다. 같은 칩을 다시 누르거나 카드의 다른 곳을 누르면 기본으로 돌아간다(pick: 화면 상태).
-// 위 말풍선은 곡선 SVG 아래에 두되, 현재가 말풍선의 본체가 면에 가리고 다른 자리가 없으면 SVG 앞으로 올린다.
+// 칩에 지난 평단점이 있으면 그 완료 회차의 기준가·평단을, 없으면 대표 회차 기준가·예상 평단을 보인다. 다시 누르거나 카드의 다른 곳을 누르면 현재가로 돌아간다.
+// 위 말풍선은 SVG 뒤에 두되, 현재가·지난 평단 말풍선의 본체가 면이나 평단 표시에 가리고 다른 자리가 없으면 SVG 앞으로 올린다.
 // 옆·아래 자리의 말풍선은 기존처럼 곡선 SVG 위에 둔다.
 function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,wholeDollar,isWarn,groupDone,pick,plotW,fallback}){
   const groups=[],avgPt=(v,exact)=>purchaseCurveAverageText(v,cur,exact,wholeDollar);
@@ -976,7 +995,13 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
   const pts=groups.map(gr=>{
     const k=gr.rows.indexOf(focus),open=gr.rows.findIndex(r=>!r.done&&r.price>0);
     const j=k>=0&&gr.rows[k].price>0?k:open>=0?open:gr.rows.findIndex(r=>r.price>0);
-    return j<0?null:{gr,row:gr.rows[j],i:gr.idx[j],focus:j===k};
+    const done=gr.idx.filter(i=>rows[i].done);
+    // 모든 완료 시각이 있을 때만 가장 최근 점을 고른다. 빠진 완료가 더 늦은
+    // 체결일 수 있으므로 다른 회차의 실측으로 묶음 점을 대신하지 않는다.
+    const pastIndex=done.length&&done.every(i=>past[i]?.at)
+      ?done.reduce((last,i)=>Date.parse(past[i].at)>=Date.parse(past[last].at)?i:last)
+      :undefined;
+    return j<0?null:{gr,row:gr.rows[j],i:gr.idx[j],pastIndex,focus:j===k};
   }).filter(Boolean);
   if(pts.length<2)return "";
   // viewBox 폭은 그래프의 실제 폭(px)이라 늘이거나 줄이지 않고 1:1로 그린다(곡선 22~83px, 높이는 아래 글자 위치에 따라 91~111px, 글자·말풍선 크기 그대로).
@@ -993,15 +1018,16 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
     return X(k-1)+(X(k)-X(k-1))*(i-pts[k-1].i)/(pts[k].i-pts[k-1].i);
   };
   const future=avg?.at?rows.flatMap((r,i)=>!r.done&&avg.at[i]>0?[{x:rowX(i),v:avg.at[i],i}]:[]):[];
-  // 회차 순서와 실제 완료 순서는 다를 수 있다. 과거 점은 회차에 붙이고, 순서를 가정한 선은 그리지 않는다.
-  const history=past.flatMap((p,i)=>p?[{...p,x:rowX(i),i}]:[]);
+  // 각 칩에는 위에서 고른 마지막 완료점 하나만 둔다.
+  // 마지막 완료의 평단을 모르면 앞 회차 값으로 대신하지 않는다.
+  const history=pts.flatMap(({pastIndex:i},k)=>past[i]?[{...past[i],x:X(k),i}]:[]);
   const nextX=future[0]?.x??(W-4);
   // 다음 예정점 이전의 완료 칩을 지나서 점선을 시작한다. 완료가 뒤에 있는 계획도 회차 순서는 유지한다.
   const priorX=pts.reduce((x,p,k)=>p.row.done&&X(k)<nextX?X(k):x,0);
   const present=avg?.now>0?{x:(priorX+nextX)/2,v:avg.now}:null;
   const forecast=[...(present?[present]:[]),...future];
   const avgOf=(p,values=avg)=>p.row.done?null:values?.at?.[p.i]??null;
-  const vals=[...pts.map(p=>p.row.price),...forecast.map(p=>p.v),...history.map(p=>p.v),present?now:null].filter(v=>v>0),lo=Math.min(...vals),hi=Math.max(...vals),flat=!(hi-lo>Math.abs(hi)*1e-9);
+  const vals=[...pts.map(p=>p.row.price),...forecast.map(p=>p.v),...history.flatMap(p=>[p.v,rows[p.i].price]),present?now:null].filter(v=>v>0),lo=Math.min(...vals),hi=Math.max(...vals),flat=!(hi-lo>Math.abs(hi)*1e-9);
   const Y=v=>flat?(TOP+BOT)/2:BOT-(BOT-TOP)*(v-lo)/(hi-lo);
   const ctrl=(list,k,monotone=false)=>{
     const a=list[Math.max(0,k-1)],b=list[k],c=list[k+1],e=list[Math.min(list.length-1,k+2)];
@@ -1023,8 +1049,8 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
   // 표식: 칩을 고르면 회차 기준가, 아니면 평단과 같은 현재 x. 평단이 없는 경우 기존 기준가 곡선 위 현재가를 찾는다.
   const mk=(()=>{
     if(sel!==null){
-      const p=pts[sel],historical=past[p.i];
-      return {x:main[sel].x,y:main[sel].y,k:sel,price:p.row.price,avg:historical?.v??avgOf(p),exact:historical?.exact??avgOf(p,avg?.exact),converted:historical?.converted,estimated:historical?.estimated,tone:toneOf(sel)};
+      const p=pts[sel],historical=past[p.pastIndex],price=historical&&rows[p.pastIndex].price>0?rows[p.pastIndex].price:p.row.price;
+      return {x:main[sel].x,y:Y(price),k:sel,price,avg:historical?.v??avgOf(p),exact:historical?.exact??avgOf(p,avg?.exact),converted:historical?.converted,estimated:historical?.estimated,historical:!!historical,tone:toneOf(sel)};
     }
     const base=ai>=0?ai:n-1,avgNow=avg?.now??avgOf(pts[base]),exact=avg?.now>0?avg.exact?.now:avgOf(pts[base],avg?.exact),tone=complete?"mint":warn?"warn":"blue";
     if(present&&now>0)return {x:present.x,y:Y(now),k:null,price:now,avg:avg.now,exact,tone};
@@ -1120,8 +1146,8 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
     return b>=at(q,(a+z)/2).y;
   }
   let place=candidates[0]??down,front=false,tipShift=0;
-  if(sel===null){
-    // 현재가 말풍선의 본체와 꼬리를 함께 검사한다. 고정 글자의 기존 자리를 먼저 존중하고,
+  if(sel===null||mk.historical){
+    // 현재가·지난 평단 말풍선의 본체와 꼬리를 함께 검사한다. 고정 글자의 기존 자리를 먼저 존중하고,
     // 피할 수 있으면 평단·기준가 곡선과 점 모두를 피한다. 불가피한 위 자리는 면 앞으로 올린다.
     const initial=labels(),fixed=[[initial.sy,startBox],[initial.ey,endBox],[initial.fy,finBox]]
       .filter(([y])=>y!==undefined).map(([y,box])=>box(y));
@@ -1595,7 +1621,9 @@ function renderPurchases(replay){
       if(saved)(r.line?b:written.buyPlan.stages[stageIndex]).completionSnapshot=saved;
     }:undefined;
     // 다시 열린 회차나 이미 완료한 체결의 정정은 과거의 다른 시점으로 덮어쓰지 않는다.
-    if(r.done&&r.shares!==b.shares||!r.done&&!completed)delete b.completionSnapshot;
+    if(r.done&&r.shares!==b.shares&&(r.line?b.shares>=b.plannedShares:b.done===true)&&typeof purchaseHistory==="object")
+      purchaseHistory.invalidateFill(b);
+    else if(r.done&&r.shares!==b.shares||!r.done&&!completed)delete b.completionSnapshot;
     const commit=source.change((live,stage)=>{
       if(!r.recorded)dropTrades(k=>k===r.key); // 체결 기록이 없는 회차의 반영 기록은 지운 계획의 것(dropTrades 주석)
       if(r.line)live.buys={...purchaseBuys(live),[r.line.key]:b};
@@ -1749,7 +1777,10 @@ function renderPurchases(replay){
     if(!preparePurchaseTrade(found.it,key))return rejectPurchaseEdit();
     const atomic=atomicPurchaseEdit(),source=purchaseEditSource(found.it,key,Number(x.dataset.stage),x.dataset.key,[],atomic);
     const commit=source.change((_plan,fill)=>{
-      if(!Object.is(fill.execPrice,execPrice))delete fill.completionSnapshot;
+      if(!Object.is(fill.execPrice,execPrice)){
+        if(typeof purchaseHistory==="object")purchaseHistory.invalidateFill(fill);
+        else delete fill.completionSnapshot;
+      }
       if(execPrice===undefined)delete fill.execPrice;else fill.execPrice=execPrice;
     });
     return source.finish(allocLink.reprice(key,trade,commit,source.options));

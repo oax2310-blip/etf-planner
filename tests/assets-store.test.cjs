@@ -855,6 +855,55 @@ test('완료 평단과 원장은 동기화 SHA 재시도·다시 읽기에서 �
   assert.equal(server.puts.length,4);
   assert.equal(plan().stages[0].execPrice,95);
   assert.equal(plan().stages[0].note,'다른 기기 메모');
-  assert.equal(plan().stages[0].completionSnapshot,undefined);
+  assert.deepEqual(plan().stages[0].completionSnapshot,[at,[['a','TEST','USD',null,null]]]);
   assert.equal(server.doc.allocation.trades[key].items[0].execPrice,95);
+});
+
+test('무효화 표시의 실제 자산 병합: 같은 완료점은 복구하지 않고 새 완료와 취소를 구분한다',()=>{
+  const h=setup(),ctx=vm.createContext(h.context);
+  const at='2026-12-09T15:00:00.000Z',fresh='2026-12-11T15:00:00.000Z',photo=[at,[['a','TEST','USD',2,100]]],
+    marker=[at,[['a','TEST','USD',null,null]]],newPhoto=[fresh,[['a','TEST','USD',2,99]]];
+  const make=(snapshot,done=true)=>{
+    const doc=fake(),i=doc.allocation.groups[0].items[0];
+    Object.assign(i,{ticker:'TEST',shares:2,averagePrice:100});
+    i.buyPlan={stages:[{id:'snapshot',done,price:100,shares:2,...(snapshot?{completionSnapshot:snapshot}:{})}]};
+    return clone(doc);
+  };
+  const stage=doc=>doc.allocation.groups[0].items[0].buyPlan.stages[0];
+  const check=(left,right,base,expected)=>{
+    const before=JSON.stringify([left,right,base]);
+    Object.assign(ctx,{left,right,base});
+    const result=vm.runInContext('purchaseHistory.merge(left,right,base).doc',ctx);
+    assert.equal(JSON.stringify([left,right,base]),before,'병합 중 원본 불변');
+    vm.runInContext('externalData.assets(purchaseHistory.merge(left,right,base).doc)',ctx);
+    assert.deepEqual(clone(stage(result)).completionSnapshot,expected);
+  };
+  const stale=make(photo);stale.allocation.groups[0].items[0].buyPlan.note='다른 기기 메모';
+  check(make(marker),stale,make(photo),marker);
+  const staleEdited=make([at,[['a','TEST','USD',2,101]]]);
+  staleEdited.allocation.savedAt='2026-12-12';
+  assert.equal(stage(vm.runInContext('mergeAssets(staleEdited, invalid, original).doc',
+    Object.assign(ctx,{staleEdited,invalid:make(marker),original:make(photo)}))).completionSnapshot[1][0][4],101,'일반 병합만 하면 같은 시각의 과거값이 살아남음');
+  check(staleEdited,make(marker),make(photo),marker);
+  check(stale,make(marker),make(photo),marker);
+  check(make(),make(marker),make(photo),marker);
+  check(make(marker),make(newPhoto),make(marker),newPhoto);
+  // 늦게 저장한 무효화가 구역 충돌을 이기더라도, 다른 기기에서 취소 후
+  // 재완료한 원장까지 채택됐다면 해당 시각의 새 스냅샷과 함께 읽는다.
+  const trade=(snap,savedAt,tradeAt)=>{
+    const doc=make(snap);
+    Object.assign(doc.allocation,{savedAt,trades:{'buy:a:snapshot':{at:tradeAt,qty:2,price:100,currency:'USD',
+      items:[{id:'a',shares:2,execPrice:100,avgFresh:true}]}}});
+    return doc;
+  };
+  const first='2026-12-04T15:00:00.000Z',originalTrade=trade(photo,at,first),
+    invalidatedLater=trade(marker,'2026-12-12T15:00:00.000Z',first),completedAgain=trade(newPhoto,fresh,fresh);
+  check(invalidatedLater,completedAgain,originalTrade,newPhoto);
+  check(completedAgain,invalidatedLater,originalTrade,newPhoto);
+  check(invalidatedLater,trade(newPhoto,fresh,first),originalTrade,marker);
+  const staleRestored=trade(photo,'2026-12-12T15:00:00.000Z',first),invalidatedBase=trade(marker,at,first);
+  check(staleRestored,completedAgain,invalidatedBase,newPhoto);
+  check(completedAgain,staleRestored,invalidatedBase,newPhoto);
+  check(staleRestored,trade(newPhoto,fresh,first),invalidatedBase,marker);
+  check(make(marker),make(undefined,false),make(marker),undefined);
 });
