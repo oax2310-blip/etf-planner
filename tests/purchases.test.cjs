@@ -336,7 +336,8 @@ test('부분·완료 회차는 첫 반영 계좌·가격·수량을 유지하고
   const fresh=r.inputs('[data-purchase-buy-shares]').find(x=>x.dataset.key!==key),freshKey=fresh.dataset.key;fresh.value='1';fresh.onchange();
   assert.equal(r.item.shares,11);assert.equal(other.shares,7);assert.equal(r.item.buyPlan.buys[freshKey].tradeTargetId,'a');
   const partial=r.inputs('[data-purchase-buy-shares]').find(x=>x.dataset.key===key);partial.value=String(planned);partial.onchange();assert.equal(other.shares,5+planned);assert.equal(r.item.shares,11);assert.equal(r.item.buyPlan.buys[key].tradePrice,20000);
-  const done=r.inputs('[data-purchase-buy]').find(x=>x.dataset.key===key);assert.equal(done.checked,true);done.checked=false;done.onchange();assert.equal(other.shares,5);assert.equal(r.item.shares,11);assert.equal(r.doc.allocation.trades['buy:a:'+key],undefined);
+  r.change(`[data-purchase-buy-shares][data-key="${freshKey}"]`,0);
+  const done=r.inputs('[data-purchase-buy]').find(x=>x.dataset.key===key);assert.equal(done.checked,true);done.checked=false;done.onchange();assert.equal(other.shares,5);assert.equal(r.item.shares,10);assert.equal(r.doc.allocation.trades?.['buy:a:'+key],undefined);
 });
 
 test('회차표: 새 체결이 들어갈 회차의 계좌·ETF가 같으면 표 위 매수 종목 한 줄로 올리고, 다른 계좌로 체결한 회차만 그 회차 아래에 계좌를 보인다',()=>{
@@ -446,8 +447,9 @@ test('계획이 붙은 줄을 지우면 계획·체결 기록·알림 설정을 
   assert.match(r.html(),/data-purchase-item="b"/);assert.match(r.html(),/purchase-sub">삭제한 계좌에서 체결</);assert.doesNotMatch(r.html(),/반영 계좌가 없어졌습니다/,'완료 회차는 경고 대신 체결 계좌만 알림');
   const ids=r.rules().map(x=>x.id);assert.ok(ids.length>0);assert.ok(ids.every(id=>id.startsWith('trade:buy:b:')),'알림 ID는 새 줄 id');assert.ok(!ids.includes(`trade:buy:b:${doneKey}`),'완료 회차 알림 없음');
   const part=r.inputs('[data-purchase-buy-shares]').find(x=>x.dataset.key===partKey);part.value='2';part.onchange();assert.equal(other.shares,7,'부분 체결 회차를 같은 계좌로 이어 체결');assert.equal(alloc.trades[`buy:b:${partKey}`].items[0].id,'b');
-  const doneShares=plan.buys[doneKey].shares,done=r.inputs('[data-purchase-buy]').find(x=>x.dataset.key===doneKey);done.checked=false;done.onchange();assert.equal(plan.buys[doneKey],undefined);assert.equal(alloc.trades[`buy:b:${doneKey}`],undefined,'지운 계좌의 체결도 취소할 수 있음');
-  assert.equal(other.shares,Math.max(0,7-doneShares),'되팔기는 지금 1순위 계좌에서(모자라면 0까지)');
+  r.change(`[data-purchase-buy-shares][data-key="${partKey}"]`,0);
+  const doneShares=plan.buys[doneKey].shares,done=r.inputs('[data-purchase-buy]').find(x=>x.dataset.key===doneKey);done.checked=false;done.onchange();assert.equal(plan.buys?.[doneKey],undefined);assert.equal(alloc.trades?.[`buy:b:${doneKey}`],undefined,'지운 계좌의 체결도 취소할 수 있음');
+  assert.equal(other.shares,Math.max(0,5-doneShares),'되팔기는 지금 1순위 계좌에서(모자라면 0까지)');
 });
 
 test('일부만 산 계좌 줄을 지워도 같은 코드의 1순위 계좌로 이어 사고, 실제 매수 코드가 다른 1순위 계좌로는 잇지 않는다',()=>{
@@ -895,31 +897,17 @@ test('계획 목록: 선택한 계획만 표시하고 체결은 그 종목에만
   r.doc.allocation.groups=[];r.render();assert.match(r.html(),/분할매수할 종목을 추가하세요/);assert.match(r.html(),/id="addPurchase"/);
 });
 
-test('순서 밖 도달은 회차표·도달 칩·띠 양 끝에서 빼고 안내하며 다음 회차는 가장 가까운 가격보다 계획 순서를 따른다',()=>{
-  // 25일선 1회(14000) + 32일선 1회(12000) + 60개월선 3회(9000·11000·13000) + 80개월선 1회(15000). 현재가 11000이면 60월선 1·2차가 순서 밖 도달.
+test('기간 순서가 섞여도 회차표·도달 칩·편집 미리보기에는 실제 기준가가 낮은 순서로 표시한다',()=>{
   const r=setup({budget:100,end:null,names:['25일선','32일선','60개월선','80개월선'],price:11000,ma:{'25일선':14000,'32일선':12000,'60개월선':9000,'80개월선':15000}});
   const before=JSON.stringify({doc:r.doc,prices:r.prices}),card=()=>summaryCard(r);
-  assert.deepEqual(r.inputs('[data-purchase-buy]').map(x=>x.dataset.key),['25일선:0','32일선:0','60개월선:2','80개월선:0']);
-  assert.match(card(),countText(0,4));assert.doesNotMatch(card(),/도달 \d|bp-badge due|bp-due|예산에 맞춰 회차 간격|매수 회차에서 뺐습니다/);
-  assert.match(card(),/<button[^>]*class="buy-track-note muted purchase-note-dismiss"[^>]*>현재가가 이미 위에 있는 뒤 단계 60월선은 빼고 나눴습니다\. 현재가가 그 선 아래로 내려오거나 앞 회차가 모두 도달하면 다시 넣습니다\.<\/button>/,'중복된 단계 회차의 선 이름은 한 번만 표시');
-  assert.match(card(),/<span class="bp-next">다음 25일선 1차 \+27\.3%<\/span>/);
-  assert.match(card(),/class="bp-t blue" text-anchor="end">₩15000<\/text>/);assert.match(card(),/>80월<\/button>/);
-  assert.deepEqual(Array.from(card().matchAll(/class="bp-x[^"]*"[^>]*>([^<]+)</g),m=>m[1]),['25일','32일','60월','80월'],'x축은 선마다 하나(·다음 없음), 다음 회차가 든 선에 ·다음');
-  assert.match(r.html(),/<span class="plan-count[^"]*">0\/4/,'목록도 같은 화면 회차 수를 사용');
+  const rows=Array.from(r.ctx.historyModel);
+  assert.deepEqual(rows.map(r=>r.price),rows.map(r=>r.price).sort((a,b)=>a-b));
+  assert.equal(rows[0].line.key,'60개월선:0');
+  assert.match(card(),/도달 [1-9]회 · 미체결/);assert.doesNotMatch(card(),/최고 기준가 이하/);
   r.edit();
-  assert.match(r.element('lineResult').innerHTML,/<b>4회<\/b>/);
-  assert.match(r.element('lineResult').innerHTML,/<small>현재가 아래인 뒤 단계 60월선은 빼고 나눴습니다\./);
-  assert.doesNotMatch(r.element('lineResult').innerHTML,/예산에 맞춰 회차 간격|매수 회차에서 뺐습니다/);
-  assert.doesNotMatch(r.element('linePreview').innerHTML,/60월선 [12]차|class="due"/);
+  assert.match(r.element('lineResult').innerHTML,new RegExp(`<b>${rows.length}회</b>`));
+  assert.match(r.element('linePreview').innerHTML,/60월선 1차/);
   assert.equal(JSON.stringify({doc:r.doc,prices:r.prices}),before,'렌더·계획 미리보기는 입력 기록을 바꾸지 않는다');
-  r.prices.stocks['111111'].close=8500;r.render();
-  assert.equal(r.inputs('[data-purchase-buy]').length,6);assert.doesNotMatch(card(),/빼고 나눴습니다|도달 \d/);
-  r.prices.stocks['111111'].close=16000;r.render();
-  assert.equal(r.inputs('[data-purchase-buy]').length,6);assert.match(card(),/도달 6회 · 미체결/);assert.doesNotMatch(card(),/빼고 나눴습니다/);
-  r.prices.stocks['111111'].close=11000;r.render();assert.equal(JSON.stringify({doc:r.doc,prices:r.prices}),before);
-  const reached=setup({budget:100,end:null,names:['25일선','32일선','60개월선','80개월선'],price:12500,ma:{'25일선':12000,'32일선':13000,'60개월선':10000,'80개월선':14000}});
-  assert.match(reached.html(),/도달 2회/,'앞 회차의 정상 도달만 세고 순서 밖 장기선 도달은 세지 않는다');
-  assert.doesNotMatch(reached.html(),/도달 3회/);
 });
 
 test('목표가 없이 마지막 선까지 사면 마지막 선 가격 이상인 앞 선은 회차·알림에서 빼고 카드와 계획 창에 안내한다',()=>{
@@ -1069,6 +1057,55 @@ test('분할매수 대기 중 같은 종목의 미완료 계좌를 하나만 세
   assert.equal(switch_().getAttribute('aria-checked'),'false');
   assert.equal(first.stages[0].notify,undefined);
   assert.equal(second.buyPlan.stages[0].notify,undefined);
+});
+
+test('예산을 모두 쓴 돌파 계획은 완료 카드와 편집 미리보기에서 재편입을 안내하지 않는다',()=>{
+  const r=setup({budget:100,names:['25일선','50일선'],end:null,price:12000,ma:{'25일선':10000,'50일선':12000},seed(doc,item){
+    item.buyPlan.lines.startLine='25일선';
+    item.buyPlan.buys={'50일선:0':{price:12000,shares:83,plannedShares:83,actual:100}};
+    item.buyPlan.notify={stages:true};
+  }});
+  const before=JSON.stringify(r.doc),notice=/이미 체결한 최고 기준가 이하/;
+  r.edit();
+  assert.doesNotMatch(r.html(),notice);
+  assert.doesNotMatch(r.element('lineResult').innerHTML,notice);
+  assert.equal(r.input('[data-purchase-alert-all]').getAttribute('aria-checked'),'false');
+  assert.equal(r.rules().length,0);
+  assert.equal(JSON.stringify(r.doc),before);
+});
+
+test('확정 잔량만 남은 돌파 계획은 체결을 유지하고 새 예산 간격을 안내하지 않는다',()=>{
+  const r=setup({budget:120,names:['25일선','50일선'],end:null,price:12000,ma:{'50일선':12000},seed(doc,item){
+    item.buyPlan.notify={stages:true};
+  }});
+  r.change('[data-purchase-buy-shares][data-key="50일선:0"]',50);
+  const fill=r.item.buyPlan.buys['50일선:0'];
+  assert.deepEqual([fill.shares,fill.plannedShares,fill.actual,fill.plannedActual],[50,100,60,120]);
+  r.prices.stocks[r.item.ticker].ma['25일선']=10000;r.render();r.edit();
+  const notice=/예산에 맞춰 회차 간격을 넓혀|이미 체결한 최고 기준가 이하/;
+  assert.doesNotMatch(r.html(),notice);
+  assert.doesNotMatch(r.element('lineResult').innerHTML,notice);
+  assert.match(r.element('lineResult').innerHTML,/부분 체결 1회/);
+  assert.deepEqual(Array.from(r.rules(),x=>[x.id,!!x.hidden]),[['trade:buy:a:50일선:0',false]]);
+});
+
+test('여러 숨김 회차는 각각의 안분액이 아니라 숨김 규칙 설정대로 스위치를 표시하고 끌 수 있다',()=>{
+  const r=setup({budget:100,names:['25일선','50일선','60일선','80일선'],end:null,price:62000,ma:{
+    '25일선':50000,'50일선':55000,'60일선':58000,'80일선':65000
+  },seed(doc,item){
+    item.buyPlan.buys={'80일선:0':{price:65000,shares:14,plannedShares:14,actual:90}};
+    item.buyPlan.notify={stages:true};
+  }});
+  const switch_=()=>r.input('[data-purchase-alert-all]');
+  assert.equal(r.rules().filter(x=>x.hidden).length,9);
+  assert.equal(switch_().getAttribute('aria-checked'),'true');
+  assert.equal(switch_().dataset.on,'off');
+  switch_().onclick();
+  assert.equal(switch_().getAttribute('aria-checked'),'false');
+  assert.equal(r.rules().length,0);
+  const quote=r.prices.stocks[r.item.ticker];quote.ma['25일선']=67000;quote.ma['80일선']=75000;
+  r.render();assert.ok(r.input('[data-purchase-buy-shares][data-key="25일선:0"]'),'시세가 오른 회차가 다시 편입된다');
+  assert.equal(r.rules().length,0,'기준가가 다시 올라온 뒤에도 끈 설정 유지');
 });
 
 test('마지막 이평선 시세가 빠져도 미체결 목표가가 있으면 분할매수 알림을 표시한다',()=>{
@@ -1246,7 +1283,7 @@ test('목표 가격 없는 분할매수: 마지막 평균선까지 표시하고 
   assert.match(r.html(),countText(4,4));assert.equal(r.item.shares,45);
   assert.equal(r.item.buyPlan.buys['32일선:0'].shares,8,'앞 회차의 내림 잔액도 마지막 선 예산에 배분');
   assert.equal(r.item.buyPlan.lines.end,undefined);
-  for(let i=0;i<4;i++){const input=r.inputs('[data-purchase-buy]').find(x=>x.checked);input.checked=false;input.onchange();}
+  for(let i=0;i<4;i++){const input=r.inputs('[data-purchase-buy]').filter(x=>x.checked).at(-1);input.checked=false;input.onchange();}
   assert.equal(r.item.shares,10);assert.equal(r.item.buyPlan.buys,undefined);assert.equal(r.doc.allocation.trades,undefined);
 });
 
@@ -1310,11 +1347,11 @@ test('고가주 분할매수: 회차·미리보기·합계·알림을 종료선�
       const input=r.inputs('[data-purchase-buy]').find(x=>!x.checked);assert.equal(input.dataset.key,keys[i]);
       input.checked=true;input.onchange();
       assert.deepEqual(r.inputs('[data-purchase-buy]').map(x=>x.dataset.key),keys);
-      assert.equal(r.item.shares,11+i);assert.equal(r.rules().length,4-i);
+      assert.equal(r.item.shares,11+i);assert.equal(r.rules().filter(rule=>!rule.hidden).length,4-i);
       assert.doesNotMatch(r.html(),/purchase-qty">0주<|· 매수 0주|1주를 살 수 없습니다/);
     }
     assert.match(r.html(),countText(5,5));
-    for(let i=0;i<keys.length;i++){const input=r.inputs('[data-purchase-buy]').find(x=>x.checked);input.checked=false;input.onchange();}
+    for(let i=0;i<keys.length;i++){const input=r.inputs('[data-purchase-buy]').filter(x=>x.checked).at(-1);input.checked=false;input.onchange();}
     assert.equal(r.item.shares,10);assert.equal(r.item.buyPlan.buys,undefined);assert.equal(r.doc.allocation.trades,undefined);
     assert.deepEqual(r.inputs('[data-purchase-buy]').map(x=>x.dataset.key),keys);
   }
@@ -1824,12 +1861,16 @@ test('뺀 선 안내는 가격만 바뀌면 계속 숨기고 빠진 선 목록�
   r.render();assert.equal(purchaseNote(r,'aboveLast'),undefined,'가격은 sig에 넣지 않음');
   r.prices.stocks['111111'].ma['32일선']=10000;r.render();assert.ok(purchaseNote(r,'aboveLast'));assert.match(r.html(),/이미 위에 있는 25일선은 매수 회차에서 뺐습니다/);assert.equal(dismissedPurchaseNotes(r).a,undefined);
 });
-test('순서 밖 뒤 단계 안내도 빠진 선 목록만 sig로 사용한다',()=>{
-  const r=setup({budget:100,end:null,names:['25일선','32일선','60개월선','80개월선','100개월선'],price:11000,ma:{'25일선':14000,'32일선':12000,'60개월선':9000,'80개월선':10000,'100개월선':15000}});
-  dismissPurchaseNote(r,'skipped');assert.deepEqual(JSON.parse(dismissedPurchaseNotes(r).a.skipped),['60개월선','80개월선']);
+test('이전 체결 이하 안내는 시세 종가 변화와 무관하며 빠진 선 목록이 바뀌면 다시 표시한다',()=>{
+  const r=setup({budget:100,end:null,names:['25일선','32일선','60개월선','80개월선'],price:11000,
+    ma:{'25일선':10000,'32일선':9000,'60개월선':12000,'80개월선':15000}});
+  r.item.buyPlan.buys={'60개월선:0':{price:12000,shares:1,plannedShares:1,actual:1.2}};r.render();
+  const sig=()=>JSON.parse(dismissedPurchaseNotes(r).a.skipped);
+  dismissPurchaseNote(r,'skipped');assert.ok(sig().includes('32일선'));
   r.prices.stocks['111111'].close=11500;r.render();assert.equal(purchaseNote(r,'skipped'),undefined);
-  r.prices.stocks['111111'].ma['80개월선']=13000;r.render();assert.ok(purchaseNote(r,'skipped'));assert.equal(dismissedPurchaseNotes(r).a,undefined);
+  r.prices.stocks['111111'].ma['32일선']=13000;r.render();assert.ok(purchaseNote(r,'skipped'));assert.equal(dismissedPurchaseNotes(r).a,undefined);
 });
+
 test('매수 안내 조건이 사라졌다 돌아오면 같은 sig도 다시 표시한다',()=>{
   const r=setup();dismissPurchaseNote(r,'noKnown');r.prices.stocks['111111'].ma={'25선':9000};r.render();
   assert.equal(purchaseNote(r,'noKnown'),undefined);assert.deepEqual(dismissedPurchaseNotes(r),{});
@@ -3949,6 +3990,19 @@ const curveFixture=()=>{
   const tip=()=>chart().match(/<div class="bp-tip ([lcr]|s[lr])(?: below| front)?" style="left:([\d.]+)%;top:([\d.]+)%"><b>([^<]+)<\/b>(?:<span>([^<]+)<\/span>)?/);
   return {r,chart,chip,tip};
 };
+test('시세 갱신으로 기준선 순서가 바뀌어도 선택한 곡선 칩은 같은 회차를 보여 준다',()=>{
+  const r=setup({price:9000,end:16000,budget:100,names:['25일선','55일선'],
+    ma:{'25일선':10000,'55일선':13000}});
+  const chip=()=>r.inputs('[data-curve-pick]').find(b=>b.attrs['aria-pressed']==='true');
+  const first=r.input('[data-curve-pick="0"]');first.onclick();
+  assert.equal(chip()?.dataset.curveRow,'buy:a:25일선:0');
+  Object.assign(r.prices.stocks['111111'].ma,{'25일선':14000,'55일선':10000});r.render();
+  assert.equal(chip()?.dataset.curvePick,'1');
+  assert.equal(chip()?.dataset.curveRow,'buy:a:25일선:0');
+  assert.match(r.html(),/<div class="bp-tip [^"]+"[^>]*><b>₩14000<\/b>/);
+  chip().onclick();
+  assert.equal(chip(),undefined);
+});
 test('이동평균선 곡선 카드는 제목을 숨긴다',()=>{
   const {chart}=curveFixture();
   assert.match(chart(),/^<section class="card bp-chart" aria-label="회차 기준가 곡선"><button class="bp-chart-reset" type="button" data-curve-reset="a" aria-label="현재가 보기"><\/button><div class="bp-plot">/);
@@ -3983,7 +4037,7 @@ test('곡선 카드 칩: 누르면 그 회차 기준가·예상 평단을 보이
   chip('32주').onclick();r.ctx.confirm=()=>true;const plan=JSON.stringify(r.item.buyPlan);r.edit();r.element('purchaseDelete').onclick();r.item.buyPlan=JSON.parse(plan);r.render();assert.equal(tip()[4],'₩12080','같은 종목에 계획이 다시 생기면 현재가부터');assert.doesNotMatch(r.html(),/ sel (?:mint|warn|blue)/,'계획을 지우면 고른 회차도 지움');
 });
 test('직접 입력 곡선 카드에서 회차를 바꾸거나 현재가로 돌아가도 제목과 저장 기록을 유지한다',()=>{
-  const r=setup({manual:true,price:9500});r.item.shares=0;
+  const r=setup({manual:true,price:9500,interactiveFocus:true});r.item.shares=0;
   r.item.buyPlan.stages=[{id:'s1',price:10000,shares:8,amount:8},{id:'s2',price:9000,shares:8,amount:7.2}];
   r.doc.allocation.trades={'buy:previous:s1':{qty:1,price:8000,value:0.8,items:[{id:'a',shares:1}]}};
   const before=JSON.stringify(r.doc),storageKey='etf-planner-assets-v1';
@@ -4778,11 +4832,11 @@ test('비트코인이 아닌 회차표의 남은 예상액은 반올림으로 �
   assert.deepEqual([0.49998,0.499975,0.5].map(left),['약 1만원','약 1만원','약 1만원'],'9,999.6원·9,999.5원 → 1만원(반올림으로 단위가 바뀌어도 원을 함께 붙임)');
   assert.deepEqual([0.49995,0.4].map(left),['약 9,999원','약 8,000원'],'1만 원 미만은 원 단위 그대로');
   assert.deepEqual([4999.95,4999.975,499999.5].map(left),['약 9,999.9만원','약 1억원','약 100억원'],'억 경계도 원을 붙임(99억 9,999만 원은 약 100억원)');
-  const r=setup({currency:'USD',price:90,end:120,budget:200,names:['25선','50선'],ma:{'25선':100,'50선':95},fx:1380}),note=()=>[...r.html().matchAll(/<p class="buy-track-note">([^<]*)<\/p>/g)].map(m=>m[1]);
+  const r=setup({currency:'USD',price:90,end:120,budget:200,names:['25선','50선'],ma:{'25선':95,'50선':100},fx:1380}),note=()=>[...r.html().matchAll(/<p class="buy-track-note">([^<]*)<\/p>/g)].map(m=>m[1]);
   r.change('[data-purchase-buy-shares][data-key="25선:0"]',1);
-  assert.deepEqual(note(),['25선 1차 부분 체결 · 1주 체결, 3주 남음']);
+  assert.deepEqual(note(),['25선 1차 부분 체결 · 1주 체결, 2주 남음']);
   r.change('[data-purchase-buy-shares][data-key="50선:0"]',1);
-  assert.deepEqual(note(),['부분 체결 2회 · 25선 1차 3주 남음 · 50선 1차 4주 남음'],'회차표는 남은 수량 대신 알약·남은 예상액을 보이므로 안내에 남은 수량');
+  assert.deepEqual(note(),['부분 체결 2회 · 25선 1차 2주 남음 · 50선 1차 1주 남음'],'회차표는 남은 수량 대신 알약·남은 예상액을 보이므로 안내에 남은 수량');
   const btc=setup({manual:true,bitcoin:true,currency:'USD',price:90000.12,manualShares:0.00012345,manualAmount:1});btc.change('[data-purchase-shares]','0.00006');
   assert.match(btc.html(),/<p class="buy-track-note">1차 부분 체결 · 0\.00006 BTC 체결, 0\.00006345 BTC 남음<\/p>/,'비트코인 한 회차 안내는 기존 그대로');
   const u=setup({manual:true,manualShares:null,manualAmount:10}),st=u.item.buyPlan.stages[0];delete st.price;Object.assign(st,{actual:4,partial:true});u.render();
@@ -4856,9 +4910,10 @@ test('분할매수: 긴 기준가와 체결가는 줄을 쪼개지 않고 비트
 });
 
 function touchAfterPurchaseSave({manual=true,exec=false,from="first",initialTarget}={}){
-  const r=setup({manual,manualShares:4,manualAmount:4,price:10000,end:12000,ma:{'25선':10000},budget:20,interactiveFocus:true});
+  const r=setup({manual,manualShares:4,manualAmount:4,price:9500,end:12000,ma:{'25선':10000},budget:20,interactiveFocus:true});
   if(manual)r.item.buyPlan.stages.push({id:'later',price:10000,shares:4,amount:4},{id:'newest',price:9000,shares:4,amount:4});
   if(from==='target'||initialTarget!==undefined)r.item.target=initialTarget??10;
+  r.render();
   r.change(manual?'[data-purchase-shares][data-stage="0"]':'[data-purchase-buy-shares][data-key="25선:0"]',1);
   r.initialize();r.render();
   const source=from==='target'?'[data-purchase-target]':from==='price'?'[data-purchase-exec][data-stage="0"]':
@@ -4942,7 +4997,7 @@ for(const exec of [false,true]){
   });
 }
 test('분할매수 목표 비중 저장으로 돌파 예산이 바뀌면 늦은 초점을 옛 회차로 주지 않는다',async()=>{
-  const r=touchAfterPurchaseSave({manual:false,from:'target'});
+  const r=touchAfterPurchaseSave({manual:false,from:'target',initialTarget:18});
   r.tap(20);
   await r.finish(true,item=>{item.buyPlan.lines.budget=30;},true);
   assert.equal(r.store.doc.allocation.groups[0].items[0].target,20);
@@ -5188,14 +5243,14 @@ test('곡선 후속: 마지막 미완료 다회차 묶음의 칩 평단은 전�
   r.item.averagePrice=8000;
   r.item.buyPlan.buys={
     '25일선:0':{price:10000,actual:2,plannedActual:4,shares:2,plannedShares:4},
-    '32주선:0':{price:15000,actual:1.5,shares:1,plannedShares:1,next:null}
+    '32주선:0':{price:11999,actual:1.5,shares:1,plannedShares:1,next:null}
   };
   r.render();
   const open=r.inputs('[data-purchase-buy]').filter(x=>!x.checked).map(x=>x.dataset.key);
   assert.deepEqual(open,['25일선:0','80일선:0','80일선:1','80일선:2']);
   const before=JSON.stringify(r.doc);
   assert.equal(curveAverage(r),12285,'전역 최종 평단은 80일선 3차까지 포함한다');
-  const chip=r.input('[data-curve-pick="1"]');
+  const chip=r.inputs('[data-curve-pick]').find(field=>/^80일 기준가/.test(field.getAttribute('aria-label')));
   assert.match(chip.getAttribute('aria-label'),/^80일 기준가와 보유 포함 평단 보기/);
   chip.onclick();
   assert.match(r.html(),/class="bp-tip[^"]*"[^>]*><b>₩12000<\/b>/);
@@ -6709,7 +6764,7 @@ test('확인된 완료 시각만 묶음의 더 늦은 실측점과 칩을 고른
           completionSnapshot:['2026-01-31T08:00:00.000Z',[['a','AAA','USD',1,109]]]}
       };
     }});
-  assert.deepEqual(historyGroups(r).map(p=>p.i),[1]);
+  assert.deepEqual(historyGroups(r).map(p=>p.i),[2]);
   r.input('[data-curve-pick="0"]').onclick();
   assert.match(r.html(),/<b>\$120<\/b><span>\$110<\/span>/);
   r.item.buyPlan.buys['25일선:0'].completionSnapshot=['2026-02-02T08:00:00.000Z',[['a','AAA','USD',1,100]]];
@@ -7566,4 +7621,258 @@ test('보유 0주로 모두 완료한 곡선은 지난 평단선만 그리고 �
   assert.equal(paths.length,1);
   assert.equal(curveKnots(paths[0]).length,2,'지난 두 평단만 연결한다');
   assert.doesNotMatch(html,/최종|NaN|bp-avg-dot/);
+});
+
+const orderLadderFixture=options=>setup({budget:100,end:null,names:['25일선','32일선'],price:17000,
+  ma:{'25일선':10000,'32일선':16000},...options});
+const orderBox=key=>`[data-purchase-buy][data-key="${key}"]`;
+const orderQty=key=>`[data-purchase-buy-shares][data-key="${key}"]`;
+const orderKeys=r=>r.inputs('[data-purchase-buy]').map(field=>field.dataset.key);
+test('돌파 체결은 낮은 도달 회차부터 기록하고 완료·0주 취소는 높은 기록부터 허용한다',()=>{
+  const r=orderLadderFixture(), high='32일선:0', low='25일선:0', rest=['25일선:1','25일선:2',high];
+  assert.deepEqual(orderKeys(r),[low,...rest]);
+  assert.equal(r.input(orderBox(high)).disabled,true);
+  assert.equal(r.input(orderQty(high)).disabled,true);
+  assert.match(r.html(),/더 낮은 도달 회차부터 체결하세요/);
+  const before=JSON.stringify(r.doc);
+  r.change(orderBox(high),true); // disabled UI 외에 실제 핸들러도 거부
+  r.change(orderQty(high),1);
+  assert.equal(JSON.stringify(r.doc),before);
+  assert.equal(r.alerts.filter(text=>text.includes('더 낮은 도달')).length,1);
+  for(const [i,key] of [low,...rest].entries()){
+    assert.equal(r.input(orderBox(key)).disabled,false);
+    r.change(orderBox(key),true);
+    assert.ok(r.item.buyPlan.buys[key],key);
+    assert.deepEqual(orderKeys(r),[low,...rest],i);
+  }
+  const filled=JSON.stringify(r.doc);
+  assert.equal(r.input(orderBox(low)).disabled,true);
+  assert.match(r.html(),/가장 높은 체결 회차부터 취소하세요/);
+  r.change(orderBox(low),false);r.change(orderQty(low),0);
+  assert.equal(JSON.stringify(r.doc),filled);
+  assert.equal(r.alerts.filter(text=>text.includes('가장 높은 체결')).length,1);
+  for(const key of [high,'25일선:2','25일선:1',low]){
+    r.change(orderBox(key),false);
+    assert.equal(r.item.buyPlan.buys?.[key],undefined);
+  }
+  assert.equal(r.item.shares,10);
+});
+
+test('높은 미도달·숫자 체결도 낮은 도달 회차를 건너뛸 수 없지만 부분 체결의 계속 입력은 허용한다',()=>{
+  const r=orderLadderFixture({price:10500}), high='32일선:0';
+  const snapshot=JSON.stringify(r.doc);
+  r.change(orderQty(high),1);
+  assert.equal(JSON.stringify(r.doc),snapshot);
+  assert.match(r.alerts.at(-1),/낮은 도달/);
+
+  const partial=orderLadderFixture();
+  partial.change(orderQty('25일선:0'),1);
+  const open=partial.item.buyPlan.buys['25일선:0'];
+  assert.ok(open.plannedShares>1);
+  partial.change(orderQty('25일선:0'),2);
+  assert.equal(partial.item.buyPlan.buys['25일선:0'].shares,2);
+  assert.equal(partial.input(orderQty(high)).disabled,true);
+  // 옛 기록에는 낮은 회차가 부분 체결인 동안 위 회차가 끝난 경우가 있다.
+  // 낮은 기록의 0주 취소만 금지하고 남은 몫의 양수 정정은 그대로 허용한다.
+  partial.item.buyPlan.buys[high]={price:16000,shares:1,plannedShares:1,actual:1.6};
+  partial.render();
+  partial.change(orderQty('25일선:0'),0);
+  assert.equal(partial.item.buyPlan.buys['25일선:0'].shares,2);
+  assert.match(partial.alerts.at(-1),/가장 높은 체결/);
+  partial.change(orderQty('25일선:0'),3);
+  assert.equal(partial.item.buyPlan.buys['25일선:0'].shares,3);
+});
+
+for(const action of ['complete','partial'])test(`잠금 대기 중 더 낮은 회차가 도달하면 이전 ${action} 입력은 저장하지 않는다`,async()=>{
+  let held=false;const queue=[];
+  const locks={request(_name,options,fn){
+    if(!held)return fn({});
+    if(options.ifAvailable)return fn(null);
+    return new Promise((resolve,reject)=>queue.push(()=>{try{resolve(fn({}));}catch(error){reject(error);}}));
+  }};
+  const r=orderLadderFixture({realStore:true,cachedPrices:true,completionHistory:true,locks,price:9500});
+  r.ctx.AbortController=AbortController;
+  const key='32일선:0', raw=r.storage.get('etf-planner-assets-v1');
+  assert.equal(r.input(orderBox(key)).disabled,false);
+  held=true;if(action==='complete')r.change(orderBox(key),true);else r.change(orderQty(key),1);
+  for(let i=0;i<15;i++)await Promise.resolve();
+  assert.ok(queue.length,'기준가가 바뀌기 전에 실제 잠금 대기');
+  Object.assign(r.prices.stocks['111111'],{close:10500,asOf:'2026-01-03'});
+  held=false;queue.splice(0).forEach(release=>release());
+  for(let i=0;i<20;i++)await Promise.resolve();
+  assert.equal(r.storage.get('etf-planner-assets-v1'),raw);
+  assert.equal(r.store.doc.allocation.groups[0].items[0].buyPlan.buys,undefined);
+  assert.match(r.alerts.at(-1),/더 낮은 도달/);
+});
+
+test('잠금 대기 중 같은 회차의 기준가·예정 수량이 바뀌면 완료·부분 입력을 저장하지 않는다',async()=>{
+  for(const action of ['full','partial']){
+    let held=false;const queue=[];
+    const locks={request(_name,opts,fn){
+      if(!held)return fn({});
+      if(opts.ifAvailable)return fn(null);
+      return new Promise((res,rej)=>queue.push(()=>{try{res(fn({}));}catch(e){rej(e);}}));
+    }};
+    const r=setup({budget:100,end:null,names:['25일선','32일선'],price:9500,ma:{'25일선':10000,'32일선':16000},
+      realStore:true,cachedPrices:true,completionHistory:true,locks});
+    r.ctx.AbortController=AbortController;
+    const key='32일선:0',box=`[data-purchase-buy][data-key="${key}"]`,qty=`[data-purchase-buy-shares][data-key="${key}"]`;
+    const start=r.input(qty).getAttribute('max');assert.ok(+start>1);assert.equal(r.input(qty).disabled,false);
+    held=true;
+    if(action==='full')r.change(box,true);else r.change(qty,1);
+    for(let i=0;i<20;i++)await Promise.resolve();
+    assert.ok(queue.length,action);
+    r.prices.stocks['111111'].ma['32일선']=20000;
+    r.render();const refreshed=r.input(qty).getAttribute('max');assert.notEqual(refreshed,start);
+    held=false;queue.splice(0).forEach(release=>release());
+    for(let i=0;i<35;i++)await Promise.resolve();
+    const saved=JSON.parse(r.storage.get('etf-planner-assets-v1'));
+    const item=saved.allocation.groups[0].items[0];
+    assert.equal(item.buyPlan.buys?.[key],undefined,action);
+    assert.equal(saved.allocation.trades?.['buy:a:'+key],undefined,action);
+    assert.ok(r.alerts.some(message=>message.includes('기준가나 예정 수량이 바뀌었습니다')),action);
+  }
+});
+
+test('분리된 두 시세 캐시에서 최신 종가를 현재가·도달 표시·체결 제한에 공통으로 쓴다',()=>{
+  for(const sameDay of [false,true])for(const swap of [false,true]){
+    const r=setup({budget:100,end:null,names:['25일선','32일선'],price:swap?9500:10500,
+      ma:{'25일선':10000,'32일선':16000}});
+    r.prices.stocks['111111'].asOf=swap?'2026-12-08':'2026-12-09';
+    r.prices.updatedAt=swap?'2026-12-09T01:00:00Z':'2026-12-09T02:00:00Z';
+    r.ctx.priceData=structuredClone(r.prices);
+    Object.assign(r.ctx.priceData.stocks['111111'],{close:swap?10500:9500,asOf:swap?'2026-12-09':'2026-12-08'});
+    r.ctx.priceData.updatedAt=swap?'2026-12-09T02:00:00Z':'2026-12-09T01:00:00Z';
+    if(sameDay)r.ctx.priceData.stocks['111111'].asOf=r.prices.stocks['111111'].asOf='2026-12-09';
+    r.render();
+    const high='[data-purchase-buy-shares][data-key="32일선:0"]',low='[data-purchase-buy-shares][data-key="25일선:0"]';
+    const disabled=r.input(high).disabled,raw=r.html().match(/<strong class="bp-now">([^<]+)<\/strong>/)?.[1],due=r.html().includes('기준가 도달 · 체결 대기');
+    r.change(high,1);
+    assert.equal(raw,'₩10500');
+    assert.equal(disabled,true);
+    assert.equal(due,true);
+    assert.equal(r.input(low)?.disabled,false);
+    assert.equal(r.item.buyPlan.buys?.['32일선:0'],undefined);
+  }
+});
+
+test('새로 고른 실제 시세를 추종 ETF 현재 평단 환산에도 사용한다',()=>{
+  const r=setup({currency:'USD',tracking:true,trackingPrice:10000,price:95,budget:1000,end:null,
+    names:['25일선','32일선'],ma:{'25일선':100,'32일선':160},seed(_d,it){it.shares=10;it.averagePrice=12000;}});
+  r.prices.stocks.AAA.asOf='2026-01-02';
+  r.ctx.priceData=structuredClone(r.prices);
+  Object.assign(r.ctx.priceData.stocks.AAA,{close:105,asOf:'2026-01-03'});
+  r.render();
+  assert.match(r.html(),/<div class="bp-tip[^"]*"[^>]*><b>\$105<\/b><span>환산 \$126<\/span>/);
+});
+
+test('이동평균 계획 편집의 현재가·기준일·도달은 메인과 같은 최신 캐시를 쓴다',()=>{
+  for(const sameDay of [false,true])for(const plannerNew of [false,true]){
+    const r=setup({budget:100,end:null,names:['25일선','32일선'],price:plannerNew?9500:10500,
+      ma:{'25일선':10000,'32일선':16000}});
+    const asset=r.prices.stocks['111111'];
+    asset.asOf=sameDay||!plannerNew?'2026-12-09':'2026-12-08';
+    r.prices.updatedAt=plannerNew?'2026-12-09T01:00:00Z':'2026-12-09T02:00:00Z';
+    r.ctx.priceData=structuredClone(r.prices);
+    Object.assign(r.ctx.priceData.stocks['111111'],{close:plannerNew?10500:9500,asOf:sameDay||plannerNew?'2026-12-09':'2026-12-08'});
+    r.ctx.priceData.updatedAt=plannerNew?'2026-12-09T02:00:00Z':'2026-12-09T01:00:00Z';
+    const before=JSON.stringify(r.doc);
+    r.render();
+    assert.match(r.html(),/<strong class="bp-now">₩10500<\/strong>/);
+    assert.equal(r.input('[data-purchase-buy-shares][data-key="32일선:0"]').disabled,true);
+    r.edit();
+    assert.equal(r.element('purchaseDialog').open,true);
+    assert.equal(r.element('lineEndNote').textContent,'32일선 ₩16000 · 현재가 ₩10500 · 12-09');
+    assert.match(r.element('linePreview').innerHTML,/<span class="due"><b>25일선 1차<\/b>/);
+    assert.equal(JSON.stringify(r.doc),before);
+  }
+});
+
+test('이동평균 계획 편집은 한쪽 시세만 있으면 그 시세를, 없으면 도달 없음을 보여 준다',()=>{
+  for(const which of ['asset','planner','none']){
+    const r=setup({currency:'USD',tracking:true,trackingPrice:10000,price:105,budget:1000,end:170,
+      names:['25일선','32일선'],ma:{'25일선':100,'32일선':160},seed(_d,it){it.shares=10;it.averagePrice=12000;}});
+    r.ctx.priceData=structuredClone(r.prices);
+    if(which==='asset')delete r.ctx.priceData.stocks.AAA.close;
+    else delete r.prices.stocks.AAA;
+    if(which==='none')delete r.ctx.priceData.stocks.AAA.close;
+    r.render();r.edit();
+    const note=r.element('lineEndNote').textContent,preview=r.element('linePreview').innerHTML;
+    if(which==='none'){
+      assert.match(r.html(),/<strong class="bp-now">시세 대기<\/strong>/);
+      assert.equal(note,'');assert.doesNotMatch(preview,/class="due"/);
+    }else{
+      assert.match(r.html(),/<strong class="bp-now">\$105<\/strong>/);
+      assert.match(note,/현재가 \$105 · 01-02$/);
+      assert.match(preview,/<span class="due"><b>25일선 1차<\/b> \$100/);
+      assert.match(r.html(),/<span>환산 \$126<\/span>/);
+    }
+  }
+});
+
+test('금 추정가가 있는 새 플래너 시세를 편집 상단과 도달 표시에 같이 쓰고 실제 종가는 유지한다',()=>{
+  const r=goldFixture(),fresh=structuredClone(r.prices);
+  r.ctx.priceData=fresh;
+  Object.assign(r.prices.stocks.GLDM,{close:78,asOf:'2026-11-04'});
+  delete r.prices.stocks.GLDM.estimate;
+  r.render();r.edit();
+  assert.match(r.html(),/<strong class="bp-now">\$81.52<\/strong>/);
+  assert.match(r.element('lineEndNote').textContent,/현재가 \$81.52 · 11-05$/);
+  assert.match(r.element('linePreview').innerHTML,/<span class="due"><b>25선 1차<\/b>/);
+  assert.match(r.element('lineResult').innerHTML,/실제 종가 \$80/);
+  assert.equal(fresh.stocks.GLDM.close,80);
+});
+
+test('자산 시세와 저장 통화가 없는 옛 해외 돌파 계획도 플래너의 유효한 달러 시세를 쓴다',()=>{
+  const r=setup({currency:'USD',price:105,budget:1000,end:170,
+    names:['25일선','32일선'],ma:{'25일선':100,'32일선':160}});
+  r.ctx.priceData=structuredClone(r.prices);
+  delete r.prices.stocks.AAA;delete r.item.buyPlan.currency;
+  const before=JSON.stringify(r.doc);
+  r.render();r.edit();
+  assert.match(r.html(),/<strong class="bp-now">\$105<\/strong>/);
+  assert.match(r.element('lineEndNote').textContent,/현재가 \$105 · 01-02$/);
+  assert.match(r.element('linePreview').innerHTML,/<span class="due"><b>25일선 1차<\/b> \$100/);
+  assert.equal(JSON.stringify(r.doc),before);
+});
+
+test('자산 실제 종가가 새로우면 옛 플래너 금 추정가를 현재가 안내나 도달 판정에 쓰지 않는다',()=>{
+  const r=goldFixture();
+  r.ctx.priceData=structuredClone(r.prices);
+  Object.assign(r.prices.stocks.GLDM,{close:79,asOf:'2026-11-06'});
+  delete r.prices.stocks.GLDM.estimate;
+  r.render();r.edit();
+  assert.match(r.html(),/<strong class="bp-now">\$79<\/strong>/);
+  assert.match(r.element('lineEndNote').textContent,/현재가 \$79 · 11-06$/);
+  assert.doesNotMatch(r.element('linePreview').innerHTML,/class="due"/);
+  assert.doesNotMatch(r.html()+r.element('lineResult').innerHTML,/<p class="gold-estimate">한국장 추정/);
+});
+
+test('같은 날짜·종가라도 최신 자산 시세에 옛 한국장 금 추정가를 덧붙이지 않는다',()=>{
+  const r=goldFixture();
+  r.ctx.priceData=structuredClone(r.prices);
+  r.prices.updatedAt=new Date(Date.parse(r.ctx.priceData.updatedAt)+60*1000).toISOString();
+  delete r.prices.stocks.GLDM.estimate;
+  r.render();r.edit();
+  assert.match(r.html(),/<strong class="bp-now">\$80<\/strong>/);
+  assert.match(r.element('lineEndNote').textContent,/현재가 \$80 · 11-05$/);
+  assert.doesNotMatch(r.element('linePreview').innerHTML,/class="due"/);
+  assert.doesNotMatch(r.html()+r.element('lineResult').innerHTML,/<p class="gold-estimate">한국장 추정/);
+});
+
+test('계획 편집 중 시세가 도착하면 입력을 보존하고 열린 미리보기의 가격·기준일·도달을 갱신한다',()=>{
+  const r=setup({budget:100,end:null,names:['25일선','32일선'],price:9500,
+    ma:{'25일선':10000,'32일선':16000}});
+  r.initialize();r.edit();
+  r.form.lineBudget.value='77';r.form.lineBudget.oninput();
+  assert.match(r.element('lineEndNote').textContent,/현재가 ₩9500 · 01-02$/);
+  assert.doesNotMatch(r.element('linePreview').innerHTML,/class="due"/);
+  const before=JSON.stringify(r.doc);
+  r.ctx.priceData=structuredClone(r.prices);
+  Object.assign(r.ctx.priceData.stocks['111111'],{close:10500,asOf:'2026-01-03'});
+  r.emit('change');
+  assert.match(r.element('lineEndNote').textContent,/현재가 ₩10500 · 01-03$/);
+  assert.match(r.element('linePreview').innerHTML,/<span class="due"><b>25일선 1차<\/b>/);
+  assert.equal(r.form.lineBudget.value,'77');
+  assert.equal(JSON.stringify(r.doc),before);
 });
