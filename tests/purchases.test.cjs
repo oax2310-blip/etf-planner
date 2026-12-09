@@ -7265,3 +7265,57 @@ test('계좌별 매입원가가 불명확한 다계좌 원장은 앞 회차 평�
     assert.equal(JSON.stringify(r.doc),before);
   }
 });
+
+test('완전한 다계좌 원장의 원화 결제액 대조는 원장 총수량 표식과 독립적이다',()=>{
+  for(const [qty,linked,explicit,won] of [[undefined,true,false,true],[6,true,false,true],[5,false,false,true],
+    [5,false,false,false],[undefined,true,false,false],[6,true,false,false],[5,false,true,true]]){
+    const r=setup({manual:true,currency:'USD',price:95,completionHistory:true,seed(doc,it){
+      it.shares=14;it.averagePrice=1450/14;
+      if(linked){
+        it.buyPlan.buyPriority=['a','b'];
+        doc.allocation.groups[0].items.push({id:'b',ticker:'AAA',shares:12,averagePrice:105});
+      }
+      it.buyPlan.stages=[
+        {id:'first',price:100,shares:1,plannedShares:1,done:true,actual:10,tradeCurrency:'USD'},
+        {id:'second',price:108,shares:5,plannedShares:5,done:true,actual:won?(linked?.054:.05):54},
+        {id:'next',price:140,shares:1}
+      ];
+      doc.allocation.trades={
+        'buy:a:first':{at:'2026-02-02T16:00:00Z',qty:1,currency:'USD',price:100,items:[{id:'a',shares:1,execPrice:100}]},
+        'buy:a:second':{at:'2026-02-03T16:00:00Z',...(qty!==undefined?{qty}:{}),price:108,
+          ...(explicit?{currency:'USD'}:{}),items:[{id:'a',shares:3,execPrice:100},{id:'b',shares:2,execPrice:120}]}
+      };
+    }});
+    r.chartSource({purchaseCharts:{AAA:{daily:['2026-02-02,100,125,98,102,1000','2026-02-03,100,121,99,120,1000']}}});
+    const before=JSON.stringify(r.doc),label=[qty,linked,explicit,won].join('/');
+    r.render();
+    if(explicit||linked&&!won)assert.ok(estimatedDot(r.html(),0),label);
+    else{
+      assert.equal(estimatedDot(r.html(),0),undefined,label);
+      assert.match(r.html(),/지난 평단 · 통화 근거 없음/,label);
+    }
+    assert.equal(JSON.stringify(r.doc),before);
+  }
+});
+
+test('유효한 실측·원장 스냅샷의 환율·시세·분할 제외를 체결 기록 부족으로 표시하지 않는다',()=>{
+  for(const [source,missing] of [['estimated','fx'],['estimated','quote'],['measured','fx'],['measured','split']]){
+    const r=legacyCurveLedger({tracking:true});
+    if(source==='measured'){
+      for(const b of r.item.buyPlan.stages.filter(s=>s.done)){
+        const rec=r.doc.allocation.trades['buy:a:'+b.id];
+        b.completionSnapshot=[rec.at,[['a','222222','KRW',1,14000]]];
+      }
+      r.doc.allocation.trades={};
+    }
+    if(missing==='fx')r.prices.fx.close=null;
+    if(missing==='quote')delete r.prices.stocks['222222'];
+    if(missing==='split')r.ctx.state.splitLog=[{ticker:'222222',exDate:'2026-02-07',appliedAt:'2026-02-07T08:00:00.000Z',from:1,to:2}];
+    const before=JSON.stringify(r.doc),label=source+'/'+missing;
+    r.render();
+    assert.doesNotMatch(r.html(),/data-completed-average=/,label);
+    assert.match(r.html(),/지난 평단 · 당시 평단을 확인할 수 없는 회차 제외/,label);
+    assert.doesNotMatch(r.html(),/지난 평단 · 확인 가능한 체결 기록 부족/,label);
+    assert.equal(JSON.stringify(r.doc),before);
+  }
+});
