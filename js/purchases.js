@@ -989,18 +989,18 @@ function purchaseCurveAverageText(value,currency,exact,wholeDollar){
 // 칩에 지난 평단점이 있으면 그 완료 회차의 기준가·평단을, 없으면 대표 회차 기준가·예상 평단을 보인다. 다시 누르거나 카드의 다른 곳을 누르면 현재가로 돌아간다.
 // 위 말풍선은 SVG 뒤에 두되, 현재가·지난 평단 말풍선의 본체가 면이나 평단 표시에 가리고 다른 자리가 없으면 SVG 앞으로 올린다.
 // 옆·아래 자리의 말풍선은 기존처럼 곡선 SVG 위에 둔다.
-function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,wholeDollar,isWarn,groupDone,pick,plotW,fallback}){
+function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,pastAt,wholeDollar,isWarn,groupDone,pick,plotW,fallback}){
   const groups=[],avgPt=(v,exact)=>purchaseCurveAverageText(v,cur,exact,wholeDollar);
   rows.forEach((r,i)=>{const key=r.line?(r.line.key==="end"?"end":r.line.line):`#${i}`;let gr=groups.at(-1);if(!gr||gr.key!==key)groups.push(gr={key,rows:[],idx:[]});gr.rows.push(r);gr.idx.push(i);});
   const pts=groups.map(gr=>{
     const k=gr.rows.indexOf(focus),open=gr.rows.findIndex(r=>!r.done&&r.price>0);
     const j=k>=0&&gr.rows[k].price>0?k:open>=0?open:gr.rows.findIndex(r=>r.price>0);
     const done=gr.idx.filter(i=>rows[i].done);
-    // 모든 완료 시각이 있을 때만 가장 최근 점을 고른다. 빠진 완료가 더 늦은
-    // 체결일 수 있으므로 다른 회차의 실측으로 묶음 점을 대신하지 않는다.
-    const pastIndex=done.length&&done.every(i=>past[i]?.at)
-      ?done.reduce((last,i)=>Date.parse(past[i].at)>=Date.parse(past[last].at)?i:last)
-      :undefined;
+    // 평단이 무효여도 완료 시각은 알 수 있다. 가장 늦은 완료가 하나로
+    // 확정될 때만 그 회차를 읽고, 그 값이 없어도 앞 회차로 대신하지 않는다.
+    const latest=done.length&&done.every(i=>Number.isFinite(pastAt?.[i]))
+      ?done.reduce((last,i)=>pastAt[i]>pastAt[last]?i:last):undefined;
+    const pastIndex=latest!==undefined&&done.every(i=>i===latest||pastAt[i]<pastAt[latest])?latest:undefined;
     return j<0?null:{gr,row:gr.rows[j],i:gr.idx[j],pastIndex,focus:j===k};
   }).filter(Boolean);
   if(pts.length<2)return "";
@@ -1326,6 +1326,10 @@ function renderPurchases(replay){
     const estimated=rows.some((r,i)=>r.done&&!snapshots[i])
       ?purchaseEstimatedSnapshots(rows,accountItems,s.fx,doc.allocation?.trades,typeof state==="object"&&Array.isArray(state.splitLog)?state.splitLog:[])
       :new Map();
+    const pastAt=rows.map((r,i)=>{
+      const recorded=snapshots[i]??estimated.get(r.key);
+      return r.done&&externalData.purchaseCompletion(recorded)?Date.parse(recorded[0]):NaN;
+    });
     const past=rows.map((r,i)=>{
       if(!r.done)return null;
       if(snapshots[i]!=null)return purchaseHistoricalAverage(snapshots[i],it,cur,reference,s.fx);
@@ -1409,7 +1413,7 @@ function renderPurchases(replay){
       !unit&&rows.some((r,i)=>r.done&&!past[i])&&"지난 평단 · 기능 추가 전 완료 등 당시 평단을 확인할 수 없는 회차 제외"
     ].filter(Boolean).map(hint=>`<p class="bp-average-note">${escA(hint)}</p>`).join("");
     const chartCard=unit?purchaseChartView.markup(history):
-      purchaseCurveCard({id:it.id,rows,lines,focus,complete,rowPt,cur,now,avg,past,wholeDollar,isWarn,groupDone:list=>list.every(r=>r.done),pick:purchaseCurvePick.get(it.id),plotW:purchasePlotW,fallback:avgHint+fallback});
+      purchaseCurveCard({id:it.id,rows,lines,focus,complete,rowPt,cur,now,avg,past,pastAt,wholeDollar,isWarn,groupDone:list=>list.every(r=>r.done),pick:purchaseCurvePick.get(it.id),plotW:purchasePlotW,fallback:avgHint+fallback});
     const summary=`<section class="card bp-sum${complete?" complete":""}${weight.tone}" aria-label="계획 진행">
       <div class="bp-weight-track${parts.gap!==null?" has-target":""}" style="--bp-weight-progress:${weight.progress}%" aria-hidden="true"></div>
       <div class="bp-overview">

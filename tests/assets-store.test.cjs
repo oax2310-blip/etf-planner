@@ -887,7 +887,7 @@ test('무효화 표시의 실제 자산 병합: 같은 완료점은 복구하지
   check(staleEdited,make(marker),make(photo),marker);
   check(stale,make(marker),make(photo),marker);
   check(make(),make(marker),make(photo),marker);
-  check(make(marker),make(newPhoto),make(marker),newPhoto);
+  check(make(marker),make(newPhoto),make(marker),marker);
   // 늦게 저장한 무효화가 구역 충돌을 이기더라도, 다른 기기에서 취소 후
   // 재완료한 원장까지 채택됐다면 해당 시각의 새 스냅샷과 함께 읽는다.
   const trade=(snap,savedAt,tradeAt)=>{
@@ -896,14 +896,70 @@ test('무효화 표시의 실제 자산 병합: 같은 완료점은 복구하지
       items:[{id:'a',shares:2,execPrice:100,avgFresh:true}]}}});
     return doc;
   };
+  const newMarker=[fresh,[['a','TEST','USD',null,null]]];
   const first='2026-12-04T15:00:00.000Z',originalTrade=trade(photo,at,first),
     invalidatedLater=trade(marker,'2026-12-12T15:00:00.000Z',first),completedAgain=trade(newPhoto,fresh,fresh);
   check(invalidatedLater,completedAgain,originalTrade,newPhoto);
   check(completedAgain,invalidatedLater,originalTrade,newPhoto);
-  check(invalidatedLater,trade(newPhoto,fresh,first),originalTrade,marker);
+  check(invalidatedLater,trade(newPhoto,fresh,first),originalTrade,newMarker);
   const staleRestored=trade(photo,'2026-12-12T15:00:00.000Z',first),invalidatedBase=trade(marker,at,first);
   check(staleRestored,completedAgain,invalidatedBase,newPhoto);
   check(completedAgain,staleRestored,invalidatedBase,newPhoto);
-  check(staleRestored,trade(newPhoto,fresh,first),invalidatedBase,marker);
+  check(staleRestored,trade(newPhoto,fresh,first),invalidatedBase,newMarker);
   check(make(marker),make(undefined,false),make(marker),undefined);
+});
+
+test('일반 병합이 이미 고른 재완료도 새 원장·회차·보유 대조를 우회하지 않는다',()=>{
+  const ctx=vm.createContext(setup().context);
+  const oldAt='2026-12-09T15:00:00.000Z',newAt='2026-12-11T15:00:00.000Z',
+    firstAt='2026-12-04T15:00:00.000Z',marker=[oldAt,[['a','TEST','USD',null,null]]],
+    photo=[newAt,[['a','TEST','USD',2,99]]],key='buy:a:s';
+  const picked=doc=>doc.allocation.groups[0].items[0];
+  const snap=doc=>picked(doc).buyPlan.stages[0].completionSnapshot;
+  function make(snapshot,at,shares,averagePrice,savedAt){
+    const doc=fake(),a=doc.allocation,i=picked(doc);
+    Object.assign(i,{ticker:'TEST',shares,averagePrice,buyPlan:{currency:'USD',stages:[
+      {id:'s',done:true,price:100,shares:2,plannedShares:2,actual:20,completionSnapshot:snapshot}
+    ]}});
+    Object.assign(a,{savedAt,trades:{[key]:{at,qty:2,price:100,items:[{id:'a',shares:2,execPrice:100}]}}});
+    return clone(doc);
+  }
+  for(const mode of ['holding','old-ledger','local-time','invalid-day','offset','valid']){
+    const prior=mode==='invalid-day'?['2026-02-27T15:00:00.000Z',marker[1]]:marker;
+    const first=mode==='invalid-day'?'2026-02-25T15:00:00.000Z':firstAt;
+    const base=make(prior,first,2,99,prior[0]);
+    const old=make(prior,first,mode==='holding'?3:2,mode==='holding'?110:99,'2026-12-12T15:00:00.000Z');
+    const time=mode==='old-ledger'?firstAt:mode==='local-time'?'2026-12-09T16:00:00':
+      mode==='invalid-day'?'2026-02-30T16:00:00Z':mode==='offset'?'2026-12-12T00:00:00+09:00':newAt;
+    const fresh=make(photo,time,2,99,newAt);
+    for(const [local,remote] of [[old,fresh],[fresh,old]]){
+      Object.assign(ctx,{local,remote,base});
+      const raw=vm.runInContext('externalData.assets(mergeAssets(local,remote,base).doc)',ctx);
+      assert.deepEqual(clone(snap(raw)),photo,'일반 병합 단계에서는 새 스냅샷을 고른다');
+      assert.equal(raw.allocation.trades[key].at,time);
+      if(mode==='holding')assert.deepEqual([picked(raw).shares,picked(raw).averagePrice],[3,110]);
+      const before=JSON.stringify([local,remote,base]);
+      const merged=vm.runInContext('externalData.assets(purchaseHistory.merge(local,remote,base).doc)',ctx);
+      assert.equal(JSON.stringify([local,remote,base]),before,'원래 기기 자료와 공통 기준은 그대로');
+      if(mode==='valid'||mode==='offset')assert.deepEqual(clone(snap(merged)),photo);
+      else assert.ok(snap(merged)[1].every(row=>row[3]===null&&row[4]===null),mode+': 검증되지 않은 실측을 유지하지 않음');
+    }
+  }
+  for(const [at,visible,editedAt=at] of [
+    ['2026-12-11T16:00:00',false],['2026-12-11T16:00:00Z',true],['2026-12-11T16:00:00+09:00',false],
+    ['2026-12-11T16:00:00Z',false,'2026-12-11T14:00:00Z'],
+    ['2026-12-11T14:00:00Z',false,'2026-12-11T16:00:00Z']
+  ]){
+    const base=make(marker,firstAt,2,99,oldAt),left=clone(base),right=make(photo,newAt,2,99,newAt);
+    for(const [i,d] of [base,left,right].entries()){
+      picked(d).buyPlan.stages.push({id:'other',done:true,price:100,shares:1,plannedShares:1,actual:10,...(i===1?{execPrice:101}:{})});
+      d.allocation.trades['buy:a:other']={at:i===1?editedAt:at,qty:1,price:100,items:[{id:'a',shares:1}]};
+    }
+    Object.assign(ctx,{local:left,remote:right,base});
+    const merged=vm.runInContext('externalData.assets(purchaseHistory.merge(local,remote,base).doc)',ctx);
+    assert.equal(merged.allocation.trades[key].at,newAt);
+    assert.equal(picked(merged).buyPlan.stages[1].execPrice,101);
+    assert.equal(merged.allocation.trades['buy:a:other'].at,editedAt);
+    assert.deepEqual(clone(snap(merged)),visible?photo:[newAt,[['a','TEST','USD',null,null]]],at);
+  }
 });

@@ -6608,4 +6608,76 @@ test('두 기기의 실제 수정·원복과 재완료 병합에서 채택된 �
     assert.match(boot(merged.allocation).html(),/data-completed-average="0"><title>1차 환산 완료 평단/);
   }
   assert.equal(JSON.stringify([older,newer,base]),before);
+  // 취소가 아니라 누적 수량을 내려 부분으로 재개한 경우에는 실제 입력에서도
+  // 최초 at이 남는다. 한 기기의 실측은 있지만 병합에서 기존 무효화를 넘길 증거는 아니다.
+  for(const storedAt of [first,undefined,'malformed']){
+    const olderBase=structuredClone(base),olderLocal=structuredClone(older);
+    for(const doc of [olderBase,olderLocal]){
+      const trade=doc.allocation.trades['buy:a:snapshot'];
+      if(storedAt===undefined)delete trade.at;
+      else trade.at=storedAt;
+    }
+    const resumed=boot(olderBase.allocation);
+    resumed.at(fresh);fillCompletion(resumed,0,1);fillCompletion(resumed,0,2);
+    const sameLedgerTime=save(resumed);
+    assert.equal(snapshotStage(sameLedgerTime,0).completionSnapshot[0],fresh);
+    assert.equal(sameLedgerTime.allocation.trades['buy:a:snapshot'].at,storedAt);
+    assert.match(resumed.html(),/data-completed-average="0"/);
+    Object.assign(start.ctx,{l:olderLocal,r:sameLedgerTime,base:olderBase});
+    const uncertain=vm.runInContext('externalData.assets(purchaseHistory.merge(l,r,base).doc)',start.ctx);
+    assertInvalidated(snapshotStage(uncertain,0).completionSnapshot);
+    assert.equal(snapshotStage(uncertain,0).completionSnapshot[0],fresh,'원장 시각은 불확실해도 기록된 완료 시각은 보존');
+  }
+
+});
+
+test('먼저 완료한 무효화 회차의 시각은 묶음의 더 늦은 실측점과 칩을 숨기지 않는다',()=>{
+  const r=setup({currency:'USD',budget:100,price:85,end:null,names:['25일선','80일선'],
+    ma:{'25일선':100,'80일선':160},completionHistory:true,seed(_doc,it){
+      it.averagePrice=110;
+      it.buyPlan.buys={
+        '25일선:0':{price:100,actual:10,shares:1,plannedShares:1,
+          completionSnapshot:['2026-02-01T08:00:00.000Z',[['a','AAA','USD',null,null]]]},
+        '25일선:1':{price:120,actual:12,shares:1,plannedShares:1,
+          completionSnapshot:['2026-02-02T08:00:00.000Z',[['a','AAA','USD',2,110]]]}
+      };
+    }});
+  assert.deepEqual([...r.html().matchAll(/data-completed-average="(\d+)"/g)].map(m=>m[1]),['1']);
+  r.input('[data-curve-pick="0"]').onclick();
+  assert.match(r.html(),/<b>\$120<\/b><span>\$110<\/span>/);
+  r.item.buyPlan.buys['25일선:0'].completionSnapshot=['2026-02-02T08:00:00.000Z',[['a','AAA','USD',1,100]]];
+  r.render();
+  assert.doesNotMatch(r.html(),/data-completed-average=/,'마지막 시각이 같으면 순서 불명');
+  delete r.item.buyPlan.buys['25일선:0'].completionSnapshot;
+  r.render();
+  assert.doesNotMatch(r.html(),/data-completed-average=/,'실제 완료 순서를 모르면 다른 회차를 대신 표시하지 않음');
+});
+
+test('실제 이평선 체결가 정정 뒤 같은 묶음의 다음 회차를 완료하고 다시 열어도 새 실측점을 본다',()=>{
+  const at='2026-12-09T08:00:00.000Z',later='2026-12-10T08:00:00.000Z',
+    first='25일선:0',second='25일선:1';
+  const open=allocation=>setup({currency:'USD',budget:52,price:85,end:null,names:['25일선','80일선'],
+    ma:{'25일선':100,'80일선':160},realStore:true,cachedPrices:true,completionHistory:true,seed(doc,it){
+      if(allocation){doc.allocation=structuredClone(allocation);return;}
+      Object.assign(it,{shares:1,averagePrice:100});
+      it.buyPlan.buys={[first]:{price:100,actual:10,shares:1,plannedShares:1,tradeCurrency:'USD',
+        completionSnapshot:[at,[['a','AAA','USD',1,100]]]}};
+      doc.allocation.trades={['buy:a:'+first]:{at,qty:1,price:100,currency:'USD',items:[{id:'a',shares:1,execPrice:100,avgFresh:true}]}};
+    }});
+  const r=open();
+  r.at('2026-12-09T09:00:00Z');
+  r.change(`[data-purchase-exec][data-key="${first}"]`,102);
+  r.change(`[data-purchase-exec][data-key="${first}"]`,'');
+  r.at(later);
+  r.change(`[data-purchase-buy][data-key="${second}"]`,true);
+  const record=JSON.parse(r.storage.get(completionAssetKey)),buys=record.allocation.groups[0].items[0].buyPlan.buys;
+  assertInvalidated(buys[first].completionSnapshot);
+  assert.equal(buys[second].completionSnapshot[0],later);
+  assert.equal(buys[second].completionSnapshot[1][0][3],2);
+  assert.equal(buys[second].completionSnapshot[1][0][4],110);
+  const fresh=open(record.allocation),before=fresh.storage.get(completionAssetKey);
+  assert.deepEqual([...fresh.html().matchAll(/data-completed-average="(\d+)"/g)].map(m=>m[1]),['1']);
+  fresh.input('[data-curve-pick="0"]').onclick();
+  assert.match(fresh.html(),/<b>\$120<\/b><span>\$110<\/span>/);
+  assert.equal(fresh.storage.get(completionAssetKey),before);
 });

@@ -5696,3 +5696,40 @@ test('달러선물 재시작 충돌은 자산 일괄 게시와 함께 처리해�
     }
   }
 });
+
+test('재완료 무효화 검증은 자산 화면과 플래너의 통합 기록 게시 양쪽을 통과한다',async()=>{
+  const first='2026-12-04T15:00:00.000Z',oldAt='2026-12-09T15:00:00.000Z',newAt='2026-12-11T15:00:00.000Z';
+  const key='buy:acct:s',marker=[oldAt,[['acct','111111','KRW',null,null]]],
+    real=[newAt,[['acct','111111','KRW',2,9900]]],stage=d=>d.allocation.groups[0].items[0].buyPlan.stages[0];
+  const init=makePlanHarness({realStorage:true,alloc:testAllocation([{...testAsset('acct','111111',2),
+    averagePrice:9900,buyPlan:{stages:[{id:'s',price:10000,shares:2,done:true,actual:2,completionSnapshot:marker}]}}])});
+  const base=readPair(init);
+  base[1].allocation.trades={[key]:{at:first,qty:2,price:10000,value:2,items:[{id:'acct',shares:2,execPrice:10000}]}};
+  for(const route of ['assets','planner'])for(const wrong of [false,true])for(const swap of [false,true]){
+    const left=plain(base),right=plain(base);
+    left[1].allocation.savedAt='2026-12-12T15:00:00.000Z';
+    right[1].allocation.savedAt=newAt;
+    right[1].allocation.trades[key].at=newAt;
+    stage(right[1]).completionSnapshot=real;
+    if(wrong)Object.assign(left[1].allocation.groups[0].items[0],{shares:3,averagePrice:11000});
+    const [local,remote]=swap?[right,left]:[left,right];
+    let server;
+    if(route==='assets'){
+      const r=await syncAssetOnly(local,remote,base,ctx=>vm.runInContext(loadFile('purchase-history.js'),ctx));
+      assert.equal(r.status.state,'done');server=r.server;
+    }else{
+      server=gitRecords(remote);
+      const h=makePlanHarness({realStorage:true,storage:makeStorage({
+        [plannerTradeKey]:JSON.stringify(local[0]),[assetTradeKey]:JSON.stringify(local[1]),
+      })});
+      vm.runInContext(loadFile('purchase-history.js'),h.ctx);
+      connectRecords(h,server,base);
+      await h.ctx.syncNow();
+      assert.deepEqual(readPair(h)[1],server.record(recordsFiles[1]));
+    }
+    const posted=server.record(recordsFiles[1]);
+    assert.equal(posted.allocation.trades[key].at,newAt);
+    assert.equal(posted.allocation.groups[0].items[0].shares,wrong?3:2);
+    assert.deepEqual(stage(posted).completionSnapshot,wrong?[newAt,[['acct','111111','KRW',null,null]]]:real);
+  }
+});
