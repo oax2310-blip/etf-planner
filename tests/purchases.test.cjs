@@ -5199,8 +5199,7 @@ test('곡선 후속: 비트코인 기준가와 평단은 정수 달러, 평단�
 const completionAssetKey='etf-planner-assets-v1';
 const snapshotStage=(doc,i)=>doc.allocation.groups[0].items[0].buyPlan.stages[i];
 function assertInvalidated(snapshot){
-  assert.ok(snapshot?.[1]?.length,'스냅샷 무효화 표시가 저장됨');
-  assert.ok(snapshot[1].every(row=>row[3]===null&&row[4]===null),'과거 보유량과 원가는 지움');
+  assert.equal(snapshot,undefined,'실측 스냅샷 필드를 삭제한다');
 }
 function completionSetup(extra={}){
   return setup({currency:'USD',manual:true,price:135,realStore:true,cachedPrices:true,completionHistory:true,seed(_doc,it){
@@ -5230,7 +5229,7 @@ test('엮인 부분 체결과 완료: 실제 저장 뒤 과거 점은 1차 $107.
   assert.match(r.html(),/class="bp-tip [^"]+"[^>]*><b>\$100<\/b><span>\$107\.5<\/span>/);
 });
 
-test('스냅샷 출시 뒤의 완료 취소·과거 가격 정정은 지운 점을 원장 추정으로 되살리지 않는다',()=>{
+test('과거 가격 정정 뒤의 점은 원장 추정만 표시하고 완료를 취소한 점은 숨긴다',()=>{
   const r=completionSetup({seed(_doc,it){
     it.shares=1;it.averagePrice=100;
     it.buyPlan.stages=[{id:'first',price:100,shares:1,tradeCurrency:'USD'},{id:'second',price:130,shares:1,tradeCurrency:'USD'},{id:'third',price:140,shares:1}];
@@ -5243,13 +5242,15 @@ test('스냅샷 출시 뒤의 완료 취소·과거 가격 정정은 지운 점�
   r.change('[data-purchase-exec][data-stage="0"]',90);
   assertInvalidated(snapshotStage(saved(),0).completionSnapshot);
   assertInvalidated(snapshotStage(saved(),1).completionSnapshot);
-  assert.match(r.html(),historicalAverageNote);
+  assert.match(r.html(),/1차 추정 평단/);
+  assert.match(r.html(),/2차 추정 평단/);
   r.change('[data-purchase-done][data-stage="1"]',false);
   assert.equal(snapshotStage(saved(),1).done,undefined);
   assert.equal(snapshotStage(saved(),1).completionSnapshot,undefined);
   const before=r.storage.get(completionAssetKey);r.render();
   assert.equal(r.storage.get(completionAssetKey),before);
-  assert.doesNotMatch(r.html(),/data-completed-average/);
+  assert.match(r.html(),/1차 추정 평단/);
+  assert.doesNotMatch(r.html(),/2차 추정 평단/);
 });
 
 test('완료 저장에 실패하면 완료·원장·과거 점이 모두 남지 않으며 다시 입력으로만 저장한다',()=>{
@@ -5947,17 +5948,17 @@ test('추정 환산은 실측과 같은 가격축을 쓰고 유효한 실측 스
   assert.match(r.html(),/<span>환산 추정 \$108\.87<\/span>/);
 });
 
-test('진행 중 부분 체결의 시작 시각 뒤에는 완료 원장 순서를 추정하지 않는다',()=>{
+test('매수만 있으면 진행 중 부분 체결 뒤의 완료점도 현재 원장으로 추정한다',()=>{
   const r=legacyCurveLedger({holdings:5,average:15600,edit(_doc,it,trades){
     it.buyPlan.stages[2]={id:'next',price:13000,shares:1,plannedShares:2,partial:true,actual:1.6};
     trades['buy:a:next']={at:'2026-02-03T08:00:00Z',qty:1,price:16000,currency:'KRW',items:[{id:'a',shares:1}]};
   }});
   assert.equal(estimatedDot(r.html(),0),'1차 추정 평단 · ₩14000');
-  assert.equal(estimatedDot(r.html(),1),undefined);
-  assert.match(r.html(),historicalAverageNote);
+  assert.equal(estimatedDot(r.html(),1),'2차 추정 평단 · ₩15333');
+  assert.doesNotMatch(r.html(),historicalAverageNote);
 });
 
-test('기능 도입 전 부분 체결을 도입 뒤 완료·정정한 회차는 최초 at으로 추정하지 않는다',()=>{
+test('예전 부분 체결의 실측을 정정하면 첫 원장 시각의 추정으로만 표시한다',()=>{
   const r=completionSetup({seed(_doc,it){
     it.shares=0;
     it.buyPlan.stages=[{id:'first',price:100,shares:2,tradeCurrency:'USD'},{id:'second',price:130,shares:1}];
@@ -5974,13 +5975,11 @@ test('기능 도입 전 부분 체결을 도입 뒤 완료·정정한 회차는 
   assert.equal(snapshotStage(restored,0).execPrice,undefined);
   assert.match(restored.allocation.trades['buy:a:first'].at,/2026-12-04/);
   assertInvalidated(mark);
-  assert.equal(mark[0],'2026-12-09T08:00:00.000Z');
   const reload=setup({manual:true,currency:'USD',price:105,realStore:true,cachedPrices:true,completionHistory:true,seed(doc){
     doc.allocation=structuredClone(restored.allocation);
   }});
-  assert.doesNotMatch(reload.html(),/data-completed-average/);
-  assert.match(reload.html(),historicalAverageNote);
-  assert.equal(reload.storage.get(completionAssetKey),JSON.stringify(restored),'새로고침으로 무효화 표시를 만들거나 없애지 않음');
+  assert.match(reload.html(),/1차 추정 평단/);
+  assert.equal(reload.storage.get(completionAssetKey),JSON.stringify(restored),'새로고침으로 추정 기록을 저장하지 않음');
   reload.at('2026-12-11T08:00:00Z');
   reload.change('[data-purchase-done][data-stage="0"]',false);
   assert.equal(snapshotStage(reload.store.doc,0).completionSnapshot,undefined);
@@ -6026,12 +6025,13 @@ test('뒤의 부분 체결과 중간 매도가 순서를 잃으면 기초 원가
   r.link.check({key,ticker:'111111',targetId:'a',ownId:'a',label:'가상 매도',saveSource:true,
     trade:{sign:-1,qty:1,price:15000,value:1.5,currency:'KRW'},commit:()=>key});
   assert.equal(r.doc.allocation.trades[key].items[0].shares,-1);
+  r.doc.allocation.trades['buy:a:second'].currency='KRW';r.render();
+  assert.equal(estimatedDot(r.html(),0),undefined,'열린 부분 체결과 매도가 섞이면 추정 제외');
   fill(4,1,2);
   r.doc.allocation.trades['buy:a:second'].currency='KRW';r.render();
   assert.equal(r.item.shares,6);
   assert.match(r.doc.allocation.trades['buy:a:second'].at,/2026-02-02/);
-  assert.equal(estimatedDot(r.html(),0),undefined);
-  assert.match(r.html(),historicalAverageNote);
+  assert.match(estimatedDot(r.html(),0),/^1차 추정 평단/,'완료된 뒤 추정은 현재 원장으로만 계산');
 });
 
 test('이평선의 원본 체결 통화도 직접 입력과 같은 규칙으로 대조한다',()=>{
@@ -6368,15 +6368,17 @@ for(const side of ['buy','rebuy']){
 
 test('재매수 별칭은 콜론으로 끝나는 조각이 아니라 단계명 전체만 정규화한다',()=>{
   const r=legacyCurveLedger({edit(_doc,it,trades){
-    Object.assign(it,{shares:5,averagePrice:14400});
+    Object.assign(it,{shares:4,averagePrice:14500});
     delete trades['buy:later:0'];
+    trades['sell:example:0']={at:'2026-02-02T12:00:00Z',qty:1,price:14000,items:[{id:'a',shares:-1}]};
     trades['rebuy:with:colon:사용자:25분봉:0']={at:'2026-02-02T08:00:00Z',qty:1,currency:'KRW',price:16000,items:[{id:'a',shares:1}]};
   }});
+  assert.ok(estimatedDot(r.html(),1),'실제 원가 모순이나 부분 표시가 없을 때는 추정');
   r.ctx.state.rebuy={items:[{id:'with:colon',ticker:'111111',stages:[
     {name:'사용자:25분봉',buys:[{shares:1,price:16000,plannedShares:2,partial:true}]}
   ]}]};
   r.render();
-  assert.match(estimatedDot(r.html(),0),/^1차 추정 평단/);
+  assert.equal(estimatedDot(r.html(),0),undefined);
   assert.equal(estimatedDot(r.html(),1),undefined);
 });
 
@@ -6420,15 +6422,16 @@ function multiShareHistory({tracking=false,have=false,count=3,sale=false,edit=()
       const label='test-'+i;
       account.averagePrice=(account.shares*account.averagePrice+qty*price)/(account.shares+qty);
       account.shares+=qty;
-      const date=new Date(Date.UTC(2026,1,1+i)).toISOString();
+      const date=new Date(Date.UTC(2026,tracking?11:1,(tracking?9:1)+i)).toISOString();
       const fill={id:label,price:tracking?100+i:price,plannedShares:qty,shares:qty,done:true,actual:qty*price/1e4,
-        ...(tracking?{tradeTicker:'222222',tradeCurrency:'KRW'}:{})};
+        ...(tracking?{tradeTicker:'222222',tradeCurrency:'KRW',tradePrice:price-250,execPrice:price}:{})};
       stages.push(fill);
-      trades['buy:a:'+label]={at:date,qty,price,currency:'KRW',items:[{id:account.id,shares:qty,avgFresh:!have&&i===0}]};
+      trades['buy:a:'+label]={at:date,qty,price:tracking?price-250:price,currency:'KRW',items:[{id:account.id,shares:qty,avgFresh:!have&&i===0,...(tracking?{execPrice:price}:{})}]};
       const holdings=have?[a,b]:[a];
       const average=holdings.reduce((sum,x)=>sum+x.averagePrice*x.shares,0)/holdings.reduce((sum,x)=>sum+x.shares,0);
       expected.push(tracking?average/100:average);
       if(sale&&i===1){
+        stages[1]={...fill,done:false,partial:true,plannedShares:qty+1};
         trades['sell:synthetic:0']={at:date.replace('T00:','T12:'),qty:1,price:12000,items:[{id:a.id,shares:-1}]};
         a.shares--;
       }
@@ -6442,7 +6445,7 @@ const checkMultiHistory=(r,expected)=>expected.forEach((value,i)=>{
   const usd=r.item.buyPlan.currency==='USD',n=(Math.floor(value*(usd?100:1)+1e-9)/(usd?100:1));
   assert.equal(estimatedDot(r.html(),i),`${i+1}차 ${usd?'환산 ':''}추정 평단 · ${usd?'$':'₩'}${n}`);
 });
-test('여러 주 매수만 있는 옛 원장: 최초 0주의 환산 계획에서 14개 평단을 복원한다',()=>{
+test('최초 0주 환산 계획에서 기준가와 다른 실체결가로 14개 평단을 복원한다',()=>{
   const {r,expected}=multiShareHistory({tracking:true,count:14});
   checkMultiHistory(r,expected);
   assert.doesNotMatch(r.html(),historicalAverageNote);
@@ -6453,7 +6456,7 @@ test('여러 주 매수만 있는 옛 원장: 양수 기초 보유 두 계좌의
   assert.equal(estimatedDot(r.html(),35),`36차 추정 평단 · ₩${Math.floor(expected.at(-1))}`);
   assert.doesNotMatch(r.html(),historicalAverageNote);
 });
-test('여러 주 매수 뒤 같은 계좌 매도가 있으면 0주에서 안전한 앞 회차만 표시한다',()=>{
+test('현재 부분 체결과 같은 계좌 매도가 섞이면 0주에서 안전한 앞 회차만 표시한다',()=>{
   const {r}=multiShareHistory({sale:true});
   assert.equal(estimatedDot(r.html(),0),'1차 추정 평단 · ₩10000');
   assert.equal(estimatedDot(r.html(),1),undefined);
@@ -6472,8 +6475,8 @@ test('여러 주를 사도 다른 계좌의 매도와 서로 순서를 막지 �
   assert.match(estimatedDot(r.html(),0),/^1차 추정 평단/);
   assert.match(estimatedDot(r.html(),2),/^3차 추정 평단/);
 });
-test('여러 주 매수도 불일치·부분 체결·동시각·분할·평단 대조를 통과해야 표시한다',()=>{
-  for(const fail of ['amount','average','partial','same-at','split']){
+test('여러 주 매수도 불일치·동시각·분할·평단 대조를 통과해야 표시한다',()=>{
+  for(const fail of ['amount','average','same-at','split']){
     const {r}=multiShareHistory({edit(_doc,it,trades){
       if(fail==='amount')trades['buy:a:test-0'].qty=6;
       if(fail==='average')it.averagePrice*=1.001;
@@ -6557,7 +6560,7 @@ test('여러 단위 체결의 원장 대조에서 BTC 1사토시 불일치를 �
   }
 });
 
-test('이평선 완료 체결가를 정정했다 원복해도 무효화된 시각의 원장으로 추정하지 않는다',()=>{
+test('이평선 완료 체결가를 정정했다 원복하면 실측은 지우고 추정만 표시한다',()=>{
   const at='2026-12-09T08:00:00.000Z';
   const r=setup({budget:100,price:8500,end:null,names:['25일선','80일선'],
     ma:{'25일선':10000,'80일선':13000},completionHistory:true,seed(doc,it){
@@ -6572,8 +6575,7 @@ test('이평선 완료 체결가를 정정했다 원복해도 무효화된 시�
   const edit='[data-purchase-exec][data-key="25일선:0"]';
   r.change(edit,11000);r.change(edit,'');
   assertInvalidated(r.item.buyPlan.buys['25일선:0'].completionSnapshot);
-  assert.doesNotMatch(r.html(),/data-completed-average=/);
-  assert.match(r.html(),historicalAverageNote);
+  assert.match(r.html(),/25일선 1차 추정 평단/);
 });
 
 test('두 기기의 실제 수정·원복과 재완료 병합에서 채택된 새 원장에 맞는 스냅샷을 표시한다',()=>{
@@ -6620,25 +6622,24 @@ test('두 기기의 실제 수정·원복과 재완료 병합에서 채택된 �
     const resumed=boot(olderBase.allocation);
     resumed.at(fresh);fillCompletion(resumed,0,1);fillCompletion(resumed,0,2);
     const sameLedgerTime=save(resumed);
-    assert.equal(snapshotStage(sameLedgerTime,0).completionSnapshot[0],fresh);
+    if(storedAt===first)assert.equal(snapshotStage(sameLedgerTime,0).completionSnapshot[0],fresh);
+    else assertInvalidated(snapshotStage(sameLedgerTime,0).completionSnapshot);
     assert.equal(sameLedgerTime.allocation.trades['buy:a:snapshot'].at,storedAt);
-    assert.match(resumed.html(),/data-completed-average="0"/);
     Object.assign(start.ctx,{l:olderLocal,r:sameLedgerTime,base:olderBase});
     const uncertain=vm.runInContext('externalData.assets(purchaseHistory.merge(l,r,base).doc)',start.ctx);
     assertInvalidated(snapshotStage(uncertain,0).completionSnapshot);
-    assert.equal(snapshotStage(uncertain,0).completionSnapshot[0],fresh,'원장 시각은 불확실해도 기록된 완료 시각은 보존');
   }
 
 });
 
-test('먼저 완료한 무효화 회차의 시각은 묶음의 더 늦은 실측점과 칩을 숨기지 않는다',()=>{
+test('확인된 완료 시각만 묶음의 더 늦은 실측점과 칩을 고른다',()=>{
   const r=setup({currency:'USD',budget:100,price:85,end:null,names:['25일선','80일선'],
     ma:{'25일선':100,'80일선':160},completionHistory:true,seed(doc,it){
       it.averagePrice=110;
       doc.allocation.trades={'buy:a:25일선:0':{at:'2026-02-01T08:00:00.000Z',qty:1,price:100,items:[{id:'a',shares:1}]}};
       it.buyPlan.buys={
         '25일선:0':{price:100,actual:10,shares:1,plannedShares:1,
-          completionSnapshot:['2026-02-01T08:00:00.000Z',[['a','AAA','USD',null,null]]]},
+          completionSnapshot:['2026-02-01T08:00:00.000Z',[['a','AAA','USD',1,100]]]},
         '25일선:1':{price:120,actual:12,shares:1,plannedShares:1,
           completionSnapshot:['2026-02-02T08:00:00.000Z',[['a','AAA','USD',2,110]]]}
       };
@@ -6654,7 +6655,7 @@ test('먼저 완료한 무효화 회차의 시각은 묶음의 더 늦은 실측
   assert.doesNotMatch(r.html(),/data-completed-average=/,'실제 완료 순서를 모르면 다른 회차를 대신 표시하지 않음');
 });
 
-test('실제 이평선 체결가 정정 뒤 같은 묶음의 다음 회차를 완료하고 다시 열어도 새 실측점을 본다',()=>{
+test('실제 이평선 체결가 정정 뒤 다음 실측은 행에 보존하되 묶음 완료 순서는 단정하지 않는다',()=>{
   const at='2026-12-09T08:00:00.000Z',later='2026-12-10T08:00:00.000Z',
     first='25일선:0',second='25일선:1';
   const open=allocation=>setup({currency:'USD',budget:52,price:85,end:null,names:['25일선','80일선'],
@@ -6677,63 +6678,73 @@ test('실제 이평선 체결가 정정 뒤 같은 묶음의 다음 회차를 �
   assert.equal(buys[second].completionSnapshot[1][0][3],2);
   assert.equal(buys[second].completionSnapshot[1][0][4],110);
   const fresh=open(record.allocation),before=fresh.storage.get(completionAssetKey);
-  assert.deepEqual([...fresh.html().matchAll(/data-completed-average="(\d+)"/g)].map(m=>m[1]),['1']);
+  assert.match(fresh.html(),/완료 평단 \$110/);
+  assert.doesNotMatch(fresh.html(),/data-completed-average=/);
   fresh.input('[data-curve-pick="0"]').onclick();
-  assert.match(fresh.html(),/<b>\$120<\/b><span>\$110<\/span>/);
+  assert.doesNotMatch(fresh.html(),/<b>\$120<\/b><span>\$110<\/span>/);
   assert.equal(fresh.storage.get(completionAssetKey),before);
 });
 
-test('재완료 원장이 빠진 병합의 옛 무효화 시각으로 묶음의 최근 완료를 단정하지 않는다',()=>{
+test('원장 소실·재유입·충돌·혼합에서는 실측을 삭제하고 중간점으로 대체하지 않는다',()=>{
   const old='2026-12-09T15:00:00.000Z',mid='2026-12-10T15:00:00.000Z',late='2026-12-11T15:00:00.000Z',
     first='25일선:0',second='25일선:1',key='buy:a:'+first;
-  const mark=[old,[['a','AAA','USD',null,null]]],photo=[late,[['a','AAA','USD',2,99]]];
+  const photo=[late,[['a','AAA','USD',2,99]]];
   const boot=allocation=>setup({currency:'USD',budget:100,price:85,end:null,names:['25일선','80일선'],
     ma:{'25일선':100,'80일선':160},completionHistory:true,realStore:true,cachedPrices:true,seed(doc,it){
       if(allocation){doc.allocation=structuredClone(allocation);return;}
       Object.assign(it,{shares:2,averagePrice:99});
       it.buyPlan.buys={
-        [first]:{price:100,actual:10,shares:1,plannedShares:1,tradeCurrency:'USD',completionSnapshot:mark},
+        [first]:{price:100,actual:10,shares:1,plannedShares:1,tradeCurrency:'USD'},
         [second]:{price:120,actual:12,shares:1,plannedShares:1,tradeCurrency:'USD',
           completionSnapshot:[mid,[['other-account','AAA','USD',2,110]]]}
       };
-      doc.allocation.trades={[key]:{at:old,qty:1,price:100,value:10,items:[{id:'a',shares:1}]}};
+      doc.allocation.trades={
+        [key]:{at:old,qty:1,price:100,value:10,items:[{id:'a',shares:1,execPrice:100}]},
+        ['buy:a:'+second]:{at:mid,qty:1,price:120,value:12,items:[{id:'a',shares:1}]}
+      };
     }});
   const start=boot(),base=JSON.parse(start.storage.get(completionAssetKey));
   const fill=d=>d.allocation.groups[0].items[0].buyPlan.buys[first];
-  const removed=structuredClone(base),fresh=structuredClone(base);
-  delete removed.allocation.trades[key];
-  removed.allocation.savedAt='2026-12-12T15:00:00.000Z';
-  fresh.allocation.savedAt=late;
-  fill(fresh).completionSnapshot=photo;
-  for(const [l,r] of [[removed,fresh],[fresh,removed]]){
+  const check=doc=>{
+    const open=boot(doc.allocation),before=open.storage.get(completionAssetKey);
+    assert.match(open.html(),/완료 평단 \$110/,'중간 회차의 유효한 행 실측은 보존');
+    assert.doesNotMatch(open.html(),/data-completed-average=/,'중간 완료를 최신으로 표시하지 않음');
+    open.input('[data-curve-pick="0"]').onclick();
+    assert.doesNotMatch(open.html(),/<b>\$120<\/b><span>\$110<\/span>/);
+    assert.equal(open.storage.get(completionAssetKey),before,'재로딩 렌더는 저장하지 않음');
+  };
+  const merge=(l,r,base)=>{
     Object.assign(start.ctx,{l,r,base});
-    const merged=vm.runInContext('externalData.assets(purchaseHistory.merge(l,r,base).doc)',start.ctx);
-    assert.equal(merged.allocation.trades?.[key],undefined,'채택된 원장 없음');
-    assertInvalidated(fill(merged).completionSnapshot);
-    const check=doc=>{
-      const open=boot(doc.allocation),before=open.storage.get(completionAssetKey);
-      assert.doesNotMatch(open.html(),/data-completed-average=/,'중간 완료를 최신으로 표시하지 않음');
-      open.input('[data-curve-pick="0"]').onclick();
-      assert.doesNotMatch(open.html(),/<b>\$120<\/b><span>\$110<\/span>/);
-      assert.equal(open.storage.get(completionAssetKey),before,'재로딩 렌더는 저장하지 않음');
-    };
-    check(merged);
-    assert.equal(fill(merged).completionSnapshot[0],late,'같은 회차의 새 시각을 무효화 표식에 보존');
-    const oldClient=structuredClone(base);
-    oldClient.allocation.savedAt='2026-12-13T15:00:00.000Z';
-    for(const [left,right] of [[merged,oldClient],[oldClient,merged]]){
-      Object.assign(start.ctx,{l:left,r:right,base:merged});
-      const replay=vm.runInContext('externalData.assets(purchaseHistory.merge(l,r,base).doc)',start.ctx);
-      assert.equal(replay.allocation.trades[key].at,old,'옛 원장 자체는 다시 합쳐짐');
-      assert.equal(fill(replay).completionSnapshot[0],late,'옛 원장이 돌아와도 완료 시각을 되돌리지 않음');
-      assertInvalidated(fill(replay).completionSnapshot);
-      check(replay);
+    return vm.runInContext('externalData.assets(purchaseHistory.merge(l,r,base).doc)',start.ctx);
+  };
+  for(const mode of ['absent','absent-no-photo','older','mixed']){
+    const left=structuredClone(base),right=structuredClone(base);
+    left.allocation.savedAt='2026-12-12T15:00:00.000Z';
+    right.allocation.savedAt=late;
+    if(mode==='absent'||mode==='absent-no-photo')delete left.allocation.trades[key];
+    if(mode==='older')left.allocation.trades[key].at='2026-12-09T16:00:00.000Z';
+    if(mode==='mixed')left.allocation.trades[key].items[0].execPrice=101;
+    if(mode!=='absent-no-photo')fill(right).completionSnapshot=photo;
+    if(mode==='older'||mode==='mixed')right.allocation.trades[key].at=late;
+    for(const [l,r] of [[left,right],[right,left]]){
+      const merged=merge(l,r,base);
+      assertInvalidated(fill(merged).completionSnapshot);
+      check(merged);
+      if(mode==='older'||mode==='mixed')continue;
+      assert.equal(merged.allocation.trades?.[key],undefined);
+      const oldClient=structuredClone(base);
+      oldClient.allocation.savedAt='2026-12-13T15:00:00.000Z';
+      fill(oldClient).completionSnapshot=[old,[['a','AAA','USD',1,100]]];
+      for(const [x,y] of [[merged,oldClient],[oldClient,merged]]){
+        const replay=merge(x,y,merged);
+        assert.equal(replay.allocation.trades[key].at,old);
+        assertInvalidated(fill(replay).completionSnapshot);
+        check(replay);
+        const noBase=merge(x,y,undefined);
+        assertInvalidated(fill(noBase).completionSnapshot);
+        assert.doesNotMatch(boot(noBase.allocation).html(),/data-completed-average="0"[^>]*><title>[^<]*완료 평단/);
+      }
     }
-    const noClaim=structuredClone(fresh);
-    delete fill(noClaim).completionSnapshot;
-    Object.assign(start.ctx,{l:removed,r:noClaim,base});
-    const uncertain=vm.runInContext('externalData.assets(purchaseHistory.merge(l,r,base).doc)',start.ctx);
-    check(uncertain);
   }
 });
 
@@ -6757,4 +6768,80 @@ test('실제 잔량 입력은 첫 원장 시각을 유지하지만 취소 뒤 �
   assert.equal(saved().allocation.trades[key].at,later);
   assert.equal(snapshotStage(saved(),0).completionSnapshot[0],later);
   assert.equal(initial.allocation.trades[key].at,start);
+});
+
+test('옛 백업을 복원한 실제 잔량 입력이 기존분 가격을 바꾸면 다른 완료의 실측을 삭제한다',async()=>{
+  const at='2026-12-11T14:00:00.000Z',middle='2026-12-11T15:00:00.000Z',
+    later='2026-12-11T16:00:00.000Z',key='buy:a:part',target='buy:a:target';
+  const boot=()=>setup({manual:true,price:9500,realStore:true,cachedPrices:true,completionHistory:true,seed(_doc,it){
+    it.shares=0;it.buyPlan.stages=[{id:'part',price:11000,shares:2},{id:'target',price:12000,shares:1}];
+  }});
+  for(const execPrice of [10000,11000]){
+    const r=boot(),saved=()=>JSON.parse(r.storage.get(completionAssetKey));
+    r.at(at);fillCompletion(r,0,1);
+    const input=saved();
+    input.allocation.trades[key].items[0].execPrice=execPrice;
+    input.allocation.groups[0].items[0].averagePrice=execPrice;
+    const before=JSON.stringify(input);
+    assert.equal(await r.store.restore(input),true);
+    assert.equal(JSON.stringify(input),before,'옛 백업 원본 그대로');
+    r.render();
+    const base=saved();
+    r.at(later);fillCompletion(r,0,2);
+    const left=saved(),right=structuredClone(base);
+    assert.equal(left.allocation.trades[key].at,at);
+    assert.equal(left.allocation.trades[key].items[0].execPrice,11000);
+    assert.equal(snapshotStage(left,0).price,snapshotStage(base,0).price);
+    assert.equal(snapshotStage(left,0).execPrice,snapshotStage(base,0).execPrice);
+    right.allocation.savedAt=middle;
+    // 양쪽 현재 보유를 맞춰 다른 회차 원가 정정만 격리한다.
+    const holdings=left.allocation.groups[0].items[0];
+    for(const d of [base,right])Object.assign(d.allocation.groups[0].items[0],
+      {shares:holdings.shares,averagePrice:holdings.averagePrice});
+    const photo=[middle,[['a','111111','KRW',holdings.shares,holdings.averagePrice]]];
+    Object.assign(snapshotStage(right,1),{done:true,shares:1,plannedShares:1,actual:1.2,completionSnapshot:photo});
+    right.allocation.trades[target]={at:middle,qty:1,price:12000,value:1.2,items:[{id:'a',shares:1,execPrice:12000}]};
+    for(const [l,remote] of [[left,right],[right,left]]){
+      Object.assign(r.ctx,{l,remote,base});
+      const out=vm.runInContext('externalData.assets(purchaseHistory.merge(l,remote,base).doc)',r.ctx);
+      assert.equal(out.allocation.trades[key].items[0].execPrice,11000);
+      assert.deepEqual(structuredClone(snapshotStage(out,1).completionSnapshot),execPrice===10000?undefined:photo);
+    }
+  }
+});
+
+test('두 번 분할하고 동기화해도 원장과 함께 보정한 실측은 새 체결인 것처럼 삭제하지 않는다',()=>{
+  const r=completionSetup(),at='2026-12-07T13:00:00.000Z';
+  r.at(at);fillCompletion(r,0,2);
+  const base=JSON.parse(r.storage.get(completionAssetKey)),other=structuredClone(base);
+  other.allocation.memo='독립 메모';
+  let changed=structuredClone(base);
+  for(const [to,exDate] of [[2,'2026-12-11'],[3,'2026-12-12']]){
+    const spec={ticker:'AAA',from:1,to,exDate};
+    changed=structuredClone(r.split.applySplit(r.ctx.state,changed,r.split.splitPreview(r.ctx.state,changed,spec),{}).assetsDoc);
+  }
+  changed.allocation.savedAt='2026-12-12T15:00:00.000Z';
+  const goal=snapshotStage(changed,0).completionSnapshot;
+  assert.deepEqual(goal,[at,[['a','AAA','USD',18,16.6667]],['AAA:2026-12-11:1:2','AAA:2026-12-12:1:3']]);
+  for(const [left,right] of [[other,changed],[changed,other]]){
+    Object.assign(r.ctx,{left,right,base});
+    const doc=vm.runInContext('externalData.assets(purchaseHistory.merge(left,right,base).doc)',r.ctx);
+    assert.deepEqual(structuredClone(snapshotStage(doc,0).completionSnapshot),goal);
+    assert.equal(doc.allocation.memo,'독립 메모');
+    assert.equal(doc.allocation.trades['buy:a:first'].qty,12);
+  }
+});
+
+test('분할 병합은 쓰기 경로와 동일한 순서의 곱셈으로 경계 가격을 대조한다',()=>{
+  const r=completionSetup(),at='2026-12-07T13:00:00.000Z';
+  r.at(at);fillCompletion(r,0,2);
+  const base=JSON.parse(r.storage.get(completionAssetKey));
+  snapshotStage(base,0).completionSnapshot[1][0][4]=10.0025;
+  const spec={ticker:'AAA',from:1,to:10,exDate:'2026-12-11'};
+  const split=structuredClone(r.split.applySplit(r.ctx.state,base,r.split.splitPreview(r.ctx.state,base,spec),{}).assetsDoc);
+  split.allocation.savedAt='2026-12-12T15:00:00.000Z';
+  assert.equal(snapshotStage(split,0).completionSnapshot[1][0][4],1.0003);
+  Object.assign(r.ctx,{split,base});
+  const doc=vm.runInContext('externalData.assets(purchaseHistory.merge(split,base,base).doc)',r.ctx);
+  assert.deepEqual(structuredClone(snapshotStage(doc,0).completionSnapshot),snapshotStage(split,0).completionSnapshot);
 });

@@ -36,7 +36,26 @@ const purchaseHistory=(()=>{
   }
   const fillValues=f=>f&&[f.done,f.b.shares,f.b.actual,f.b.price,f.b.execPrice,f.b.tradePrice,f.b.tradeTicker,f.b.tradeCurrency,f.b.tradeTargetId];
   const hasTradeQty=e=>Number(e?.shares)!==0&&e?.shares!=null||Number(e?.amount)!==0&&e?.amount!=null||Number(e?.exact)>0;
-  const tradeValues=e=>[e?.shares,e?.amount,e?.execPrice,e?.avgFresh,e?.exact,e?.converted];
+  const tradeValues=e=>[e?.shares,e?.amount,e?.qty,e?.execPrice,e?.avgFresh,e?.exact,e?.converted];
+  const tradeBasis=r=>[r?.price,r?.execPrice,r?.tradePrice,r?.currency,r?.tradeCurrency,r?.ticker,r?.splitBasis];
+  const execOf=(r,e)=>plus(e?.execPrice??r.execPrice??r.tradePrice??r.price);
+  // 현재 누적 행에 이전 실제 증감이 같은 단위·원가로 남아 있어야 잔량 추가다.
+  // 계좌 변경, 줄 삭제, 정정·반올림 흔적, 원가 근거 불명은 일반 변경으로 처리한다.
+  function addedAtSameBasis(a,b){
+    const older=list(a.items),newer=list(b.items);
+    if(!older.length||new Set(older.map(e=>e?.id)).size!==older.length||
+      new Set(newer.map(e=>e?.id)).size!==newer.length||!same(tradeBasis(a),tradeBasis(b)))return false;
+    return older.every(x=>{
+      const y=newer.find(e=>e.id===x.id),qty=finite(x.shares),next=finite(y?.shares);
+      if(!y||!same(x.converted,y.converted)||!same(x.avgFresh,y.avgFresh)||
+        !same(x.exact,y.exact)||x.converted)return false;
+      if(qty!==null&&qty>0)return next!==null&&next>=qty&&x.amount==null&&y.amount==null&&
+        execOf(a,x)!==null&&execOf(a,x)===execOf(b,y);
+      const amount=finite(x.amount),nextAmount=finite(y.amount);
+      return qty===null&&next===null&&amount>0&&nextAmount>=amount&&
+        execOf(a,x)!==null&&execOf(a,x)===execOf(b,y);
+    });
+  }
   // 지난 원장 수정은 새 거래가 아니다. 같은 회차의 잔량 추가만(원장 시각·이전 가격 유지, 수량 증가)
   // 완료 시각 뒤에 새로 채운 것으로 본다. 앱 밖 매매나 수동 자산 수정은 과거를 다시 쓰지 않는다.
   function changes(before,after,oldFills,newFills,includeNew=false){
@@ -52,7 +71,7 @@ const purchaseHistory=(()=>{
       if(sameFill&&same(a,b))continue;
       const beforeAt=ledgerTime(a?.at),afterAt=ledgerTime(b?.at);
       const continuation=Number.isFinite(beforeAt)&&beforeAt===afterAt&&f&&g&&!f.done&&plus(f.b.shares)!==null&&Number(g.b.shares)>Number(f.b.shares)&&
-        ["price","execPrice","tradePrice","tradeTicker","tradeCurrency"].every(k=>same(f.b[k],g.b[k]));
+        ["price","execPrice","tradePrice","tradeTicker","tradeCurrency"].every(k=>same(f.b[k],g.b[k]))&&addedAtSameBasis(a,b);
       if(continuation)continue;
       const oldItems=list(a?.items).filter(hasTradeQty),newItems=list(b?.items).filter(hasTradeQty);
       // 계좌를 지운 동작 자체는 과거 체결 정정이 아니다. 이미 지운 계좌의 옛 체결을
@@ -63,7 +82,7 @@ const purchaseHistory=(()=>{
       const at=a&&b?Math.min(beforeAt,afterAt):beforeAt;
       const scope=[...new Set(both.filter(e=>{
         const x=oldItems.find(x=>x.id===e.id),y=newItems.find(y=>y.id===e.id);
-        return !same(tradeValues(x),tradeValues(y))||!same(a?.price,b?.price)||!same(a?.at,b?.at)||!sameFill;
+        return !same(tradeValues(x),tradeValues(y))||!same(tradeBasis(a),tradeBasis(b))||!same(a?.at,b?.at)||!sameFill;
       }).map(e=>e.id))];
       if(!scope.length&&!oldItems.length&&f&&!sameFill&&g){
         const target=f.b.tradeTargetId;
@@ -83,85 +102,103 @@ const purchaseHistory=(()=>{
     return !same(amounts(from,oldPlan),amounts(to,newPlan));
   }
   const affected=(value,events)=>events.some(({at,scope})=>(!Number.isFinite(at)||at<=date(value[0]))&&value[1].some(acc=>scope.has(acc[0])));
-  // 완료는 유지됐지만 당시 평단을 다시 증명할 수 없다. 기존 검증 형식의 미확인
-  // 수량·평단(null)만 남겨 개별 체결 시각이 없는 옛 원장으로의 폴백을 막는다.
   const valid=s=>externalData.purchaseCompletion(s);
-  const unavailable=s=>valid(s)&&s[1].every(([, , ,qty,avg])=>qty===null&&avg===null);
-  const withoutAverage=s=>[s[0],s[1].map(([id,ticker,currency])=>[id,ticker,currency,null,null])];
-  function invalidateFill(fill){
-    const s=fill.completionSnapshot;
-    if(valid(s)&&!unavailable(s))fill.completionSnapshot=withoutAverage(s);
+  const actual=s=>valid(s)&&!s[1].every(([, , ,qty,avg])=>qty===null&&avg===null);
+  // 분할 적용은 완료 사건을 바꾸지 않고 이미 검증된 단위만 바꾼다.
+  // 기존 분할 단위 꼬리와 실제 환산값을 모두 검증한다(분할 주수 6자리, 가격 4자리).
+  function splitOf(before,after){
+    if(!actual(before)||!actual(after)||before[0]!==after[0])return false;
+    const units=list(before[2]),next=list(after[2]);
+    const round=(v,n)=>Number(v.toFixed(n));
+    // 분할을 연달아 저장하고 뒤늦게 동기화할 수 있다. 기존 이력과 겹치는
+    // 앞부분을 확인하고, 추가분을 한 번씩 원래 순서와 반올림으로 적용한다.
+    for(let n=Math.min(units.length,next.length-1);n>=0;n--){
+      const suffix=next.slice(n);
+      if(!same([...units,...suffix].slice(-200),next)||!same(units.slice(units.length-n),next.slice(0,n)))continue;
+      if(!n&&units.length)continue; // 이전 이력이 모두 사라지면 연결을 입증하지 못한다.
+      let rows=before[1],applied=true;
+      for(const unit of suffix){
+        const [code,,from,to]=unit.split(":");
+        let changed=false;
+        rows=rows.map(row=>{
+          if(linkTicker(row[1])!==code)return row;
+          const qty=row[3]===null?null:round(row[3]*(to/from),6);
+          const avg=qty===0||row[4]===null?null:round(row[4]*(from/to),4)||null;
+          changed||=qty!==row[3]||avg!==row[4];
+          return [...row.slice(0,3),qty,avg];
+        });
+        if(!changed){applied=false;break;}
+      }
+      if(applied&&same(rows,after[1]))return true;
+    }
+    return false;
   }
-  // 새 기록은 이미 변경 후 상태다. 기존 기록만 정정으로 무효화한다.
+  // 저장에는 BASE와 같이 실측만 남긴다. 없어졌거나 철회한 실측은 화면에서만 추정한다.
   function invalidate(before,after){
     if(!after)return;
     const B=fills(before),A=fills(after);
-    if(![A,B].some(map=>[...map.values()].some(f=>valid(f?.b.completionSnapshot))))return;
+    if(![...A.values()].some(f=>valid(f?.b.completionSnapshot)))return;
     const events=changes(before,after,B,A);
     for(const [key,f] of A){
-      if(!f)continue;
-      const s=f.b.completionSnapshot,prior=B.get(key)?.b.completionSnapshot;
-      if(!f.done){if(valid(s))delete f.b.completionSnapshot;continue;}
-      if(!valid(s)){if(valid(prior))f.b.completionSnapshot=withoutAverage(prior);continue;}
-      if(same(prior,s)&&affected(s,events))invalidateFill(f.b);
+      const s=f?.b.completionSnapshot;
+      if(valid(s)&&(!actual(s)||!f.done||same(B.get(key)?.b.completionSnapshot,s)&&affected(s,events)))
+        delete f.b.completionSnapshot;
     }
   }
   function merge(local,remote,base,choices){
     const result=mergeAssets(local,remote,base,choices),merged=result.doc;
     if(!local?.allocation||!remote?.allocation||!merged.allocation)return result;
     const M=fills(merged.allocation),L=fills(local.allocation),R=fills(remote.allocation),B=fills(base?.allocation);
-    if(![M,L,R,B].some(map=>[...map.values()].some(f=>valid(f?.b.completionSnapshot))))return result;
+    if(![M,L,R].some(map=>[...map.values()].some(f=>valid(f?.b.completionSnapshot))))return result;
     const from=[local.allocation,remote.allocation],maps=[L,R];
     const events=from.map((a,i)=>changes(a,merged.allocation,maps[i],M,true));
     const stale=base?.allocation?changes(base.allocation,merged.allocation,B,M):[];
     let copy;
-    const write=(key,value)=>{
-      // mergeAssets 결과가 원본 참조를 포함할 수 있으므로 수정은 사본에만 한다.
-      if(!copy){result.doc=JSON.parse(JSON.stringify(merged));copy=fills(result.doc.allocation);}
-      const fill=copy.get(key);
-      if(!fill)return;
-      if(value)fill.b.completionSnapshot=value;
-      else delete fill.b.completionSnapshot;
-    };
     for(const [key,f] of M){
       if(!f)continue;
-      const s=f.b.completionSnapshot,[l,r,b]=[L,R,B].map(m=>m.get(key)?.b.completionSnapshot);
-      if(!f.done){if(valid(s))write(key,null);continue;}
-      const rejected=[s,l,r,b].filter(unavailable)
-        .reduce((latest,x)=>!latest||x[0]>latest[0]?x:latest,null);
-      if(rejected){
-        // 일반 병합이 무엇을 골랐든, 이전 무효화를 넘는 실측에는 같은 증거가
-        // 필요하다. 원장·회차가 맞아도 보유가 다르면 완료 시각만 남긴다.
-        const rejectedAt=date(rejected[0]),selected=merged.allocation.trades?.[key],selectedAt=ledgerTime(selected?.at);
-        const claims=maps.flatMap((map,i)=>{
-          const source=map.get(key),photo=source?.b.completionSnapshot;
-          return source?.done&&valid(photo)&&!unavailable(photo)&&date(photo[0])>rejectedAt&&(!Number.isFinite(selectedAt)||date(photo[0])>=selectedAt)&&
-            (!selected||same(from[i].trades?.[key],selected))&&same(fillValues(source),fillValues(f))?
-            [{photo,usable:selectedAt>rejectedAt&&!affected(photo,events[i])&&!holdingChanged(from[i],source.it,merged.allocation,f.it)}]:[];
-        }).sort((x,y)=>date(y.photo[0])-date(x.photo[0]));
-        // 원장이 사라져도 일치하는 회차의 더 늦은 완료 근거를 무효화 표식에
-        // 남긴다. 그래야 다음 병합에서 옛 원장만 돌아와도 시각이 뒤로 밀리지 않는다.
-        // 원장 없는 표식은 렌더에서 순서의 근거로 삼지 않는다.
-        const latest=claims[0]?.photo;
-        const peers=latest?claims.filter(c=>c.photo[0]===latest[0]):[];
-        const fresh=peers.find(c=>c.usable&&peers.every(other=>same(other.photo,c.photo)));
-        const value=fresh?JSON.parse(JSON.stringify(fresh.photo)):withoutAverage(latest??rejected);
-        if(!same(s,value))write(key,value);
-        continue;
-      }
-      if(!valid(s)){
-        // 구버전 기기가 같은 회차의 완료를 유지하면서 필드 자체를 지운 경우.
-        const prior=[b,l,r].find(valid);
-        if(prior)write(key,withoutAverage(prior));
-        continue;
-      }
-      const matching=maps.some((map,i)=>{
-        const witness=map.get(key);
-        return same(witness?.b.completionSnapshot,s)&&same(fillValues(witness),fillValues(f))&&!affected(s,events[i])&&
-          (valid(b)&&b[0]===s[0]||!holdingChanged(from[i],witness.it,merged.allocation,f.it));
-      });
-      // 한쪽이 버린 과거 기록(취소·정정)을 반대쪽의 다른 편집이나 분할 과정으로 되살리지 않는다.
-      if(valid(b)&&b[0]===s[0]&&(!l||!r||same(b,s)&&affected(s,stale))||!matching)write(key,withoutAverage(s));
+      const current=f.b.completionSnapshot,prior=B.get(key),oldPhoto=prior?.b.completionSnapshot;
+      const oldTrade=base?.allocation?.trades?.[key],adopted=merged.allocation.trades?.[key],start=ledgerTime(adopted?.at);
+      const snapshots=maps.map(m=>m.get(key)?.b.completionSnapshot);
+      const observations=snapshots.flatMap((photo,i)=>actual(photo)&&same(fillValues(maps[i].get(key)),fillValues(f))?
+        [{photo,at:date(photo[0]),chosen:same(from[i].trades?.[key],adopted)}]:[]);
+      const latestObserved=Math.max(-Infinity,...observations.map(o=>o.at));
+      const peers=observations.filter(o=>o.chosen&&o.at===latestObserved);
+      // 당시 두 장의 실측이 충돌하면 현재 보유가 어느 하나와 맞아도 과거를 입증하지 못한다.
+      // 같은 원장 단위의 비교에서만 적용하며, 입증된 분할 변환은 원본과 같은 사건이다.
+      const conflicting=peers.some(({photo})=>peers.some(({photo:other})=>!same(photo,other)&&
+        !(same(other,oldPhoto)&&splitOf(oldPhoto,photo)||same(photo,oldPhoto)&&splitOf(oldPhoto,other))));
+      // 원장에 연결된 적 없는 동일 완료는 취소/재유입과 다르다. 이미 공통으로
+      // 보유한 실측(또는 정확한 분할 환산)만 그대로 보존하고 신규 실측은 허용하지 않는다.
+      const unlinked=!oldTrade&&!adopted&&from.every(a=>!a.trades?.[key]);
+      const claims=f.done&&!conflicting?maps.flatMap((m,i)=>{
+        const witness=m.get(key),photo=snapshots[i],at=date(photo?.[0]);
+        if(!witness?.done||!actual(photo)||at!==latestObserved||!same(from[i].trades?.[key],adopted)||
+          !same(fillValues(witness),fillValues(f))||affected(photo,events[i]))return [];
+        const split=splitOf(oldPhoto,photo);
+        const old=actual(oldPhoto)&&same(oldPhoto,photo);
+        if(!(at>=start)&&!(unlinked&&(old||split)))return [];
+        if(split){
+          if(snapshots.some(x=>!same(x,oldPhoto)&&!same(x,photo)))return [];
+        }else if(old){
+          if(snapshots.some(x=>!actual(x))||affected(photo,stale)||!same(oldTrade,adopted))return [];
+        }else{
+          // 사라진 원장이 되돌아온 것 자체는 새 완료가 아니다. 공통 기준이 완료였다면
+          // 남아 있던 원장/스냅샷보다 뒤인 새 원장의 증거가 있어야 한다.
+          if(prior?.done&&(!Number.isFinite(ledgerTime(oldTrade?.at))||
+            !(start>(valid(oldPhoto)?date(oldPhoto[0]):ledgerTime(oldTrade.at)))))return [];
+          const peer=maps[1-i].get(key);
+          if(!prior&&peer?.done&&(!same(snapshots[1-i],photo)||!same(from[1-i].trades?.[key],adopted)))return [];
+          if(holdingChanged(from[i],witness.it,merged.allocation,f.it))return [];
+        }
+        return [photo];
+      }).sort((a,b)=>date(b[0])-date(a[0])):[];
+      const value=claims.find(p=>splitOf(oldPhoto,p))??claims[0]??null;
+      if(same(current,value))continue;
+      // 일반 병합이 내준 객체에 원본 참조가 있을 수 있다.
+      if(!copy){result.doc=JSON.parse(JSON.stringify(merged));copy=fills(result.doc.allocation);}
+      const fill=copy.get(key);
+      if(value)fill.b.completionSnapshot=JSON.parse(JSON.stringify(value));
+      else delete fill.b.completionSnapshot;
     }
     return result;
   }
@@ -171,5 +208,5 @@ const purchaseHistory=(()=>{
   }
   const planHasCompletion=p=>!!p&&[...list(p.stages),...Object.values(purchaseBuys(p))].some(b=>b?.completionSnapshot);
   const hasCompletion=a=>items(a).some(({buyPlan})=>planHasCompletion(buyPlan));
-  return {capture,invalidate,invalidateFill,merge,snapshotChanged,hasCompletion,planHasCompletion};
+  return {capture,invalidate,merge,snapshotChanged,hasCompletion,planHasCompletion};
 })();

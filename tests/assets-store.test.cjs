@@ -855,11 +855,11 @@ test('완료 평단과 원장은 동기화 SHA 재시도·다시 읽기에서 �
   assert.equal(server.puts.length,4);
   assert.equal(plan().stages[0].execPrice,95);
   assert.equal(plan().stages[0].note,'다른 기기 메모');
-  assert.deepEqual(plan().stages[0].completionSnapshot,[at,[['a','TEST','USD',null,null]]]);
+  assert.equal(plan().stages[0].completionSnapshot,undefined);
   assert.equal(server.doc.allocation.trades[key].items[0].execPrice,95);
 });
 
-test('무효화 표시의 실제 자산 병합: 같은 완료점은 복구하지 않고 새 완료와 취소를 구분한다',()=>{
+test('실측 삭제의 실제 자산 병합: 같은 완료점은 복구하지 않고 새 완료와 취소를 구분한다',()=>{
   const h=setup(),ctx=vm.createContext(h.context);
   const at='2026-12-09T15:00:00.000Z',fresh='2026-12-11T15:00:00.000Z',photo=[at,[['a','TEST','USD',2,100]]],
     marker=[at,[['a','TEST','USD',null,null]]],newPhoto=[fresh,[['a','TEST','USD',2,99]]];
@@ -879,16 +879,16 @@ test('무효화 표시의 실제 자산 병합: 같은 완료점은 복구하지
     assert.deepEqual(clone(stage(result)).completionSnapshot,expected);
   };
   const stale=make(photo);stale.allocation.groups[0].items[0].buyPlan.note='다른 기기 메모';
-  check(make(marker),stale,make(photo),marker);
+  check(make(marker),stale,make(photo),undefined);
   const staleEdited=make([at,[['a','TEST','USD',2,101]]]);
   staleEdited.allocation.savedAt='2026-12-12';
   assert.equal(stage(vm.runInContext('mergeAssets(staleEdited, invalid, original).doc',
     Object.assign(ctx,{staleEdited,invalid:make(marker),original:make(photo)}))).completionSnapshot[1][0][4],101,'일반 병합만 하면 같은 시각의 과거값이 살아남음');
-  check(staleEdited,make(marker),make(photo),marker);
-  check(stale,make(marker),make(photo),marker);
-  check(make(),make(marker),make(photo),marker);
-  // 원장이 없어도 같은 회차의 더 늦은 시각은 보존하되 실측 수치는 남기지 않는다.
-  check(make(marker),make(newPhoto),make(marker),[fresh,marker[1]]);
+  check(staleEdited,make(marker),make(photo),undefined);
+  check(stale,make(marker),make(photo),undefined);
+  check(make(),make(marker),make(photo),undefined);
+  // 원장 없이는 실측을 보존하지 않는다.
+  check(make(marker),make(newPhoto),make(marker),undefined);
   // 늦게 저장한 무효화가 구역 충돌을 이기더라도, 다른 기기에서 취소 후
   // 재완료한 원장까지 채택됐다면 해당 시각의 새 스냅샷과 함께 읽는다.
   const trade=(snap,savedAt,tradeAt)=>{
@@ -897,16 +897,15 @@ test('무효화 표시의 실제 자산 병합: 같은 완료점은 복구하지
       items:[{id:'a',shares:2,execPrice:100,avgFresh:true}]}}});
     return doc;
   };
-  const newMarker=[fresh,[['a','TEST','USD',null,null]]];
   const first='2026-12-04T15:00:00.000Z',originalTrade=trade(photo,at,first),
     invalidatedLater=trade(marker,'2026-12-12T15:00:00.000Z',first),completedAgain=trade(newPhoto,fresh,fresh);
   check(invalidatedLater,completedAgain,originalTrade,newPhoto);
   check(completedAgain,invalidatedLater,originalTrade,newPhoto);
-  check(invalidatedLater,trade(newPhoto,fresh,first),originalTrade,newMarker);
+  check(invalidatedLater,trade(newPhoto,fresh,first),originalTrade,undefined);
   const staleRestored=trade(photo,'2026-12-12T15:00:00.000Z',first),invalidatedBase=trade(marker,at,first);
   check(staleRestored,completedAgain,invalidatedBase,newPhoto);
   check(completedAgain,staleRestored,invalidatedBase,newPhoto);
-  check(staleRestored,trade(newPhoto,fresh,first),invalidatedBase,newMarker);
+  check(staleRestored,trade(newPhoto,fresh,first),invalidatedBase,undefined);
   check(make(marker),make(undefined,false),make(marker),undefined);
 });
 
@@ -943,8 +942,19 @@ test('일반 병합이 이미 고른 재완료도 새 원장·회차·보유 대
       const merged=vm.runInContext('externalData.assets(purchaseHistory.merge(local,remote,base).doc)',ctx);
       assert.equal(JSON.stringify([local,remote,base]),before,'원래 기기 자료와 공통 기준은 그대로');
       if(mode==='valid'||mode==='offset')assert.deepEqual(clone(snap(merged)),photo);
-      else assert.ok(snap(merged)[1].every(row=>row[3]===null&&row[4]===null),mode+': 검증되지 않은 실측을 유지하지 않음');
+      else assert.equal(snap(merged),undefined,mode+': 검증되지 않은 실측을 삭제');
     }
+  }
+  // 서로 다른 실측의 시각과 원장이 똑같으면, 병합 보유가 $99 쪽과
+  // 일치해도 그 쪽의 사진을 과거 사실로 확정하지 않는다.
+  const tiedBase=make(marker,firstAt,2,100,oldAt);
+  const tiedLeft=make(photo,newAt,2,99,'2026-12-12T15:00:00.000Z');
+  const tiedRight=make([newAt,[['a','TEST','USD',2,98]]],newAt,2,98,newAt);
+  for(const [local,remote] of [[tiedLeft,tiedRight],[tiedRight,tiedLeft]]){
+    Object.assign(ctx,{local,remote,base:tiedBase});
+    const merged=vm.runInContext('externalData.assets(purchaseHistory.merge(local,remote,base).doc)',ctx);
+    assert.equal(picked(merged).averagePrice,99);
+    assert.equal(snap(merged),undefined,'실측 충돌은 채택 보유만으로 풀지 않음');
   }
   for(const [at,visible,editedAt=at] of [
     ['2026-12-11T16:00:00',false],['2026-12-11T16:00:00Z',true],['2026-12-11T16:00:00+09:00',false],
@@ -961,7 +971,7 @@ test('일반 병합이 이미 고른 재완료도 새 원장·회차·보유 대
     assert.equal(merged.allocation.trades[key].at,newAt);
     assert.equal(picked(merged).buyPlan.stages[1].execPrice,101);
     assert.equal(merged.allocation.trades['buy:a:other'].at,editedAt);
-    assert.deepEqual(clone(snap(merged)),visible?photo:[newAt,[['a','TEST','USD',null,null]]],at);
+    assert.deepEqual(structuredClone(snap(merged)),visible?photo:undefined,at);
   }
 });
 
@@ -972,8 +982,8 @@ test('잔량을 늘린 원장도 시각이 바뀌거나 불명이면 정정 전�
     marker=[old,[['a','TEST','USD',null,null]]],photo=[at,[['a','TEST','USD',2,99]]],
     key='buy:a:s',other='buy:a:other';
   const item=d=>d.allocation.groups[0].items[0],stages=d=>item(d).buyPlan.stages;
-  const trade=(at,qty)=>({at,qty,price:100,items:[{id:'a',shares:qty,execPrice:100}]});
-  for(const [from,to,ok] of [[after,before,false],[before,after,false],[after,'2026-12-11T16:00:00',false],
+  const trade=(at,qty,execPrice=100)=>({at,qty,price:100,items:[{id:'a',shares:qty,execPrice}]});
+  for(const [from,to,ok,execPrice=100] of [[before,before,false,110],[before,before,true],[after,before,false],[before,after,false],[after,'2026-12-11T16:00:00',false],
     ['2026-12-11T16:00:00','2026-12-11T16:00:00',false],[after,undefined,false],
     [after,after,true],[after,'2026-12-12T01:00:00+09:00',true],
     [after,'2026-12-11T16:30:00Z',true]]){
@@ -985,7 +995,7 @@ test('잔량을 늘린 원장도 시각이 바뀌거나 불명이면 정정 전�
     Object.assign(a,{savedAt:old,trades:{[key]:trade(old,2),[other]:trade(from,1)}});
     const changed=clone(base),fresh=clone(base);
     Object.assign(stages(changed)[1],{done:true,shares:2,actual:20});delete stages(changed)[1].partial;
-    changed.allocation.trades[other]=trade(to,2);
+    changed.allocation.trades[other]=trade(to,2,execPrice);
     changed.allocation.savedAt='2026-12-12T15:00:00.000Z';
     fresh.allocation.savedAt=at;
     fresh.allocation.trades[key]=trade(at,2);
@@ -997,7 +1007,7 @@ test('잔량을 늘린 원장도 시각이 바뀌거나 불명이면 정정 전�
       assert.deepEqual(clone(stages(raw)[0].completionSnapshot),photo);
       assert.deepEqual([raw.allocation.trades[key].at,raw.allocation.trades[other].at,stages(raw)[1].shares],[at,to,2]);
       const merged=vm.runInContext('externalData.assets(purchaseHistory.merge(local,remote,base).doc)',ctx);
-      assert.deepEqual(clone(stages(merged)[0].completionSnapshot),ok?photo:[at,marker[1]],`${from} → ${to}`);
+      assert.deepEqual(structuredClone(stages(merged)[0].completionSnapshot),ok?photo:undefined,`${from} → ${to}`);
       assert.equal(JSON.stringify([local,remote,base]),saved);
     }
   }

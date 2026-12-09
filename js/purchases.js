@@ -693,8 +693,6 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
   const out=new Map(),plans=new Map(rows.map(r=>[r.key,r])),accounts=new Map(),events=new Map();
   // 부동소수점 오차만 허용한다. BTC 최소 단위 1사토시는 오차로 삼지 않는다.
   const shareMismatch=(a,x,y)=>Math.abs(x-y)>Math.min(1e-8,a.unit/2);
-  // #574 병합 뒤 빠진 완료 스냅샷은 정정 후 무효화됐을 수 있다. 옛 체결 표시로 되살리지 않는다.
-  const snapshotStart=Date.parse("2026-12-08T02:39:23Z");
   if(plans.size!==rows.length)return out;
   for(const it of items){
     const p=itemProfit(it,prices,fx);
@@ -793,25 +791,24 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
     // 원장으로 불확실성을 한 번 판정해 완료점 선택과 기초 원가 역산에 같이 쓴다.
     // 통합 원장에 체결량만 남고 실제 계좌 증감이 0인 행도 체결 시점을 증명하지 못한다.
     const qty=plus(rec.qty);
-    event.uncertain||=entries.length>1||
+    const partial=!!(source?.partial||planRow?.recorded&&!planRow.done);
+    const homogeneous=entries.length===related.length&&related.every(e=>accounts.get(e.id).unit===accounts.get(related[0].id).unit);
+    const combined=related.reduce((sum,e)=>sum+Math.abs(finite(e.shares)??0),0);
+    event.uncertain||=entries.length>1&&(!homogeneous||entries.some(e=>finite(e.shares)===0))||
       entries.some(e=>finite(e?.exact)!==null&&finite(e.exact)!==finite(e.shares)||
-        finite(e?.shares)===0&&plus(e.qty)!==null)||
-      !!(source?.partial||planRow?.recorded&&!planRow.done);
+        finite(e?.shares)===0&&plus(e.qty)!==null);
     for(const entry of related){
       const a=accounts.get(entry.id),delta=finite(entry.shares),price=plus(entry.execPrice??rec.execPrice??rec.tradePrice??rec.price);
       if(seen.has(entry.id)||entry.converted||delta===null||finite(entry.amount)||buy&&delta<0||sell&&delta>0)return out;
       seen.add(entry.id);
       // 합계와 계좌 증감의 불일치는 다주 체결 자체와 다르다. 0주에 단일 단위를
       // 기록한 옛 원장은 별도 정정 증거가 없으면 단순 미반영으로 남겨 둔다.
-      if(qty!==null&&(delta?shareMismatch(a,qty,Math.abs(delta)):qty>a.unit+1e-10))event.uncertain=true;
-      // 계획에 별도로 입력한 평균 체결가가 최초 원장가와 다르면 옛 여러 단위의
-      // 체결가 정정 흔적이다. 스냅샷 무효화 뒤 최초 시각으로 다시 그리지 않는다.
-      const original=plus(rec.tradePrice??rec.price);
-      if(buy&&source?.execPrice&&(price!==source.execPrice||
-        delta>a.unit+1e-10&&original&&price!==original))event.uncertain=true;
+      if(qty!==null&&(combined?shareMismatch(a,qty,combined):qty>a.unit+1e-10))event.uncertain=true;
+      // 기준가는 실제 체결가가 아니다. 회차와 계좌에 기록된 실제 가격이 모순될 때만 막는다.
+      if(buy&&source?.execPrice&&price!==source.execPrice)event.uncertain=true;
       // 0주로 남은 정정도 방향은 보존한다. 실제 증감 재생에는 넣지 않되, 뒤 반대
       // 거래와 섞이면 현재 원가를 그 앞까지 역산할 수 없다는 근거로만 쓴다.
-      if(delta||finite(entry.exact)||event.uncertain)a.actions.push({event,buy,many:Math.abs(delta)>a.unit+1e-10});
+      if(delta||finite(entry.exact)||event.uncertain)a.actions.push({event,buy,partial});
       if(!delta)continue;
       const codes=[source?.ticker,rec.ticker].filter(Boolean);
       // 재매수는 기록된 실제 코드 자체가 체결 통화를 정한다. 바뀔 수 있는 현재 카드의 코드와 구분한다.
@@ -830,14 +827,10 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
   const shareZero=value=>Math.abs(value)<1e-9?0:value;
   for(const a of accounts.values()){
     a.actions.sort((x,y)=>x.event.at-y.event.at);
-    // 체결량이 여러 단위라고 해서 매수끼리의 원가 합산이 틀리진 않는다. 다만 최초
-    // 시각에 쌓인 양이 같은 계좌의 뒤 반대 거래를 넘어갔을 가능성은 가려낼 수 없다.
-    let laterBuy=false,laterSale=false;
-    for(let i=a.actions.length-1;i>=0;i--){
-      const {event,buy,many}=a.actions[i];
-      if(many&&(buy?laterSale:laterBuy))event.uncertain=true;
-      if(buy)laterBuy=true;else laterSale=true;
-    }
+    // 아직 열린 부분 체결의 나머지 수량은 알 수 있다. 같은 계좌에 매도·손절이
+    // 섞이면 누적 원장의 최초 시각만으로 원가를 재생할 수 없으므로 제외한다.
+    const hasBuy=a.actions.some(p=>p.buy),hasSale=a.actions.some(p=>!p.buy);
+    for(const p of a.actions)if(p.partial&&(p.buy?hasSale:hasBuy))p.event.uncertain=true;
   }
   for(const a of accounts.values()){
     // 체결 증감이 있으면 미입력 수량이나 옛 음수를 현재 0주로 읽지 않는다.
@@ -886,11 +879,11 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
     // 반대 거래와 섞일 가능성이 있는 시점부터는 실측 스냅샷만 쓴다.
     ambiguous||=event.uncertain;
     const r=plans.get(event.keys[0]),rec=trades[event.keys[0]];
-    if(ambiguous||event.at>=snapshotStart||
+    if(ambiguous||
       !r?.done||!event.parts.length||!r.targetId||!event.parts.some(p=>p.a.id===r.targetId)||
       event.parts.some(p=>p.delta<=0)||rec.items.length!==event.parts.length||
       !(r.shares>0)||shareMismatch(event.parts[0].a,plus(rec.qty)??Infinity,r.shares)||
-      shareMismatch(event.parts[0].a,event.parts[0].delta,r.shares))continue;
+      shareMismatch(event.parts[0].a,event.parts.reduce((sum,p)=>sum+p.delta,0),r.shares))continue;
     out.set(r.key,[new Date(event.at).toISOString(),[...accounts.values()].map(a=>
       [a.id,a.code,a.currency,a.replayQty,a.replayQty>0?a.replayAverage:null])]);
   }
@@ -996,11 +989,12 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
     const k=gr.rows.indexOf(focus),open=gr.rows.findIndex(r=>!r.done&&r.price>0);
     const j=k>=0&&gr.rows[k].price>0?k:open>=0?open:gr.rows.findIndex(r=>r.price>0);
     const done=gr.idx.filter(i=>rows[i].done);
-    // 평단이 무효여도 완료 시각은 알 수 있다. 가장 늦은 완료가 하나로
-    // 확정될 때만 그 회차를 읽고, 그 값이 없어도 앞 회차로 대신하지 않는다.
+    // 실측의 시각은 완료 시각, 추정의 시각은 첫 원장 시각이다. 추정이 더
+    // 이른 경우 다른 실측을 마지막으로 단정할 수 없어 묶음에서는 숨긴다.
     const latest=done.length&&done.every(i=>Number.isFinite(pastAt?.[i]))
       ?done.reduce((last,i)=>pastAt[i]>pastAt[last]?i:last):undefined;
-    const pastIndex=latest!==undefined&&done.every(i=>i===latest||pastAt[i]<pastAt[latest])?latest:undefined;
+    const pastIndex=latest!==undefined&&done.every(i=>i===latest||pastAt[i]<pastAt[latest])&&
+      (past[latest]?.estimated||!done.some(i=>past[i]?.estimated))?latest:undefined;
     return j<0?null:{gr,row:gr.rows[j],i:gr.idx[j],pastIndex,focus:j===k};
   }).filter(Boolean);
   if(pts.length<2)return "";
@@ -1322,23 +1316,18 @@ function renderPurchases(replay){
     </div>`;
     const rawQuote=quoteOf(it),reference=rawQuote?.currency===cur?rawQuote.close:null;
     const accounts=targetsOf(it,plan,s),accountItems=accounts.map(r=>r.it);
-    const snapshots=rows.map(r=>(r.line?purchaseBuys(plan)[r.line.key]:r.stage)?.completionSnapshot);
-    const estimated=rows.some((r,i)=>r.done&&!snapshots[i])
+    const measured=rows.map(r=>r.done?purchaseHistoricalAverage(
+      (r.line?purchaseBuys(plan)[r.line.key]:r.stage)?.completionSnapshot,it,cur,reference,s.fx):null);
+    const estimated=rows.some((r,i)=>r.done&&!measured[i])
       ?purchaseEstimatedSnapshots(rows,accountItems,s.fx,doc.allocation?.trades,typeof state==="object"&&Array.isArray(state.splitLog)?state.splitLog:[])
       :new Map();
-    const pastAt=rows.map((r,i)=>{
-      const recorded=snapshots[i]??estimated.get(r.key);
-      if(!r.done||!externalData.purchaseCompletion(recorded))return NaN;
-      // 원장 없이 남은 무효화 표시는 옛 평단의 복원을 막지만, 선택된 완료의 순서는 입증하지 않는다.
-      if(recorded[1].every(row=>row[3]===null&&row[4]===null)&&!doc.allocation?.trades?.[r.key])return NaN;
-      return Date.parse(recorded[0]);
-    });
     const past=rows.map((r,i)=>{
       if(!r.done)return null;
-      if(snapshots[i]!=null)return purchaseHistoricalAverage(snapshots[i],it,cur,reference,s.fx);
+      if(measured[i])return measured[i];
       const value=purchaseHistoricalAverage(estimated.get(r.key),it,cur,reference,s.fx);
       return value?{...value,estimated:true}:null;
     });
+    const pastAt=past.map(p=>Date.parse(p?.at));
     const historicalOf=new Map(rows.map((r,i)=>[r,past[i]]));
     const btcTable=rows.length>0&&rows.every(r=>unitOf(r.tradeItem)<1); // 모든 회차가 비트코인일 때만 수량·체결을 한 칸으로 쌓는다
     const row=r=>{
@@ -1628,9 +1617,7 @@ function renderPurchases(replay){
       if(saved)(r.line?b:written.buyPlan.stages[stageIndex]).completionSnapshot=saved;
     }:undefined;
     // 다시 열린 회차나 이미 완료한 체결의 정정은 과거의 다른 시점으로 덮어쓰지 않는다.
-    if(r.done&&r.shares!==b.shares&&(r.line?b.shares>=b.plannedShares:b.done===true)&&typeof purchaseHistory==="object")
-      purchaseHistory.invalidateFill(b);
-    else if(r.done&&r.shares!==b.shares||!r.done&&!completed)delete b.completionSnapshot;
+    if(r.done&&r.shares!==b.shares||!r.done&&!completed)delete b.completionSnapshot;
     const commit=source.change((live,stage)=>{
       if(!r.recorded)dropTrades(k=>k===r.key); // 체결 기록이 없는 회차의 반영 기록은 지운 계획의 것(dropTrades 주석)
       if(r.line)live.buys={...purchaseBuys(live),[r.line.key]:b};
@@ -1784,10 +1771,7 @@ function renderPurchases(replay){
     if(!preparePurchaseTrade(found.it,key))return rejectPurchaseEdit();
     const atomic=atomicPurchaseEdit(),source=purchaseEditSource(found.it,key,Number(x.dataset.stage),x.dataset.key,[],atomic);
     const commit=source.change((_plan,fill)=>{
-      if(!Object.is(fill.execPrice,execPrice)){
-        if(typeof purchaseHistory==="object")purchaseHistory.invalidateFill(fill);
-        else delete fill.completionSnapshot;
-      }
+      if(!Object.is(fill.execPrice,execPrice))delete fill.completionSnapshot;
       if(execPrice===undefined)delete fill.execPrice;else fill.execPrice=execPrice;
     });
     return source.finish(allocLink.reprice(key,trade,commit,source.options));
