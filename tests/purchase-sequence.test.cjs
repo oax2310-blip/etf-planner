@@ -115,9 +115,9 @@ test('최고 체결가 이하의 미체결은 제외하고 가격이 다시 위�
   near(selected.rows.reduce((sum,r)=>sum+(r.actual||0)+(r.done?0:r.amount),0),100);
   assert.equal(purchaseSummary(plan,entry).count,selected.rows.length);
   assert.equal(JSON.stringify({plan,entry}),before);
-  const later={...entry,ma:{...entry.ma,'25일선':12100}};
+  const later={...entry,ma:{...entry.ma,'25일선':12000}};
   assert.ok(keys(purchaseLineSelection(plan,later).skipped).includes('25일선:0'),'같은 가격이면 유지 제외');
-  later.ma['25일선']=12100.01;
+  later.ma['25일선']=12000.01;
   assert.ok(keys(purchaseLineRows(plan,later)).includes('25일선:0'),'표시 단위 미만이라도 기준가가 오르면 저장 없이 다시 편입');
 });
 
@@ -233,4 +233,27 @@ test('목표가 없이 마지막 선을 고수하고 앞 선이 같거나 위면
   assert.deepEqual(keys(recorded.skipped),keys(rows));
   delete plan.buys;plan.lines.end=150;
   assert.ok(['25일선:0','42일선:0'].every(key=>keys(purchaseLineRows(plan,entry)).includes(key)));
+});
+
+test('현재 범위 밖의 옛 체결은 표시와 금액에는 남아도 새 회차와 알림을 숨기지 않는다',()=>{
+  const plan={lines:{names:['25일선','32일선','42일선'],end:15000,budget:1000},notify:{stages:true},buys:{
+    '25일선:0':{price:10000,shares:1,actual:1}
+  }};
+  const entry={kind:'국내',asOf:'2026-01-02',close:11500,ma:{'25일선':10000,'32일선':11000,'42일선':13000}};
+  const current=purchaseLineSelection(plan,entry);
+  plan.buys['25선:0']={price:12000,shares:1,actual:1.2};
+  const saved=JSON.stringify(plan), result=purchaseLineSelection(plan,entry);
+  assert.deepEqual(keys(result.skipped),[]);
+  assert.deepEqual(keys(result.rows.filter(r=>!r.done&&r.price<=entry.close)),['25일선:1','25일선:2','32일선:0']);
+  assert.deepEqual(keys(result.rows.filter(r=>!r.done)),keys(current.rows.filter(r=>!r.done)));
+  assert.equal(result.rows.find(r=>r.key==='25선:0').actual,1.2);
+  near(current.left-result.left,1.2);
+  const prices={stocks:{'111111':entry}},doc=assets(item('a','111111',plan));
+  const rules=purchaseAlertRules(doc,prices,true);
+  for(const key of ['25일선:1','25일선:2','32일선:0','32일선:1']) {
+    const rule=rules.find(r=>r.id===`trade:buy:a:${key}`);
+    assert.ok(rule,key);
+    assert.equal(rule.hidden,undefined,key);
+  }
+  assert.equal(JSON.stringify(plan),saved);
 });

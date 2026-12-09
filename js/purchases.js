@@ -159,16 +159,20 @@ const purchaseOrderHint={
   clear:"가장 높은 체결 회차부터 취소하세요.",
   missing:"지금은 매수할 수 없는 회차입니다. 새 회차를 확인한 뒤 다시 입력해 주세요."
 };
-const purchaseOrderReason=(rows,target,now,action)=>{
+const purchaseOrderReason=(rows,target,now,action,lines)=>{
   if(!target)return purchaseOrderHint.missing;
   if(action==="fill"){
     if(!target.recorded&&now!==null&&rows.some(r=>!r.recorded&&r.plannedShares>0&&r.price>0&&r.price<=now&&r.price<target.price))
       return purchaseOrderHint.fill;
-  }else if(target.recorded&&rows.some(r=>r.recorded&&r.price>0&&target.price>0&&r.price>target.price))
-    return purchaseOrderHint.clear;
+  }else{
+    // 취소 순서는 현재 선택한 선·목표가만 비교한다. 범위 밖 옛 체결은 취소를 막지 않는다.
+    const inScope=purchaseLineOrderScope(lines);
+    if(target.recorded&&inScope(target.line)&&rows.some(r=>r.recorded&&inScope(r.line)&&r.price>0&&target.price>0&&r.price>target.price))
+      return purchaseOrderHint.clear;
+  }
   return "";
 };
-const skippedPurchaseText=rows=>`이미 체결한 최고 기준가 이하인 ${skippedLineText(rows)} 회차는 뺐습니다. 기준가가 그 가격보다 올라가면 다시 넣습니다.`;
+const skippedPurchaseText=rows=>`현재 범위의 최고 체결 기준가 이하인 ${skippedLineText(rows)} 회차는 뺐습니다. 기준가가 그 가격보다 올라가면 다시 넣습니다.`;
 const goldNote=(it,shown)=>{
   if(typeof goldEstimate!=="object")return "";
   if(goldEstimate.unsupported(it))return '<p class="gold-estimate hint">금 추정 미적용(실물 금 ETF 아님)</p>';
@@ -1500,7 +1504,7 @@ function renderPurchases(replay){
     const rows=purchaseRowsFor(it,s,selection,trade,cur);
     for(const r of rows)rowData.set(r.key,r);
     const orderNow=now;
-    const orderReason=(r,action)=>lines?purchaseOrderReason(rows,r,orderNow,action):"";
+    const orderReason=(r,action)=>lines?purchaseOrderReason(rows,r,orderNow,action,lines):"";
     const due=r=>orderNow!==null&&!r.done&&r.plannedShares>0&&r.price>0&&(up?orderNow>=r.price:orderNow<=r.price), priced=rows.some(r=>r.price>0);
     const budgetMissing=!!lines&&!(lines.budget>0),targetReached=!!lines&&p.remaining===0&&purchaseAllocationSummary(doc.allocation,prices,it,plan,s).buyable===0;
     const status=p.count&&p.done===p.count?"매수 완료":p.done||p.actual>0||rows.some(r=>r.recorded)?"진행 중":targetReached?"목표 도달":budgetMissing?"예산 확인 필요":!priced?"기준가 대기":"매수 전";
@@ -1793,7 +1797,7 @@ function renderPurchases(replay){
     const plan=item.buyPlan,entry=lineEntry(item),trade=lineOptions(item);
     const s=allocationSummary(doc.allocation,prices),rows=purchaseRowsFor(item,s,purchaseLineSelection(plan,entry,trade),trade,trade.currency);
     const row=rows.find(row=>row.key===key);
-    const reason=purchaseOrderReason(rows,row,purchaseLineCurrentQuote(item,entry,trade.currency)?.close??null,action);
+    const reason=purchaseOrderReason(rows,row,purchaseLineCurrentQuote(item,entry,trade.currency)?.close??null,action,plan.lines);
     if(!reason&&expectedRow!==undefined&&purchaseRowStamp(item,row)!==expectedRow){
       alert("잠금을 기다리는 동안 회차 기준가나 예정 수량이 바뀌었습니다. 확인한 뒤 다시 입력해 주세요.");
       return false;

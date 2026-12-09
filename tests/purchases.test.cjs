@@ -903,7 +903,7 @@ test('기간 순서가 섞여도 회차표·도달 칩·편집 미리보기에�
   const rows=Array.from(r.ctx.historyModel);
   assert.deepEqual(rows.map(r=>r.price),rows.map(r=>r.price).sort((a,b)=>a-b));
   assert.equal(rows[0].line.key,'60개월선:0');
-  assert.match(card(),/도달 [1-9]회 · 미체결/);assert.doesNotMatch(card(),/최고 기준가 이하/);
+  assert.match(card(),/도달 [1-9]회 · 미체결/);assert.doesNotMatch(card(),/최고 체결 기준가 이하/);
   r.edit();
   assert.match(r.element('lineResult').innerHTML,new RegExp(`<b>${rows.length}회</b>`));
   assert.match(r.element('linePreview').innerHTML,/60월선 1차/);
@@ -1065,7 +1065,7 @@ test('예산을 모두 쓴 돌파 계획은 완료 카드와 편집 미리보기
     item.buyPlan.buys={'50일선:0':{price:12000,shares:83,plannedShares:83,actual:100}};
     item.buyPlan.notify={stages:true};
   }});
-  const before=JSON.stringify(r.doc),notice=/이미 체결한 최고 기준가 이하/;
+  const before=JSON.stringify(r.doc),notice=/현재 범위의 최고 체결 기준가 이하/;
   r.edit();
   assert.doesNotMatch(r.html(),notice);
   assert.doesNotMatch(r.element('lineResult').innerHTML,notice);
@@ -1082,7 +1082,7 @@ test('확정 잔량만 남은 돌파 계획은 체결을 유지하고 새 예산
   const fill=r.item.buyPlan.buys['50일선:0'];
   assert.deepEqual([fill.shares,fill.plannedShares,fill.actual,fill.plannedActual],[50,100,60,120]);
   r.prices.stocks[r.item.ticker].ma['25일선']=10000;r.render();r.edit();
-  const notice=/예산에 맞춰 회차 간격을 넓혀|이미 체결한 최고 기준가 이하/;
+  const notice=/예산에 맞춰 회차 간격을 넓혀|현재 범위의 최고 체결 기준가 이하/;
   assert.doesNotMatch(r.html(),notice);
   assert.doesNotMatch(r.element('lineResult').innerHTML,notice);
   assert.match(r.element('lineResult').innerHTML,/부분 체결 1회/);
@@ -7875,4 +7875,41 @@ test('계획 편집 중 시세가 도착하면 입력을 보존하고 열린 미
   assert.match(r.element('linePreview').innerHTML,/<span class="due"><b>25일선 1차<\/b>/);
   assert.equal(r.form.lineBudget.value,'77');
   assert.equal(JSON.stringify(r.doc),before);
+});
+
+test('돌파 범위 밖의 옛 기록은 취소 순서의 기준이 아니며 자체 취소도 막지 않는다',()=>{
+  for(const viaQty of [false,true]){
+    const r=orderLadderFixture(),lowest='25일선:0',highest='32일선:0',olderHigh='25선:0',olderLow='32선:0';
+    const fill=(price)=>({price,shares:1,plannedShares:1,actual:price/10000});
+    r.item.buyPlan.buys={[lowest]:fill(10000),[highest]:fill(16000),[olderHigh]:fill(20000),[olderLow]:fill(7000)};
+    r.render();
+    const cancel=key=>r.change(viaQty?orderQty(key):orderBox(key),viaQty?0:false);
+    assert.equal(r.input(orderBox(lowest)).disabled,true);
+    cancel(lowest);
+    assert.ok(r.item.buyPlan.buys[lowest],'범위 안 더 높은 기록이 있으면 막는다');
+    assert.equal(r.input(orderBox(highest)).disabled,false);
+    assert.equal(r.input(orderBox(olderLow)).disabled,false);
+    cancel(olderLow);
+    assert.equal(r.item.buyPlan.buys[olderLow],undefined);
+    cancel(highest);
+    assert.equal(r.item.buyPlan.buys[highest],undefined);
+    assert.ok(r.item.buyPlan.buys[olderHigh],'옛 체결은 별도 취소 전까지 저장 그대로');
+    cancel(lowest);
+    assert.equal(r.item.buyPlan.buys[lowest],undefined);
+  }
+});
+
+
+test('돌파 카드와 편집 창은 지난 회차 안내에 현재 범위를 명시한다',()=>{
+  const r=orderLadderFixture({seed(_doc,item){
+    item.buyPlan.lines.startLine='25일선';
+    item.buyPlan.buys={
+      '25일선:1':{price:12000,shares:1,plannedShares:1,actual:1.2},
+      '25선:0':{price:20000,shares:1,plannedShares:1,actual:2}
+    };
+  }});
+  const notice=/현재 범위의 최고 체결 기준가 이하/;
+  assert.match(r.html(),notice);
+  r.edit();
+  assert.match(r.element('lineResult').innerHTML,notice);
 });
