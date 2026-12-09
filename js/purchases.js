@@ -716,7 +716,7 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
     const plan=it.buyPlan;if(!plan)continue;
     const prefix=`buy:${it.id}:`,origin=(b,partial)=>uniqueItem(it.id)?.it===it?
       {ticker:b?.tradeTicker,directCode:!tracksETF(it)?linkTicker(it.ticker):null,currency:purchaseExecutionCurrency(plan,it,b),
-        recordedCurrency:b?.tradeCurrency,execPrice:plus(b?.execPrice),actual:plus(b?.actual),partial}:null;
+        recordedCurrency:b?.tradeCurrency,execPrice:plus(b?.execPrice),actual:plus(b?.actual),shares:plus(b?.shares),partial}:null;
     for(const [key,b] of Object.entries(purchaseBuys(plan)))
       put(prefix+key,origin(b,plus(b?.plannedShares)>(finite(b?.shares)??0)));
     for(const [i,b] of (Array.isArray(plan.stages)?plan.stages:[]).entries())
@@ -815,6 +815,7 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
     event.uncertain||=entries.length>1&&(!homogeneous||entries.some(e=>finite(e.shares)===0))||
       entries.some(e=>finite(e?.exact)!==null&&finite(e.exact)!==finite(e.shares)||
         finite(e?.shares)===0&&plus(e.qty)!==null);
+    let paymentCost=0,orderCost=0;
     for(const entry of related){
       const a=accounts.get(entry.id),delta=finite(entry.shares);
       const ledgerExec=plus(entry.execPrice??rec.execPrice), roundExec=buy?source?.execPrice:null;
@@ -844,22 +845,30 @@ function purchaseEstimatedSnapshots(rows,items,fx,trades,splitLog){
         if(!recorded.length){
           const direct=side==="buy"&&source?.directCode===a.code,kind=purchaseQuoteKind(a.code);
           if(direct&&kind==="해외"&&a.currency==="USD"){
+            paymentCost+=price*delta;
+            // 단일 행에서는 회차와 원장이 같은 체결 총량을 기록했을 때만 그 총량의
+            // 결제액도 대조한다. 실제 반영 수량 자체를 주문 수량으로 바꾸지는 않는다.
+            if(entries.length===1&&qty!==null&&source.shares!==null&&!shareMismatch(a,qty,source.shares))
+              orderCost=price*qty;
             const bar=dailyBar(a.code,at);
             // 장중 저가·고가를 포함한다. 시세 반올림을 위한 확대는 하지 않고 실수 연산 오차만 허용.
             const tol=bar?Number.EPSILON*4*bar[2]:0;
             if(bar&&(price<bar[3]-tol||price>bar[2]+tol))return fail(currencyMissing);
-            if(!bar){
-              // 통화가 바뀐 옛 종목의 원화 체결가와 평단은 함께 남을 수 있다. 원화 결제액까지
-              // 수량×가격과 일치하면 달러 증거로 삼지 않는다. 현재 환율로 옛 결제액을 역산하지 않는다.
-              const won=source.actual??plus(rec.value),cost=price*(entries.length===1?delta:qty);
-              if(won!==null&&cost>0&&Math.abs(won*1e4-cost)<=cost*0.0005)return fail(currencyMissing);
-              needsBasis=true;
-            }
+            needsBasis=!bar;
           }else if(!(direct&&kind==="국내"&&a.currency==="KRW"))return fail(currencyMissing);
         }
       }
       const part={a,delta,price,at,needsBasis,fresh:entry.avgFresh===true};
       a.entries.push(part);event.parts.push(part);
+    }
+    // 일봉과 별개로 원화 결제액이 수량×가격의 합계와 일치하면 반증이다. 다계좌는
+    // 전체 행과 총수량의 단위가 일치할 때만 대조한다. 회차·원장 어느 한쪽의 반증도
+    // 다른 금액으로 덮지 않고, 현재 환율로 옛 결제액을 환산하지 않는다.
+    if(paymentCost>0&&(entries.length===1||
+      homogeneous&&qty!==null&&!event.uncertain&&!shareMismatch(accounts.get(related[0].id),qty,combined))){
+      const wonValues=[source.actual,plus(rec.value)];
+      if([paymentCost,orderCost].some(cost=>cost>0&&Number.isFinite(cost)&&wonValues.some(won=>
+        won!==null&&Math.abs(won*1e4-cost)<=cost*0.0005)))return fail(currencyMissing);
     }
   }
   if(!accounts.size||!events.size)return result;
@@ -1478,7 +1487,7 @@ function renderPurchases(replay){
     return `<div data-purchase-item="${id}" class="bp">${summary}${chartCard}
       <div class="section-heading"><h2 id="purchaseCheckTitle">분할매수 체크</h2>${alertLine}</div>
       <section class="purchase-table${completedOpen?"":" hide-completed"} no-alert${btcTable?" btc":""}" id="purchaseTable" aria-labelledby="purchaseCheckTitle">
-        ${buyTarget}${unit?pastHint||"":""}
+        ${buyTarget}${unit||!chartCard?pastHint||"":""}
         ${p.count?`<button class="completed-fold-bar" type="button" data-purchase-fold="${id}" aria-expanded="${completedOpen}" aria-controls="purchaseRows"${canFold?"":" disabled"}>
           <span class="purchase-fold-fill" style="width:${pctDone}%" aria-hidden="true"></span>
           <span class="purchase-fold-label">매수 완료 <b>${p.done} / ${p.count}회</b></span>
