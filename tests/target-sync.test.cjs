@@ -7,7 +7,7 @@ const vm=require('node:vm');
 // 자산 배분 목표(단일 기준) → 분할매수·분할매도·재매수 연동. 실제 저장(assets-store.js)·계산(assets-calc.js)·계획 화면 줄(alloc-link.js)을 함께 실행한다.
 // 모든 종목·금액은 가상 값이다.
 const root=path.join(__dirname,'..'),KEY='etf-planner-assets-v1',REPO='example/private-data',BASE='etf-planner-assets-sync-base:'+REPO;
-const code=['js/repo-security.js','js/ma-ladder.js','js/data-validation.js','js/assets-calc.js','js/price-collection.js','js/assets-store.js','js/alloc-link.js'].map(f=>fs.readFileSync(path.join(root,f),'utf8')).join('\n;\n');
+const code=['js/repo-security.js','js/ma-ladder.js','js/prices.js','js/futures-holdings.js','js/data-validation.js','js/assets-calc.js','js/price-collection.js','js/assets-store.js','js/alloc-link.js'].map(f=>fs.readFileSync(path.join(root,f),'utf8')).join('\n;\n');
 const clone=v=>JSON.parse(JSON.stringify(v));
 const json=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{'Content-Type':'application/json'}});
 const contents=doc=>json({sha:'remote-sha',encoding:'base64',content:Buffer.from(JSON.stringify(doc)).toString('base64')});

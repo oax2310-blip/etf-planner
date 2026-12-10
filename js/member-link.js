@@ -50,7 +50,7 @@ function buyTarget(alloc, id){
   return matches.length===1?matches[0]:undefined;
 }
 // 플래너 기록(localStorage 원문)에서 분할매도 계획·재매수 종목을 읽는다. 타입이 맞지 않는 값은 건너뛰고, 같은 원문이면 다시 해석하지 않는다.
-let lastRaw=null, lastLists={plans:[],rebuy:[]};
+let lastRaw=null,lastPlanner=null,lastLists={plans:[],rebuy:[]};
 function lists(state){
   const plans=cardTargets(state,"plans").map(({record:p,id})=>({kind:"plans",id,code:text(p.ticker),names:[text(p.cardName),text(p.title)].filter(Boolean),label:text(p.cardName)||text(p.title)||text(p.ticker)||"이름 없음",done:sellDone(p)}));
   const rebuy=cardTargets(state,"rebuy").map(({record:r,id})=>({kind:"rebuy",id,code:text(r.ticker),names:[text(r.name),text(r.cardName)].filter(Boolean),label:text(r.name)||text(r.ticker)||"이름 없음"}));
@@ -61,16 +61,19 @@ function read(){
   const raw=plannerRaw();
   if(raw===lastRaw)return lastLists;
   let state=null;try{state=raw?JSON.parse(raw):null;}catch{}
-  lastRaw=raw;lastLists=lists(state);return lastLists;
+  lastRaw=raw;lastPlanner=state;lastLists=lists(state);return lastLists;
 }
-// 플래너 시세의 종목들(stocks). 없거나 깨졌으면 null이며, 같은 원문이면 다시 해석하지 않는다.
-let lastPriceRaw=null, lastStocks=null;
-function readStocks(){
-  let raw="";try{raw=localStorage.getItem(PRICE_KEY)||"";}catch{}
-  if(raw===lastPriceRaw)return lastStocks;
+function readFutures(){read();return obj(lastPlanner?.futures)?lastPlanner.futures:null;}
+// 종목 편입·선물 손익이 플래너 시세 캐시를 읽어 쓴다. 캐시나 플래너에 쓰지 않는다.
+const plannerPriceRaw=()=>{try{return localStorage.getItem(PRICE_KEY)||"";}catch{return "";}};
+let lastPriceRaw=null,lastPriceDoc=null;
+function readPriceDoc(){
+  const raw=plannerPriceRaw();
+  if(raw===lastPriceRaw)return lastPriceDoc;
   let d=null;try{d=raw?JSON.parse(raw):null;}catch{}
-  lastPriceRaw=raw;lastStocks=obj(d?.stocks)?d.stocks:null;return lastStocks;
+  lastPriceRaw=raw;lastPriceDoc=obj(d)?d:null;return lastPriceDoc;
 }
+function readStocks(){const stocks=readPriceDoc()?.stocks;return obj(stocks)?stocks:null;}
 // purchases.js lineEntry와 같은 이동평균 시세: 대문자 종목 코드, 기준일·ma가 있고 시세 종류가 코드 시장과 같을 때만.
 function lineEntry(stocks, ticker){
   const key=String(ticker||"").trim().toUpperCase(), e=stocks&&Object.hasOwn(stocks,key)?stocks[key]:null;
@@ -140,5 +143,5 @@ function parse(hash){
   const p=new URLSearchParams(hash.slice(4)), tab=p.get("tab"), id=p.get("id");
   return TABS.some(t=>t.key===tab)&&id&&id.length<=200 ? {tab,id} : null;
 }
-return {TABS,HOW_TEXT,PLANNER_KEY,PRICE_KEY,plannerRaw,read,lists,collect,trading,match,href,parse,norm,cardTarget,buyTarget};
+return {TABS,HOW_TEXT,PLANNER_KEY,PRICE_KEY,plannerRaw,plannerPriceRaw,read,readFutures,readPriceDoc,lists,collect,trading,match,href,parse,norm,cardTarget,buyTarget};
 })();

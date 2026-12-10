@@ -5,7 +5,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
 const root=path.join(__dirname,'..'),KEY='etf-planner-assets-v1',BASE='etf-planner-assets-sync-base:example/private-data';
-const code=['js/repo-security.js','js/ma-ladder.js','js/data-validation.js','js/assets-calc.js','js/price-collection.js','js/assets-store.js'].map(f=>fs.readFileSync(path.join(root,f),'utf8')).join('\n');
+const code=['js/repo-security.js','js/ma-ladder.js','js/prices.js','js/futures-holdings.js','js/data-validation.js','js/assets-calc.js','js/price-collection.js','js/assets-store.js'].map(f=>fs.readFileSync(path.join(root,f),'utf8')).join('\n');
 const clone=v=>JSON.parse(JSON.stringify(v));
 const fake=()=>({version:1,allocation:{savedAt:'2026-01-01',total:100,classes:[],cash:[{id:'cash',amount:10}],groups:[
   {id:'g1',name:'가상 계좌 A',items:[{id:'a',ticker:'SYNTH',name:'가상 종목',shares:3,target:10,note:'보존',buyPlan:{stages:[{id:'s',amount:1,done:true,shares:1,actual:1}]}}]},

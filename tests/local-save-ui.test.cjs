@@ -15,7 +15,7 @@ function assetsPage(failed=false,extra={}){
   const store={doc:{version:1},prices:null,status:{state:'off'},localSaveFailed:failed,priceRefreshing:false,
     config:()=>null,recovery:()=>[],subscribe:fn=>listeners.push(fn),start(){}};
   const context=vm.createContext({assetStore:store,splitNotices:{initialize(){}},el:node,all:()=>[],doc:store.doc,prices:null,nf2:new Intl.NumberFormat('ko-KR'),
-    location:{hash:'#alloc'},history:{replaceState(){}},openTab(){},addEventListener(){},scrollTo(){},priceCollectionLate:()=>false,...extra});
+    location:{hash:'#alloc'},history:{replaceState(){}},openTab(){},addEventListener(){},setInterval(){},refreshAssetMarginHint(){},scrollTo(){},priceCollectionLate:()=>false,...extra});
   for(const file of ['js/data-validation.js','js/assets-start.js'])vm.runInContext(read(file),context);
   return {store,node,emit:type=>listeners.forEach(fn=>fn(type))};
 }

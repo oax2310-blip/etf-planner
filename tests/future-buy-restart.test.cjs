@@ -3,7 +3,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const read=name=>fs.readFileSync(path.join(__dirname,'../js',name),'utf8');
-const sources=['repo-security.js','gold-estimate.js','data-validation.js','price-collection.js','price-chart.js','trade-storage.js','ma-ladder.js','prices.js','assets-calc.js','futures.js','sync.js'];
+const sources=['repo-security.js','gold-estimate.js','data-validation.js','price-collection.js','price-chart.js','trade-storage.js','ma-ladder.js','prices.js','assets-calc.js','futures-holdings.js','futures.js','sync.js'];
 const KEY='fixture-planner',RECOVERY='etf-planner-sync-recovery';
 const fixture=()=>({plans:[],actions:{},futures:{
   targetPrice:1500,baselinePnl:12345,positions:[{month:'202612',contracts:3,settlementPrice:1280}],

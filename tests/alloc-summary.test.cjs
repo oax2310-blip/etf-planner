@@ -6,15 +6,19 @@ const vm = require('node:vm');
 
 // 투자구성·자산 배분 맨 위 요약(기준 총자산 · 지역 구성 막대 · 합계·시세·환율 안내). assets.js를 가상 DOM으로 불러 그리며 종목·금액·시세는 모두 테스트용 가짜 값이다.
 const read = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
-function page(data, prices, hash = '#strategy') {
+function page(data, prices, hash = '#strategy', fixture = {}) {
   const nodes = new Map(), storage = new Map();
+  if(fixture.futures)storage.set('etf-exit-planner-standalone-v1',JSON.stringify({plans:[],futures:fixture.futures}));
+  if(fixture.prices)storage.set('etf-planner-prices',JSON.stringify(fixture.prices));
+  const before=[...storage];
   const node = id => { if (!nodes.has(id)) nodes.set(id, {dataset: {}, hidden: false, value: '', innerHTML: '', textContent: '', style: {}, classList: {toggle() {}}, querySelector: sel => node(`${id}:${sel}`), querySelectorAll: () => [], setAttribute() {}, getAttribute() {}, showModal() {}, close() {}}); return nodes.get(id); };
   const document = {hidden: false, activeElement: null, getElementById: node, querySelector: node, querySelectorAll: () => [], addEventListener() {}};
   const store = {doc: data, prices, status: {state: 'off'}, config: () => null, recovery: () => [], subscribe() {}, start() {}, saveSection() { throw Error('조회만으로 저장하면 안 된다'); }};
   const ctx = vm.createContext({document, assetStore: store, splitNotices: {initialize() {}}, URLSearchParams, crypto: require('node:crypto').webcrypto,
     localStorage: {getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v))}, addEventListener() {}, setInterval() {}, setTimeout: fn => { fn(); return 1; },
     location: {hash}, history: {replaceState() {}}, scrollTo() {}});
-  vm.runInContext(['js/ma-ladder.js', 'js/data-validation.js', 'js/assets-calc.js', 'js/member-link.js', 'js/ledger-benchmark.js', 'js/money-input.js', 'js/assets.js', 'js/assets-ledger.js', 'js/assets-savings.js', 'js/assets-installments.js', 'js/assets-start.js'].map(read).join('\n;\n'), ctx);
+  vm.runInContext(['js/ma-ladder.js', 'js/prices.js', 'js/futures-holdings.js', 'js/data-validation.js', 'js/assets-calc.js', 'js/member-link.js', 'js/ledger-benchmark.js', 'js/money-input.js', 'js/assets.js', 'js/assets-ledger.js', 'js/assets-savings.js', 'js/assets-installments.js', 'js/assets-start.js'].map(read).join('\n;\n'), ctx);
+  for(const [key,value] of before)assert.equal(storage.get(key),value,'자산 조회는 플래너·시세 원본을 변경하지 않음');
   return node(hash.slice(1) + 'View').innerHTML;
 }
 // 요약 카드만: <section class="card alloc-summary"> … </section>
@@ -140,4 +144,89 @@ test('밝은 화면의 앞 5개 지역 색은 삼성 다크 색 변환 뒤에도
     assert.ok(distance(dark[i], dark[j]) >= 10, `지역 색 ${i + 1}·${j + 1}번이 변환 뒤 너무 가깝다(${distance(dark[i], dark[j]).toFixed(1)})`);
   for (let i = 0; i < light.length; i++) for (let j = i + 1; j < light.length; j++)
     assert.ok(distance(light[i], light[j]) >= 15, `지역 색 ${i + 1}·${j + 1}번이 밝은 화면에서 너무 가깝다`);
+});
+
+const profitCard = html => html.match(/<section class="card alloc-profit"[\s\S]*?<\/section>/)?.[0];
+const futureHoldings = {
+  baselinePnl:777000,marginRateRecord:[5,'2026-12-01T00:00:00.000Z'],
+  positions:[{month:'202701',contracts:1,settlementPrice:1400},{month:'202612',contracts:2,settlementPrice:1380}],
+  levels:[{label:'직접 입력',tranches:[{completed:true,price:1360,executionPrice:1370},{completed:true,price:1370,mergedMonth:'202612'},{completed:false,price:1390}]}],
+};
+const foreignPrices = (close=1410) => ({updatedAt:'2026-12-04T06:45:00Z',futures:{
+  '202612':{kind:'달러선물',asOf:'2026-12-04',ma:{},close},
+  '202701':{kind:'달러선물',asOf:'2026-12-04',ma:{},close:1700},
+}});
+const stockAsset = extra => alloc({groups:[{id:'g',classId:'kr',items:[{id:'stock',name:'가상 종목',ticker:'111111',shares:10,averagePrice:10000,target:20}]}],
+  cash:[{id:'cash',amount:2500000,currency:'KRW',name:'일반 현금'},{id:'fdeposit',amount:500000,currency:'KRW',name:'가상 예수금',minus:true}],...extra});
+const stockQuotes = {stocks:{'111111':{kind:'국내',asOf:'2026-12-04',close:11000}}};
+
+test('자산 손익의 원화 합계는 여러 월물·옛 매수 보유분, 위탁증거금 분모를 쓰고 총자산·현금은 불변',()=>{
+  const data=stockAsset(),before=page(data,stockQuotes,'#alloc');
+  const withFutures=fixture=>page(data,stockQuotes,'#alloc',{futures:fixture,prices:foreignPrices()});
+  const html=withFutures(futureHoldings),card=profitCard(html);
+  assert.equal(summary(html),summary(before),'총자산·배분 막대·현금 합계 그대로');
+  assert.match(card,/달러선물 포함/);
+  assert.equal((card.match(/원화 합계/g)||[]).length,1);
+  assert.match(card,/\+1,110,000원/,'근월물 동일 시세로 보유 3계약 + 옛 매수 1계약, 정산·편입·미체결분 제외');
+  assert.match(card,/\+38\.74%/,'(110만원+1만원) ÷ (55,300,000 × 5% + 100,000)');
+  assert.match(card,/계산 가능 2 \/ 보유 2개/);
+  assert.match(card,/4계약 포함 · 위탁증거금 기준/);
+  assert.match(card,/진입 후 누적, 총자산 미포함/);
+  const placeholder={month:'202702',contracts:0};
+  assert.equal(profitCard(withFutures({...futureHoldings,positions:[...futureHoldings.positions,placeholder]})),card);
+  const missingCost=profitCard(withFutures({...futureHoldings,positions:[...futureHoldings.positions,{...placeholder,contracts:1}]}));
+  assert.match(missingCost,/보유 단순평균가 확인 필요 · 합계 제외/);
+  const cashEdit=stockAsset({cash:[{id:'fdeposit',amount:500000,currency:'KRW',name:'다른 이름',minus:false}]});
+  assert.equal(profitCard(page(cashEdit,stockQuotes,'#alloc',{futures:futureHoldings,prices:foreignPrices()})),card);
+  assert.equal(profitCard(page(data,stockQuotes,'#strategy',{futures:futureHoldings,prices:foreignPrices()})),undefined);
+  const rollover={...futureHoldings,positions:[{month:'202701',contracts:4,settlementPrice:1680}],levels:[]};
+  assert.match(profitCard(withFutures(rollover)),/\+810,000원/,'롤오버 뒤 근월물 선택과 매입금액 자동 반영');
+});
+
+test('증거금률 없음·형식 오류와 근월물 시세 누락은 선물 손익과 분모를 함께 제외',()=>{
+  for(const record of [undefined,[0,futureHoldings.marginRateRecord[1]],[-1,futureHoldings.marginRateRecord[1]],
+    [100.01,futureHoldings.marginRateRecord[1]],['5',futureHoldings.marginRateRecord[1]],[5,'잘못된 날짜']]){
+    const futures={...futureHoldings,marginRateRecord:record};
+    const card=profitCard(page(stockAsset(),stockQuotes,'#alloc',{futures,prices:foreignPrices()}));
+    assert.match(card,/증거금률 입력 필요 · 합계 제외/);
+    assert.match(card,/\+10,000원.*\+10%/);
+    assert.match(card,/계산 가능 1 \/ 보유 2개/);
+  }
+  for(const prices of [null,{futures:{'202701':foreignPrices().futures['202701']}},foreignPrices(0)]){
+    const card=profitCard(page(stockAsset(),stockQuotes,'#alloc',{futures:futureHoldings,prices}));
+    assert.match(card,/달러선물: 시세 대기 · 합계 제외/);
+    assert.match(card,/\+10,000원.*\+10%/);
+  }
+  const zero=profitCard(page(stockAsset(),stockQuotes,'#alloc',{futures:{...futureHoldings,positions:[],levels:[]},prices:foreignPrices()}));
+  assert.match(zero,/계산 가능 1 \/ 보유 1개/);assert.doesNotMatch(zero,/달러선물/);
+});
+
+test('선물만 보유해도 원화 합계와 위탁증거금을 넘는 손실률을 그대로 표시',()=>{
+  const card=profitCard(page(stockAsset({groups:[]}),null,'#alloc',{futures:futureHoldings,prices:foreignPrices(1200)}));
+  assert.match(card,/−7,300,000원/);assert.match(card,/−264\.01%/);
+  assert.match(card,/계산 가능 1 \/ 보유 1개/);
+});
+
+test('자산만 새로 받은 시세도 같은 근월물 규칙으로 사용하고, 없는 근월물을 옛 시세로 채우지 않는다',()=>{
+  const fresh={...stockQuotes,...foreignPrices(1430),stocks:stockQuotes.stocks,updatedAt:'2026-12-05T06:45:00Z'};
+  const fixture={futures:futureHoldings,prices:foreignPrices()};
+  for(const source of [fixture,{futures:futureHoldings}]){
+    const card=profitCard(page(stockAsset(),fresh,'#alloc',source));
+    assert.match(card,/\+1,910,000원/);
+  }
+  const omitted=structuredClone(fresh);delete omitted.futures['202612'];
+  assert.match(profitCard(page(stockAsset(),omitted,'#alloc',fixture)),/시세 대기/);
+  fresh.futures['202612'].stale=true;
+  assert.match(profitCard(page(stockAsset(),fresh,'#alloc',fixture)),/지난 시세\(2026-12-04\)/);
+});
+
+test('갱신 실패 표식이 없어도 오래된 달러선물 시세는 기준일을 표시하고 합계는 유지한다',()=>{
+  for(const ago of [0,3,4,11]){
+    const prices=foreignPrices(),quote=prices.futures['202612'];
+    quote.asOf=day(ago);
+    const card=profitCard(page(stockAsset(),stockQuotes,'#alloc',{futures:futureHoldings,prices}));
+    assert.match(card,/\+1,110,000원.*\+38\.74%/);
+    if(ago>3)assert.ok(card.includes(`지난 시세(${quote.asOf})`),`${ago}일 지난 기준일 안내`);
+    else assert.doesNotMatch(card,/지난 시세/);
+  }
 });

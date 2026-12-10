@@ -211,6 +211,7 @@ function layoutHarness(initial = {}) {
     addEventListener:(name, handler) => { if (!listeners.has(name)) listeners.set(name, []); listeners.get(name).push(handler); },
     requestAnimationFrame:handler => { const id = ++frameId; frames.set(id, handler); return id; },
   });
+  vm.runInContext(read('js/futures-holdings.js'), context);
   vm.runInContext(read('js/core.js'), context, {filename:'js/core.js'});
   return {layout, bar, side, frames,
     emit:(name, event = {}) => (listeners.get(name) || []).forEach(handler => handler(event)),

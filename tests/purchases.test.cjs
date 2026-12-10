@@ -111,7 +111,7 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
   if(locks)ctx.navigator={locks};
   if(inspectAverage)ctx.inspectAverage=inspectAverage;
   if(inspectCurveSide)ctx.inspectCurveSide=inspectCurveSide;
-  const code=['gold-estimate.js','money-input.js','ma-ladder.js','prices.js','price-chart.js','price-chart-view.js','data-validation.js','assets-calc.js',...(completionHistory?['purchase-history.js','split-adjust.js']:[]),...(realStore?[...(locks?['trade-storage.js']:[]),'assets-store.js']:[]),'alloc-link.js','rebuy.js','stock-names.js','item-search.js','purchases.js'].map(f=>{
+  const code=['gold-estimate.js','money-input.js','ma-ladder.js','prices.js','futures-holdings.js','price-chart.js','price-chart-view.js','data-validation.js','assets-calc.js',...(completionHistory?['purchase-history.js','split-adjust.js']:[]),...(realStore?[...(locks?['trade-storage.js']:[]),'assets-store.js']:[]),'alloc-link.js','rebuy.js','stock-names.js','item-search.js','purchases.js'].map(f=>{
     let source=fs.readFileSync(path.join(__dirname,'../js',f),'utf8');
     // 계산·시각 판정 결과는 렌더 입구에서 그대로 읽는다. 표식/안내 제거 이후에도 기존 계산 회귀를 유지한다.
     if(f==='purchases.js')source=source.replace('return {render:renderPurchases,','globalThis.curveForTest=purchaseCurveCard;return {render:renderPurchases,').replace('    const historicalOf=', `    globalThis.historyModel=rows;globalThis.historyPast=past;globalThis.historyReason=estimated?.reason;globalThis.historyGroups=[];

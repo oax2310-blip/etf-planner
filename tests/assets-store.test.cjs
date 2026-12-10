@@ -22,7 +22,7 @@ function setup(initial,fetcher,shared){
       }
       return r;
     }};
-  const code=['js/repo-security.js','js/gold-estimate.js','js/ma-ladder.js','js/split-auto.js','js/data-validation.js','js/assets-calc.js','js/price-collection.js','js/split-adjust.js','js/purchase-history.js','js/assets-store.js'].map(f=>fs.readFileSync(path.join(root,f),'utf8')).join('\n');
+  const code=['js/repo-security.js','js/gold-estimate.js','js/ma-ladder.js','js/prices.js','js/futures-holdings.js','js/split-auto.js','js/data-validation.js','js/assets-calc.js','js/price-collection.js','js/split-adjust.js','js/purchase-history.js','js/assets-store.js'].map(f=>fs.readFileSync(path.join(root,f),'utf8')).join('\n');
   const store=vm.runInNewContext(`${code}\nassetStore`,context);
   return {store,storage,context,collection,leave,event:(key=KEY)=>listeners.get('storage')?.({key}),pageshow:persisted=>listeners.get('pageshow')?.({persisted})};
 }
@@ -1053,5 +1053,174 @@ test('동일 절대시각의 오프셋 표기만 달라도 같은 재완료 실�
       assert.deepEqual(structuredClone(fill(result).completionSnapshot),shown?clone(fill(left).completionSnapshot):undefined,
         `${rightAt}/${rightPrice}/${rightAvg}`);
     }
+  }
+});
+
+test('자산 파일 새로 읽기는 근월물 선택용 시세·거래소 달력을 읽기 전용으로 보존',()=>{
+  const h=setup(fake());
+  const repo='example/personal-records',token='test-data-token';
+  h.storage.set('etf-planner-data-repo',repo);
+  h.storage.set('etf-planner-github-token',token);
+  const day='2026-12-04';
+  const good={kind:'달러선물',asOf:day,close:1450,ma:{'25일선':1400},stale:true,daily:[[day,1,2,3]]};
+  h.store.acceptPrices({repo,token},{stocks:{},updatedAt:day+'T08:00:00Z',
+    futures:{'202612':good,'202701':{...good,close:0},'202702':{...good,kind:'현물환율'}},usdFuturesCalendar:{days:{[day]:false}}},'a');
+  const value=JSON.parse(h.storage.get('etf-planner-assets-prices'));
+  assert.deepEqual(value.futures,{'202612':{kind:'달러선물',asOf:day,close:1450,ma:{},stale:true}});
+  assert.deepEqual(value.usdFuturesCalendar,{days:{[day]:false}});
+  assert.equal(h.storage.has('etf-exit-planner-standalone-v1'),false);
+  assert.equal(h.storage.has('etf-planner-prices'),false);
+});
+
+const futureReadRepo='example/private-data', futureReadDay='2026-12-10', futureReadMonth='202612';
+const futureFile=(months=[futureReadMonth,'202701'],updatedAt=futureReadDay+'T03:00:00Z')=>({
+  updatedAt,stocks:{},futures:Object.fromEntries(months.map(month=>[month,{kind:'달러선물',close:1300,asOf:futureReadDay,ma:{}}])),
+});
+const futureCacheKey='etf-planner-assets-prices', plannerCacheKey='etf-planner-prices';
+function seedFutureRead(h){
+  connect(h.storage);
+  const file=futureFile();
+  h.storage.set(plannerCacheKey,JSON.stringify({...file,marginCalendarRepo:futureReadRepo,etag:'"old"'}));
+  h.store.acceptPrices(h.store.config(),file,'"old"');
+}
+const projectedFutureRead=h=>vm.runInContext(
+  "futuresMarginPriceSource(JSON.parse(localStorage.getItem('etf-planner-prices')),assetStore.futuresPriceCache??assetStore.prices,assetStore.priceRepo)",h.context);
+function futureReadReply(mode){
+  if(typeof mode==='number')return new Response(null,{status:mode});
+  return new Response(JSON.stringify(mode),{headers:{ETag:'"response"'}});
+}
+test('실제 자산 자동 동기화는 같은 수집 시각의 파일 교체와 404를 실패·304·미조회와 구분한다',async()=>{
+  const original=fake();
+  for(const [which,reply,hasMonth] of [
+    ['same timestamp',futureFile(['202701']),false],['404',404,false],
+    ['304',304,true],['503',503,true],['older',futureFile(['202701'],'2026-12-09T03:00:00Z'),true],
+  ]){
+    const h=setup(original,async url=>url.endsWith('etf-planner-prices.json')?futureReadReply(reply):
+      url.endsWith('etf-planner-assets.json')?contents(original):json({private:true}));
+    seedFutureRead(h);h.storage.set(BASE,JSON.stringify(original));
+    assert.ok(projectedFutureRead(h)?.futures[futureReadMonth],'미조회에서는 기존 시세 유지');
+    const previous=h.storage.get(futureCacheKey),events=[];
+    h.store.subscribe(type=>events.push(type));
+    await h.store.sync();
+    assert.equal(!!projectedFutureRead(h)?.futures[futureReadMonth],hasMonth,which);
+    if(reply===304||reply===503){
+      const {futuresPoll:confirmed,...unchanged}=JSON.parse(h.storage.get(futureCacheKey));
+      const {futuresPoll:previousPoll,...previousFile}=JSON.parse(previous);
+      assert.deepEqual(unchanged,previousFile);
+      if(reply===304)assert.ok(confirmed>previousPoll);else assert.equal(confirmed,previousPoll);
+      assert.ok(!events.includes('change'));
+    }else if(!hasMonth){
+      assert.ok(events.includes('change'));
+      const reopened=setup(original,null,h.storage);
+      assert.equal(!!projectedFutureRead(reopened)?.futures[futureReadMonth],false,'다시 열어도 이전 근월물 복구 금지');
+    }
+    if(reply===404)assert.equal(h.store.prices,null,'다른 자산 화면 시세 계약 유지');
+  }
+});
+
+test('자산 수동 수집 응답도 같은 시각의 파일 교체를 반영하고 동일 ETag·동일 본문은 다시 그리지 않는다',async()=>{
+  const replacement=futureFile(['202701']),h=setup(fake(),async()=>futureReadReply(replacement));
+  seedFutureRead(h);
+  await h.store.refreshPrices();
+  assert.ok(!projectedFutureRead(h)?.futures[futureReadMonth]);
+  assert.equal(h.collection.dispatches.length,1,'합성 수집 요청 경로');
+  const events=[];h.store.subscribe(type=>events.push(type));
+  await h.store.refreshPrices();
+  assert.ok(!events.includes('change'));
+  assert.ok(!projectedFutureRead(h)?.futures[futureReadMonth]);
+});
+
+test('자산 탭 요청이 엇갈려도 늦은 200·404가 나중 요청의 확인된 결과를 뒤집지 않는다',async()=>{
+  for(const delayed of [200,404]){
+    const original=fake(),remote=futureFile(delayed===200?['202701']:undefined);
+    const answer=reply=>async url=>url.endsWith('etf-planner-prices.json')?reply():
+      url.endsWith('etf-planner-assets.json')?contents(original):json({private:true});
+    let release;
+    const first=setup(original,answer(()=>new Promise(resolve=>{release=resolve;})));
+    seedFutureRead(first);first.storage.set(BASE,JSON.stringify(original));
+    const second=setup(original,answer(()=>futureReadReply(delayed===200?404:remote)),first.storage);
+    const reading=first.store.sync();
+    await waitFor(()=>release);
+    await second.store.sync();
+    const latest=first.storage.get(futureCacheKey);
+    release(futureReadReply(delayed===200?futureFile():404));await reading;
+    assert.equal(first.storage.get(futureCacheKey),latest,'늦게 끝난 옛 요청이 공용 캐시를 바꾸지 않음');
+    assert.equal(!!projectedFutureRead(first)?.futures[futureReadMonth],delayed===404);
+  }
+});
+
+test('저장소가 달라지면 다른 저장소의 시세와 404 기록을 섞지 않는다',()=>{
+  const h=setup(fake());seedFutureRead(h);
+  h.store.acceptPrices(h.store.config(),null);
+  const repo='example/next-data';
+  h.storage.set('etf-planner-data-repo',repo);
+  h.storage.set(plannerCacheKey,JSON.stringify({...futureFile(),marginCalendarRepo:repo}));
+  assert.ok(projectedFutureRead(h)?.futures[futureReadMonth],'이전 연결의 404는 새 연결을 가리지 않음');
+  h.storage.set(plannerCacheKey,JSON.stringify({...futureFile(),marginCalendarRepo:futureReadRepo}));
+  assert.equal(projectedFutureRead(h),null,'이전 연결의 플래너 시세도 사용하지 않음');
+});
+
+test('자산 즉시수집은 마지막 파일 요청 뒤 다른 탭이 확인한 404를 되돌리지 않는다',async()=>{
+  const original=fake();
+  let release,hold=true;
+  const h=setup(original,async()=>hold?new Promise(resolve=>{release=resolve;}):futureReadReply(futureFile()));
+  seedFutureRead(h);
+  const pending=h.store.refreshPrices();await waitFor(()=>release);
+  const peer=setup(original,async url=>url.endsWith('etf-planner-prices.json')?futureReadReply(404):
+    url.endsWith('etf-planner-assets.json')?contents(original):json({private:true}),h.storage);
+  await peer.store.sync();
+  hold=false;release(futureReadReply(futureFile()));await pending;
+  assert.equal(h.store.prices,null);
+  assert.equal(projectedFutureRead(h),null);
+  await h.store.refreshPrices();
+  assert.ok(projectedFutureRead(h)?.futures[futureReadMonth],'404 이후 새로 읽은 정상 수집본 반영');
+});
+
+test('304의 조회 순서는 기기 시각이 뒤처진 새 탭에서도 다음 확인을 막지 않는다',async()=>{
+  const original=fake(),h=setup(original,async url=>url.endsWith('etf-planner-prices.json')?futureReadReply(304):
+    url.endsWith('etf-planner-assets.json')?contents(original):json({private:true}));
+  seedFutureRead(h);h.storage.set(BASE,JSON.stringify(original));
+  await h.store.sync();
+  const confirmed=JSON.parse(h.storage.get(futureCacheKey));assert.ok(confirmed.futuresPoll>confirmed.futuresRead);
+  const opened=setup(original,async url=>url.endsWith('etf-planner-prices.json')?futureReadReply(404):
+    url.endsWith('etf-planner-assets.json')?contents(original):json({private:true}),h.storage);
+  // 새 탭은 발행 순번의 메모리 상태를 공유하지 않는다. 벽시계가 뒤로 조정된 경우를 재현한다.
+  opened.context.Date=class extends Date{static now(){return Math.floor(confirmed.futuresRead)-1000;}};
+  await opened.store.sync();
+  const missing=JSON.parse(h.storage.get(futureCacheKey));
+  assert.equal(missing.futuresFileMissing,true);
+  assert.ok(missing.futuresPoll>confirmed.futuresPoll);
+});
+
+test('304 확인 순서를 저장하지 못했더라도 페이지 복귀는 메모리의 더 최근 확인을 보존한다',async()=>{
+  const original=fake();
+  let status=200;
+  const h=setup(original,async url=>url.endsWith('etf-planner-prices.json')?futureReadReply(status===200?futureFile():status):
+    url.endsWith('etf-planner-assets.json')?contents(original):json({private:true}));
+  h.store.start();seedFutureRead(h);h.storage.set(BASE,JSON.stringify(original));
+  const old=JSON.parse(h.storage.get(futureCacheKey)),write=h.context.localStorage.setItem;
+  h.context.localStorage.setItem=(key,data)=>{if(key===futureCacheKey)throw Error('가짜 저장 공간 부족');write(key,data);};
+  status=304;await h.store.sync();
+  const locallyConfirmed=h.store.futuresPriceCache.futuresPoll;
+  assert.ok(locallyConfirmed>old.futuresPoll);
+  assert.equal(JSON.parse(h.storage.get(futureCacheKey)).futuresPoll,old.futuresPoll);
+  h.pageshow(true);
+  assert.equal(h.store.futuresPriceCache.futuresPoll,locallyConfirmed);
+  assert.ok(projectedFutureRead(h)?.futures[futureReadMonth]);
+});
+
+test('응답 ETag가 다르거나 통신 실패라면 확인 순서는 그대로다',async()=>{
+  const original=fake();
+  for(const failure of ['response-tag','network']){
+    const h=setup(original,async(url,options)=>{
+      if(!url.endsWith('etf-planner-prices.json'))return url.endsWith('etf-planner-assets.json')?contents(original):json({private:true});
+      assert.equal(options.headers['If-None-Match'],'"old"');
+      if(failure==='network')throw new TypeError('synthetic network failure');
+      return new Response(null,{status:304,headers:{ETag:'"wrong"'}});
+    });
+    seedFutureRead(h);h.storage.set(BASE,JSON.stringify(original));
+    const before=h.storage.get(futureCacheKey);
+    await h.store.sync();
+    assert.equal(h.storage.get(futureCacheKey),before);
   }
 });

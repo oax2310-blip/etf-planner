@@ -314,7 +314,7 @@ function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null,
 
   for (const file of [
     'repo-security.js', 'money-input.js', 'ma-ladder.js', 'split-auto.js', 'data-validation.js',
-    ...(realStorage ? ['trade-storage.js'] : []), 'core.js', 'prices.js', 'price-chart.js', 'assets-calc.js', 'sync.js', 'alloc-link.js',
+    ...(realStorage ? ['trade-storage.js'] : []), 'futures-holdings.js', 'core.js', 'prices.js', 'price-chart.js', 'assets-calc.js', 'sync.js', 'alloc-link.js',
     'rebuy.js', 'trade-alerts.js', 'plans.js', ...(realStorage ? ['assets-store.js','futures.js','futures-rebuy.js'] : []),
   ]) {
     vm.runInContext(loadFile(file), ctx, {filename: file});
@@ -1868,7 +1868,7 @@ test('15차 분할 이력(planner:true,assets:true)과 동일가 정정은 매�
   }
 });
 
-async function syncAssetOnly(localPair,remotePair,basePair,setup){
+async function syncAssetOnly(localPair,remotePair,basePair,setup,skipPrices=true){
   const storage=makeStorage({
     [plannerTradeKey]:JSON.stringify(localPair[0]),
     [assetTradeKey]:JSON.stringify(localPair[1]),
@@ -1886,11 +1886,12 @@ async function syncAssetOnly(localPair,remotePair,basePair,setup){
     localStorage:storage,navigator:{locks:storage.locks},fetch:server.fetch,
     addEventListener(){},removeEventListener(){},document:{hidden:false},
   });
-  for(const file of ['ma-ladder.js','prices.js','assets-calc.js','data-validation.js','repo-security.js','trade-storage.js','records-sync.js','linked-records.js','assets-store.js']){
+  for(const file of ['ma-ladder.js','prices.js','futures-holdings.js','assets-calc.js','data-validation.js','repo-security.js','trade-storage.js','records-sync.js','linked-records.js','assets-store.js']){
     vm.runInContext(loadFile(file),ctx,{filename:file});
   }
   setup?.(ctx,storage);
-  await vm.runInContext('assetStore.sync(false,{skipPrices:true})',ctx);
+  ctx.skipPrices=skipPrices;
+  await vm.runInContext('assetStore.sync(false,{skipPrices})',ctx);
   const {state,message,timer}=vm.runInContext('assetStore.status',ctx);
   clearTimeout(timer);
   return {server,status:{state,message}};
@@ -5848,5 +5849,55 @@ test('4차 연이은 실제 분할 중간본·최종본의 동일 완료 실측�
       assert.equal(rec.at,b[1].allocation.trades[key].at);
       assert.equal(stage.completionSnapshot,undefined);
     });
+  }
+});
+
+test('자산 단독 자동 동기화는 기록이 같아도 새 시세의 근월물 누락을 화면 갱신으로 알린다',async()=>{
+  const base=readPair(makeStorageSale()),events=[],month='202612',other='202701';
+  const quote={kind:'달러선물',asOf:'2026-12-10',close:1320,ma:{}};
+  const first={updatedAt:'2026-12-10T02:00:00Z',stocks:{},futures:{[month]:quote,[other]:quote}};
+  const next={updatedAt:'2026-12-10T03:00:00Z',stocks:{},futures:{[other]:quote}};
+  const {status,server}=await syncAssetOnly(base,base,base,(ctx)=>{
+    ctx.first=first;
+    vm.runInContext('assetStore.acceptPrices(assetStore.config(),first,"test-1")',ctx);
+    ctx.track=type=>{if(type==='change')events.push(vm.runInContext('Object.keys(assetStore.prices.futures).join(",")',ctx));};
+    vm.runInContext('assetStore.subscribe(track)',ctx);
+    const fetch=ctx.fetch;
+    ctx.fetch=(url,options)=>url.endsWith('/contents/etf-planner-prices.json')?
+      Promise.resolve(new Response(JSON.stringify(next))):fetch(url,options);
+  },false);
+  assert.equal(status.state,'done');
+  assert.equal(server.published.length,0,'기록 게시 없이 시세만 갱신');
+  assert.deepEqual(events,[other],'손익 카드가 탭 전환 없이 새 시세를 그리게 한다');
+});
+
+test('일괄 동기화에서 증거금률 삭제와 재시작·체결이 충돌하면 고른 값(없음 포함)이 남는다',async()=>{
+  for(const reverse of [false,true])for(const keep of ['local','remote']){
+    const [base,assets]=readPair(makeStorageSale());
+    const initial=[5,'2026-12-01T00:00:00.000Z'],updated=[7,'2026-12-03T00:00:00.000Z'];
+    base.futures.marginRateRecord=initial;
+    base.futures.positions=[{month:'202612',contracts:1,settlementPrice:1300}];
+    const restarted=plain(base),filled=plain(base);
+    restarted.futures.buyPlanEpoch='test-restart';
+    restarted.futures.buyPlanArchive=[{id:'test-restart',archivedAt:'2026-12-02T01:00:00Z',rounds:[{line:'25일선',slot:0,executionPrice:1300,mergedMonth:'202612'}]}];
+    delete restarted.futures.marginRateRecord;
+    filled.futures.positions[0].contracts=2;
+    filled.futures.marginRateRecord=updated;
+    const [local,remote]=reverse?[filled,restarted]:[restarted,filled];
+    const server=gitRecords([remote,assets]),h=makeStorageSale(true,makeStorage({
+      [plannerTradeKey]:JSON.stringify(local),[assetTradeKey]:JSON.stringify(assets),
+    }));
+    connectRecords(h,server,[base,assets]);
+    const sync=h.ctx.syncNow();
+    await eventually(()=>h.nodes.conflictDialog?.open);
+    h.nodes[keep==='local'?'keepLocal':'keepRemote'].dispatch('click');
+    await sync;
+    const chosen=keep==='local'?local:remote;
+    for(const {futures:f} of [readPair(h)[0],server.record(recordsFiles[0])]){
+      assert.deepEqual(f.positions,filled.futures.positions);
+      assert.equal(f.buyPlanEpoch,undefined);
+      assert.equal(Object.hasOwn(f,'marginRateRecord'),chosen===filled);
+      assert.deepEqual(f.marginRateRecord,chosen.futures.marginRateRecord);
+    }
   }
 });

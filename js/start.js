@@ -2,3 +2,7 @@
 // CSP가 인라인 script를 막으므로 index.html 안에 두지 않는다. 순서 기준은 tests/files.test.cjs.
 allocLink.initialize(); purchasePlanner.initialize(); splitDialog.initialize(); splitNotices.initialize(); Promise.resolve(startSync()).then(()=>splitNotices.openLocation(),()=>splitNotices.openLocation()); openPlannerLocation(true); save(); initializeAlerts(); initializeAlertHistory(); initializePush();
 if(typeof goldEstimate==="object")goldEstimate.initialize({prices:()=>priceData,allocation:()=>assetStore.doc?.allocation,subscribe:fn=>assetStore.subscribe(fn)});
+
+// 조정 시각을 넘긴 채 열린 화면에서도 입력을 건드리지 않고 안내만 갱신한다.
+setInterval(refreshFutureMarginHint,30000);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)refreshFutureMarginHint();});
