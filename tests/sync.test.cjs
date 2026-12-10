@@ -3027,3 +3027,55 @@ test('플래너 자동 응답은 진행 중인 수동 안내 대신 일반 상�
     else assert.match(notice.textContent,/시세 불러오기 완료/);
   });
 });
+
+test('다른 탭의 시세 갱신 중에도 자산 수동 수집은 진행과 실제 종료 안내를 유지한다',async t=>{
+  for(const scenario of ['200','304','404','공유 실패','수동 실패','연결 전환'])await t.test(scenario,async()=>{
+    const f=await priceConfirmationTabs(),tab=f.tabs[0],run=code=>vm.runInContext(code,tab.context);
+    const message=()=>run('assetStore.priceMessage');
+    run('assetStore.start()');
+    await waitFor(()=>!run('assetStore.status.busy'));assert.equal(run('assetStore.status.busy'),false);
+    const events=[];tab.context.recordPriceEvent=kind=>events.push(kind);
+    run('assetStore.subscribe(recordPriceEvent)');
+    const newer={etag:'"newer"',text:JSON.stringify({...f.doc(1420),updatedAt:'2026-12-10T03:00:00Z'})};
+    if(scenario==='304'){f.h.server.prices=newer;await f.issue(1,'assets',0);tab.fire('storage',{key:sharedPricesKey});}
+    f.h.server.prices={etag:'"manual"',text:JSON.stringify(f.doc(1360))};
+    const work=f.issue(0,'asset-manual',scenario==='수동 실패'?503:0,true);await f.started(0);
+    const savedRelease=f.requests[0].release,progress=message();assert.match(progress,/시세 수집 중.*완료되면 자동으로/);
+    events.length=0;
+    const before=f.cache();
+    f.h.server.prices=scenario==='200'?{etag:'"peer-same-time"',text:JSON.stringify(f.doc(1420))}:newer;
+    if(scenario==='연결 전환'){
+      f.h.items.set(REPO_KEY,'example/other');
+      tab.fire('storage',{key:REPO_KEY});
+    }else{
+      const restore=scenario==='공유 실패'?failStorageWrites(f.tabs[1],[sharedPricesKey],(_,value)=>JSON.parse(value).futuresPoll!==before.futuresPoll):()=>{};
+      await f.issue(1,scenario==='304'?'assets':'planner',scenario==='404'?404:0);restore();
+      if(scenario==='304')assert.equal(f.requests[1].status,304);
+      tab.fire('storage',{key:sharedPricesKey});
+    }
+    const during=message(),busy=run('assetStore.priceRefreshing'),quote=run('assetStore.prices?.futures?.["202612"]?.close');
+    const fileChanged=events.includes('change'),pricesNotified=events.includes('prices');
+    savedRelease();await work;
+    assert.equal(busy,true);
+    assert.equal(during,progress,'다른 탭의 시세 갱신은 진행 메시지를 지우지 않는다');
+    assert.equal(run('assetStore.priceRefreshing'),false);
+    if(scenario==='200'){
+      assert.equal(quote,1420);assert.equal(fileChanged,true,'수동 진행 중에도 자산 화면을 다시 계산한다');
+      assert.equal(pricesNotified,true,'시세 알림의 기존 구독자도 갱신한다');
+      assert.equal(f.cache().etag,'"manual"');assert.match(message(),/시세 불러오기 완료/);
+    }else if(scenario==='304'){
+      assert.equal(quote,1420);assert.equal(fileChanged,false,'같은 파일의 재확인은 다시 계산하지 않는다');
+      assert.equal(f.cache().etag,newer.etag);assert.equal(message(),'');
+    }else if(scenario==='404'){
+      assert.equal(quote,undefined);assert.equal(fileChanged,true);
+      assert.equal(f.cache().futuresFileMissing,true);assert.match(message(),/시세 파일이 없어/);
+    }else if(scenario==='공유 실패'){
+      assert.deepEqual(f.cache(),before);assert.match(message(),/수집 결과 반영을 보류/);
+    }else if(scenario==='수동 실패'){
+      assert.equal(quote,1420);assert.equal(fileChanged,true);
+      assert.match(message(),/시세 확인 실패.*503/);
+    }else{
+      assert.deepEqual(f.cache(),before);assert.match(message(),/연결 설정이 바뀌었습니다/);
+    }
+  });
+});

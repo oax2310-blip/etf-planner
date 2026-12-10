@@ -408,7 +408,11 @@ function acceptPrices(cfg,d,etag="",notify=true,read=priceReadStamp(cfg),confirm
   const actionsChanged=before!==JSON.stringify(corporateActions());
   priceLine(d?"":noAssetPriceFile);if((changed||actionsChanged)&&notify)emit("change");return changed||actionsChanged;
 }
-function priceLine(message=""){ priceMessage=message; emit("prices"); }
+// 자동 갱신은 새 시세를 반영하되, 진행 중인 수동 수집의 안내는 덮지 않는다.
+function priceLine(message="",manual=false){
+  if(!priceRefreshBusy||manual)priceMessage=message;
+  emit("prices");
+}
 // 평가에 필요한 실제 종목 시세가 없으면 파일을 읽었어도 완료로 표시하지 않는다.
 // 같은 ETF의 여러 계좌는 한 번만 안내하며, 보유 수량 0·보유 금액 없음·직접 입력 가격은 제외한다. 기록은 바꾸지 않는다.
 function missingPriceMessage(){
@@ -427,13 +431,14 @@ async function refreshPrices(){
   if(!cfg){priceLine("먼저 메인 플래너의 동기화 설정에서 데이터 저장소와 토큰을 연결해 주세요.");return;}
   const current=currentAssetPriceConnection(cfg);
   let ticket,applied=false;
-  priceRefreshBusy=true;priceLine("시세 수집 준비 중…");
+  const manualPriceLine=message=>priceLine(message,true);
+  priceRefreshBusy=true;manualPriceLine("시세 수집 준비 중…");
   try{
     if(aSync.timer||aSync.state==="pending"){
       await syncAssets(true);if(aSync.state==="error"||aSync.choice)throw Error("먼저 자산 기록 동기화를 완료한 뒤 시세를 수집해 주세요.");
     }
     if(!current())throw Error("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");
-    const result=await collectPricesNow(cfg,message=>priceLine(message),current,
+    const result=await collectPricesNow(cfg,manualPriceLine,current,
       send=>dispatchPriceRead(cfg,current,ticket=>({ticket,response:send()})),ticket=>discardPriceRead(cfg,ticket));
     ticket=result.ticket;
     await finishPriceRead(cfg,ticket,async outcome=>{
@@ -444,13 +449,13 @@ async function refreshPrices(){
       if(!current())throw Error("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");
       if(superseded||unclear){
         // 플래너에는 확인한 응답도 자산 캐시에 공유되지 않았으면 보류를 알린다.
-        reloadPriceCache();priceLine(unclear?priceCollectionDeferred:prices?.futuresFileMissing?noAssetPriceFile:"");return;
+        reloadPriceCache();manualPriceLine(unclear?priceCollectionDeferred:prices?.futuresFileMissing?noAssetPriceFile:"");return;
       }
       outcome.confirmed=true;const changed=acceptPrices(cfg,result.doc,result.etag,false,result.read,{manual:true});
       if(changed)emit("change");
-      if(!priceMessage)priceLine(missingPriceMessage()||result.message||`시세 불러오기 완료${prices?.updatedAt?` · 최근 수집 ${new Date(prices.updatedAt).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}`:""}`);
+      manualPriceLine(missingPriceMessage()||result.message||`시세 불러오기 완료${prices?.updatedAt?` · 최근 수집 ${new Date(prices.updatedAt).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}`:""}`);
     });
-  }catch(error){priceLine(`시세 확인 실패 · ${error.message}`);}
+  }catch(error){manualPriceLine(`시세 확인 실패 · ${error.message}`);}
   finally{if(!applied)await discardPriceRead(cfg,ticket);priceRefreshBusy=false;emit("prices");if(aSync.again)scheduleAssetSync(300);}
 }
 function setAssetSync(state, message=""){
