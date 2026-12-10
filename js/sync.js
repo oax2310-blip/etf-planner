@@ -60,6 +60,7 @@ function plannerPurchaseQuoteState(quotes){
 }
 let plannerPriceRead=null,plannerConnectionRevision=0;
 let priceRefreshBusy=false, priceReadMessage="";
+const noPlannerPriceFile="데이터 저장소에 시세 파일(etf-planner-prices.json)이 없어 현재가·기준가를 채우지 않습니다.";
 // stored: 이 페이지가 마지막으로 읽거나 쓴 플래너 기록 원문(같은 브라우저의 다른 페이지가 그 뒤 저장했는지 비교, storePlanner·absorbPlanner).
 // baseSha: base와 내용이 같은 저장소 파일 SHA(markSynced에서만 정함, 떠날 때 바로 올리기 flushPlanner 전용). sha는 충돌 대기·입력 중 보류 때도 최신 원격 값으로 바뀌므로 대신 쓰지 않는다.
 // running: 진행 중인 syncNow·flushPlanner가 끝나면 풀리는 Promise(없으면 null).
@@ -479,14 +480,15 @@ async function fetchPlannerPrices(cfg,force,same,expected){
           plannerChartDisk={value:disk,local:true}; // 404로 무효화한 기기 값은 삭제 실패 뒤에도 다시 적용하지 않는다.
           had=writePlannerChartDisk(null)||had;
         }
-        priceData=null;localStorage.removeItem(PRICE_KEY);if(typeof splitAuto==="object")plannerActionsCache=splitAuto.remember(localStorage,cfg.repo,"",null);if(typeof assetStore!=="undefined")assetStore.acceptPrices(cfg,null,"",true,read);priceStatus("데이터 저장소에 시세 파일(etf-planner-prices.json)이 없어 현재가·기준가를 채우지 않습니다.");if(typeof splitNotices==="object")splitNotices.render();return had;
+        priceData=null;localStorage.removeItem(PRICE_KEY);if(typeof splitAuto==="object")plannerActionsCache=splitAuto.remember(localStorage,cfg.repo,"",null);if(typeof assetStore!=="undefined")assetStore.acceptPrices(cfg,null,"",true,read);priceStatus(noPlannerPriceFile);if(typeof splitNotices==="object")splitNotices.render();return had;
       }
       if(!response.ok)throw Error(`시세 읽기 실패 (${response.status})`);
       let doc;try{doc=JSON.parse(text);}catch{throw Error("시세 파일을 읽을 수 없습니다.");}
       if(!same()||!plannerPriceReadCurrent(cfg,read)||await assets?.priceReadUnclear?.(cfg,read)||!same()){
         if(same())priceStatus();return false;
       }
-      outcome.confirmed=!!(doc&&doc.stocks&&typeof doc.stocks==="object"&&!Array.isArray(doc.stocks));
+      if(!doc?.stocks||typeof doc.stocks!=="object"||Array.isArray(doc.stocks))throw Error("시세 파일 형식을 확인할 수 없습니다.");
+      outcome.confirmed=true;
       return acceptPlannerPrices(cfg,doc,response.headers?.get?.("ETag")||"",chartDiskAtRequest,read);
     };
     return await (assets?.finishPriceRead?assets.finishPriceRead(cfg,ticket,apply):apply({confirmed:false}));
@@ -537,11 +539,16 @@ async function refreshPrices(){
       return assets?.dispatchPriceRead?assets.dispatchPriceRead(cfg,same,issue):issue({read:futuresPriceReadStamp(futuresPriceReadOf(priceData))});
     };
     const result=await collectPricesNow(cfg,showPriceRefreshStatus,same,dispatch,ticket=>assets?.discardPriceRead?.(cfg,ticket));
-    const apply=async outcome=>{
+    const checkConnection=()=>{
       if(!same())throw Error("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");
-      if(assets?.manualPriceReadCurrent&&(!assets.manualPriceReadCurrent(cfg,result.doc,result.read)||await assets.priceReadUnclear(cfg,result.read)||!same())){
-        priceStatus(priceCollectionDeferred,false,true);return;
-      }
+    };
+    const apply=async outcome=>{
+      checkConnection();
+      const superseded=assets?.manualPriceReadCurrent&&!assets.manualPriceReadCurrent(cfg,result.doc,result.read);
+      const unclear=await assets?.priceReadUnclear?.(cfg,result.read);
+      checkConnection();
+      if(unclear){priceStatus(priceCollectionDeferred,false,true);return;}
+      if(superseded)return true;
       // 내 파일 조회보다 먼저 나간 요청만 취소한다. 나중에 발행한 조회는 404나 파일 교체를 확인할 수 있다.
       if(plannerPriceRead?.read<=result.read)plannerPriceRead=null;
       outcome.confirmed=true;if(acceptPlannerPrices(cfg,result.doc,result.etag,chartDiskAtRequest,result.read,true))sync.redraw=true;
@@ -551,7 +558,24 @@ async function refreshPrices(){
         priceStatus(message,!message,true);
       }
     };
-    await (assets?.finishPriceRead?assets.finishPriceRead(cfg,result.ticket,apply):apply({confirmed:false}));
+    const superseded=await (assets?.finishPriceRead?assets.finishPriceRead(cfg,result.ticket,apply):apply({confirmed:false}));
+    if(superseded){
+      const outOfDate=file=>file&&(file.futuresFileMissing?!!priceData||plannerCharts?.repo===repo:
+        !priceData||priceData.marginCalendarRepo!==repo||futuresPriceReadOf(file)>futuresPriceReadOf(priceData));
+      checkConnection();
+      // 잠금 밖에서 새 조회를 보낸다. 앞선 조회를 기다리거나 축약 자산 시세로 기준가·차트를 대체하지 않는다.
+      if(outOfDate(assets.latestPriceFile(cfg))){
+        const changed=await readPrices(true);
+        checkConnection();
+        if(changed)sync.redraw=true;
+        if(changed&&fillPrices(state,priceData)){save();sync.redraw=true;}
+        if(priceReadMessage&&priceReadMessage!==noPlannerPriceFile){priceStatus(priceReadMessage,false,true);return;}
+        if(outOfDate(assets.latestPriceFile(cfg))){
+          priceStatus("시세 확인 실패 · 더 새 시세를 아직 불러오지 못했습니다.",false,true);return;
+        }
+      }
+      priceStatus(priceData?undefined:noPlannerPriceFile,false,true);
+    }
   }catch(error){priceStatus(`시세 확인 실패 · ${error.message}`,false,true);}
   finally{priceRefreshBusy=false;syncBadge();if(sync.redraw)redrawIdle();if(sync.again&&!sync.blocked)scheduleSync(300);}
 }

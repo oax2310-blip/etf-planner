@@ -288,6 +288,10 @@ function manualPriceReadCurrent(cfg,doc,read){
 }
 const priceCacheOrder=(a,b)=>futuresPriceReadOf(a)-futuresPriceReadOf(b)||
   futuresPriceReadOf(a,true)-futuresPriceReadOf(b,true);
+// 플래너의 수동 종료는 축약 데이터를 복사하지 않고, 더 새 파일의 확인 여부만 읽는다.
+function latestPriceFile(cfg){
+  return connectedPriceCaches(cfg).reduce((latest,cache)=>!latest||priceCacheOrder(cache,latest)>0?cache:latest,null);
+}
 function usePriceCache(cache){
   if(JSON.stringify(cache)===JSON.stringify(prices))return;
   const sameFile=p=>JSON.stringify(p&&{...p,futuresPoll:undefined});
@@ -672,7 +676,7 @@ function start(readPlannerPrices=null){
   syncAssets();
 }
 return {get doc(){return doc;},get localSaveFailed(){return localSaveFailed;},get prices(){return visiblePrices();},get futuresPriceCache(){return prices;},get priceRepo(){return priceRepo();},get corporateActions(){return corporateActions();},get priceMessage(){return priceMessage;},get missingPriceMessage(){return missingPriceMessage();},get priceRefreshing(){return priceRefreshBusy;},get status(){return {...aSync};},
-  get notice(){return notice();},config:assetConfig,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,dispatchPriceRead,finishPriceRead,discardPriceRead,priceReadUnclear,priceReadStamp,withPriceCache,latestPriceRequest,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
+  get notice(){return notice();},config:assetConfig,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,dispatchPriceRead,finishPriceRead,discardPriceRead,priceReadUnclear,priceReadStamp,withPriceCache,latestPriceRequest,latestPriceFile,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
   stageTrade,acceptTrade,tradeStamp:()=>JSON.stringify([lastRaw,doc]),saveAllocationTrade,afterAllocationSave,tradeCurrent:()=>lastRaw===assetRaw(),tradeSaveFailed:()=>setLocalSaveFailed(true),
   recordsStatus:setAssetSync,acceptRecords,keepMerged,
   recovery:()=>readJson(A_RECOVERY_KEY,[]),subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);}};

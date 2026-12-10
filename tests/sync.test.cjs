@@ -2937,16 +2937,129 @@ function assertManualPriceDeferred(f,route){
   assert.match(message,/수집 결과 반영을 보류/,route);
 }
 
-test('플래너 수동 수집 결과가 더 새 파일보다 오래되면 보류로 진행 안내를 끝낸다',async()=>{
-  const f=await priceConfirmationTabs();
-  f.h.server.prices={etag:'"manual-older"',text:JSON.stringify(f.doc(1360))};
-  const waiting=f.issue(0,'manual',0,true);await f.started(0);
+test('밀린 플래너 수동 조회는 같은 탭의 확인을 유지하고 자산 탭의 확인을 바로 따라간다',async t=>{
+  for(const route of ['planner','assets'])for(const status of [200,404])await t.test(`${route} ${status}`,async()=>{
+    const f=await priceConfirmationTabs(),tab=f.tabs[0],run=code=>vm.runInContext(code,tab.context);
+    const notice=tab.elements.get('priceRefreshStatus'),detail=tab.elements.get('priceStatus');
+    f.h.server.prices={etag:'"manual-older"',text:JSON.stringify(f.doc(1360))};
+    const waiting=f.issue(0,'manual',0,true);await f.started(0);
+    const releaseManual=f.requests[0].release;
+    const newer={etag:'"newer"',text:JSON.stringify({...f.doc(1420),updatedAt:'2026-12-10T03:00:00Z'})};
+    f.h.server.prices=status===404?null:newer;
+    await f.issue(route==='planner'?0:1,route,0);
+    assert.equal(f.requests[route==='planner'?0:1].status,status);
+    assert.match(notice.textContent,/시세 수집 중/);
+    const before=f.cache(),reads=f.h.server.priceAsks.length,requests=f.h.server.dispatches.length;
+    if(route==='assets')assert.equal(run('priceData.etag'),'"current"');
+    releaseManual();await waiting;
+    assert.equal(run('priceRefreshBusy'),false);
+    assert.equal(f.h.server.dispatches.length,requests,'맞춤은 수집 요청이 아닌 읽기만 수행');
+    assert.equal(f.h.server.priceAsks.length-reads,route==='assets'?1:0);
+    assert.doesNotMatch(notice.textContent,/반영을 보류|시세 수집 중/);
+    if(status===404){
+      assert.equal(run('priceData'),null);
+      assert.equal(f.cache().futuresFileMissing,true);
+      assert.equal(f.h.items.has(CHART_KEY),false);
+      assert.match(detail.textContent,/시세 파일.*없어 현재가·기준가를 채우지 않습니다/);
+      assert.equal(notice.textContent,detail.textContent);
+    }else{
+      assert.equal(run('priceData.etag'),newer.etag);
+      assert.match(detail.textContent,/^시세 파일.*갱신/);
+      assert.notEqual(notice.className,'warning');
+      assert.ok(f.cache().futuresRead>=before.futuresRead);
+      assert.equal(f.cache().etag,newer.etag);
+    }
+  });
+});
+
+test('플래너 수동 맞춤의 실패·잘못된 본문은 시세와 봉을 지우거나 성공으로 바꾸지 않는다',async t=>{
+  for(const [label,status,document,reason] of [
+    ['503',503,null,/503/],['종목 배열',0,{stocks:[]},/시세 파일 형식/],['종목 누락',0,{},/시세 파일 형식/],
+  ])await t.test(label,async()=>{
+    const f=await priceConfirmationTabs(),tab=f.tabs[0],run=code=>vm.runInContext(code,tab.context);
+    f.h.server.prices={etag:'"manual"',text:JSON.stringify(f.doc(1360))};
+    const manual=f.issue(0,'manual',0,true);await f.started(0);
+    f.h.server.prices={etag:'"newer"',text:JSON.stringify({...f.doc(1420),updatedAt:'2026-12-10T03:00:00Z'})};
+    await f.issue(1,'assets',0);
+    const before=f.cache(),chart=f.h.items.get(CHART_KEY),planner=f.h.items.get(plannerPricesKey);
+    f.h.server.priceStatus=status;
+    if(document)f.h.server.prices={etag:'"malformed"',text:JSON.stringify(document)};
+    await f.release(0);await manual;
+    assert.equal(run('priceData.etag'),'"current"');
+    assert.deepEqual(f.cache(),before);
+    assert.equal(f.h.items.get(CHART_KEY),chart);
+    assert.equal(f.h.items.get(plannerPricesKey),planner);
+    const message=tab.elements.get('priceRefreshStatus').textContent;
+    assert.match(message,/^시세 확인 실패/);
+    assert.match(message,reason);
+  });
+});
+
+test('다른 탭의 최신 파일에 맞추는 플래너 수동 종료는 앞선 미완료 조회를 기다리지 않는다',async()=>{
+  const f=await priceConfirmationTabs(),tab=f.tabs[0],run=code=>vm.runInContext(code,tab.context);
+  f.h.server.prices={etag:'"manual"',text:JSON.stringify(f.doc(1360))};
+  const manual=f.issue(0,'manual',0,true);await f.started(0);
+  const releaseManual=f.requests[0].release;
+  const auto=f.issue(0,'planner',404,true);await f.started(0);
+  const releaseAuto=f.requests[0].release;
   f.h.server.prices={etag:'"newer"',text:JSON.stringify({...f.doc(1420),updatedAt:'2026-12-10T03:00:00Z'})};
   await f.issue(1,'assets',0);
-  const newest=f.cache();
-  await f.release(0);await waiting;
-  assert.deepEqual(f.cache(),newest);
-  assertManualPriceDeferred(f,'manual');
+  releaseManual();
+  await waitFor(()=>!run('priceRefreshBusy'));
+  const finished=!run('priceRefreshBusy');
+  const etag=run('priceData?.etag');
+  releaseAuto();await Promise.all([auto,manual]);
+  assert.equal(finished,true,'앞선 조회가 해제되기 전에 맞춤 완료');
+  assert.equal(etag,'"newer"');
+  assert.equal(run('priceData?.etag'),'"newer"','늦은 404가 새 파일을 되돌리지 않음');
+});
+
+test('플래너 수동 보류 판단 도중 연결이 바뀌면 캐시를 건드리지 않고 실패를 표시한다',async()=>{
+  const f=await priceConfirmationTabs(),tab=f.tabs[0],run=code=>vm.runInContext(code,tab.context);
+  const before=f.cache(),planner=f.h.items.get(plannerPricesKey),chart=f.h.items.get(CHART_KEY);
+  run(`{
+    const check=assetStore.priceReadUnclear;
+    assetStore.priceReadUnclear=async (...args)=>{
+      const unclear=await check(...args);
+      localStorage.setItem(TOKEN_KEY,'another-test-token');
+      return unclear;
+    };
+  }`);
+  await f.issue(0,'manual',0);
+  assert.match(tab.elements.get('priceRefreshStatus').textContent,/시세 확인 실패 · 연결 설정이 바뀌었습니다/);
+  assert.deepEqual(f.cache(),before);
+  assert.equal(f.h.items.get(plannerPricesKey),planner);
+  assert.equal(f.h.items.get(CHART_KEY),chart);
+});
+
+test('자산 수동 수집의 사전 동기화 중 이전 실패 대신 준비 안내를 보여 준다',async()=>{
+  const f=await priceConfirmationTabs(),tab=f.tabs[0],run=code=>vm.runInContext(code,tab.context);
+  await f.issue(0,'assets',503);assert.match(run('assetStore.priceMessage'),/시세 확인 실패/);
+  run('assetStore.recordsStatus("pending")');
+  const waiting=f.issue(0,'asset-manual',0,true);
+  assert.equal(run('assetStore.priceMessage'),'시세 수집 준비 중…');
+  await f.started(0);await f.release(0);await waiting;
+  assert.match(run('assetStore.priceMessage'),/시세 불러오기 완료/);
+});
+
+test('자산 수동 보류 판단의 잠금 조회 도중 연결이 바뀌면 실패를 표시한다',async()=>{
+  const f=await priceConfirmationTabs(),tab=f.tabs[0],run=code=>vm.runInContext(code,tab.context);
+  const before=f.cache(),chart=f.h.items.get(CHART_KEY);
+  const manual=f.issue(0,'asset-manual',0,true);await f.started(0);
+  const later=f.issue(1,'assets',503,true);await f.started(1);
+  const locks=tab.context.navigator.locks;
+  let checked=false;
+  tab.context.navigator={locks:{...locks,query:async()=>{
+    checked=true;
+    f.h.items.set(TOKEN_KEY,'another-test-token');
+    return locks.query();
+  }}};
+  await f.release(0);await manual;
+  f.requests[1].release();await later;
+  assert.equal(checked,true);
+  assert.match(run('assetStore.priceMessage'),/시세 확인 실패 · 연결 설정이 바뀌었습니다/);
+  assert.deepEqual(f.cache(),before);
+  assert.equal(f.h.items.get(CHART_KEY),chart);
 });
 
 test('거부된 플래너 200·404는 순서·봉을 유지하면서 이전 시세 확인 실패 안내를 걷는다',async()=>{
@@ -3021,8 +3134,7 @@ test('플래너 자동 응답은 진행 중인 수동 안내 대신 일반 상�
     assert.equal(during,progress,'자동 조회는 수동 수집 진행 안내를 덮지 않는다');
     assert.equal(run('priceRefreshBusy'),false);
     if(status===404&&!rejected){
-      assert.match(notice.textContent,/수집 결과 반영을 보류/);
-      assert.doesNotMatch(notice.textContent,/시세를 유지/,'플래너 자체 시세가 비어 있을 수 있다');
+      assert.match(notice.textContent,/시세 파일.*없어 현재가·기준가를 채우지 않습니다/);
     }
     else assert.match(notice.textContent,/시세 불러오기 완료/);
   });
