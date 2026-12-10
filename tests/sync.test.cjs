@@ -1126,12 +1126,14 @@ test('같은 ETag의 다른 탭 캐시와 새 계획을 적용하면 후속 실�
 test('연결 왕복 뒤에는 새 요청을 공유하고 이전 조회의 200·404·503은 무효다',async()=>{
   for(const [key,intermediate] of [[REPO_KEY,'other/fixture'],[TOKEN_KEY,'other-fixture-token'],[TOKEN_KEY,null]]){
     for(const status of [200,404,503]){
-      let release,hold=false;
+      let release,hold=false,newReply;
       const {h,run,raw}=await sharedChartPrices(async(url,options,request)=>{
         const response=await request(url,options);
         if(hold&&new URL(url).pathname===PRICE_FILE){
           hold=false;return new Promise(resolve=>{release=()=>resolve(response);});
         }
+        if(release&&new URL(url).pathname===PRICE_FILE&&response.status===304)
+          return new Promise(resolve=>{newReply=()=>resolve(response);});
         return response;
       });
       const prior=h.server.prices;
@@ -1148,7 +1150,8 @@ test('연결 왕복 뒤에는 새 요청을 공유하고 이전 조회의 200·4
       h.server.prices=prior;h.server.priceStatus=0;
       const current=run('readPrices()'),runningSync=run('assetStore.sync()');
       const separate=current!==old;
-      release();await Promise.all([old,current,runningSync]);
+      await waitFor(()=>newReply);assert.ok(newReply);
+      const oldReply=release;release=null;newReply();oldReply();await Promise.all([old,current,runningSync]);
       assert.equal(separate,true);
       assert.deepEqual(h.server.priceAsks,[null,'"p1"','"p1"']);
       assert.equal(run('plannerPurchaseHistory("FAKEA")?.daily.at(-1)[4]'),104);
@@ -1236,9 +1239,9 @@ const withPlan = p => ({plans: [p], futures: {positions: []}, actions: {}});
 const filledPlan = extra => plan({endPrice: 90.1, ...extra, auto: {at: AT, endPrice: 90.1}}); // 시작 기준가는 직접 정하는 값이라 채우지 않는다
 const statePlan = h => JSON.parse(vm.runInContext('dataSnapshot()', h.context)).plans[0];
 
-function failStorageWrites(h,keys){
+function failStorageWrites(h,keys,when=()=>true){
   const write=h.context.localStorage.setItem;
-  h.context.localStorage.setItem=(key,value)=>{if(keys.includes(key))throw new DOMException('synthetic quota exceeded','QuotaExceededError');return write(key,value);};
+  h.context.localStorage.setItem=(key,value)=>{if(keys.includes(key)&&when(key,value))throw new DOMException('synthetic quota exceeded','QuotaExceededError');return write(key,value);};
   return ()=>{h.context.localStorage.setItem=write;};
 }
 test('기기 저장 실패 중 연속 수정은 메모리 기준으로 충돌 없이 올라가고 회복 때만 저장된 기준을 맞춘다',async()=>{
@@ -2416,6 +2419,7 @@ test('다른 탭에서 더 나중에 받은 404는 먼저 시작한 수동 응�
   h.items.set('etf-planner-sync-base:'+REPO,run('dataSnapshot()'));
   run('loadConfig()');
   h.server.prices={etag:'"manual"',text:JSON.stringify(current)};
+  const simulated=priceTestLocks();h.context.navigator={locks:simulated.locks};
   hold200=true;
   const manual=h.elements.get('refreshPricesBtn').onclick();await waitFor(()=>release200);assert.ok(release200);
   h.server.priceStatus=404;
@@ -2425,6 +2429,7 @@ test('다른 탭에서 더 나중에 받은 404는 먼저 시작한 수동 응�
       if(new URL(url).pathname===PRICE_FILE&&response.status===404)return new Promise(resolve=>{release404=()=>resolve(response);});
       return response;
     }});
+  peer.context.navigator={locks:simulated.locks};
   const latest=peer.restored();await waitFor(()=>release404);assert.ok(release404);
   release200();await manual;
   assert.equal(JSON.parse(h.items.get('etf-planner-prices')).futures[month].close,1350);
@@ -2471,7 +2476,24 @@ test('동일 시각 수동 응답을 고른 뒤에도 이미 확인한 더 나�
 });
 
 const sharedPricesKey='etf-planner-assets-prices', plannerPricesKey='etf-planner-prices';
-async function priceConfirmationTabs(){
+function priceTestLocks(){
+  // 실제 잠금의 대기·해제만 흉내 낸다. 응답을 보류해도 다른 탭이 조회를 발행할 수 있어야 한다.
+  let lockTail=Promise.resolve(),afterLock;
+  const leases=new Set();
+  const locks={query:async()=>({held:[...leases].map(name=>({name}))}),request(name,change){
+    if(name.startsWith(sharedPricesKey+':read:')){
+      assert.ok(!leases.has(name),'조회별 잠금 이름은 같은 출처에서 고유하다');
+      leases.add(name);return Promise.resolve().then(change).finally(()=>leases.delete(name));
+    }
+    assert.equal(name,sharedPricesKey);
+    const result=lockTail.then(change);
+    lockTail=result.catch(()=>{});
+    const after=afterLock;afterLock=null;
+    return after?result.then(after):result;
+  }};
+  return {locks,afterNextLock:fn=>{afterLock=fn;}};
+}
+async function priceConfirmationTabs({skew=0}={}){
   const {h,run,raw}=await sharedChartPrices();
   const month='202612',day='2026-12-10';
   const doc=close=>({...raw,updatedAt:day+'T02:00:00Z',futures:{[month]:{kind:'달러선물',asOf:day,close,ma:{}}}});
@@ -2479,6 +2501,7 @@ async function priceConfirmationTabs(){
   h.server.prices=original;await run('readPrices()');
   const requests=[];
   const tabs=[];
+  const {locks,afterNextLock}=priceTestLocks();
   for(let i=0;i<3;i++){
     const tab=harness({connect:true,items:h.items,server:h.server,assetRecord:h.server.assetRecord,
       fetcher:async(url,options,request)=>{
@@ -2489,11 +2512,12 @@ async function priceConfirmationTabs(){
         return hold?new Promise(resolve=>{requests[i].release=()=>resolve(response);}):response;
       }});
     await tab.restored();
+    tab.context.navigator={locks};
     tabs.push(tab);
   }
   // 탭마다 실제 발행 순서가 다르도록 가짜 시계를 공유한다. 동일 ms에 우연히 묶이지 않게 한다.
   let clock=Date.now()+1000;
-  for(const tab of tabs)tab.context.Date=class extends Date{static now(){return clock;}};
+  for(const [i,tab] of tabs.entries())tab.context.Date=class extends Date{static now(){return clock-(i===1?skew:0);}};
   const issue=(i,route,status,hold=false)=>{
     clock+=100;
     h.server.priceStatus=status;requests[i]={hold};
@@ -2501,10 +2525,10 @@ async function priceConfirmationTabs(){
       vm.runInContext(route==='assets'?'assetStore.sync()':route==='asset-manual'?'assetStore.refreshPrices()':'readPrices()',tab.context);
     return pending;
   };
-  const cache=()=>JSON.parse(h.items.get(sharedPricesKey));
+  const cache=()=>{const {futuresIssued,...file}=JSON.parse(h.items.get(sharedPricesKey));return file;};
   const release=async i=>{await waitFor(()=>requests[i]?.release);requests[i].release();};
   const started=async i=>{await waitFor(()=>requests[i]?.release);};
-  return {h,original,doc,requests,issue,release,started,cache,month};
+  return {h,original,doc,requests,issue,release,started,cache,month,tabs,afterNextLock};
 }
 
 test('조건부 304는 양쪽 화면 네 조합에서 먼저 시작한 404·200을 차단한다',async()=>{
@@ -2521,6 +2545,284 @@ test('조건부 304는 양쪽 화면 네 조합에서 먼저 시작한 404·200�
     assert.equal(confirmed.futuresRead,previous.futuresRead,'304는 파일 반영 시각을 바꾸지 않음');
     assert.ok(confirmed.futuresPoll>previous.futuresPoll,'조건부 304가 조회 순서를 남겨야 함');
     assert.ok(f.h.items.has(plannerPricesKey));
+  }
+});
+
+
+test('확정된 304보다 오래된 304는 확인 순서를 되돌리지 않는다: 자산 304·404·304 경합',async()=>{
+  const f=await priceConfirmationTabs();
+  const old304=f.issue(0,'assets',0,true);await f.started(0);
+  const old404=f.issue(1,'assets',404,true);await f.started(1);
+  await f.issue(2,'assets',0);
+  const confirmed=f.cache();
+  await f.release(0);await old304;
+  await f.release(1);await old404;
+  assert.deepEqual(f.cache(),confirmed);
+  assert.equal(f.cache().futures[f.month].close,1350);
+});
+
+test('공유 자산 캐시와 태그가 같아도 새 플래너 캐시와 일치하지 않는 304는 버린다',async()=>{
+  const f=await priceConfirmationTabs();
+  const restore=failStorageWrites(f.tabs[0],[sharedPricesKey],(_,raw)=>JSON.parse(raw).etag==='"planner-replacement"');
+  f.h.server.prices={etag:'"planner-replacement"',text:JSON.stringify(f.doc(1400))};
+  await f.issue(0,'planner',0);restore();
+  const previous=f.cache();
+  assert.equal(previous.etag,'"current"');
+  const planner=JSON.parse(f.h.items.get(plannerPricesKey));
+  assert.equal(planner.etag,'"planner-replacement"');
+  assert.ok(planner.futuresRead>previous.futuresRead);
+  await f.issue(1,'assets',304);
+  assert.equal(f.requests[1].etag,'"current"');
+  assert.deepEqual(f.cache(),previous);
+});
+
+test('거부된 플래너 304는 순서·봉은 유지하면서 이전 시세 확인 실패 안내를 걷는다',async()=>{
+  const f=await priceConfirmationTabs(),tab=f.tabs[1];
+  await f.issue(1,'planner',503);
+  assert.match(tab.elements.get('priceStatus').textContent,/시세 확인 실패/);
+  f.h.server.prices={etag:'"asset-replacement"',text:JSON.stringify(f.doc(1400))};
+  await f.issue(0,'assets',0);
+  const previous=f.cache(),chart=f.h.items.get(CHART_KEY);
+  await f.issue(1,'planner',304);
+  assert.deepEqual([f.requests[1].etag,f.requests[1].status],['"current"',304]);
+  assert.deepEqual(f.cache(),previous);
+  assert.equal(f.h.items.get(CHART_KEY),chart);
+  assert.match(tab.elements.get('priceStatus').textContent,/시세 파일/);
+  assert.doesNotMatch(tab.elements.get('priceStatus').textContent,/시세 확인 실패/);
+});
+
+test('304 뒤 무조건부로 다시 받은 304는 이전 요청 ETag를 확인한 것으로 기록하지 않는다',async()=>{
+  const {h,run}=await chartPlanDuringPriceRead({retryStatus:304});
+  const disk=JSON.parse(h.items.get(sharedPricesKey));
+  assert.deepEqual(h.server.priceAsks.slice(1),['"p1"','"p1"',null]);
+  assert.ok(disk.futuresPoll<disk.futuresIssued.order,'봉을 받으려 보낸 무조건부 응답은 새 확인 근거가 아님');
+  assert.equal(run('plannerPurchaseHistory("FAKEB")'),undefined);
+});
+
+test('ETag 없는 파일의 무조건부 304는 저장 실패한 차트를 다시 쓰지 않는다',async()=>{
+  const {h,run,raw}=await sharedChartPrices();
+  const chart=h.items.get(CHART_KEY),recover=failStorageWrites(h,[CHART_KEY]);
+  h.server.prices={etag:'',text:JSON.stringify(nextChartPrices(raw,120))};
+  await run('readPrices(true)');recover();
+  assert.equal(run('plannerCharts.etag'),'');
+  assert.equal(run('plannerChartWritePending'),true);
+  h.server.priceStatus=304;
+  assert.equal(await run('readPrices()'),false);
+  assert.equal(h.server.priceAsks.at(-1),null);
+  assert.equal(h.items.get(CHART_KEY),chart);
+  assert.equal(run('plannerChartWritePending'),true);
+});
+
+test('조회 예약을 저장 못해도 정상 캐시를 지우거나 실패한 조회를 확인하지 않는다',async()=>{
+  const f=await priceConfirmationTabs({skew:150});
+  const old=f.cache(),restore=failStorageWrites(f.tabs[1],[sharedPricesKey]);
+  await f.issue(1,'planner',503);
+  assert.deepEqual(f.cache(),old);
+  await f.issue(1,'planner',0);
+  assert.deepEqual(f.cache(),old,'디스크 쓰기 실패는 기존 파일을 지우지 않는다');
+  const memory=()=>vm.runInContext('assetStore.prices.futuresPoll',f.tabs[1].context);
+  f.tabs[1].fire('pageshow',{persisted:true});
+  assert.ok(memory()<=old.futuresPoll,'발송하지 못한 조회는 재확인이 아님');
+  restore();
+  f.h.server.prices={etag:'"replacement"',text:JSON.stringify(f.doc(1420))};
+  await f.issue(1,'planner',0);
+  assert.equal(f.cache().futures[f.month].close,1420);
+  await f.issue(1,'planner',404);
+  assert.equal(f.cache().futuresFileMissing,true);
+});
+
+test('시세 발행 잠금 반환이 늦어도 실제 발송 순서대로 판단한다',async()=>{
+  for(const from of ['assets','planner','asset-manual','manual'])for(const to of ['assets','planner'])
+    for(const status of from.includes('manual')?[200]:[404,200]){
+      const f=await priceConfirmationTabs({skew:150});
+      let resume;
+      f.afterNextLock(value=>new Promise(resolve=>{resume=()=>resolve(value);}));
+      f.h.server.prices={etag:'"first"',text:JSON.stringify(f.doc(1230))};
+      const delayed=f.issue(0,from,status===404?404:0,true);await waitFor(()=>resume);
+      assert.ok(resume,'첫 잠금 작업을 완료한다');
+      // 잠금 콜백은 끝났지만 호출자의 await는 아직 재개되지 않았다.
+      const sentInLock=f.requests[0].status===status;
+      f.h.server.prices=f.original;await f.issue(1,to,0);
+      assert.equal(f.requests[1].status,304);
+      const confirmed=f.cache();
+      // 옛 구현이라면 이때 비로소 발송한다. 실제로 더 늦게 발송된 새 파일이어야 한다.
+      f.h.server.prices={etag:'"newest"',text:JSON.stringify(f.doc(1420))};
+      f.h.server.priceStatus=status===404?404:0;
+      resume();await f.release(0);await delayed;
+      assert.equal(sentInLock,true,`${from} → ${to} ${status}: 잠금을 풀기 전에 실제 파일 GET을 시작해야 한다`);
+      if(!from.includes('manual'))assert.deepEqual(f.cache(),confirmed,'더 일찍 시작한 자동 응답은 늦어도 되돌리지 않는다');
+    }
+});
+
+test('발송 순번 저장만 잠시 실패하면 네 조합에서 200·404를 보내지 않고 이후 정상 조회로 복구한다',async()=>{
+  for(const from of ['assets','planner'])for(const to of ['assets','planner'])for(const status of [404,200]){
+    const f=await priceConfirmationTabs({skew:150}),old=f.cache();
+    let failures=0;
+    const restore=failStorageWrites(f.tabs[0],[sharedPricesKey],(key,value)=>{
+      const previous=JSON.parse(f.h.items.get(key));
+      const next=JSON.parse(value);
+      if(next.futuresIssued?.order===previous.futuresIssued?.order)return false;
+      failures++;return failures===1;
+    });
+    f.h.server.prices={etag:'"stale"',text:JSON.stringify(f.doc(1230))};
+    let settled=false;
+    const first=f.issue(0,from,status===404?404:0,true).finally(()=>{settled=true;});
+    await waitFor(()=>settled||f.requests[0]?.release);
+    assert.equal(failures,1);restore();
+    const sent=f.requests[0]?.status;
+    f.h.server.prices=f.original;await f.issue(1,to,0);
+    assert.equal(f.requests[1].status,304);
+    const confirmed=f.cache();
+    if(sent)await f.release(0);
+    await first;
+    assert.equal(sent,undefined,`${from} → ${to} ${status}: 공유되지 않은 발송 금지`);
+    assert.deepEqual(f.cache(),confirmed);assert.ok(confirmed.futuresPoll>old.futuresPoll);
+    f.h.server.prices={etag:'"recovered"',text:JSON.stringify(f.doc(1420))};
+    await f.issue(0,from,0);
+    assert.equal(f.cache().futures[f.month].close,1420);
+  }
+});
+
+test('유효한 304의 공유 확인 쓰기가 실패하면 모든 탭 조합의 늦은 200·404를 보류한다',async()=>{
+  for(const from of ['assets','planner'])for(const to of ['assets','planner'])for(const status of [404,200]){
+    const f=await priceConfirmationTabs({skew:150}),old=f.cache(),chart=f.h.items.get(CHART_KEY);
+    f.h.server.prices={etag:'"unverified-old"',text:JSON.stringify(f.doc(1230))};
+    const waiting=f.issue(0,from,status===404?404:0,true);await f.started(0);
+    let failed=0;
+    const restore=failStorageWrites(f.tabs[1],[sharedPricesKey],(_,value)=>{
+      if(JSON.parse(value).futuresPoll===old.futuresPoll)return false;
+      failed++;return failed===1;
+    });
+    f.h.server.prices=f.original;await f.issue(1,to,0);restore();
+    assert.deepEqual([f.requests[1].etag,f.requests[1].status],['"current"',304]);
+    assert.equal(failed,1,'발행 예약은 성공하고 유효 304 확인 쓰기에만 실패');
+    assert.deepEqual(f.cache(),old,'다른 탭이 보는 확인 번호나 파일은 아직 그대로');
+    // 나중에 통신에 실패하더라도 아직 기록하지 못한 선행 확인의 근거는 지우지 않는다.
+    await f.issue(2,'assets',503);
+    await f.release(0);await waiting;
+    assert.deepEqual(f.cache(),old,`${from} → ${to}: 늦은 ${status}`);
+    assert.equal(f.h.items.get(CHART_KEY),chart);
+    f.h.server.prices={etag:'"recovered"',text:JSON.stringify(f.doc(1420))};
+    await f.issue(0,from,0);
+    assert.equal(f.cache().futures[f.month].close,1420,'성공한 새 파일 조회로 복구');
+    assert.deepEqual(JSON.parse(f.h.items.get(sharedPricesKey)).futuresIssued.pending,[]);
+  }
+});
+
+test('자산 200·404 적용 쓰기에 실패해도 다른 탭의 늦은 파일이 먼저 확인한 캐시를 바꾸지 않는다',async()=>{
+  for(const latest of [404,200]){
+    const f=await priceConfirmationTabs(),old=f.cache();
+    f.h.server.prices={etag:'"unverified-old"',text:JSON.stringify(f.doc(1230))};
+    const waiting=f.issue(0,'planner',0,true);await f.started(0);
+    const restore=failStorageWrites(f.tabs[1],[sharedPricesKey],(_,value)=>JSON.parse(value).futuresPoll!==old.futuresPoll);
+    f.h.server.prices={etag:'"replacement"',text:JSON.stringify(f.doc(1420))};
+    await f.issue(1,'assets',latest===404?404:0);restore();
+    await f.release(0);await waiting;
+    assert.deepEqual(f.cache(),old);
+    const memory=vm.runInContext('assetStore.futuresPriceCache',f.tabs[1].context);
+    if(latest===404)assert.equal(memory.futuresFileMissing,true);
+    else assert.equal(memory.futures[f.month].close,1420);
+    await f.issue(2,'planner',latest===404?404:0);
+    if(latest===404)assert.equal(f.cache().futuresFileMissing,true);
+    else assert.equal(f.cache().futures[f.month].close,1420);
+  }
+});
+
+test('아직 진행 중인 새 조회가 뒤늦게 503으로 끝나도 앞서 도착한 유효 200·404를 반영한다',async()=>{
+  for(const from of ['assets','planner'])for(const to of ['assets','planner'])for(const status of [404,200]){
+    const f=await priceConfirmationTabs({skew:150});
+    f.h.server.prices={etag:'"first-success"',text:JSON.stringify(f.doc(1420))};
+    const first=f.issue(0,from,status===404?404:0,true);await f.started(0);
+    const later=f.issue(1,to,503,true);await f.started(1);
+    await f.release(0);await first;
+    const applied=f.cache();
+    if(status===404)assert.equal(applied.futuresFileMissing,true,`${from} → ${to}`);
+    else assert.equal(applied.futures[f.month].close,1420,`${from} → ${to}`);
+    await f.release(1);await later;
+    assert.deepEqual(f.cache(),applied,'나중 조회의 503은 확인이 아님');
+    assert.deepEqual(JSON.parse(f.h.items.get(sharedPricesKey)).futuresIssued.pending,[]);
+  }
+});
+
+test('503의 미확정 순번 정리 쓰기만 한 번 실패해도 앞선 유효 200·404를 적용한다',async()=>{
+  for(const from of ['assets','planner'])for(const to of ['assets','planner'])for(const status of [404,200]){
+    const f=await priceConfirmationTabs({skew:150}),old=f.cache();
+    f.h.server.prices={etag:'"first-success"',text:JSON.stringify(f.doc(1420))};
+    const first=f.issue(0,from,status===404?404:0,true);await f.started(0);
+    let trims=0;
+    const restore=failStorageWrites(f.tabs[1],[sharedPricesKey],(key,value)=>{
+      const before=JSON.parse(f.h.items.get(key)),next=JSON.parse(value);
+      if(before.futuresIssued?.pending.length===2&&next.futuresIssued?.pending.length===1&&next.futuresPoll===old.futuresPoll){
+        trims++;return trims===1;
+      }
+      return false;
+    });
+    await f.issue(1,to,503);restore();
+    assert.ok(trims>=1,'503 번호 정리의 첫 쓰기만 실패');
+    await f.release(0);await first;
+    const current=f.cache();
+    if(status===404)assert.equal(current.futuresFileMissing,true,`${from} → ${to}`);
+    else assert.equal(current.futures[f.month].close,1420,`${from} → ${to}`);
+  }
+});
+
+test('공유할 수 없었던 더 최신 200·404를 이전 수동 수집 영수증이 되돌리지 않는다',async()=>{
+  for(const manual of ['asset-manual','manual'])for(const latest of [404,200]){
+    const f=await priceConfirmationTabs({skew:150}),old=f.cache();
+    f.h.server.prices={etag:'"manual-older"',text:JSON.stringify(f.doc(1360))};
+    const waiting=f.issue(0,manual,0,true);await f.started(0);
+    const restore=failStorageWrites(f.tabs[1],[sharedPricesKey],(_,value)=>JSON.parse(value).futuresPoll!==old.futuresPoll);
+    const newer={...f.doc(1420),updatedAt:'2026-12-10T03:00:00Z'};
+    f.h.server.prices={etag:'"newer"',text:JSON.stringify(newer)};
+    await f.issue(1,'assets',latest===404?404:0);restore();
+    await f.release(0);await waiting;
+    assert.deepEqual(f.cache(),old,`${manual} → ${latest}`);
+    await f.issue(2,'planner',latest===404?404:0);
+    if(latest===404)assert.equal(f.cache().futuresFileMissing,true);
+    else assert.equal(f.cache().futures[f.month].close,1420);
+  }
+});
+
+test('시세 잠금이 한 번 거절되면 발송하지 않고 다음 정상 확인으로 복구한다',async()=>{
+  for(const route of ['assets','planner']){
+    const f=await priceConfirmationTabs(),old=f.cache();
+    const locks=f.tabs[0].context.navigator.locks;
+    f.tabs[0].context.navigator.locks={request:()=>Promise.reject(Error('synthetic lock failure'))};
+    await f.issue(0,route,404);
+    assert.equal(f.requests[0].status,undefined);
+    assert.deepEqual(f.cache(),old);
+    f.tabs[0].context.navigator.locks=locks;
+    await f.issue(0,route,404);
+    assert.equal(f.cache().futuresFileMissing,true);
+  }
+});
+
+test('탭 시계가 뒤처져도 조건부 304는 네 조합에서 먼저 시작한 404·200을 차단한다',async()=>{
+  for(const from of ['assets','planner'])for(const to of ['assets','planner'])for(const status of [404,200]){
+    const f=await priceConfirmationTabs({skew:150}),previous=f.cache();
+    f.h.server.prices={etag:'"older-response"',text:JSON.stringify(f.doc(1230))};
+    const earlier=f.issue(0,from,status===404?404:0,true);await f.started(0);
+    f.h.server.prices=f.original;await f.issue(1,to,0);
+    assert.deepEqual([f.requests[1].etag,f.requests[1].status],['"current"',304],`${from} → ${to}`);
+    const confirmed=f.cache();
+    await f.release(0);await earlier;
+    assert.equal(f.cache()?.futures?.[f.month]?.close,1350,`${from} → ${to}, 늦은 ${status}`);
+    assert.deepEqual(f.cache(),confirmed);
+    assert.equal(confirmed.futuresRead,previous.futuresRead,'304는 파일 반영 시각을 바꾸지 않음');
+    assert.ok(confirmed.futuresPoll>previous.futuresPoll,'조건부 304가 조회 순서를 남겨야 함');
+    assert.ok(f.h.items.has(plannerPricesKey));
+  }
+});
+
+test('시계가 뒤처진 탭의 정상 후속 200·404는 네 조합에서 반영한다',async()=>{
+  for(const from of ['assets','planner'])for(const to of ['assets','planner']){
+    const f=await priceConfirmationTabs({skew:150});
+    await f.issue(0,from,0);
+    f.h.server.prices={etag:'"fresh"',text:JSON.stringify(f.doc(1420))};
+    await f.issue(1,to,0);
+    assert.equal(f.cache().futures[f.month].close,1420,`${from} → ${to}`);
+    await f.issue(1,to,404);
+    assert.equal(f.cache().futuresFileMissing,true,`${from} → ${to}`);
   }
 });
 

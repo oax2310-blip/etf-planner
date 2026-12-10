@@ -51,28 +51,29 @@ function makeEl(id = '', tag = 'div') {
   return el;
 }
 
-// VM은 브라우저 잠금만 대역으로 둔다. 대기 중인 탭은 현재 소유자가 끝날 때까지 콜백을 실행하지 않는다.
+// 브라우저처럼 같은 이름의 잠금만 대기한다. 체결·게시와 시세 순서는 서로 다른 잠금이다.
 function makeRecordLocks(){
-  let locked=false;
-  const waiting=[];
-  function release(){
-    locked=false;
-    const next=waiting.shift();if(next)next();
-  }
-  function execute(name,change){
-    locked=true;
-    try{
-      const result=change({name});
-      if(result?.then)return Promise.resolve(result).finally(release);
-      release();return result;
-    }catch(error){release();throw error;}
-  }
-  return {request(name,{ifAvailable},change){
-    if(!locked)return execute(name,change);
-    if(ifAvailable)return change(null);
-    return new Promise((resolve,reject)=>waiting.push(()=>{
-      try{resolve(execute(name,change));}catch(error){reject(error);}
+  const queues=new Map();
+  return {request(name,options,change){
+    if(typeof options==="function"){change=options;options={};}
+    const waiting=queues.get(name);
+    if(waiting&&options.ifAvailable)return change(null);
+    const queue=waiting||[];
+    const release=()=>{
+      const next=queue.shift();if(next)next();else queues.delete(name);
+    };
+    const execute=()=>{
+      try{
+        const result=change({name});
+        if(result?.then)return Promise.resolve(result).finally(release);
+        release();return result;
+      }catch(error){release();throw error;}
+    };
+    if(waiting)return new Promise((resolve,reject)=>queue.push(()=>{
+      try{resolve(execute());}catch(error){reject(error);}
     }));
+    queues.set(name,queue);
+    return execute();
   }};
 }
 

@@ -11,7 +11,7 @@ const parseJson=(raw,d)=>{try{return JSON.parse(raw||"null")??d;}catch{return d;
 const readJson=(k,d)=>{try{return parseJson(k===A_KEY?assetRaw():localStorage.getItem(k),d);}catch{return d;}};
 let lastRaw=assetRaw();
 const writeJson=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));return true;}catch{return false;}};
-let doc=cleanAssets(parseJson(lastRaw,null))||{version:1}, prices=readJson(A_PRICE_KEY,null), priceMessage="", priceRefreshBusy=false, started=false;
+let doc=cleanAssets(parseJson(lastRaw,null))||{version:1}, prices=readPriceCache(), priceMessage="", priceRefreshBusy=false, started=false;
 if(prices&&typeof goldEstimate==="object")prices=goldEstimate.attachStatus(prices,prices);
 let actionsCache=typeof splitAuto==="object"?splitAuto.load(localStorage):null;
 const corporateActions=()=>typeof splitAuto==="object"?splitAuto.cached(actionsCache,assetConfig()?.repo||localStorage.getItem(A_REPO_KEY),prices?.etag)||[]:[];
@@ -160,12 +160,110 @@ function assetConfig(){ try { const repo=(localStorage.getItem(A_REPO_KEY)||"").
 // 플래너의 연결이 바뀌면 이전 저장소의 시세를 새 계획과 평가에 섞지 않는다.
 const priceRepo=()=>localStorage.getItem(A_REPO_KEY)?.trim()||"";
 const visiblePrices=()=>prices?.futuresFileMissing||prices?.repo&&priceRepo()&&prices.repo!==priceRepo()?null:prices;
+// 발행 순번은 시세 파일·응답 확인과 별개다. 다른 탭에도 순번만 알리고 다시 그리지 않는다.
+function readPriceCache(){
+  const {futuresIssued,...cache}=readJson(A_PRICE_KEY,null)||{};
+  return Object.keys(cache).length?cache:null;
+}
+const outstandingPriceReads=issued=>Array.isArray(issued?.pending)?issued.pending.filter(Number.isFinite):[];
+function observedPriceReads(issued,through){
+  if(!issued)return null;
+  const pending=outstandingPriceReads(issued).filter(n=>n>through);
+  const {uncertain,...rest}=issued;
+  return {...rest,pending,...(uncertain>through?{uncertain}:{})};
+}
+function writePriceCache(cache){
+  const issued=readJson(A_PRICE_KEY,null)?.futuresIssued;
+  const next=issued?.repo===cache.repo?observedPriceReads(issued,futuresPriceReadOf(cache,true)):issued;
+  return writeJson(A_PRICE_KEY,next?{...cache,futuresIssued:next}:cache);
+}
+const activePriceReads=new Set();
+const priceReadLeaseName=(cfg,read)=>`${A_PRICE_KEY}:read:${cfg.repo}:${read}`;
+async function priceReadUnclear(cfg,read){
+  const issued=readJson(A_PRICE_KEY,null)?.futuresIssued;
+  if(issued?.repo!==cfg.repo)return false;
+  if(issued.uncertain>read)return true;
+  const later=outstandingPriceReads(issued).filter(n=>n>read);
+  if(!later.length)return false;
+  const held=new Set(activePriceReads),locks=globalThis.navigator?.locks;
+  try{for(const lock of (await locks?.query?.())?.held||[])held.add(lock.name);}catch{}
+  // 아직 진행 중인 요청은 지금 도착한 유효 응답을 막지 않는다.
+  return later.some(n=>!held.has(priceReadLeaseName(cfg,n)));
+}
+function settleUnobservedPriceRead(cfg,read){
+  if(!Number.isFinite(read))return;
+  const disk=readJson(A_PRICE_KEY,null),issued=disk?.futuresIssued;
+  const pending=outstandingPriceReads(issued);
+  if(issued?.repo!==cfg.repo||!pending.includes(read))return;
+  const next={...disk,futuresIssued:{...issued,pending:pending.filter(n=>n!==read)}};
+  // 일시적인 정리 쓰기 실패 때문에 503을 공유 실패한 확인으로 남기지 않는다.
+  if(!writeJson(A_PRICE_KEY,next))writeJson(A_PRICE_KEY,next);
+}
+async function finishPriceRead(cfg,ticket,apply){
+  if(!ticket)return withPriceCache(()=>apply({confirmed:false}));
+  try{
+    return await withPriceCache(async()=>{
+      const outcome={confirmed:false};
+      try{return await apply(outcome);}
+      finally{
+        if(!outcome.confirmed)settleUnobservedPriceRead(cfg,ticket.read);
+        // 확인을 남기거나 비확인으로 정리한 뒤, 다음 반영 잠금에 진행 중으로 보이지 않도록 한다.
+        await ticket.release();
+      }
+    });
+  }finally{await ticket.release();}
+}
+async function discardPriceRead(cfg,ticket){
+  if(ticket)try{await finishPriceRead(cfg,ticket,()=>false);}catch{}
+}
+function withPriceReadLease(cfg,read,start){
+  const name=priceReadLeaseName(cfg,read),locks=globalThis.navigator?.locks;
+  if(typeof locks?.request!=="function"||typeof locks.query!=="function"){
+    activePriceReads.add(name);
+    const release=()=>{activePriceReads.delete(name);};
+    try{return start({read,release});}catch(error){release();throw error;}
+  }
+  return new Promise((resolve,reject)=>{
+    let finish,ready;
+    const life=new Promise(done=>finish=done);
+    const release=()=>{finish();return ready;};
+    ready=locks.request(name,()=>{
+      try{resolve(start({read,release}));}catch(error){finish();reject(error);}
+      return life;
+    });
+    ready.catch(reject);
+  });
+}
+// 발송 시작과 캐시 반영만 직렬화한다. 실제 응답을 기다리는 동안은 잠그지 않는다.
+function withPriceCache(change){
+  const locks=globalThis.navigator?.locks;
+  if(typeof locks?.request!=="function")return Promise.resolve().then(change);
+  return locks.request(A_PRICE_KEY,change);
+}
+// start는 동기적으로 발송을 시작하고 응답 Promise는 객체로 감싼다.
+// 순번이 기기에 공유되지 않으면 발송하지 않고, 기존 확인 시세는 그대로 둔다.
+function dispatchPriceRead(cfg,current,start){
+  return withPriceCache(()=>{
+    if(!current())throw Error("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");
+    const disk=readJson(A_PRICE_KEY,null),issued=disk?.futuresIssued?.repo===cfg.repo?disk.futuresIssued:null;
+    const order=priceReadStamp(cfg,Number.isFinite(issued?.order)?issued.order:0);
+    const pending=[...outstandingPriceReads(issued),order];
+    // 닫힌 탭과 복구 불가 쓰기로 남은 순번은 제한한다. 오래된 미확정도 확인으로 추정하지 않는다.
+    const uncertain=Math.max(issued?.uncertain||0,...pending.splice(0,Math.max(0,pending.length-32)));
+    return withPriceReadLease(cfg,order,ticket=>{
+      if(!current())throw Error("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");
+      if(!writeJson(A_PRICE_KEY,{...disk,futuresIssued:{repo:cfg.repo,order,pending,...(uncertain?{uncertain}:{})}}))
+        throw Error("이 기기에 시세 조회 순서를 저장하지 못했습니다. 저장 공간을 확인한 뒤 다시 시도해 주세요.");
+      return start(ticket);
+    });
+  });
+}
 function connectedPriceCaches(cfg){
-  return [prices,readJson(A_PRICE_KEY,null),readJson(P_PRICE_KEY,null)]
+  return [prices,readPriceCache(),readJson(P_PRICE_KEY,null)]
     .filter(cache=>(cache?.repo??cache?.marginCalendarRepo)===cfg.repo);
 }
-function beginPriceRead(cfg){
-  return futuresPriceReadStamp(Math.max(0,...connectedPriceCaches(cfg).flatMap(cache=>
+function priceReadStamp(cfg,after=0){
+  return futuresPriceReadStamp(Math.max(after,...connectedPriceCaches(cfg).flatMap(cache=>
     [futuresPriceReadOf(cache),futuresPriceReadOf(cache,true)])));
 }
 // 동일 시각의 내 수집본을 표시하더라도 이미 확인한 나중 응답의 순서는 보존한다.
@@ -173,7 +271,7 @@ function latestPriceRequest(cfg){
   return Math.max(0,...connectedPriceCaches(cfg).map(cache=>futuresPriceReadOf(cache,true)));
 }
 function priceReadCurrent(cfg,read){
-  const disk=readJson(A_PRICE_KEY,null),planner=readJson(P_PRICE_KEY,null);
+  const disk=readPriceCache(),planner=readJson(P_PRICE_KEY,null);
   // 플래너가 전달하는 동일 응답은 플래너 캐시에 이미 같은 순번으로 써 있을 수 있다.
   return !(disk?.repo===cfg.repo&&futuresPriceReadOf(disk,true)>=read||
     prices?.repo===cfg.repo&&futuresPriceReadOf(prices,true)>=read||
@@ -185,7 +283,7 @@ function manualPriceReadCurrent(cfg,doc,read){
   const incoming=Date.parse(doc.updatedAt),planner=readJson(P_PRICE_KEY,null);
   const stale=cache=>futuresPriceReadOf(cache,true)>=read&&(cache.futuresFileMissing||
     Number.isFinite(incoming)&&Date.parse(cache.updatedAt)>incoming);
-  return ![prices,readJson(A_PRICE_KEY,null)].some(cache=>cache?.repo===cfg.repo&&stale(cache))&&
+  return ![prices,readPriceCache()].some(cache=>cache?.repo===cfg.repo&&stale(cache))&&
     !(planner?.marginCalendarRepo===cfg.repo&&stale(planner));
 }
 const priceCacheOrder=(a,b)=>futuresPriceReadOf(a)-futuresPriceReadOf(b)||
@@ -200,7 +298,7 @@ function usePriceCache(cache){
   priceLine(prices?.futuresFileMissing?noAssetPriceFile:"");emit("change");
 }
 function reloadPriceCache(){
-  const disk=readJson(A_PRICE_KEY,null);
+  const disk=readPriceCache();
   if(disk?.repo&&priceRepo()&&disk.repo!==priceRepo())return;
   if(disk&&prices?.repo===disk.repo&&priceCacheOrder(disk,prices)<0)return;
   usePriceCache(disk);
@@ -209,14 +307,14 @@ function reloadPriceCache(){
 // 플래너·자산이 공유하는 기존 캐시에 남겨 먼저 보낸 200/404의 역순 반영을 막는다.
 function confirmPriceRead(cfg,etag,read,responseTag){
   if(!etag||responseTag&&etag!==responseTag||!sameConfig(cfg)||!priceReadCurrent(cfg,read))return false;
-  const disk=readJson(A_PRICE_KEY,null),planner=readJson(P_PRICE_KEY,null);
+  const disk=readPriceCache(),planner=readJson(P_PRICE_KEY,null);
   const current=disk?.repo===cfg.repo&&(!prices||prices.repo!==cfg.repo||priceCacheOrder(disk,prices)>=0)?disk:prices;
   if(current?.repo!==cfg.repo||current.format!==A_PRICE_FORMAT||current.futuresFileMissing||
     !Object.hasOwn(current,"futures")||current.etag!==etag)return false;
   if(planner?.marginCalendarRepo===cfg.repo&&planner.etag!==etag&&futuresPriceReadOf(planner)>=futuresPriceReadOf(current))return false;
   const next={...current,futuresPoll:read};
   // 드문 로컬 저장 실패도 현재 탭의 응답 순서까지 되돌리지 않는다.
-  if(writeJson(A_PRICE_KEY,next))reloadPriceCache();else usePriceCache(next);
+  if(writePriceCache(next))reloadPriceCache();else usePriceCache(next);
   return true;
 }
 const sameConfig=cfg=>{const current=assetConfig();return !!current&&current.repo===cfg.repo&&current.token===cfg.token;};
@@ -226,9 +324,10 @@ function currentAssetPriceConnection(cfg){
 }
 const toB64A = text => { const bytes=new TextEncoder().encode(text); let bin=""; for(let i=0;i<bytes.length;i+=0x8000) bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+0x8000)); return btoa(bin); };
 const fromB64A = b64 => repoSecurity.decodeBase64Text(b64);
-async function aGh(cfg,path,options={},expected){
+async function aGh(cfg,path,options={},expected,dispatch){
   const send=signal=>repoSecurity.dataRequest(cfg,path,signal?{...options,signal}:options,{unauthorized:"GitHub 토큰이 맞지 않거나 만료됐습니다. 메인 플래너의 동기화 설정에서 새 토큰을 넣어 주세요."});
-  return linkedStorage?linkedStorage.request(send,{expected,write:options.method==="PUT"}):send();
+  return linkedStorage?linkedStorage.request(send,{expected,write:options.method==="PUT",dispatch}):
+    dispatch?(await dispatch(()=>({response:send()}))).response:send();
 }
 async function readAssetRemote(cfg,expected){
   const path=`/repos/${cfg.repo}/contents/${A_FILE}`, last=aSync.remote?.repo===cfg.repo?aSync.remote:null;
@@ -253,30 +352,39 @@ async function writeAssetRemote(cfg, data, sha, expected){
 // 시세 파일은 ETag로 읽고 종가·환율만 이 기기에 둔다. 수동 조회(force)는 ETag 없이 다시 받으며 연결이 바뀐 뒤의 응답은 무시한다. 자산 종목은 kis_prices.py가 마감 후 하루 한 번 수집한다. 시세가 바뀌었으면 true.
 const noAssetPriceFile="데이터 저장소에 시세 파일이 없어 입력한 금액 그대로 계산합니다.";
 async function readAssetPrices(cfg,{force=false,expected,notify=false}={}){
-  const current=currentAssetPriceConnection(cfg),read=beginPriceRead(cfg);
+  const current=currentAssetPriceConnection(cfg);
+  let ticket,applied=false;
   try{
+    const dispatch=start=>dispatchPriceRead(cfg,current,value=>{ticket=value;return start();});
     const etag=!force&&prices?.repo===cfg.repo&&prices.format===A_PRICE_FORMAT&&Object.hasOwn(prices,"futures")&&prices.etag&&
       (typeof splitAuto!=="object"||splitAuto.cached(actionsCache,cfg.repo,prices.etag)!==null)?prices.etag:"";
-    const r=await aGh(cfg,`/repos/${cfg.repo}/contents/${A_PRICE_FILE}`,{headers:{Accept:"application/vnd.github.raw+json",...(etag?{"If-None-Match":etag}:{})}},expected);
-    if(!current())return false;
-    if(r.status===304){
-      confirmPriceRead(cfg,etag,read,r.headers?.get?.("ETag"));
-      priceLine(prices?.futuresFileMissing?noAssetPriceFile:"");return false;
-    }
-    if(r.status===404)return acceptPrices(cfg,null,"",notify,read);
-    if(!r.ok) throw Error(`시세 읽기 실패 (${r.status})`);
-    const d=JSON.parse(await r.text());
-    if(!current())return false;
-    if(!d||!d.stocks||typeof d.stocks!=="object"||Array.isArray(d.stocks))throw Error("시세 파일 형식을 확인할 수 없습니다.");
-    return acceptPrices(cfg,d,r.headers.get("ETag")||"",notify,read);
+    const r=await aGh(cfg,`/repos/${cfg.repo}/contents/${A_PRICE_FILE}`,{headers:{Accept:"application/vnd.github.raw+json",...(etag?{"If-None-Match":etag}:{})}},expected,dispatch);
+    const d=r.status===304||r.status===404?null:r.ok?JSON.parse(await r.text()):null;
+    return await finishPriceRead(cfg,ticket,async outcome=>{
+      applied=true;const read=ticket.read;
+      if(!current())return false;
+      if(r.status===304){
+        outcome.confirmed=confirmPriceRead(cfg,etag,read,r.headers?.get?.("ETag"));
+        priceLine(prices?.futuresFileMissing?noAssetPriceFile:"");return false;
+      }
+      if(r.status===404){
+        if(!priceReadCurrent(cfg,read)||await priceReadUnclear(cfg,read)||!current()){reloadPriceCache();return false;}
+        outcome.confirmed=true;return acceptPrices(cfg,null,"",notify,read);
+      }
+      if(!r.ok)throw Error(`시세 읽기 실패 (${r.status})`);
+      if(!d||!d.stocks||typeof d.stocks!=="object"||Array.isArray(d.stocks))throw Error("시세 파일 형식을 확인할 수 없습니다.");
+      if(!priceReadCurrent(cfg,read)||await priceReadUnclear(cfg,read)||!current()){reloadPriceCache();return false;}
+      outcome.confirmed=true;return acceptPrices(cfg,d,r.headers.get("ETag")||"",notify,read);
+    });
   }catch(error){ if(current())priceLine(`시세 확인 실패 · ${error.message}`); return false; }
+  finally{if(!applied)await discardPriceRead(cfg,ticket);}
 }
 // 메인에서 즉시 읽은 시세 파일을 분할매수·자산 평가에도 반영한다. 연결 변경 뒤의 응답은 받지 않는다.
-function acceptPrices(cfg,d,etag="",notify=true,read=beginPriceRead(cfg),confirmed={}){
+function acceptPrices(cfg,d,etag="",notify=true,read=priceReadStamp(cfg),confirmed={}){
   if(!sameConfig(cfg))return false;
   // 늦게 끝난 요청은 같은 저장소에서 이미 확인한 더 최신 응답을 되돌리지 않는다.
   if(!confirmed.manual&&!priceReadCurrent(cfg,read)){reloadPriceCache();return false;}
-  const receipt={futuresRead:confirmed.applied??beginPriceRead(cfg),futuresPoll:confirmed.manual?Math.max(read,latestPriceRequest(cfg)):read};
+  const receipt={futuresRead:confirmed.applied??priceReadStamp(cfg),futuresPoll:confirmed.manual?Math.max(read,latestPriceRequest(cfg)):read};
   const before=JSON.stringify(corporateActions());
   const planner=readJson(P_PRICE_KEY,null),futureView=cache=>{
     const selected=futuresMarginPriceSource(planner,cache,cfg.repo);
@@ -296,7 +404,7 @@ function acceptPrices(cfg,d,etag="",notify=true,read=beginPriceRead(cfg),confirm
   if(typeof splitAuto==="object")actionsCache=splitAuto.remember(localStorage,cfg.repo,etag,d);
   const content=p=>JSON.stringify(p?.futuresFileMissing?null:p&&{...p,etag:"",futuresRead:undefined,futuresPoll:undefined});
   const changed=content(prices)!==content(next)||prevFuture!==futureView(next);
-  prices=next;writeJson(A_PRICE_KEY,next);
+  prices=next;writePriceCache(next);
   const actionsChanged=before!==JSON.stringify(corporateActions());
   priceLine(d?"":noAssetPriceFile);if((changed||actionsChanged)&&notify)emit("change");return changed||actionsChanged;
 }
@@ -318,20 +426,26 @@ async function refreshPrices(){
   const cfg=assetConfig();
   if(!cfg){priceLine("먼저 메인 플래너의 동기화 설정에서 데이터 저장소와 토큰을 연결해 주세요.");return;}
   const current=currentAssetPriceConnection(cfg);
+  let ticket,applied=false;
   priceRefreshBusy=true;priceLine("시세 수집 준비 중…");
   try{
     if(aSync.timer||aSync.state==="pending"){
       await syncAssets(true);if(aSync.state==="error"||aSync.choice)throw Error("먼저 자산 기록 동기화를 완료한 뒤 시세를 수집해 주세요.");
     }
     if(!current())throw Error("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");
-    const result=await collectPricesNow(cfg,message=>priceLine(message),current,()=>beginPriceRead(cfg));
-    if(!current())throw Error("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");
-    if(!manualPriceReadCurrent(cfg,result.doc,result.read)){reloadPriceCache();return;}
-    const changed=acceptPrices(cfg,result.doc,result.etag,false,result.read,{manual:true});
-    if(changed)emit("change");
-    if(!priceMessage)priceLine(missingPriceMessage()||result.message||`시세 불러오기 완료${prices?.updatedAt?` · 최근 수집 ${new Date(prices.updatedAt).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}`:""}`);
+    const result=await collectPricesNow(cfg,message=>priceLine(message),current,
+      send=>dispatchPriceRead(cfg,current,ticket=>({ticket,response:send()})),ticket=>discardPriceRead(cfg,ticket));
+    ticket=result.ticket;
+    await finishPriceRead(cfg,ticket,async outcome=>{
+      applied=true;
+      if(!current())throw Error("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");
+      if(!manualPriceReadCurrent(cfg,result.doc,result.read)||await priceReadUnclear(cfg,result.read)||!current()){reloadPriceCache();return;}
+      outcome.confirmed=true;const changed=acceptPrices(cfg,result.doc,result.etag,false,result.read,{manual:true});
+      if(changed)emit("change");
+      if(!priceMessage)priceLine(missingPriceMessage()||result.message||`시세 불러오기 완료${prices?.updatedAt?` · 최근 수집 ${new Date(prices.updatedAt).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}`:""}`);
+    });
   }catch(error){priceLine(`시세 확인 실패 · ${error.message}`);}
-  finally{priceRefreshBusy=false;emit("prices");if(aSync.again)scheduleAssetSync(300);}
+  finally{if(!applied)await discardPriceRead(cfg,ticket);priceRefreshBusy=false;emit("prices");if(aSync.again)scheduleAssetSync(300);}
 }
 function setAssetSync(state, message=""){
   aSync.state=state; aSync.message=message;
@@ -547,7 +661,7 @@ function start(readPlannerPrices=null){
   syncAssets();
 }
 return {get doc(){return doc;},get localSaveFailed(){return localSaveFailed;},get prices(){return visiblePrices();},get futuresPriceCache(){return prices;},get priceRepo(){return priceRepo();},get corporateActions(){return corporateActions();},get priceMessage(){return priceMessage;},get missingPriceMessage(){return missingPriceMessage();},get priceRefreshing(){return priceRefreshBusy;},get status(){return {...aSync};},
-  get notice(){return notice();},config:assetConfig,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,beginPriceRead,latestPriceRequest,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
+  get notice(){return notice();},config:assetConfig,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,dispatchPriceRead,finishPriceRead,discardPriceRead,priceReadUnclear,priceReadStamp,withPriceCache,latestPriceRequest,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
   stageTrade,acceptTrade,tradeStamp:()=>JSON.stringify([lastRaw,doc]),saveAllocationTrade,afterAllocationSave,tradeCurrent:()=>lastRaw===assetRaw(),tradeSaveFailed:()=>setLocalSaveFailed(true),
   recordsStatus:setAssetSync,acceptRecords,keepMerged,
   recovery:()=>readJson(A_RECOVERY_KEY,[]),subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);}};
