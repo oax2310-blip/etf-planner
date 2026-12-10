@@ -160,15 +160,17 @@ function assetConfig(){ try { const repo=(localStorage.getItem(A_REPO_KEY)||"").
 // 플래너의 연결이 바뀌면 이전 저장소의 시세를 새 계획과 평가에 섞지 않는다.
 const priceRepo=()=>localStorage.getItem(A_REPO_KEY)?.trim()||"";
 const visiblePrices=()=>prices?.futuresFileMissing||prices?.repo&&priceRepo()&&prices.repo!==priceRepo()?null:prices;
+function connectedPriceCaches(cfg){
+  return [prices,readJson(A_PRICE_KEY,null),readJson(P_PRICE_KEY,null)]
+    .filter(cache=>(cache?.repo??cache?.marginCalendarRepo)===cfg.repo);
+}
 function beginPriceRead(cfg){
-  const disk=readJson(A_PRICE_KEY,null),planner=readJson(P_PRICE_KEY,null);
-  return futuresPriceReadStamp(Math.max(prices?.repo===cfg.repo?futuresPriceReadOf(prices):0,
-    disk?.repo===cfg.repo?futuresPriceReadOf(disk):0,planner?.marginCalendarRepo===cfg.repo?futuresPriceReadOf(planner):0));
+  return futuresPriceReadStamp(Math.max(0,...connectedPriceCaches(cfg).flatMap(cache=>
+    [futuresPriceReadOf(cache),futuresPriceReadOf(cache,true)])));
 }
 // 동일 시각의 내 수집본을 표시하더라도 이미 확인한 나중 응답의 순서는 보존한다.
 function latestPriceRequest(cfg){
-  return Math.max(...[prices,readJson(A_PRICE_KEY,null),readJson(P_PRICE_KEY,null)]
-    .filter(cache=>(cache?.repo??cache?.marginCalendarRepo)===cfg.repo).map(cache=>futuresPriceReadOf(cache,true)),0);
+  return Math.max(0,...connectedPriceCaches(cfg).map(cache=>futuresPriceReadOf(cache,true)));
 }
 function priceReadCurrent(cfg,read){
   const disk=readJson(A_PRICE_KEY,null),planner=readJson(P_PRICE_KEY,null);
@@ -186,14 +188,36 @@ function manualPriceReadCurrent(cfg,doc,read){
   return ![prices,readJson(A_PRICE_KEY,null)].some(cache=>cache?.repo===cfg.repo&&stale(cache))&&
     !(planner?.marginCalendarRepo===cfg.repo&&stale(planner));
 }
+const priceCacheOrder=(a,b)=>futuresPriceReadOf(a)-futuresPriceReadOf(b)||
+  futuresPriceReadOf(a,true)-futuresPriceReadOf(b,true);
+function usePriceCache(cache){
+  if(JSON.stringify(cache)===JSON.stringify(prices))return;
+  const sameFile=p=>JSON.stringify(p&&{...p,futuresPoll:undefined});
+  const changed=sameFile(cache)!==sameFile(prices);
+  prices=cache&&typeof goldEstimate==="object"?goldEstimate.attachStatus(cache,cache):cache;
+  if(!changed)return; // 304는 순서만 공유하며 화면과 평가 데이터는 그대로 둔다.
+  actionsCache=typeof splitAuto==="object"?splitAuto.load(localStorage):null;
+  priceLine(prices?.futuresFileMissing?noAssetPriceFile:"");emit("change");
+}
 function reloadPriceCache(){
   const disk=readJson(A_PRICE_KEY,null);
   if(disk?.repo&&priceRepo()&&disk.repo!==priceRepo())return;
-  if(disk&&prices?.repo===disk.repo&&futuresPriceReadOf(disk)<futuresPriceReadOf(prices))return;
-  if(JSON.stringify(disk)===JSON.stringify(prices))return;
-  prices=disk&&typeof goldEstimate==="object"?goldEstimate.attachStatus(disk,disk):disk;
-  actionsCache=typeof splitAuto==="object"?splitAuto.load(localStorage):null;
-  priceLine(prices?.futuresFileMissing?noAssetPriceFile:"");emit("change");
+  if(disk&&prices?.repo===disk.repo&&priceCacheOrder(disk,prices)<0)return;
+  usePriceCache(disk);
+}
+// 성공한 조건부 조회는 시세 파일을 바꾸지 않고, 현재도 같은 ETag일 때만 순서를 확인한다.
+// 플래너·자산이 공유하는 기존 캐시에 남겨 먼저 보낸 200/404의 역순 반영을 막는다.
+function confirmPriceRead(cfg,etag,read,responseTag){
+  if(!etag||responseTag&&etag!==responseTag||!sameConfig(cfg)||!priceReadCurrent(cfg,read))return false;
+  const disk=readJson(A_PRICE_KEY,null),planner=readJson(P_PRICE_KEY,null);
+  const current=disk?.repo===cfg.repo&&(!prices||prices.repo!==cfg.repo||priceCacheOrder(disk,prices)>=0)?disk:prices;
+  if(current?.repo!==cfg.repo||current.format!==A_PRICE_FORMAT||current.futuresFileMissing||
+    !Object.hasOwn(current,"futures")||current.etag!==etag)return false;
+  if(planner?.marginCalendarRepo===cfg.repo&&planner.etag!==etag&&futuresPriceReadOf(planner)>=futuresPriceReadOf(current))return false;
+  const next={...current,futuresPoll:read};
+  // 드문 로컬 저장 실패도 현재 탭의 응답 순서까지 되돌리지 않는다.
+  if(writeJson(A_PRICE_KEY,next))reloadPriceCache();else usePriceCache(next);
+  return true;
 }
 const sameConfig=cfg=>{const current=assetConfig();return !!current&&current.repo===cfg.repo&&current.token===cfg.token;};
 function currentAssetPriceConnection(cfg){
@@ -231,9 +255,14 @@ const noAssetPriceFile="데이터 저장소에 시세 파일이 없어 입력한
 async function readAssetPrices(cfg,{force=false,expected,notify=false}={}){
   const current=currentAssetPriceConnection(cfg),read=beginPriceRead(cfg);
   try{
-    const same=prices?.repo===cfg.repo, r=await aGh(cfg,`/repos/${cfg.repo}/contents/${A_PRICE_FILE}`,{headers:{Accept:"application/vnd.github.raw+json",...(!force&&same&&prices.format===A_PRICE_FORMAT&&Object.hasOwn(prices,"futures")&&prices.etag&&(typeof splitAuto!=="object"||splitAuto.cached(actionsCache,cfg.repo,prices.etag)!==null)?{"If-None-Match":prices.etag}:{})}},expected);
+    const etag=!force&&prices?.repo===cfg.repo&&prices.format===A_PRICE_FORMAT&&Object.hasOwn(prices,"futures")&&prices.etag&&
+      (typeof splitAuto!=="object"||splitAuto.cached(actionsCache,cfg.repo,prices.etag)!==null)?prices.etag:"";
+    const r=await aGh(cfg,`/repos/${cfg.repo}/contents/${A_PRICE_FILE}`,{headers:{Accept:"application/vnd.github.raw+json",...(etag?{"If-None-Match":etag}:{})}},expected);
     if(!current())return false;
-    if(r.status===304){ priceLine(prices?.futuresFileMissing?noAssetPriceFile:""); return false; }
+    if(r.status===304){
+      confirmPriceRead(cfg,etag,read,r.headers?.get?.("ETag"));
+      priceLine(prices?.futuresFileMissing?noAssetPriceFile:"");return false;
+    }
     if(r.status===404)return acceptPrices(cfg,null,"",notify,read);
     if(!r.ok) throw Error(`시세 읽기 실패 (${r.status})`);
     const d=JSON.parse(await r.text());
@@ -518,7 +547,7 @@ function start(readPlannerPrices=null){
   syncAssets();
 }
 return {get doc(){return doc;},get localSaveFailed(){return localSaveFailed;},get prices(){return visiblePrices();},get futuresPriceCache(){return prices;},get priceRepo(){return priceRepo();},get corporateActions(){return corporateActions();},get priceMessage(){return priceMessage;},get missingPriceMessage(){return missingPriceMessage();},get priceRefreshing(){return priceRefreshBusy;},get status(){return {...aSync};},
-  get notice(){return notice();},config:assetConfig,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,beginPriceRead,latestPriceRequest,priceReadCurrent,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
+  get notice(){return notice();},config:assetConfig,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,beginPriceRead,latestPriceRequest,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
   stageTrade,acceptTrade,tradeStamp:()=>JSON.stringify([lastRaw,doc]),saveAllocationTrade,afterAllocationSave,tradeCurrent:()=>lastRaw===assetRaw(),tradeSaveFailed:()=>setLocalSaveFailed(true),
   recordsStatus:setAssetSync,acceptRecords,keepMerged,
   recovery:()=>readJson(A_RECOVERY_KEY,[]),subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);}};

@@ -442,16 +442,20 @@ async function fetchPlannerPrices(cfg,force,same,expected){
     const assetCovered=!assets||assets.prices?.repo===cfg.repo&&assets.prices.etag===etag;
     const conditional=!force&&etag&&priceData.format===PRICE_FORMAT&&Object.hasOwn(priceData,"usdFuturesCalendar")&&chartCovered()&&assetCovered&&(typeof splitAuto!=="object"||splitAuto.cached(plannerActionsCache,cfg.repo,etag)!==null);
     const path=`/repos/${cfg.repo}/contents/${PRICE_FILE}`,headers={Accept:"application/vnd.github.raw+json"};
-    let response=await gh(path,{headers:conditional?{...headers,"If-None-Match":etag}:headers},expected);
+    let requestTag=conditional?etag:"";
+    let response=await gh(path,{headers:requestTag?{...headers,"If-None-Match":requestTag}:headers},expected);
     if(!same())return false;
     // 요청을 공유하는 동안 원격 계획이 추가될 수 있다. 200은 수신 시점의 계획으로 추출하고 304는 한 번만 다시 받는다.
     if(response.status===304&&conditional&&!chartCovered()){
       read=cfg.read=assets?.beginPriceRead?.(cfg)??futuresPriceReadStamp(futuresPriceReadOf(priceData));
+      requestTag="";
       response=await gh(path,{headers},expected);
       if(!same())return false;
     }
     if(response.status===304){
-      const chartsChanged=conditional&&chartCovered()&&retryPlannerChartWrite(cfg.repo,etag);
+      if(requestTag&&(!plannerPriceReadCurrent(cfg,read)||assets?.confirmPriceRead&&
+        !assets.confirmPriceRead(cfg,requestTag,read,response.headers?.get?.("ETag"))))return false;
+      const chartsChanged=requestTag&&chartCovered()&&retryPlannerChartWrite(cfg.repo,requestTag);
       priceStatus();return !!chartsChanged;
     }
     if(response.status===404){
