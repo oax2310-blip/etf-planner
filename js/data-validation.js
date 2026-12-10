@@ -102,6 +102,14 @@ const externalData = (()=>{
       if(!v.planner&&!v.assets&&v.dismissed!==true)fail(p);
     });
   }
+  // 요율과 확인 시각은 하나의 선택값으로 병합한다. 입력 전에는 필드 자체가 없다.
+  function futureMarginRateValid(v){
+    if(!Array.isArray(v)||v.length!==2||typeof v[0]!=="number"||!(v[0]>0&&v[0]<=100))return false;
+    const at=v[1];
+    if(typeof at!=="string"||!/^(?!0000)\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(at))return false;
+    const time=Date.parse(at);
+    return Number.isFinite(time)&&new Date(time).toISOString()===at;
+  }
   const futureBuyEpoch=v=>typeof v==="string"&&v.length>=1&&v.length<=80&&!/[^A-Za-z0-9._-]/.test(v);
   function futureBuyArchive(f){
     const path="futures.buyPlanArchive",epoch=f.buyPlanEpoch,archive=f.buyPlanArchive;
@@ -155,6 +163,7 @@ const externalData = (()=>{
       list(p.sellPriority,`${path}.sellPriority`,(v,k)=>{if(typeof v!=="string")fail(k);});
     });
     const f=data.futures;child(f,"notify","futures",notify);futureBuyArchive(f);
+    if(f.marginRateRecord!==undefined&&!futureMarginRateValid(f.marginRateRecord))fail("futures.marginRateRecord");
     numbers(f,["targetPrice","baselinePnl","targetProfit","lossPrice","rollSpread"],"futures");strings(f,["note","targetLine"],"futures");
     records(f.positions,"futures.positions",(v,p)=>{trade(v,p);numbers(v,["contracts"],p,0);if(!absent(v.month)&&!["string","number"].includes(typeof v.month))fail(`${p}.month`);});
     records(f.levels,"futures.levels",(v,p)=>{trade(v,p);strings(v,["unit","label","name"],p);numbers(v,["days"],p,0,400,true);numbers(v,["contracts"],p,0,10000);records(v.tranches,`${p}.tranches`,trade);});
@@ -266,7 +275,7 @@ const externalData = (()=>{
     });
     return data;
   }
-  return {planner,assets,purchaseCompletion};
+  return {planner,assets,purchaseCompletion,futureMarginRateValid};
 })();
 // 백업·복구 파일 이름 날짜(Asia/Seoul 기준 YYYY-MM-DD, 해석할 수 없는 시각은 빈 문자열).
 function backupFileDay(at){

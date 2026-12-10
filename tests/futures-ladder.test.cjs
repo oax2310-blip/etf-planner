@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
-const code=['ma-ladder.js','prices.js','rebuy.js','futures.js','futures-plan.js','futures-rebuy.js'].map(f=>fs.readFileSync(path.join(__dirname,'../js',f),'utf8')).join('\n;\n');
+const code=['ma-ladder.js','prices.js','rebuy.js','futures-holdings.js','futures.js','futures-plan.js','futures-rebuy.js'].map(f=>fs.readFileSync(path.join(__dirname,'../js',f),'utf8')).join('\n;\n');
 const plain=v=>JSON.parse(JSON.stringify(v));
 const load=()=>{const ctx=vm.createContext({...require('./helpers/money-input.cjs'),contractSize:10000,esc:v=>String(v),PENCIL:'',shown:v=>String(v),won:new Intl.NumberFormat('ko-KR',{maximumFractionDigits:0})});vm.runInContext(code,ctx);return ctx;};
 const open=price=>({price,priceOverride:price,completed:false,executionPrice:null});

@@ -194,7 +194,7 @@ async function writeAssetRemote(cfg, data, sha, expected){
 async function readAssetPrices(cfg,force=false,expected){
   const current=currentAssetPriceConnection(cfg);
   try{
-    const same=prices?.repo===cfg.repo, r=await aGh(cfg,`/repos/${cfg.repo}/contents/${A_PRICE_FILE}`,{headers:{Accept:"application/vnd.github.raw+json",...(!force&&same&&prices.format===A_PRICE_FORMAT&&prices.etag&&(typeof splitAuto!=="object"||splitAuto.cached(actionsCache,cfg.repo,prices.etag)!==null)?{"If-None-Match":prices.etag}:{})}},expected);
+    const same=prices?.repo===cfg.repo, r=await aGh(cfg,`/repos/${cfg.repo}/contents/${A_PRICE_FILE}`,{headers:{Accept:"application/vnd.github.raw+json",...(!force&&same&&prices.format===A_PRICE_FORMAT&&Object.hasOwn(prices,"futures")&&prices.etag&&(typeof splitAuto!=="object"||splitAuto.cached(actionsCache,cfg.repo,prices.etag)!==null)?{"If-None-Match":prices.etag}:{})}},expected);
     if(!current())return false;
     if(r.status===304){ priceLine(); return false; }
     if(r.status===404)return acceptPrices(cfg,null,"",false);
@@ -212,6 +212,11 @@ function acceptPrices(cfg,d,etag="",notify=true){
   let next=null;
   if(d){const stocks={};for(const [k,e] of Object.entries(d.stocks||{})){if(!e||typeof e!=="object")continue;stocks[k]=Number(e.close)>0?{kind:e.kind,asOf:e.asOf,close:Number(e.close),...(e.stale?{stale:true}:{})}:{error:true};}
     const fx=d.fx?.USDKRW;next={format:A_PRICE_FORMAT,repo:cfg.repo,etag,updatedAt:String(d.updatedAt||""),stocks,fx:fx&&Number(fx.close)>0?{close:Number(fx.close),asOf:fx.asOf,ma:{"125개월선":plus(fx.ma?.["125개월선"])},...(fx.maAsOf?{maAsOf:fx.maAsOf}:{}),...(fx.maStale?{maStale:true}:{})}:null};}
+  if(next){
+    next.futures=futuresMarginPriceEntries(d);
+    next.usdFuturesCalendar=futuresMarginCalendar(d.usdFuturesCalendar,
+      prices?.repo===cfg.repo?prices?.usdFuturesCalendar:null,next.updatedAt);
+  }
   // 원본 상태를 검증해 자산 페이지 축약 시세에도 붙인다. 평가 종가는 바꾸지 않는다.
   if(next&&typeof goldEstimate==="object")next=goldEstimate.attachStatus(next,d);
   if(typeof splitAuto==="object")actionsCache=splitAuto.remember(localStorage,cfg.repo,etag,d);

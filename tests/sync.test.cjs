@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-const source = ['repo-security.js','gold-estimate.js','data-validation.js','price-collection.js','price-chart.js','sync.js'].map(f=>fs.readFileSync(require('node:path').join(__dirname, '../js',f), 'utf8')).join('\n');
+const source = ['repo-security.js','gold-estimate.js','data-validation.js','price-collection.js','price-chart.js','futures-holdings.js','sync.js'].map(f=>fs.readFileSync(require('node:path').join(__dirname, '../js',f), 'utf8')).join('\n');
 
 test('동기화의 slimPrices 결과는 검증된 금 추정가만 보관하고 없는 문서로 갱신하면 제거한다',()=>{
   const h=harness({connect:false}),at='2026-11-06T10:12:00+09:00';
@@ -2236,5 +2236,73 @@ test('달러선물 재시작: 선물 자체의 월선·시선 종료값은 같�
     assert.equal(quoted.futures.buyPlan.endPrice,1365);
     assert.equal(actual.futureRestartDiscarded,undefined);
     assert.deepEqual(restartSyncRead(actual.value.futures),restartSyncRead(expected.futures));
+  }
+});
+
+test('증거금률 없는 옛 백업·입력된 백업은 실제 복원과 원격 동기화를 지나도 필드 유무를 보존한다',async()=>{
+  const old=empty(),withRate={...old,futures:{...old.futures,marginRateRecord:[5,'2026-12-04T06:45:00.000Z']}};
+  const h=harness({connect:false});h.context.alert=()=>{};h.context.confirm=()=>true;
+  const restore=async value=>h.elements.get('importInput').onchange({target:{files:[{text:async()=>JSON.stringify(value)}],value:'backup.json'}});
+  await restore(old);
+  assert.equal(Object.hasOwn(JSON.parse(h.items.get('test-state')).futures,'marginRateRecord'),false);
+  await restore(withRate);
+  assert.deepEqual(JSON.parse(h.items.get('test-state')).futures.marginRateRecord,withRate.futures.marginRateRecord);
+  assert.equal(vm.runInContext('isBlank(dataSnapshot())',h.context),false,'요율만 입력한 기기도 빈 기기로 취급하지 않는다');
+  let backup;h.context.downloadJson=value=>{backup=JSON.parse(JSON.stringify(value));};h.elements.get('exportBtn').onclick();
+  assert.deepEqual(backup.futures.marginRateRecord,withRate.futures.marginRateRecord);
+  h.items.set('etf-planner-data-repo',REPO);h.items.set('etf-planner-github-token','test-token');h.context.loadConfig();await h.run();
+  assert.deepEqual(h.remoteData().futures.marginRateRecord,withRate.futures.marginRateRecord);
+  await restore(old);
+  assert.equal(Object.hasOwn(JSON.parse(h.items.get('test-state')).futures,'marginRateRecord'),false);
+});
+
+test('락한 시세 계산 파일을 바꾸지 않고 플래너 캐시에 검증된 거래소 달력만 보존한다',()=>{
+  const h=harness({connect:false});
+  h.context.raw={updatedAt:'2026-12-04T07:00:00Z',stocks:{},futures:{},
+    usdFuturesCalendar:{days:{'2026-12-04':false,'2026-12-07':true,'2026-02-30':true,'2027-12-05':true,other:false},unused:'not copied'}};
+  const accept=repo=>{h.context.cfg={repo};vm.runInContext('acceptPlannerPrices(cfg,raw,"fake-calendar-etag")',h.context);return JSON.parse(h.items.get('etf-planner-prices'));};
+  assert.deepEqual(accept(REPO).usdFuturesCalendar,{days:{'2026-12-04':false,'2026-12-07':true}});
+  h.context.raw.usdFuturesCalendar={days:{'2026-12-07':false}};h.context.raw.updatedAt='2026-12-05T07:00:00Z';
+  assert.deepEqual(accept(REPO).usdFuturesCalendar,{days:{'2026-12-04':false,'2026-12-07':false}});
+  assert.deepEqual(accept('other/records').usdFuturesCalendar,{days:{'2026-12-07':false}});
+});
+
+test('재시작 충돌의 독립 증거금률 변경·삭제는 양쪽 순서 실제 동기화에서 따로 보존',async()=>{
+  const initial=[5,'2026-12-01T00:00:00.000Z'],after=[6,'2026-12-08T00:00:00.000Z'];
+  for(const action of ['fill','restart-only'])for(const reverse of [false,true])for(const clear of [false,true]){
+    const {base,local:restarted,changed}=restartSyncFixtures(action);
+    for(const doc of [base,restarted,changed])doc.futures.marginRateRecord=initial;
+    const editing=(action==='fill'?restarted:changed).futures;
+    if(clear)delete editing.marginRateRecord;else editing.marginRateRecord=after;
+    const [local,remote]=reverse?[changed,restarted]:[restarted,changed];
+    const h=harness({local,remote,base:snap(base),stored:{'test-state':JSON.stringify(local)}});
+    await h.restored();
+    const actual=h.remoteData().futures;
+    const expected={...(action==='fill'?changed:restarted).futures};
+    if(clear)delete expected.marginRateRecord;else expected.marginRateRecord=after;
+    assert.deepEqual(actual,expected,`${action}, reverse=${reverse}, clear=${clear}`);
+    assert.deepEqual(JSON.parse(h.items.get('test-state')).futures,expected);
+    const notice=vm.runInContext('futureBuyRestartNotice',h.context);
+    if(action==='fill')assert.match(notice,/새로 시작을 취소했습니다/);else assert.equal(notice,'');
+  }
+});
+
+test('재시작·체결 경합에서 서로 바꾼 증거금률은 선택한 기기의 한 쌍을 적용',async()=>{
+  for(const side of ['keepLocal','keepRemote']){
+    const {base,local,changed:remote}=restartSyncFixtures('fill'),iso='2026-12-01T00:00:00.000Z';
+    base.futures.marginRateRecord=[5,iso];
+    local.futures.marginRateRecord=[6,'2026-12-03T00:00:00.000Z'];
+    remote.futures.marginRateRecord=[7,'2026-12-05T00:00:00.000Z'];
+    const h=harness({local,remote,base:snap(base),stored:{'test-state':JSON.stringify(local)}});
+    const running=h.restored();
+    for(let i=0;i<40&&!h.elements.get(side)?.onclick;i++)await new Promise(resolve=>setImmediate(resolve));
+    h.elements.get(side).onclick();
+    await running;
+    const expected=side==='keepRemote'?remote.futures.marginRateRecord:local.futures.marginRateRecord;
+    for(const doc of [h.remoteData(),JSON.parse(h.items.get('test-state'))]){
+      assert.deepEqual(doc.futures.marginRateRecord,expected);
+      assert.deepEqual(doc.futures.positions,remote.futures.positions,'기존 회차 보유 우선 규칙은 그대로');
+      assert.equal(doc.futures.buyPlanEpoch,undefined);
+    }
   }
 });

@@ -314,7 +314,7 @@ function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null,
 
   for (const file of [
     'repo-security.js', 'money-input.js', 'ma-ladder.js', 'split-auto.js', 'data-validation.js',
-    ...(realStorage ? ['trade-storage.js'] : []), 'core.js', 'prices.js', 'price-chart.js', 'assets-calc.js', 'sync.js', 'alloc-link.js',
+    ...(realStorage ? ['trade-storage.js'] : []), 'futures-holdings.js', 'core.js', 'prices.js', 'price-chart.js', 'assets-calc.js', 'sync.js', 'alloc-link.js',
     'rebuy.js', 'trade-alerts.js', 'plans.js', ...(realStorage ? ['assets-store.js','futures.js','futures-rebuy.js'] : []),
   ]) {
     vm.runInContext(loadFile(file), ctx, {filename: file});

@@ -2,7 +2,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
-const source=['ma-ladder.js','prices.js','rebuy.js','trade-alerts.js','futures.js','futures-plan.js','futures-rebuy.js','data-validation.js'].map(n=>fs.readFileSync(path.join(__dirname,'../js',n),'utf8')).join('\n;\n');
+const source=['ma-ladder.js','prices.js','rebuy.js','trade-alerts.js','futures-holdings.js','futures.js','futures-plan.js','futures-rebuy.js','data-validation.js'].map(n=>fs.readFileSync(path.join(__dirname,'../js',n),'utf8')).join('\n;\n');
 const load=()=>{const c=vm.createContext({contractSize:10000});vm.runInContext(source,c);return c;};
 const plain=x=>JSON.parse(JSON.stringify(x));
 const fixture=()=>({positions:[{month:'202612',contracts:10,settlementPrice:1450}],levels:[],baselinePnl:-5000000,rebuy:{lowPrice:1500,floorPrice:1480,contracts:20,sellPct:100,steps:2,currentPrice:1440,cuts:[{contracts:10,price:1500,targetPrice:1500,month:'202612',settlementPrice:1450}],stages:[{name:'25선',price:1380},{name:'32선',price:1390},{name:'25일선',price:1410}],notify:{cuts:true,buys:true}}});

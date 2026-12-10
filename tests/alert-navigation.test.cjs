@@ -122,7 +122,7 @@ function page(initial={},assets={}){
     assetStore:{doc:assets,subscribe:fn=>assetListeners.push(fn)},
     renderPlans:()=>calls.tabs.push('plans'),renderRebuy:()=>calls.tabs.push('rebuy'),renderFutures:()=>calls.tabs.push('futures'),
     purchasePlanner:{select:(id,...extra)=>calls.selectedBuys.push(extra.length?[id,...extra]:id),render:()=>calls.tabs.push('buys')},futureRebuyExpanded:false,futureTableState:{cuts:{open:false},buys:{open:false}},priceData:null});
-  for(const file of ['js/ma-ladder.js','js/core.js','js/assets-calc.js','js/rebuy.js','js/alerts.js','js/alert-target.js','js/push.js'])vm.runInContext(source(file),ctx);
+  for(const file of ['js/ma-ladder.js','js/futures-holdings.js','js/core.js','js/assets-calc.js','js/rebuy.js','js/alerts.js','js/alert-target.js','js/push.js'])vm.runInContext(source(file),ctx);
   const renderRebuy=ctx.renderRebuy;
   ctx.renderRebuy=()=>calls.tabs.push('rebuy');
   const state=()=>plain(vm.runInContext('state',ctx));
@@ -906,7 +906,7 @@ function planSyncPage({plans=[],tab='buys',selectedPlan=undefined,assets={},aler
     },
     renderFutures(){},futureRebuyExpanded:false,
   });
-  for(const f of ['ma-ladder','money-input','repo-security','data-validation','price-chart','core','prices',
+  for(const f of ['ma-ladder','money-input','repo-security','data-validation','price-chart','futures-holdings','core','prices',
     'assets-calc','rebuy','trade-alerts','alerts','alert-target','alert-history-store','alert-history',
     'sync','plans','purchases','member-link','member-go','push']){
     vm.runInContext(source(`js/${f}.js`),ctx);

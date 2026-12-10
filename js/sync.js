@@ -76,7 +76,7 @@ const repoOk = r => /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(r);
 const connected = () => !!(sync.token && sync.repo);
 // 빈 기기만 처음 연결 때 자동 수신. rebuy·alerts가 있으면 비어 있지 않다.
 // 옛 futures.rolls·targetProfit·actions도 이 판정에 보존한다(화면·계산에 다시 넣지 않음).
-const isBlank = json => {const d=JSON.parse(json),f=d.futures||{},a=d.actions||{},al=a.allocation||{};return !(d.plans||[]).length&&!(f.positions||[]).length&&!(f.rolls||[]).length&&!Number(f.baselinePnl)&&!Number(f.targetProfit)&&!f.note&&!f.rebuy&&!f.buyPlan&&!(f.buyPlanArchive||[]).length&&!(f.levels||[]).some(l=>Number(l.contracts)>0||Number(l.price)>0)&&!(a.buys||[]).some(b=>b.completed||b.actualKrw)&&!(a.adobeSales||[]).some(s=>s.completed||s.plannedShares||s.soldShares||s.priceUsd)&&!a.buyNote&&!a.adobeNote&&!al.completed&&!al.note&&!al.targetNasdaqPct&&!al.targetCoveredCallPct&&!d.rebuy&&!d.alerts&&!(d.splitLog||[]).length;};
+const isBlank = json => {const d=JSON.parse(json),f=d.futures||{},a=d.actions||{},al=a.allocation||{};return !(d.plans||[]).length&&!(f.positions||[]).length&&!(f.rolls||[]).length&&!Number(f.baselinePnl)&&!Number(f.targetProfit)&&!f.note&&!f.rebuy&&!f.buyPlan&&!f.marginRateRecord&&!(f.buyPlanArchive||[]).length&&!(f.levels||[]).some(l=>Number(l.contracts)>0||Number(l.price)>0)&&!(a.buys||[]).some(b=>b.completed||b.actualKrw)&&!(a.adobeSales||[]).some(s=>s.completed||s.plannedShares||s.soldShares||s.priceUsd)&&!a.buyNote&&!a.adobeNote&&!al.completed&&!al.note&&!al.targetNasdaqPct&&!al.targetCoveredCallPct&&!d.rebuy&&!d.alerts&&!(d.splitLog||[]).length;};
 function syncStatus(message){plannerStatus=message;renderSyncStatus();syncBadge();}
 function renderSyncStatus(){
   const message=tradeWaiting?"체결 저장 대기 중…":plannerStatus;
@@ -158,7 +158,10 @@ function mergePlannerFutures(local,remote,base,preferLocal){
   if(!l||!r||!b||epoch(l)===epoch(r))return mergeThreeWay(local,remote,base,preferLocal);
   // 기본 기준선 추가 또는 같은 시세 반영만으로는 오래된 탭이 거래를 편집한 것으로 보지 않는다.
   const comparable=f=>{
-    const doc={plans:[],futures:copyPlannerFutures(f)};normalize(doc);fillPrices(doc,priceData);
+    const doc={plans:[],futures:copyPlannerFutures(f)};
+    // 요율 입력은 체결·손절·계획 변경이 아니므로 다른 기기의 재시작을 취소하지 않는다.
+    delete doc.futures.marginRateRecord;
+    normalize(doc);fillPrices(doc,priceData);
     return doc.futures;
   };
   const before=comparable(b),was=orderedPlannerFutures(before);
@@ -170,7 +173,14 @@ function mergePlannerFutures(local,remote,base,preferLocal){
   const localChanged=changed(l),remoteChanged=changed(r);
   const keepLocal=!remoteChanged||localChanged&&epoch(l)===epoch(b),winner=keepLocal?l:r;
   const futures=localChanged!==remoteChanged?replayPlannerFuturesQuotes(winner,keepLocal?r:l):winner;
-  const result=mergeThreeWay({...local,futures},{...remote,futures},base,preferLocal);
+  // 재시작 경합의 보유·계획은 기존대로 한 원본을 쓰고, 독립적인 요율 쌍은 별도로 병합한다.
+  const withMargin=source=>{
+    const next={...futures};
+    if(Object.hasOwn(source,"marginRateRecord"))next.marginRateRecord=source.marginRateRecord;
+    else delete next.marginRateRecord;
+    return next;
+  };
+  const result=mergeThreeWay({...local,futures:withMargin(l)},{...remote,futures:withMargin(r)},base,preferLocal);
   if(!localChanged||!remoteChanged)return result;
   return {...result,futureRestartDiscarded:keepLocal?remote:local};
 }
@@ -413,7 +423,7 @@ async function fetchPlannerPrices(cfg,force,same,expected){
     const etag=priceData?.etag,chartCovered=()=>purchaseChartData.covers(plannerCharts,cfg.repo,etag,plannerChartTickers());
     const assets=typeof assetStore==="undefined"?null:assetStore;
     const assetCovered=!assets||assets.prices?.repo===cfg.repo&&assets.prices.etag===etag;
-    const conditional=!force&&etag&&priceData.format===PRICE_FORMAT&&chartCovered()&&assetCovered&&(typeof splitAuto!=="object"||splitAuto.cached(plannerActionsCache,cfg.repo,etag)!==null);
+    const conditional=!force&&etag&&priceData.format===PRICE_FORMAT&&Object.hasOwn(priceData,"usdFuturesCalendar")&&chartCovered()&&assetCovered&&(typeof splitAuto!=="object"||splitAuto.cached(plannerActionsCache,cfg.repo,etag)!==null);
     const path=`/repos/${cfg.repo}/contents/${PRICE_FILE}`,headers={Accept:"application/vnd.github.raw+json"};
     let response=await gh(path,{headers:conditional?{...headers,"If-None-Match":etag}:headers},expected);
     if(!same())return false;
@@ -446,7 +456,9 @@ async function fetchPlannerPrices(cfg,force,same,expected){
 }
 function acceptPlannerPrices(cfg,doc,etag,chartDiskAtRequest=plannerChartDisk){
   // 원본에서 검증한 차트용 봉은 이 기기에 따로 둔다. prices.js의 축약 결과는 기존대로 사용한다.
-  const slim=slimPrices(doc),next={...(typeof goldEstimate==="object"?goldEstimate.attach(slim,doc):slim),etag},plain=d=>JSON.stringify({...d,etag:""}),changed=!priceData||plain(priceData)!==plain(next);
+  const slim=slimPrices(doc),usdFuturesCalendar=futuresMarginCalendar(doc.usdFuturesCalendar,
+    priceData?.marginCalendarRepo===cfg.repo?priceData?.usdFuturesCalendar:null,slim.updatedAt),
+    next={...(typeof goldEstimate==="object"?goldEstimate.attach(slim,doc):slim),usdFuturesCalendar,marginCalendarRepo:cfg.repo,etag},plain=d=>JSON.stringify({...d,etag:""}),changed=!priceData||plain(priceData)!==plain(next);
   const before=JSON.stringify(plannerCorporateActions());
   const tickers=plannerChartTickers(),charts=tickers.length?purchaseChartData.extract(doc,cfg.repo,etag,tickers):null;
   const previous=plannerCharts?.repo===cfg.repo?plannerCharts?.entries:null;
@@ -715,7 +727,9 @@ async function syncNow(beforePriceCollection=false){
       sync.blocked=true;syncStatus("기록 차이 확인 필요 · 자동 저장 대기");
       const choice=await chooseConflict(local,remote,merged?.conflicts);
       if(!same())return;verify();
-      const selectFutures=json=>merged?.futureRestartDiscarded?snapshotOf({...JSON.parse(json),futures:merged.value.futures}):json;
+      const chosenFutures=choice==="remote"&&merged?.futureRestartDiscarded
+        ?mergePlannerFutures(JSON.parse(local),JSON.parse(remote),JSON.parse(base),false).value.futures:merged?.value.futures;
+      const selectFutures=json=>merged?.futureRestartDiscarded?snapshotOf({...JSON.parse(json),futures:chosenFutures}):json;
       if(choice==="remote"){backupRecord(dataSnapshot(),"저장소 기록을 선택하기 전 이 기기 기록");backupFutureBuyRestart(merged?.futureRestartDiscarded);const chosen=selectFutures(remote);await applyRemote(chosen,expected);await settle(chosen);}
       else if(choice==="local"){
         const latest=await readRemote(expected);if(latest.snapshot!==raw)throw Error("선택하는 동안 저장소 기록이 바뀌었습니다. 다시 동기화해 주세요.");

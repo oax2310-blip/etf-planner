@@ -22,7 +22,7 @@ function setup(initial,fetcher,shared){
       }
       return r;
     }};
-  const code=['js/repo-security.js','js/gold-estimate.js','js/ma-ladder.js','js/split-auto.js','js/data-validation.js','js/assets-calc.js','js/price-collection.js','js/split-adjust.js','js/purchase-history.js','js/assets-store.js'].map(f=>fs.readFileSync(path.join(root,f),'utf8')).join('\n');
+  const code=['js/repo-security.js','js/gold-estimate.js','js/ma-ladder.js','js/prices.js','js/futures-holdings.js','js/split-auto.js','js/data-validation.js','js/assets-calc.js','js/price-collection.js','js/split-adjust.js','js/purchase-history.js','js/assets-store.js'].map(f=>fs.readFileSync(path.join(root,f),'utf8')).join('\n');
   const store=vm.runInNewContext(`${code}\nassetStore`,context);
   return {store,storage,context,collection,leave,event:(key=KEY)=>listeners.get('storage')?.({key}),pageshow:persisted=>listeners.get('pageshow')?.({persisted})};
 }
@@ -1054,4 +1054,20 @@ test('동일 절대시각의 오프셋 표기만 달라도 같은 재완료 실�
         `${rightAt}/${rightPrice}/${rightAvg}`);
     }
   }
+});
+
+test('자산 파일 새로 읽기는 근월물 선택용 시세·거래소 달력을 읽기 전용으로 보존',()=>{
+  const h=setup(fake());
+  const repo='example/personal-records',token='test-data-token';
+  h.storage.set('etf-planner-data-repo',repo);
+  h.storage.set('etf-planner-github-token',token);
+  const day='2026-12-04';
+  const good={kind:'달러선물',asOf:day,close:1450,ma:{'25일선':1400},stale:true,daily:[[day,1,2,3]]};
+  h.store.acceptPrices({repo,token},{stocks:{},updatedAt:day+'T08:00:00Z',
+    futures:{'202612':good,'202701':{...good,close:0},'202702':{...good,kind:'현물환율'}},usdFuturesCalendar:{days:{[day]:false}}},'a');
+  const value=JSON.parse(h.storage.get('etf-planner-assets-prices'));
+  assert.deepEqual(value.futures,{'202612':{kind:'달러선물',asOf:day,close:1450,ma:{},stale:true}});
+  assert.deepEqual(value.usdFuturesCalendar,{days:{[day]:false}});
+  assert.equal(h.storage.has('etf-exit-planner-standalone-v1'),false);
+  assert.equal(h.storage.has('etf-planner-prices'),false);
 });

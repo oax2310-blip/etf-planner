@@ -46,3 +46,6 @@ if(location.hash==="#buys")location.replace("index.html#buys");
 else openTab(location.hash.slice(1)||ui.tab);
 splitNotices.initialize();assetStore.start();
 if(typeof goldEstimate==="object")goldEstimate.initialize({prices:()=>assetStore.prices,allocation:()=>assetStore.doc?.allocation,subscribe:fn=>assetStore.subscribe(fn)});
+
+// 시세 재조회나 다른 기록 편집 없이도 정기조정 안내를 갱신한다.
+setInterval(refreshAssetMarginHint,30000);

@@ -30,7 +30,7 @@ function setup(f=future(),r=etf(),prices=null){
     save:(next=c.state)=>{stored.set('etf-exit-planner-standalone-v1',JSON.stringify(next));c.state=next;return true;},
   });
   c.onEdit=(sel,set,redraw)=>document.querySelectorAll(sel).forEach(el=>el.onchange=()=>{if(set(el.value,el)!==false)c.save();redraw?.();});
-  for(const file of ['money-input.js','ma-ladder.js','prices.js','assets-calc.js','stock-names.js','item-search.js','rebuy.js','futures.js','futures-plan.js','futures-rebuy.js','trade-alerts.js','data-validation.js'])vm.runInContext(read('js/'+file),c);
+  for(const file of ['money-input.js','ma-ladder.js','prices.js','assets-calc.js','stock-names.js','item-search.js','rebuy.js','futures-holdings.js','futures.js','futures-plan.js','futures-rebuy.js','trade-alerts.js','data-validation.js'])vm.runInContext(read('js/'+file),c);
   vm.runInContext('futureRebuyExpanded=true',c);
   const el=id=>document.getElementById(id),input=sel=>{const node=document.querySelector(sel);assert.ok(node,sel);return node;};
   const submit=id=>el(id).onsubmit({preventDefault(){},currentTarget:el(id)});
@@ -1528,4 +1528,27 @@ test('자동 미리보기 N회는 저장 뒤 카드의 N분할과 같고 0계약
   r.submit('futureRebuyForm');r.c.renderFutures();
   const html=r.el('futureRebuyPanel').innerHTML;
   assert.match(html,/· 10분할/);assert.match(html,/1 \/ 8회 완료/,'표에는 0계약인 4·8회차를 뺀 8개 행');
+});
+
+test('보유·계산 기준에서 위탁증거금률은 입력 때만 저장하고 비우면 삭제한다',()=>{
+  const r=setup();
+  r.c.renderFutures();
+  assert.equal(Object.hasOwn(r.f,'marginRateRecord'),false);
+  assert.equal(r.input('#fmarginRate').value,'');
+  for(const value of ['0','-1','100.01','3x']){
+    r.change('#fmarginRate',value);
+    assert.equal(Object.hasOwn(r.f,'marginRateRecord'),false,value);
+  }
+  r.change('#fmarginRate','5.13');
+  assert.equal(r.saved().futures.marginRateRecord[0],5.13);
+  assert.match(r.saved().futures.marginRateRecord[1],/^\d{4}-\d\d-\d\dT/);
+  assert.equal(r.input('#fmarginRate').value,'5.13');
+  r.f.marginRateRecord=[5.13,'2020-01-01T00:00:00.000Z'];
+  r.c.renderFutures();
+  assert.match(r.el('futuresView').innerHTML,/증거금률 확인 필요/);
+  r.el('fmarginConfirm').onclick();
+  assert.equal(r.saved().futures.marginRateRecord[0],5.13);
+  assert.notEqual(r.saved().futures.marginRateRecord[1],'2020-01-01T00:00:00.000Z');
+  r.change('#fmarginRate','');
+  assert.equal(Object.hasOwn(r.saved().futures,'marginRateRecord'),false);
 });

@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
-const source=['ma-ladder.js','prices.js','rebuy.js','trade-alerts.js','futures.js','futures-plan.js','futures-rebuy.js','data-validation.js'].map(f=>fs.readFileSync(path.join(__dirname,'../js',f),'utf8')).join('\n;\n');
+const source=['ma-ladder.js','prices.js','rebuy.js','trade-alerts.js','futures-holdings.js','futures.js','futures-plan.js','futures-rebuy.js','data-validation.js'].map(f=>fs.readFileSync(path.join(__dirname,'../js',f),'utf8')).join('\n;\n');
 const load=()=>{const c=vm.createContext({contractSize:10000});vm.runInContext(source,c);return c;};
 const plain=x=>JSON.parse(JSON.stringify(x));
 const fixture=()=>({targetPrice:1480,baselinePnl:-50000,positions:[{month:'202612',contracts:10,settlementPrice:1450}],levels:[{days:25,unit:'일선',contracts:1,tranches:[{price:1360,completed:false}]}],rollSpread:0.4,note:'가상 설정',
