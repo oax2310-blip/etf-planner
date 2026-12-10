@@ -219,3 +219,14 @@ test('자산만 새로 받은 시세도 같은 근월물 규칙으로 사용하�
   fresh.futures['202612'].stale=true;
   assert.match(profitCard(page(stockAsset(),fresh,'#alloc',fixture)),/지난 시세\(2026-12-04\)/);
 });
+
+test('갱신 실패 표식이 없어도 오래된 달러선물 시세는 기준일을 표시하고 합계는 유지한다',()=>{
+  for(const ago of [0,3,4,11]){
+    const prices=foreignPrices(),quote=prices.futures['202612'];
+    quote.asOf=day(ago);
+    const card=profitCard(page(stockAsset(),stockQuotes,'#alloc',{futures:futureHoldings,prices}));
+    assert.match(card,/\+1,110,000원.*\+38\.74%/);
+    if(ago>3)assert.ok(card.includes(`지난 시세(${quote.asOf})`),`${ago}일 지난 기준일 안내`);
+    else assert.doesNotMatch(card,/지난 시세/);
+  }
+});

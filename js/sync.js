@@ -153,9 +153,21 @@ function replayPlannerFuturesQuotes(source,observed){
   }
   return Object.assign(next,plan);
 }
+// 증거금률 삭제도 수정과 같은 선택지다. 공용 병합은 보통 삭제보다 수정을 남기므로
+// 이 선택 필드만 병합 중 null로 대조하고, 결과·백업에는 기존대로 필드 없이 남긴다.
+function mergePlannerFields(local,remote,base,preferLocal){
+  const withMargin=doc=>({...doc,futures:{...doc.futures,marginRateRecord:doc.futures.marginRateRecord??null}});
+  const result=mergeThreeWay(withMargin(local),withMargin(remote),withMargin(base),preferLocal);
+  if(result.value.futures.marginRateRecord===null){
+    const futures={...result.value.futures};delete futures.marginRateRecord;
+    result.value={...result.value,futures};
+  }
+  return result;
+}
 function mergePlannerFutures(local,remote,base,preferLocal){
   const l=local?.futures,r=remote?.futures,b=base?.futures,epoch=f=>f?.buyPlanEpoch??null;
-  if(!l||!r||!b||epoch(l)===epoch(r))return mergeThreeWay(local,remote,base,preferLocal);
+  if(!l||!r||!b)return mergeThreeWay(local,remote,base,preferLocal);
+  if(epoch(l)===epoch(r))return mergePlannerFields(local,remote,base,preferLocal);
   // 기본 기준선 추가 또는 같은 시세 반영만으로는 오래된 탭이 거래를 편집한 것으로 보지 않는다.
   const comparable=f=>{
     const doc={plans:[],futures:copyPlannerFutures(f)};
@@ -180,7 +192,7 @@ function mergePlannerFutures(local,remote,base,preferLocal){
     else delete next.marginRateRecord;
     return next;
   };
-  const result=mergeThreeWay({...local,futures:withMargin(l)},{...remote,futures:withMargin(r)},base,preferLocal);
+  const result=mergePlannerFields({...local,futures:withMargin(l)},{...remote,futures:withMargin(r)},base,preferLocal);
   if(!localChanged||!remoteChanged)return result;
   return {...result,futureRestartDiscarded:keepLocal?remote:local};
 }

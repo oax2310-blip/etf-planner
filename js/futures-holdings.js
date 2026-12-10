@@ -50,7 +50,7 @@ function futuresMarginContribution(f,prices,now=Date.now()){
     if(!(price>0&&Number.isFinite(price)))return {contracts,reason:"시세 대기",check};
     const cost=s.invested*rate/100,profit=futuresHeldProfit(view,s);
     if(!s.validHoldings||!(cost>0&&Number.isFinite(cost)&&Number.isFinite(profit)))return {contracts,reason:"보유 단순평균가 확인 필요",check};
-    return {contracts,cost,profit,rate,day,check,quoteDay:quote.asOf,quoteStale:quote.stale===true};
+    return {contracts,cost,profit,rate,day,check,quoteDay:quote.asOf,quoteStale:quote.stale===true||priceOld(quote,new Date(now))};
   }catch{return null;}
 }
 

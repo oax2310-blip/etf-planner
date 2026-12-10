@@ -2288,11 +2288,12 @@ test('재시작 충돌의 독립 증거금률 변경·삭제는 양쪽 순서 �
 });
 
 test('재시작·체결 경합에서 서로 바꾼 증거금률은 선택한 기기의 한 쌍을 적용',async()=>{
-  for(const side of ['keepLocal','keepRemote']){
+  for(const side of ['keepLocal','keepRemote'])for(const clear of [null,'local','remote']){
     const {base,local,changed:remote}=restartSyncFixtures('fill'),iso='2026-12-01T00:00:00.000Z';
     base.futures.marginRateRecord=[5,iso];
     local.futures.marginRateRecord=[6,'2026-12-03T00:00:00.000Z'];
     remote.futures.marginRateRecord=[7,'2026-12-05T00:00:00.000Z'];
+    if(clear)delete (clear==='local'?local:remote).futures.marginRateRecord;
     const h=harness({local,remote,base:snap(base),stored:{'test-state':JSON.stringify(local)}});
     const running=h.restored();
     for(let i=0;i<40&&!h.elements.get(side)?.onclick;i++)await new Promise(resolve=>setImmediate(resolve));
@@ -2301,6 +2302,7 @@ test('재시작·체결 경합에서 서로 바꾼 증거금률은 선택한 기
     const expected=side==='keepRemote'?remote.futures.marginRateRecord:local.futures.marginRateRecord;
     for(const doc of [h.remoteData(),JSON.parse(h.items.get('test-state'))]){
       assert.deepEqual(doc.futures.marginRateRecord,expected);
+      assert.equal(Object.hasOwn(doc.futures,'marginRateRecord'),expected!==undefined);
       assert.deepEqual(doc.futures.positions,remote.futures.positions,'기존 회차 보유 우선 규칙은 그대로');
       assert.equal(doc.futures.buyPlanEpoch,undefined);
     }

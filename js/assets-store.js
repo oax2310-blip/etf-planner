@@ -191,18 +191,18 @@ async function writeAssetRemote(cfg, data, sha, expected){
   const res=await r.json(); aSync.remote={repo:cfg.repo,sha:res.content?.sha||"",doc:JSON.parse(JSON.stringify(data)),etag:""};
 }
 // 시세 파일은 ETag로 읽고 종가·환율만 이 기기에 둔다. 수동 조회(force)는 ETag 없이 다시 받으며 연결이 바뀐 뒤의 응답은 무시한다. 자산 종목은 kis_prices.py가 마감 후 하루 한 번 수집한다. 시세가 바뀌었으면 true.
-async function readAssetPrices(cfg,force=false,expected){
+async function readAssetPrices(cfg,{force=false,expected,notify=false}={}){
   const current=currentAssetPriceConnection(cfg);
   try{
     const same=prices?.repo===cfg.repo, r=await aGh(cfg,`/repos/${cfg.repo}/contents/${A_PRICE_FILE}`,{headers:{Accept:"application/vnd.github.raw+json",...(!force&&same&&prices.format===A_PRICE_FORMAT&&Object.hasOwn(prices,"futures")&&prices.etag&&(typeof splitAuto!=="object"||splitAuto.cached(actionsCache,cfg.repo,prices.etag)!==null)?{"If-None-Match":prices.etag}:{})}},expected);
     if(!current())return false;
     if(r.status===304){ priceLine(); return false; }
-    if(r.status===404)return acceptPrices(cfg,null,"",false);
+    if(r.status===404)return acceptPrices(cfg,null,"",notify);
     if(!r.ok) throw Error(`시세 읽기 실패 (${r.status})`);
     const d=JSON.parse(await r.text());
     if(!current())return false;
     if(!d||!d.stocks||typeof d.stocks!=="object"||Array.isArray(d.stocks))throw Error("시세 파일 형식을 확인할 수 없습니다.");
-    return acceptPrices(cfg,d,r.headers.get("ETag")||"",false);
+    return acceptPrices(cfg,d,r.headers.get("ETag")||"",notify);
   }catch(error){ if(current())priceLine(`시세 확인 실패 · ${error.message}`); return false; }
 }
 // 메인에서 즉시 읽은 시세 파일을 분할매수·자산 평가에도 반영한다. 연결 변경 뒤의 응답은 받지 않는다.
@@ -310,7 +310,7 @@ async function syncAssetRecords(cfg,skipPrices){
     if(localSaveFailed)throw Error(linkedStorage.message);
     return {expected:recordsSync.stamp(),local:JSON.parse(JSON.stringify(doc)),base:recordsSync.base(cfg,"assets")};
   };
-  if(!skipPrices){await withAssetStorage(withLocal);await readAssetPrices(cfg);}
+  if(!skipPrices){await withAssetStorage(withLocal);await readAssetPrices(cfg,{notify:true});}
   const {expected,local,base}=await withAssetStorage(withLocal);
   let result;
   await recordsSync.run(cfg,expected,async remote=>{
@@ -360,7 +360,7 @@ async function syncAssets(beforePriceCollection=false,{skipPrices=false}={}){
       aSync.checked=cfg.repo;
     }
     const previousDoc=doc;
-    let redraw=skipPrices?false:await (plannerPriceReader?plannerPriceReader(cfg):readAssetPrices(cfg,false,expected));
+    let redraw=skipPrices?false:await (plannerPriceReader?plannerPriceReader(cfg):readAssetPrices(cfg,{expected}));
     if(!sameConfig(cfg))return;
     for(let attempt=1;;attempt++){
       const remote=await readAssetRemote(cfg,expected);
