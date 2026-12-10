@@ -160,7 +160,7 @@ function assetConfig(){ try { const repo=(localStorage.getItem(A_REPO_KEY)||"").
 // 플래너의 연결이 바뀌면 이전 저장소의 시세를 새 계획과 평가에 섞지 않는다.
 const priceRepo=()=>localStorage.getItem(A_REPO_KEY)?.trim()||"";
 const visiblePrices=()=>prices?.futuresFileMissing||prices?.repo&&priceRepo()&&prices.repo!==priceRepo()?null:prices;
-// 기기 시세 캐시의 발행 예약은 시세 파일·응답 확인과 별개다. 다른 탭에도 예약만 알리고 다시 그리지 않는다.
+// 발행 순번은 시세 파일·응답 확인과 별개다. 다른 탭에도 순번만 알리고 다시 그리지 않는다.
 function readPriceCache(){
   const {futuresIssued,...cache}=readJson(A_PRICE_KEY,null)||{};
   return Object.keys(cache).length?cache:null;
@@ -169,20 +169,22 @@ function writePriceCache(cache){
   const issued=readJson(A_PRICE_KEY,null)?.futuresIssued;
   return writeJson(A_PRICE_KEY,issued?{...cache,futuresIssued:issued}:cache);
 }
-// 네트워크는 잠그지 않는다. 같은 출처의 예약 및 반영만 직렬화한다.
+// 발송 시작과 캐시 반영만 직렬화한다. 실제 응답을 기다리는 동안은 잠그지 않는다.
 function withPriceCache(change){
   const locks=globalThis.navigator?.locks;
-  if(typeof locks?.request!=="function")return change();
+  if(typeof locks?.request!=="function")return Promise.resolve().then(change);
   return locks.request(A_PRICE_KEY,change);
 }
-function reservePriceRead(cfg,current=()=>sameConfig(cfg)){
+// start는 동기적으로 발송을 시작하고 응답 Promise는 객체로 감싼다.
+// 순번이 기기에 공유되지 않으면 발송하지 않고, 기존 확인 시세는 그대로 둔다.
+function dispatchPriceRead(cfg,current,start){
   return withPriceCache(()=>{
-    if(!current())return null;
+    if(!current())throw Error("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");
     const disk=readJson(A_PRICE_KEY,null),issued=disk?.futuresIssued;
     const order=priceReadStamp(cfg,issued?.repo===cfg.repo&&Number.isFinite(issued.order)?issued.order:0);
-    // 저장 실패는 새 파일이나 삭제의 확인이 아니다. 기존 탭 내부 순서는 유지한다.
-    writeJson(A_PRICE_KEY,{...disk,futuresIssued:{repo:cfg.repo,order}});
-    return order;
+    if(!writeJson(A_PRICE_KEY,{...disk,futuresIssued:{repo:cfg.repo,order}}))
+      throw Error("이 기기에 시세 조회 순서를 저장하지 못했습니다. 저장 공간을 확인한 뒤 다시 시도해 주세요.");
+    return start(order);
   });
 }
 function connectedPriceCaches(cfg){
@@ -251,9 +253,10 @@ function currentAssetPriceConnection(cfg){
 }
 const toB64A = text => { const bytes=new TextEncoder().encode(text); let bin=""; for(let i=0;i<bytes.length;i+=0x8000) bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+0x8000)); return btoa(bin); };
 const fromB64A = b64 => repoSecurity.decodeBase64Text(b64);
-async function aGh(cfg,path,options={},expected){
+async function aGh(cfg,path,options={},expected,dispatch){
   const send=signal=>repoSecurity.dataRequest(cfg,path,signal?{...options,signal}:options,{unauthorized:"GitHub 토큰이 맞지 않거나 만료됐습니다. 메인 플래너의 동기화 설정에서 새 토큰을 넣어 주세요."});
-  return linkedStorage?linkedStorage.request(send,{expected,write:options.method==="PUT"}):send();
+  return linkedStorage?linkedStorage.request(send,{expected,write:options.method==="PUT",dispatch}):
+    dispatch?(await dispatch(()=>({response:send()}))).response:send();
 }
 async function readAssetRemote(cfg,expected){
   const path=`/repos/${cfg.repo}/contents/${A_FILE}`, last=aSync.remote?.repo===cfg.repo?aSync.remote:null;
@@ -280,10 +283,11 @@ const noAssetPriceFile="데이터 저장소에 시세 파일이 없어 입력한
 async function readAssetPrices(cfg,{force=false,expected,notify=false}={}){
   const current=currentAssetPriceConnection(cfg);
   try{
-    const read=await reservePriceRead(cfg,current);if(read===null||!current())return false;
+    let read;
+    const dispatch=start=>dispatchPriceRead(cfg,current,order=>{read=order;return start();});
     const etag=!force&&prices?.repo===cfg.repo&&prices.format===A_PRICE_FORMAT&&Object.hasOwn(prices,"futures")&&prices.etag&&
       (typeof splitAuto!=="object"||splitAuto.cached(actionsCache,cfg.repo,prices.etag)!==null)?prices.etag:"";
-    const r=await aGh(cfg,`/repos/${cfg.repo}/contents/${A_PRICE_FILE}`,{headers:{Accept:"application/vnd.github.raw+json",...(etag?{"If-None-Match":etag}:{})}},expected);
+    const r=await aGh(cfg,`/repos/${cfg.repo}/contents/${A_PRICE_FILE}`,{headers:{Accept:"application/vnd.github.raw+json",...(etag?{"If-None-Match":etag}:{})}},expected,dispatch);
     const d=r.status===304||r.status===404?null:r.ok?JSON.parse(await r.text()):null;
     return await withPriceCache(()=>{
       if(!current())return false;
@@ -351,7 +355,7 @@ async function refreshPrices(){
       await syncAssets(true);if(aSync.state==="error"||aSync.choice)throw Error("먼저 자산 기록 동기화를 완료한 뒤 시세를 수집해 주세요.");
     }
     if(!current())throw Error("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");
-    const result=await collectPricesNow(cfg,message=>priceLine(message),current,()=>reservePriceRead(cfg,current));
+    const result=await collectPricesNow(cfg,message=>priceLine(message),current,send=>dispatchPriceRead(cfg,current,read=>({read,response:send()})));
     await withPriceCache(()=>{
       if(!current())throw Error("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");
       if(!manualPriceReadCurrent(cfg,result.doc,result.read)){reloadPriceCache();return;}
@@ -576,7 +580,7 @@ function start(readPlannerPrices=null){
   syncAssets();
 }
 return {get doc(){return doc;},get localSaveFailed(){return localSaveFailed;},get prices(){return visiblePrices();},get futuresPriceCache(){return prices;},get priceRepo(){return priceRepo();},get corporateActions(){return corporateActions();},get priceMessage(){return priceMessage;},get missingPriceMessage(){return missingPriceMessage();},get priceRefreshing(){return priceRefreshBusy;},get status(){return {...aSync};},
-  get notice(){return notice();},config:assetConfig,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,reservePriceRead,priceReadStamp,withPriceCache,latestPriceRequest,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
+  get notice(){return notice();},config:assetConfig,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,dispatchPriceRead,priceReadStamp,withPriceCache,latestPriceRequest,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
   stageTrade,acceptTrade,tradeStamp:()=>JSON.stringify([lastRaw,doc]),saveAllocationTrade,afterAllocationSave,tradeCurrent:()=>lastRaw===assetRaw(),tradeSaveFailed:()=>setLocalSaveFailed(true),
   recordsStatus:setAssetSync,acceptRecords,keepMerged,
   recovery:()=>readJson(A_RECOVERY_KEY,[]),subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);}};

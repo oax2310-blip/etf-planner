@@ -185,7 +185,7 @@ const tradeStorage = (()=>{
     return revision();
   }
   // 같은 기록을 읽어 판단한 요청만 잠금 안에서 발송한다. PUT은 응답까지 잠금을 유지한다.
-  async function request(send,{expected=revision(),write=false,beforeSend}={}){
+  async function request(send,{expected=revision(),write=false,beforeSend,dispatch}={}){
     const start=()=>{
       if(pending())throw Error(message);
       if(revision()!==expected)throw Object.assign(Error("다른 탭의 체결 기록이 바뀌었습니다."),{stale:true});
@@ -194,7 +194,8 @@ const tradeStorage = (()=>{
       return write?publish(send):{response:send()};
     };
     const result=await run(()=>{
-      if(!write)return start();
+      // 시세 GET은 두 잠금 안에서 실제 발송까지 시작하되, 감싼 응답은 두 잠금 밖에서 기다린다.
+      if(!write)return dispatch?dispatch(start):start();
       requireExclusive();
       // Web Lock은 이 Promise가 끝날 때까지 보유한다. 네트워크 호출은 동기 작업의
       // 잠금 재사용 구역 밖에서 시작하며, 검증과 전송 사이의 별도 비동기 단계는 없다.

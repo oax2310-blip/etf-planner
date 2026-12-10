@@ -1206,7 +1206,7 @@ test('304 확인 순서를 저장하지 못했더라도 페이지 복귀는 메�
     url.endsWith('etf-planner-assets.json')?contents(original):json({private:true}));
   h.store.start();seedFutureRead(h);h.storage.set(BASE,JSON.stringify(original));
   const old=JSON.parse(h.storage.get(futureCacheKey)),write=h.context.localStorage.setItem;
-  h.context.localStorage.setItem=(key,data)=>{if(key===futureCacheKey)throw Error('가짜 저장 공간 부족');write(key,data);};
+  h.context.localStorage.setItem=(key,data)=>{if(key===futureCacheKey&&JSON.parse(data).futuresPoll!==old.futuresPoll)throw Error('가짜 저장 공간 부족');write(key,data);};
   status=304;await h.store.sync();
   const locallyConfirmed=h.store.futuresPriceCache.futuresPoll;
   assert.ok(locallyConfirmed>old.futuresPoll);

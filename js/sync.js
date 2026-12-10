@@ -375,12 +375,13 @@ function checkPlannerStorage(expected){
   if(expected!==undefined&&current!==expected)throw Object.assign(Error("다른 탭의 체결 기록이 바뀌었습니다."),{stale:true});
   return current;
 }
-async function gh(path,options={},expected){
+async function gh(path,options={},expected,dispatch){
   const cfg={repo:sync.repo,token:sync.token};
   const beforeSend=()=>{if(sync.repo!==cfg.repo||sync.token!==cfg.token)throw Error("동기화 연결이 바뀌었습니다.");};
   const send=signal=>repoSecurity.dataRequest(cfg,path,signal?{...options,signal}:options);
-  if(plannerTradeStorage)return plannerTradeStorage.request(send,{expected,write:options.method==="PUT",beforeSend});
-  beforeSend();return send();
+  if(plannerTradeStorage)return plannerTradeStorage.request(send,{expected,write:options.method==="PUT",beforeSend,dispatch});
+  const start=()=>{beforeSend();return {response:send()};};
+  return (dispatch?await dispatch(start):start()).response;
 }
 // 업로드 전 비공개 저장소인지 확인하고 공개 저장소면 거부한다.
 async function checkRepo(expected){
@@ -438,19 +439,21 @@ async function fetchPlannerPrices(cfg,force,same,expected){
     // 옛 시세 캐시나 새 분할매수 종목은 304로 건너뛰면 차트용 봉을 받을 수 없다.
     const etag=priceData?.etag,chartCovered=()=>purchaseChartData.covers(plannerCharts,cfg.repo,etag,plannerChartTickers());
     const assets=typeof assetStore==="undefined"?null:assetStore;
-    const reserve=()=>assets?.reservePriceRead?.(cfg,same)??futuresPriceReadStamp(futuresPriceReadOf(priceData));
-    let read=cfg.read=await reserve();if(read===null||!same())return false;
+    let read;
+    const dispatch=start=>{
+      const issue=order=>{read=cfg.read=order;return start();};
+      return assets?.dispatchPriceRead?assets.dispatchPriceRead(cfg,same,issue):issue(futuresPriceReadStamp(futuresPriceReadOf(priceData)));
+    };
     const assetCovered=!assets||assets.prices?.repo===cfg.repo&&assets.prices.etag===etag;
     const conditional=!force&&etag&&priceData.format===PRICE_FORMAT&&Object.hasOwn(priceData,"usdFuturesCalendar")&&chartCovered()&&assetCovered&&(typeof splitAuto!=="object"||splitAuto.cached(plannerActionsCache,cfg.repo,etag)!==null);
     const path=`/repos/${cfg.repo}/contents/${PRICE_FILE}`,headers={Accept:"application/vnd.github.raw+json"};
     let requestTag=conditional?etag:"";
-    let response=await gh(path,{headers:requestTag?{...headers,"If-None-Match":requestTag}:headers},expected);
+    let response=await gh(path,{headers:requestTag?{...headers,"If-None-Match":requestTag}:headers},expected,dispatch);
     if(!same())return false;
     // 요청을 공유하는 동안 원격 계획이 추가될 수 있다. 200은 수신 시점의 계획으로 추출하고 304는 한 번만 다시 받는다.
     if(response.status===304&&conditional&&!chartCovered()){
-      read=cfg.read=await reserve();if(read===null||!same())return false;
       requestTag="";
-      response=await gh(path,{headers},expected);
+      response=await gh(path,{headers},expected,dispatch);
       if(!same())return false;
     }
     const text=response.status!==304&&response.status!==404&&response.ok?await response.text():null;
@@ -521,8 +524,11 @@ async function refreshPrices(){
     if(!same())throw Error("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");
     const chartDiskAtRequest=plannerChartDisk;
     const cfg={repo,token},assets=typeof assetStore==="undefined"?null:assetStore;
-    const beginRead=()=>assets?.reservePriceRead?.(cfg,same)??futuresPriceReadStamp(futuresPriceReadOf(priceData));
-    const result=await collectPricesNow(cfg,showPriceRefreshStatus,same,beginRead);
+    const dispatch=send=>{
+      const issue=read=>({read,response:send()});
+      return assets?.dispatchPriceRead?assets.dispatchPriceRead(cfg,same,issue):issue(futuresPriceReadStamp(futuresPriceReadOf(priceData)));
+    };
+    const result=await collectPricesNow(cfg,showPriceRefreshStatus,same,dispatch);
     const apply=()=>{
       if(!same())throw Error("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");
       if(assets?.manualPriceReadCurrent&&!assets.manualPriceReadCurrent(cfg,result.doc,result.read)){

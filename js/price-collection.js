@@ -1,6 +1,6 @@
 // 즉시수집: 수집 저장소의 Issues 전용 토큰으로 요청 ID만 보내고 데이터 토큰으로 결과만 읽는다.
 // 두 토큰은 교환하지 않는다. 실패 시 Contents/Actions 권한 요청이나 dispatch로의 우회가 없다.
-async function collectPricesNow(cfg, progress=()=>{}, same=()=>true, beginRead=()=>undefined){
+async function collectPricesNow(cfg, progress=()=>{}, same=()=>true, dispatch=send=>({response:send()})){
   const trigger=repoSecurity.requestConfig(cfg),requestId=crypto.randomUUID(), path=`/repos/${cfg.repo}`;
   const waitingMessage="시세 수집 완료를 아직 확인하지 못했습니다. 잠시 후 다시 불러오거나 데이터 저장소의 수집 작업 상태를 확인해 주세요.";
   const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),300000);
@@ -30,8 +30,10 @@ async function collectPricesNow(cfg, progress=()=>{}, same=()=>true, beginRead=(
         let result;try{result=JSON.parse(state.body);}catch{}
         if(result?.request_id===requestId&&["failed","rate-limited","duplicate-request"].includes(result.status))throw Error(result.status==="rate-limited"?"즉시수집 요청이 많습니다. 1분 후 다시 시도해 주세요.":"수집 작업이 완료되지 않았습니다. 마지막 시세를 유지합니다. 수집 저장소의 작업 상태를 확인해 주세요.");
       }}
-      const read=await beginRead();check(); // 이 응답을 기다리는 사이 다른 탭이 새 파일 또는 404를 확인할 수 있다.
-      const r=await request("/contents/etf-planner-prices.json",{headers:{Accept:"application/vnd.github.raw+json",...(etag?{"If-None-Match":etag}:{})}});
+      // 응답이 오기 전에 다른 탭이 새 파일이나 삭제를 확인할 수 있어 발송 시 순번을 남긴다.
+      const {read,response}=await dispatch(()=>request("/contents/etf-planner-prices.json",
+        {headers:{Accept:"application/vnd.github.raw+json",...(etag?{"If-None-Match":etag}:{})}}));
+      const r=await response;
       if(r.status===304||r.status===404)continue; // 첫 수집은 아직 파일이 없을 수 있다.
       if(!r.ok)throw Error(`시세 읽기 실패 (${r.status})`);
       let doc;try{doc=JSON.parse(await r.text());}catch{throw Error("시세 파일을 읽을 수 없습니다.");}
