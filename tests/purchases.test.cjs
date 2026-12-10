@@ -7581,6 +7581,33 @@ function curveLayoutFixture({basis,prices,now,current,past,plotW}){
     plotW,rowPt:v=>v.toLocaleString('ko-KR')+'원',fallback:'',isWarn:()=>false,groupDone:rows=>rows.every(r=>r.done)};
 }
 
+test('기준가 시작 글자는 기본 자리가 막혀도 평단선 반대편으로 넘어가지 않는다',()=>{
+  const render=setup().ctx.curveForTest;
+  const fixture=curveLayoutFixture({prices:[94000,101333,108667,116000],past:[],now:96820,current:117000,
+    basis:[117000,116700,116400,116100],plotW:323});
+  const labelY=html=>Number(html.match(/<text x="2\.0" y="([\d.]+)" class="bp-t mint" text-anchor="start">94,000원<\/text>/)?.[1]);
+  const html=render(fixture);
+  assert.match(html,/class="bp-avg"/);
+  const avgStartY=Number(html.match(/<path d="M[\d.]+ ([\d.]+)[^"]+" class="bp-avg"/)[1]);
+  const shifted=labelY(html);
+  assert.ok(Number.isNaN(shifted)||shifted-12>=avgStartY,'막힌 시작 가격을 평단선 위에 놓지 않음');
+
+  const noAverage=render({...fixture,past:[],avg:null});
+  assert.doesNotMatch(noAverage,/class="bp-avg"/);
+  const firstY=83; // 이 입력에서 최저 기준가는 가격축 맨 아래에 놓인다.
+  assert.ok(labelY(noAverage)<firstY-12,'평단선이 없으면 기존처럼 기본 자리 위로 이동');
+});
+
+test('기준가 끝 글자만 평단선 반대편의 대체 자리를 거부한다',()=>{
+  const render=setup().ctx.curveForTest;
+  const fixture=curveLayoutFixture({prices:[10000,12000,14000],past:[11000,12000],now:13200,current:12500,
+    basis:[null,null,12725],plotW:323});
+  const html=render({...fixture,pastAt:[null,null]});
+  assert.doesNotMatch(html,/<text [^>]+text-anchor="end">14,000원<\/text>/);
+  assert.match(html,/<text [^>]+text-anchor="start">10,000원<\/text>/);
+  assert.match(html,/<text [^>]+>최종 ₩12725<\/text>/);
+});
+
 test('말풍선은 과거 평단 경로를 피하고 최종 레이블 자리가 없으면 최종 값을 아래에 남긴다',()=>{
   const render=setup().ctx.curveForTest;
   const html=render(curveLayoutFixture({prices:[12738,4334,22284],past:[19917,6002],now:9422,current:12861,

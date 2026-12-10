@@ -1287,7 +1287,7 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
   const haloBox=[mk.x-12,mk.y-12,mk.x+12,mk.y+12],clearHalo=b=>!hit(b,haloBox);
   let tipBox=null;
   const clear=b=>(!tipBox||!hit(b,tipBox))&&clearHalo(b);
-  function placeLabel(positions,boxAt,clearText=clear){
+  function placeLabel(positions,boxAt,clearText=clear,scanFits=()=>true){
     const [left,,right]=boxAt(0);
     const nearby=curves.filter(q=>!q.every(p=>p.x<left-2)&&!q.every(p=>p.x>right+2));
     const free=b=>clearText(b)&&!dotBoxes.some(dot=>hit(b,dot));
@@ -1303,7 +1303,7 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
     let first=100,last=(H-3)*10; // 가격 글자의 최고 기본 위치(y=10)부터 회차 칩 위까지
     function scan(from,dir){
       const end=dir>0?last:first;
-      for(let pos=from;dir*(end-pos)>=0;pos+=dir)if(fits(pos/10))return pos/10;
+      for(let pos=from;dir*(end-pos)>=0;pos+=dir)if(scanFits(boxAt(pos/10))&&fits(pos/10))return pos/10;
       if(dir>0)last=from-1;else first=from+1;
     }
     for(const [y,dir] of positions){
@@ -1319,14 +1319,39 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
   const labelBox=(l,r)=>y=>[l,y-12,r,y+4]; // 12px Pretendard의 기준선 아래까지 포함한다.
   const startBox=labelBox(2,2+textW(startText)),endBox=labelBox(W-textW(endText),W);
   const finText=avgEnd?`최종 ${avgPt(avg.end,avg.exact?.end)}`:"",finBox=labelBox(W-textW(finText),W);
-  function labels(){
-    const sy=mk.k===0?undefined:placeLabel([[main[0].y-12,-1]],startBox);
-    const ey=mk.k===n-1?undefined:placeLabel([flip?[lastP.y+22,1]:[lastP.y-12,-1]],endBox);
+  // 평단 곡선은 구간마다 x와 y가 단조다. 범위 밖은 양 끝 높이를 계속 쓴다.
+  function averageYAt(x){
+    if(x<=avgPts[0].x)return avgPts[0].y;
+    if(x>=avgPts.at(-1).x)return avgPts.at(-1).y;
+    const q=avgCurves.find(q=>q[3].x>=x);
+    let l=0,r=1;
+    for(let i=0;i<32;i++){const m=(l+r)/2;if(at(q,m).x<x)l=m;else r=m;}
+    return at(q,(l+r)/2).y;
+  }
+  function labels(keepBasisSide=false){
+    const start=[[main[0].y-12,-1]],end=[flip?[lastP.y+22,1]:[lastP.y-12,-1]];
+    let sy=mk.k===0?undefined:placeLabel(start,startBox);
+    let ey=mk.k===n-1?undefined:placeLabel(end,endBox);
     let fy;
     if(avgEnd){
       const above=[avgEnd.y-11,-1],below=[Math.min(avgEnd.y+25,H-3),1];
       fy=placeLabel(flip?[above,below]:[below,above],finBox,
         b=>clear(b)&&(sy===undefined||!hit(b,startBox(sy)))&&(ey===undefined||!hit(b,endBox(ey))));
+    }
+    // 말풍선과 최종 평단의 기존 자리를 정한 뒤, 옮겨진 기준가 글자만 같은 쪽에서 다시 찾는다.
+    if(keepBasisSide&&avgCurves.length){
+      function keepSide(y,positions,boxAt,point){
+        if(y===undefined||y===Number(f(positions[0][0])))return y;
+        const side=Math.sign(point.y-averageYAt(point.x));
+        if(!side)return y;
+        const [l,,r]=boxAt(0);
+        const heights=[averageYAt(l),averageYAt(r),...avgPts.filter(p=>l<p.x&&p.x<r).map(p=>p.y)];
+        const edge=side>0?Math.max(...heights):Math.min(...heights);
+        const sameSide=b=>side>0?b[1]>=edge:b[3]<=edge;
+        return sameSide(boxAt(y))?y:placeLabel(positions,boxAt,b=>clear(b)&&(fy===undefined||!hit(b,finBox(fy))),sameSide);
+      }
+      sy=keepSide(sy,start,startBox,main[0]);
+      ey=keepSide(ey,end,endBox,lastP);
     }
     return {sy,ey,fy};
   }
@@ -1390,7 +1415,7 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
   }
   const area=`${mainD} L${f(drawEnd.x)} ${H} L${f(drawStart.x)} ${H}Z`;
   tipBox=place[1];
-  const {sy,ey,fy}=labels();
+  const {sy,ey,fy}=labels(true);
   let marks="";
   const avgCaption=avgEnd&&fy===undefined?`<p class="bp-average-note">${avg.converted?"환산 ":""}최종 평단(보유 포함) <b>${escA(avgPt(avg.end,avg.exact?.end))}</b></p>`:"";
   if(sy!==undefined)marks+=txt(2,sy,escA(startText),"bp-t mint","start");
