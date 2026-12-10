@@ -468,7 +468,9 @@ async function fetchPlannerPrices(cfg,force,same,expected){
         priceStatus();return !!chartsChanged;
       }
       if(response.status===404){
-        if(!plannerPriceReadCurrent(cfg,read)||await assets?.priceReadUnclear?.(cfg,read)||!same())return false;
+        if(!plannerPriceReadCurrent(cfg,read)||await assets?.priceReadUnclear?.(cfg,read)||!same()){
+          if(same())priceStatus();return false;
+        }
         outcome.confirmed=true;
         let had=!!priceData||plannerCharts?.repo===cfg.repo;
         if(plannerCharts?.repo===cfg.repo)plannerCharts=null;
@@ -481,7 +483,9 @@ async function fetchPlannerPrices(cfg,force,same,expected){
       }
       if(!response.ok)throw Error(`시세 읽기 실패 (${response.status})`);
       let doc;try{doc=JSON.parse(text);}catch{throw Error("시세 파일을 읽을 수 없습니다.");}
-      if(!same()||!plannerPriceReadCurrent(cfg,read)||await assets?.priceReadUnclear?.(cfg,read)||!same())return false;
+      if(!same()||!plannerPriceReadCurrent(cfg,read)||await assets?.priceReadUnclear?.(cfg,read)||!same()){
+        if(same())priceStatus();return false;
+      }
       outcome.confirmed=!!(doc&&doc.stocks&&typeof doc.stocks==="object"&&!Array.isArray(doc.stocks));
       return acceptPlannerPrices(cfg,doc,response.headers?.get?.("ETag")||"",chartDiskAtRequest,read);
     };
@@ -536,7 +540,7 @@ async function refreshPrices(){
     const apply=async outcome=>{
       if(!same())throw Error("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");
       if(assets?.manualPriceReadCurrent&&(!assets.manualPriceReadCurrent(cfg,result.doc,result.read)||await assets.priceReadUnclear(cfg,result.read)||!same())){
-        priceStatus();return;
+        priceStatus(priceCollectionDeferred);return;
       }
       // 내 파일 조회보다 먼저 나간 요청만 취소한다. 나중에 발행한 조회는 404나 파일 교체를 확인할 수 있다.
       if(plannerPriceRead?.read<=result.read)plannerPriceRead=null;

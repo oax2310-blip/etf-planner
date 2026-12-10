@@ -439,7 +439,9 @@ async function refreshPrices(){
     await finishPriceRead(cfg,ticket,async outcome=>{
       applied=true;
       if(!current())throw Error("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");
-      if(!manualPriceReadCurrent(cfg,result.doc,result.read)||await priceReadUnclear(cfg,result.read)||!current()){reloadPriceCache();return;}
+      if(!manualPriceReadCurrent(cfg,result.doc,result.read)||await priceReadUnclear(cfg,result.read)||!current()){
+        reloadPriceCache();priceLine(priceCollectionDeferred);return;
+      }
       outcome.confirmed=true;const changed=acceptPrices(cfg,result.doc,result.etag,false,result.read,{manual:true});
       if(changed)emit("change");
       if(!priceMessage)priceLine(missingPriceMessage()||result.message||`시세 불러오기 완료${prices?.updatedAt?` · 최근 수집 ${new Date(prices.updatedAt).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}`:""}`);

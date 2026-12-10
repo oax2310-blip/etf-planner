@@ -725,13 +725,15 @@ test('자산 시세 수집은 연결 전 요청하지 않고 수집 결과가 �
   await store.refreshPrices();assert.equal(requests,0);assert.match(store.priceMessage,/연결해 주세요/);
   connect(storage);store.acceptPrices(store.config(),quotes(100));const cached=storage.get('etf-planner-assets-prices');await store.refreshPrices();
   assert.equal(requests,60);assert.equal(store.prices.stocks.AAA.close,100);assert.deepEqual(priceFileCache(storage.get('etf-planner-assets-prices')),priceFileCache(cached));
+  const issued=JSON.parse(storage.get('etf-planner-assets-prices')).futuresIssued;
+  assert.deepEqual(issued.pending,[]);assert.equal(Object.hasOwn(issued,'uncertain'),false);
   assert.match(store.priceMessage,/수집 완료를 아직 확인하지 못했습니다/);assert.doesNotMatch(store.priceMessage,/불러오기 완료/);assert.equal(store.priceRefreshing,false);
 });
 
 test('자산 시세 수동 조회 중 중복 클릭과 자동 동기화는 요청을 겹치지 않는다',async()=>{
   let release,requests=0;const {store,storage}=setup(fake(),async()=>{requests++;await new Promise(resolve=>release=resolve);return priceReply(150);});connect(storage);
   const work=store.refreshPrices();assert.equal(store.priceRefreshing,true);assert.match(store.priceMessage,/수집/);
-  for(let i=0;i<20&&!release;i++)await Promise.resolve();
+  await waitFor(()=>release);
   await store.refreshPrices();await store.sync();assert.equal(requests,1);assert.equal(store.status.again,true);
   release();await work;assert.equal(store.priceRefreshing,false);assert.equal(store.status.state,'pending');
   let finish;const syncing=setup(fake(),async()=>{await new Promise(resolve=>finish=resolve);return json({private:false});});connect(syncing.storage);
