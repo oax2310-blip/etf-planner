@@ -1,6 +1,6 @@
 // 즉시수집: 수집 저장소의 Issues 전용 토큰으로 요청 ID만 보내고 데이터 토큰으로 결과만 읽는다.
 // 두 토큰은 교환하지 않는다. 실패 시 Contents/Actions 권한 요청이나 dispatch로의 우회가 없다.
-async function collectPricesNow(cfg, progress=()=>{}, same=()=>true, dispatch=send=>({response:send()})){
+async function collectPricesNow(cfg, progress=()=>{}, same=()=>true, dispatch=send=>({response:send()}),discard=()=>{}){
   const trigger=repoSecurity.requestConfig(cfg),requestId=crypto.randomUUID(), path=`/repos/${cfg.repo}`;
   const waitingMessage="시세 수집 완료를 아직 확인하지 못했습니다. 잠시 후 다시 불러오거나 데이터 저장소의 수집 작업 상태를 확인해 주세요.";
   const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),300000);
@@ -33,15 +33,18 @@ async function collectPricesNow(cfg, progress=()=>{}, same=()=>true, dispatch=se
       // 응답이 오기 전에 다른 탭이 새 파일이나 삭제를 확인할 수 있어 발송 시 순번을 남긴다.
       const {read,response}=await dispatch(()=>request("/contents/etf-planner-prices.json",
         {headers:{Accept:"application/vnd.github.raw+json",...(etag?{"If-None-Match":etag}:{})}}));
-      const r=await response;
-      if(r.status===304||r.status===404)continue; // 첫 수집은 아직 파일이 없을 수 있다.
-      if(!r.ok)throw Error(`시세 읽기 실패 (${r.status})`);
-      let doc;try{doc=JSON.parse(await r.text());}catch{throw Error("시세 파일을 읽을 수 없습니다.");}
-      check();etag=r.headers?.get?.("ETag")||"";
-      const receipt=Array.isArray(doc?.collectionRequests)?doc.collectionRequests.find(e=>e?.id===requestId):null;
-      if(!receipt)continue; // 예약 수집이나 다른 기기의 결과를 내 요청의 완료로 표시하지 않는다.
-      if(!doc.stocks||typeof doc.stocks!=="object"||Array.isArray(doc.stocks))throw Error("시세 파일 형식을 확인할 수 없습니다.");
-      return {doc,etag,read,message:receipt.failed?"시세 수집 완료 · 일부 조회 실패(마지막 시세 유지)":""};
+      let found=false;
+      try{
+        const r=await response;
+        if(r.status===304||r.status===404)continue; // 첫 수집은 아직 파일이 없을 수 있다.
+        if(!r.ok)throw Error(`시세 읽기 실패 (${r.status})`);
+        let doc;try{doc=JSON.parse(await r.text());}catch{throw Error("시세 파일을 읽을 수 없습니다.");}
+        check();etag=r.headers?.get?.("ETag")||"";
+        const receipt=Array.isArray(doc?.collectionRequests)?doc.collectionRequests.find(e=>e?.id===requestId):null;
+        if(!receipt)continue; // 예약 수집이나 다른 기기의 결과를 내 요청의 완료로 표시하지 않는다.
+        if(!doc.stocks||typeof doc.stocks!=="object"||Array.isArray(doc.stocks))throw Error("시세 파일 형식을 확인할 수 없습니다.");
+        found=true;return {doc,etag,read,message:receipt.failed?"시세 수집 완료 · 일부 조회 실패(마지막 시세 유지)":""};
+      }finally{if(!found)await discard(read);}
     }
     throw Error(waitingMessage);
   }finally{clearTimeout(timer);}

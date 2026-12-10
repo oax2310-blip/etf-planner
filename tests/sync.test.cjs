@@ -2672,6 +2672,51 @@ test('발송 순번 저장만 잠시 실패하면 네 조합에서 200·404를 �
   }
 });
 
+test('유효한 304의 공유 확인 쓰기가 실패하면 모든 탭 조합의 늦은 200·404를 보류한다',async()=>{
+  for(const from of ['assets','planner'])for(const to of ['assets','planner'])for(const status of [404,200]){
+    const f=await priceConfirmationTabs({skew:150}),old=f.cache(),chart=f.h.items.get(CHART_KEY);
+    f.h.server.prices={etag:'"unverified-old"',text:JSON.stringify(f.doc(1230))};
+    const waiting=f.issue(0,from,status===404?404:0,true);await f.started(0);
+    let failed=0;
+    const restore=failStorageWrites(f.tabs[1],[sharedPricesKey],(_,value)=>{
+      if(JSON.parse(value).futuresPoll===old.futuresPoll)return false;
+      failed++;return failed===1;
+    });
+    f.h.server.prices=f.original;await f.issue(1,to,0);restore();
+    assert.deepEqual([f.requests[1].etag,f.requests[1].status],['"current"',304]);
+    assert.equal(failed,1,'발행 예약은 성공하고 유효 304 확인 쓰기에만 실패');
+    assert.deepEqual(f.cache(),old,'다른 탭이 보는 확인 번호나 파일은 아직 그대로');
+    // 나중에 통신에 실패하더라도 아직 기록하지 못한 선행 확인의 근거는 지우지 않는다.
+    await f.issue(2,'assets',503);
+    await f.release(0);await waiting;
+    assert.deepEqual(f.cache(),old,`${from} → ${to}: 늦은 ${status}`);
+    assert.equal(f.h.items.get(CHART_KEY),chart);
+    f.h.server.prices={etag:'"recovered"',text:JSON.stringify(f.doc(1420))};
+    await f.issue(0,from,0);
+    assert.equal(f.cache().futures[f.month].close,1420,'성공한 새 파일 조회로 복구');
+    assert.deepEqual(JSON.parse(f.h.items.get(sharedPricesKey)).futuresIssued.pending,[]);
+  }
+});
+
+test('자산 200·404 적용 쓰기에 실패해도 다른 탭의 늦은 파일이 먼저 확인한 캐시를 바꾸지 않는다',async()=>{
+  for(const latest of [404,200]){
+    const f=await priceConfirmationTabs(),old=f.cache();
+    f.h.server.prices={etag:'"unverified-old"',text:JSON.stringify(f.doc(1230))};
+    const waiting=f.issue(0,'planner',0,true);await f.started(0);
+    const restore=failStorageWrites(f.tabs[1],[sharedPricesKey],(_,value)=>JSON.parse(value).futuresPoll!==old.futuresPoll);
+    f.h.server.prices={etag:'"replacement"',text:JSON.stringify(f.doc(1420))};
+    await f.issue(1,'assets',latest===404?404:0);restore();
+    await f.release(0);await waiting;
+    assert.deepEqual(f.cache(),old);
+    const memory=vm.runInContext('assetStore.futuresPriceCache',f.tabs[1].context);
+    if(latest===404)assert.equal(memory.futuresFileMissing,true);
+    else assert.equal(memory.futures[f.month].close,1420);
+    await f.issue(2,'planner',latest===404?404:0);
+    if(latest===404)assert.equal(f.cache().futuresFileMissing,true);
+    else assert.equal(f.cache().futures[f.month].close,1420);
+  }
+});
+
 test('시세 잠금이 한 번 거절되면 발송하지 않고 다음 정상 확인으로 복구한다',async()=>{
   for(const route of ['assets','planner']){
     const f=await priceConfirmationTabs(),old=f.cache();
