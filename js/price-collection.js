@@ -30,7 +30,7 @@ async function collectPricesNow(cfg, progress=()=>{}, same=()=>true, beginRead=(
         let result;try{result=JSON.parse(state.body);}catch{}
         if(result?.request_id===requestId&&["failed","rate-limited","duplicate-request"].includes(result.status))throw Error(result.status==="rate-limited"?"즉시수집 요청이 많습니다. 1분 후 다시 시도해 주세요.":"수집 작업이 완료되지 않았습니다. 마지막 시세를 유지합니다. 수집 저장소의 작업 상태를 확인해 주세요.");
       }}
-      const read=beginRead(); // 이 응답을 기다리는 사이 다른 탭이 새 파일 또는 404를 확인할 수 있다.
+      const read=await beginRead();check(); // 이 응답을 기다리는 사이 다른 탭이 새 파일 또는 404를 확인할 수 있다.
       const r=await request("/contents/etf-planner-prices.json",{headers:{Accept:"application/vnd.github.raw+json",...(etag?{"If-None-Match":etag}:{})}});
       if(r.status===304||r.status===404)continue; // 첫 수집은 아직 파일이 없을 수 있다.
       if(!r.ok)throw Error(`시세 읽기 실패 (${r.status})`);

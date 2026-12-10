@@ -1,5 +1,12 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
+// 조회 발행 예약은 파일 내용과 마지막 성공 확인을 바꾸지 않는다.
+const priceFileCache=raw=>{
+  const parsed=JSON.parse(raw??'null');
+  if(!parsed)return parsed;
+  const {futuresIssued,...file}=parsed;
+  return file;
+};
 const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
@@ -142,7 +149,7 @@ test('자산 저장 실패 중 두 번 수정·동기화해도 옛 기기 기준
   h.context.localStorage.setItem=setItem;h.store.saveSection('allocation');
   assert.equal(h.store.localSaveFailed,false);assert.deepEqual(JSON.parse(h.storage.get(BASE)),remote);
   assert.equal(events.filter(type=>type==='local-save').length,2);
-  assert.equal(h.storage.get('etf-planner-assets-recovery'),recovery);assert.equal(h.storage.get('etf-planner-assets-prices'),cache);
+  assert.equal(h.storage.get('etf-planner-assets-recovery'),recovery);assert.deepEqual(priceFileCache(h.storage.get('etf-planner-assets-prices')),priceFileCache(cache));
 });
 
 test('자산 기준 저장만 실패해도 업로드는 성공하고 다음 기기 저장에서 기준·경고를 회복한다',async()=>{
@@ -707,7 +714,7 @@ test('자산 수동 시세 조회 실패는 마지막 시세를 유지하고 다
   const {store,storage}=setup(fake(),async()=>reply());connect(storage);store.acceptPrices(store.config(),quotes(100),'"cached"');
   const cached=storage.get('etf-planner-assets-prices'),original=storage.get(KEY);
   for(const failed of [()=>new Response('',{status:500}),()=>new Response('broken JSON'),()=>json({stocks:[]}),()=>{throw new TypeError('Failed to fetch');}]){
-    reply=failed;await store.refreshPrices();assert.equal(storage.get('etf-planner-assets-prices'),cached);assert.equal(store.prices.stocks.AAA.close,100);
+    reply=failed;await store.refreshPrices();assert.deepEqual(priceFileCache(storage.get('etf-planner-assets-prices')),priceFileCache(cached));assert.equal(store.prices.stocks.AAA.close,100);
     assert.match(store.priceMessage,/시세 확인 실패/);assert.equal(store.priceRefreshing,false);assert.equal(storage.get(KEY),original);
   }
   reply=()=>priceReply(150);await store.refreshPrices();assert.equal(store.prices.stocks.AAA.close,150);assert.match(store.priceMessage,/시세 불러오기 완료/);
@@ -717,7 +724,7 @@ test('자산 시세 수집은 연결 전 요청하지 않고 수집 결과가 �
   let requests=0;const {store,storage}=setup(fake(),async()=>{requests++;return new Response('',{status:404});});
   await store.refreshPrices();assert.equal(requests,0);assert.match(store.priceMessage,/연결해 주세요/);
   connect(storage);store.acceptPrices(store.config(),quotes(100));const cached=storage.get('etf-planner-assets-prices');await store.refreshPrices();
-  assert.equal(requests,60);assert.equal(store.prices.stocks.AAA.close,100);assert.equal(storage.get('etf-planner-assets-prices'),cached);
+  assert.equal(requests,60);assert.equal(store.prices.stocks.AAA.close,100);assert.deepEqual(priceFileCache(storage.get('etf-planner-assets-prices')),priceFileCache(cached));
   assert.match(store.priceMessage,/수집 완료를 아직 확인하지 못했습니다/);assert.doesNotMatch(store.priceMessage,/불러오기 완료/);assert.equal(store.priceRefreshing,false);
 });
 
@@ -738,7 +745,7 @@ test('자산 수동 시세 조회 중 연결을 바꾸면 이전 시세·404·�
     store.acceptPrices(store.config(),quotes(100),'"cached"');const cached=storage.get('etf-planner-assets-prices'),work=store.refreshPrices();
     for(let i=0;i<100&&!release;i++)await Promise.resolve(); // 즉시수집은 Issues 요청·상태 확인 뒤 시세 파일을 읽으므로 응답 대기 함수가 생길 때까지 기다린다(생기면 바로 멈춤).
     storage.set('etf-planner-github-token','different-fake-token');release();await work;
-    assert.equal(storage.get('etf-planner-assets-prices'),cached);assert.equal(store.prices.stocks.AAA.close,100);
+    assert.deepEqual(priceFileCache(storage.get('etf-planner-assets-prices')),priceFileCache(cached));assert.equal(store.prices.stocks.AAA.close,100);
     assert.match(store.priceMessage,/연결 설정이 바뀌었습니다/);assert.equal(store.priceRefreshing,false);
   }
 });
@@ -1104,8 +1111,8 @@ test('실제 자산 자동 동기화는 같은 수집 시각의 파일 교체와
     await h.store.sync();
     assert.equal(!!projectedFutureRead(h)?.futures[futureReadMonth],hasMonth,which);
     if(reply===304||reply===503){
-      const {futuresPoll:confirmed,...unchanged}=JSON.parse(h.storage.get(futureCacheKey));
-      const {futuresPoll:previousPoll,...previousFile}=JSON.parse(previous);
+      const {futuresPoll:confirmed,...unchanged}=priceFileCache(h.storage.get(futureCacheKey));
+      const {futuresPoll:previousPoll,...previousFile}=priceFileCache(previous);
       assert.deepEqual(unchanged,previousFile);
       if(reply===304)assert.ok(confirmed>previousPoll);else assert.equal(confirmed,previousPoll);
       assert.ok(!events.includes('change'));
@@ -1221,6 +1228,6 @@ test('응답 ETag가 다르거나 통신 실패라면 확인 순서는 그대로
     seedFutureRead(h);h.storage.set(BASE,JSON.stringify(original));
     const before=h.storage.get(futureCacheKey);
     await h.store.sync();
-    assert.equal(h.storage.get(futureCacheKey),before);
+    assert.deepEqual(priceFileCache(h.storage.get(futureCacheKey)),priceFileCache(before));
   }
 });
