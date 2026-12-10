@@ -29,7 +29,8 @@ test('현재가 말풍선은 평단 점이 있는 위쪽 대신 옆으로 옮긴
   const html=card({held:11000,now:10000});
   assert.equal(position(html),'sr');
   assert.equal((html.match(/class="bp-avg-dot"/g)||[]).length,2);
-  assert.deepEqual(labels(html),['₩9000','₩12000','최종 ₩10777']);
+  // 시작 글자의 기본 자리는 막혀 있고, 예전 대체 자리는 평단선 위다.
+  assert.deepEqual(labels(html),['₩12000','최종 ₩10777']);
 });
 
 test('위 말풍선이 면이나 평단과 겹치고 다른 자리가 없으면 SVG 앞으로 올린다',()=>{
