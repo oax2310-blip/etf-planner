@@ -17,7 +17,7 @@ const estimatedValue=(r,i)=>{
 const roundedWon=value=>`${Math.round(value).toLocaleString('ko-KR')}원`;
 
 // 실제 렌더·입력 핸들러와 자산 반영 코드를 함께 실행한다. DOM은 입력값·이벤트를 담는 최소 대역이다.
-function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,manual=false,manualShares=8,manualAmount=8.9,ma=null,names=['25선'],wait=null,tracking=false,trackingPrice=10000,trackingCurrency='KRW',missingTracking=false,manualTrackingPrice=null,fx=1000,bitcoin=false,realStore=false,storageFailure=false,dismissed=null,cachedPrices=false,interactiveFocus=false,completionHistory=false,seed=null,snapshotWrites=null,locks=null,changeOnDetach=false,inspectAverage=null}={}){
+function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,manual=false,manualShares=8,manualAmount=8.9,ma=null,names=['25선'],wait=null,tracking=false,trackingPrice=10000,trackingCurrency='KRW',missingTracking=false,manualTrackingPrice=null,fx=1000,bitcoin=false,realStore=false,storageFailure=false,dismissed=null,cachedPrices=false,interactiveFocus=false,completionHistory=false,seed=null,snapshotWrites=null,locks=null,changeOnDetach=false,inspectAverage=null,inspectCurveSide=null}={}){
   const ticker=bitcoin?'BTC-USD':currency==='USD'?'AAA':'111111',item={id:'a',name:'테스트 종목',ticker,shares:bitcoin?0.01:legacy?19:10,amount:0,
     buyPlan:wait?{wait:{line:wait},notify:{stages:true}}:manual?{stages:[{id:'s',price,...(manualShares===null?{}:{shares:manualShares}),amount:manualAmount}]}:{lines:{names,...(end===null?{}:{end}),budget}}};
   if(currency==='USD')item.buyPlan.currency='USD';
@@ -110,6 +110,7 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
   if(realStore)Object.assign(ctx,{setInterval(){},addEventListener(){}});
   if(locks)ctx.navigator={locks};
   if(inspectAverage)ctx.inspectAverage=inspectAverage;
+  if(inspectCurveSide)ctx.inspectCurveSide=inspectCurveSide;
   const code=['gold-estimate.js','money-input.js','ma-ladder.js','prices.js','price-chart.js','price-chart-view.js','data-validation.js','assets-calc.js',...(completionHistory?['purchase-history.js','split-adjust.js']:[]),...(realStore?[...(locks?['trade-storage.js']:[]),'assets-store.js']:[]),'alloc-link.js','rebuy.js','stock-names.js','item-search.js','purchases.js'].map(f=>{
     let source=fs.readFileSync(path.join(__dirname,'../js',f),'utf8');
     // 계산·시각 판정 결과는 렌더 입구에서 그대로 읽는다. 표식/안내 제거 이후에도 기존 계산 회귀를 유지한다.
@@ -117,6 +118,14 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
     const historicalOf=`).replace('  const nextX=future[0]?.x', `  globalThis.historyGroups=pts.flatMap(({pastIndex:i})=>past[i]?[{...past[i],i,label:rows[i].label,text:avgPt(past[i].v,past[i].exact)}]:[]);
   const nextX=future[0]?.x`).replace('    const chartCard=', `    globalThis.forecastReason=avg.reason;
     const chartCard=`);
+    // 기존 충돌 검사도 같은 후보를 막으므로 SVG와 함께 실제 keepSide 분기·판정을 관찰한다.
+    // 테스트 VM에 관찰만 연결하며 검사 순서나 반환값은 바꾸지 않는다.
+    if(f==='purchases.js'&&inspectCurveSide){
+      const side='const side=Math.sign(point.y-averageYAt(point.x));',candidate=/const sameSide=b=>([^;]+);/;
+      assert.ok(source.includes(side));assert.match(source,candidate);
+      source=source.replace(side,'inspectCurveSide.check?.(point);'+side).replace(candidate,
+        'const sameSide=b=>{const accepted=$1;inspectCurveSide.candidate?.(point,b,accepted);return accepted;};');
+    }
     // 테스트 VM에서만 실제 렌더가 받은 평단 결과를 읽는다. 반환값과 앱 소스는 변경하지 않는다.
     return f==='purchases.js'&&inspectAverage?source.replace('return {render:renderPurchases,',
       'const originalAverage=purchaseAverages;purchaseAverages=args=>{const value=originalAverage(args);inspectAverage(value);return value;};\nreturn {render:renderPurchases,'):source;
@@ -7606,6 +7615,34 @@ test('기준가 끝 글자만 평단선 반대편의 대체 자리를 거부한�
   assert.doesNotMatch(html,/<text [^>]+text-anchor="end">14,000원<\/text>/);
   assert.match(html,/<text [^>]+text-anchor="start">10,000원<\/text>/);
   assert.match(html,/<text [^>]+>최종 ₩12725<\/text>/);
+});
+
+test('기준가 시작 글자의 기본 자리는 평단선 반대편이어도 같은 쪽 검사를 건너뛴다',()=>{
+  const checked=[];
+  const {ctx}=setup({inspectCurveSide:{check:point=>checked.push(point.x)}});
+  checked.length=0;
+  const html=ctx.curveForTest(curveLayoutFixture({prices:[13600,7400,7600],past:[14100,7600],now:8300,current:5000,
+    basis:[null,null,13500],plotW:323}));
+  const startY=Number(html.match(/<path d="M24\.0 ([\d.]+)[^"]+" class="bp-line"/)?.[1]);
+  const averageY=Number(html.match(/<path d="M24\.0 ([\d.]+)[^"]+" class="bp-avg"/)?.[1]);
+  const labelY=Number(html.match(/<text x="2\.0" y="([\d.]+)" class="bp-t mint" text-anchor="start">13,600원<\/text>/)?.[1]);
+  assert.equal(labelY,Number((startY-12).toFixed(1)),'기본 위치 그대로 표시');
+  assert.ok(startY>averageY&&labelY+4<averageY,'기준가 점은 점선 아래, 기본 글자 상자는 위');
+  assert.ok(!checked.includes(24),'기본 자리에는 같은 쪽 검사를 실행하지 않음');
+});
+
+test('옮긴 기준가 글자는 가운데가 비어도 폭 전체에서 평단선의 같은 쪽이어야 한다',()=>{
+  const decisions=[];
+  const {ctx}=setup({inspectCurveSide:{candidate:(point,box,accepted)=>{
+    if(point.x===24&&Math.round((box[1]+12)*10)===418)decisions.push(accepted);
+  }}});
+  decisions.length=0;
+  // 후보 아랫변 45.8px: 가운데 평단선은 약 58.6px 아래지만 글자 폭 안의 절점은 약 42.3px까지 올라온다.
+  const html=ctx.curveForTest(curveLayoutFixture({prices:[17000,13000,7000,7000,17000],past:[11000],now:13000,current:15000,
+    basis:[null,8000,19000,13000,14000],plotW:240}));
+  assert.ok(decisions.length,'실제 자리 탐색이 후보를 검사함');
+  assert.ok(decisions.every(accepted=>!accepted),'가운데가 비어도 폭 안에서 선을 넘는 후보는 거부');
+  assert.doesNotMatch(html,/<text x="2\.0" y="41\.8" class="bp-t mint" text-anchor="start">17,000원<\/text>/);
 });
 
 test('말풍선은 과거 평단 경로를 피하고 최종 레이블 자리가 없으면 최종 값을 아래에 남긴다',()=>{
