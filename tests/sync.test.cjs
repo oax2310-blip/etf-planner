@@ -2308,3 +2308,164 @@ test('재시작·체결 경합에서 서로 바꾼 증거금률은 선택한 기
     }
   }
 });
+
+test('플래너 일반 조회가 앞선 자산 404 이후 복구하고 304·오류는 기존 응답을 유지한다',async()=>{
+  const {h,run,raw}=await sharedChartPrices();
+  const month='202612',day='2026-12-10';
+  const doc={...raw,updatedAt:day+'T02:00:00Z',futures:{[month]:{kind:'달러선물',asOf:day,close:1350,ma:{}}}};
+  const remote=(etag,value)=>({etag,text:JSON.stringify(value)});
+  const source=()=>run('futuresMarginPriceSource(priceData,assetStore.futuresPriceCache,assetStore.priceRepo)?.futures["202612"]?.close');
+  h.server.prices=remote('"future"',doc);
+  await run('readPrices()');
+  assert.equal(source(),1350);
+  run('assetStore.acceptPrices(assetStore.config(),null)');
+  assert.equal(source(),undefined);
+  h.server.priceStatus=503;await run('readPrices()');
+  assert.equal(source(),undefined);
+  h.server.priceStatus=0;await run('readPrices()');
+  assert.equal(source(),1350,'같은 ETag라도 404 복구에는 원문이 필요');
+  h.server.priceStatus=304;await run('readPrices()');
+  assert.equal(source(),1350);
+  h.server.priceStatus=404;await run('readPrices()');
+  assert.equal(source(),undefined);
+  assert.equal(run('assetStore.prices'),null);
+  assert.equal(run('assetStore.futuresPriceCache.futuresFileMissing'),true);
+});
+
+test('다른 탭에서 새 응답을 받은 뒤 늦은 플래너 200·404는 양쪽 시세와 차트에 쓰지 않는다',async()=>{
+  for(const status of [200,404]){
+    let release,hold=false;
+    const {h,run,raw}=await sharedChartPrices(async(url,options,request)=>{
+      const response=await request(url,options);
+      if(hold&&new URL(url).pathname===PRICE_FILE){
+        hold=false;return new Promise(resolve=>{release=()=>resolve(response);});
+      }
+      return response;
+    });
+    const month='202612',day='2026-12-10';
+    const doc=close=>({...raw,updatedAt:day+'T02:00:00Z',futures:{[month]:{kind:'달러선물',asOf:day,close,ma:{}}}});
+    h.server.prices={etag:'"delayed"',text:JSON.stringify(doc(1300))};
+    h.server.priceStatus=status===404?404:0;hold=true;
+    const delayed=run('readPrices()');await waitFor(()=>release);
+    h.server.priceStatus=0;h.server.prices={etag:'"fresh"',text:JSON.stringify(doc(1350))};
+    const peer=harness({connect:true,items:h.items,server:h.server,assetRecord:h.server.assetRecord});
+    await peer.restored();
+    const caches=['etf-planner-prices','etf-planner-assets-prices',CHART_KEY],saved=caches.map(key=>h.items.get(key));
+    assert.equal(JSON.parse(saved[0]).futures[month].close,1350);
+    assert.equal(JSON.parse(saved[1]).futures[month].close,1350);
+    release();await delayed;
+    assert.deepEqual(caches.map(key=>h.items.get(key)),saved,`늦은 ${status}는 다른 탭이 확인한 같은 파일을 덮지 않음`);
+  }
+});
+
+test('플래너 즉시수집의 늦은 결과는 읽기 시작 뒤 확인한 404를 되돌리지 않는다',async()=>{
+  const {h,run,finish}=await collectionAfterOwnChartWrite();
+  h.server.priceStatus=404;
+  await run('readPrices()');
+  assert.equal(run('assetStore.futuresPriceCache.futuresFileMissing'),true);
+  const recover=await finish();
+  assert.ok(!h.items.has('etf-planner-prices'));
+  assert.equal(run('assetStore.futuresPriceCache.futuresFileMissing'),true);
+  assert.equal(run('assetStore.prices'),null);
+  recover();
+  h.server.priceStatus=0;
+  await h.elements.get('refreshPricesBtn').onclick();
+  assert.equal(run('assetStore.prices.stocks.FAKEA.close'),130,'404 이후 새로 보낸 내 수집본 조회는 복구 가능');
+});
+
+test('같은 탭에서 수동 조회 뒤 시작한 자동 404가 더 늦게 끝나도 파일 없음으로 반영한다',async()=>{
+  let release200,release404,hold200=false,hold404=false;
+  const {h,run,raw}=await sharedChartPrices(async(url,options,request)=>{
+    const response=await request(url,options);
+    if(new URL(url).pathname===PRICE_FILE){
+      if(hold200&&response.status===200){hold200=false;return new Promise(resolve=>{release200=()=>resolve(response);});}
+      if(hold404&&response.status===404){hold404=false;return new Promise(resolve=>{release404=()=>resolve(response);});}
+    }
+    return response;
+  });
+  const month='202612',day='2026-12-10';
+  const current={...raw,updatedAt:day+'T02:00:00Z',futures:{[month]:{kind:'달러선물',asOf:day,close:1350,ma:{}}}};
+  h.items.set('etf-planner-collection-request-token','fake-issues-token');
+  h.items.set('etf-planner-collection-data-repo',REPO);
+  h.items.set('etf-planner-sync-base:'+REPO,run('dataSnapshot()'));
+  run('loadConfig()');
+  h.server.prices={etag:'"manual"',text:JSON.stringify(current)};
+  hold200=true;
+  const manual=h.elements.get('refreshPricesBtn').onclick();await waitFor(()=>release200);assert.ok(release200);
+  h.server.priceStatus=404;hold404=true;
+  const latest=run('readPrices()');await waitFor(()=>release404);assert.ok(release404);
+  release200();await manual;
+  assert.equal(JSON.parse(h.items.get('etf-planner-prices')).futures[month].close,1350);
+  release404();await latest;
+  assert.equal(h.items.has('etf-planner-prices'),false,'수동 조회보다 나중에 시작한 404는 유지한다');
+  assert.equal(JSON.parse(h.items.get('etf-planner-assets-prices')).futuresFileMissing,true);
+});
+test('다른 탭에서 더 나중에 받은 404는 먼저 시작한 수동 응답을 대체한다',async()=>{
+  let release200,release404,hold200=false;
+  const {h,run,raw}=await sharedChartPrices(async(url,options,request)=>{
+    const response=await request(url,options);
+    if(new URL(url).pathname===PRICE_FILE){
+      if(hold200&&response.status===200){hold200=false;return new Promise(resolve=>{release200=()=>resolve(response);});}
+    }
+    return response;
+  });
+  const month='202612',day='2026-12-10';
+  const current={...raw,updatedAt:day+'T02:00:00Z',futures:{[month]:{kind:'달러선물',asOf:day,close:1350,ma:{}}}};
+  h.items.set('etf-planner-collection-request-token','fake-issues-token');
+  h.items.set('etf-planner-collection-data-repo',REPO);
+  h.items.set('etf-planner-sync-base:'+REPO,run('dataSnapshot()'));
+  run('loadConfig()');
+  h.server.prices={etag:'"manual"',text:JSON.stringify(current)};
+  hold200=true;
+  const manual=h.elements.get('refreshPricesBtn').onclick();await waitFor(()=>release200);assert.ok(release200);
+  h.server.priceStatus=404;
+  const peer=harness({connect:true,items:h.items,server:h.server,assetRecord:h.server.assetRecord,
+    fetcher:async(url,options,request)=>{
+      const response=await request(url,options);
+      if(new URL(url).pathname===PRICE_FILE&&response.status===404)return new Promise(resolve=>{release404=()=>resolve(response);});
+      return response;
+    }});
+  const latest=peer.restored();await waitFor(()=>release404);assert.ok(release404);
+  release200();await manual;
+  assert.equal(JSON.parse(h.items.get('etf-planner-prices')).futures[month].close,1350);
+  release404();await latest;
+  assert.equal(h.items.has('etf-planner-prices'),false,'수동 조회보다 나중에 시작한 404는 유지한다');
+  assert.equal(JSON.parse(h.items.get('etf-planner-assets-prices')).futuresFileMissing,true);
+});
+test('동일 시각 수동 응답을 고른 뒤에도 이미 확인한 더 나중 자동 200의 순서는 유지한다',async()=>{
+  let release200,release404,hold200=false;
+  const {h,run,raw}=await sharedChartPrices(async(url,options,request)=>{
+    const response=await request(url,options);
+    if(new URL(url).pathname===PRICE_FILE){
+      if(hold200&&response.status===200){hold200=false;return new Promise(resolve=>{release200=()=>resolve(response);});}
+    }
+    return response;
+  });
+  const month='202612',day='2026-12-10';
+  const current={...raw,updatedAt:day+'T02:00:00Z',futures:{[month]:{kind:'달러선물',asOf:day,close:1350,ma:{}}}};
+  h.items.set('etf-planner-collection-request-token','fake-issues-token');
+  h.items.set('etf-planner-collection-data-repo',REPO);
+  h.items.set('etf-planner-sync-base:'+REPO,run('dataSnapshot()'));
+  run('loadConfig()');
+  h.server.prices={etag:'"manual"',text:JSON.stringify(current)};
+  hold200=true;
+  const manual=h.elements.get('refreshPricesBtn').onclick();await waitFor(()=>release200);assert.ok(release200);
+  h.server.priceStatus=404;
+  const peer=harness({connect:true,items:h.items,server:h.server,assetRecord:h.server.assetRecord,
+    fetcher:async(url,options,request)=>{
+      const response=await request(url,options);
+      if(new URL(url).pathname===PRICE_FILE&&response.status===404)return new Promise(resolve=>{release404=()=>resolve(response);});
+      return response;
+    }});
+  const latest=peer.restored();await waitFor(()=>release404);assert.ok(release404);
+  h.server.priceStatus=0;
+  h.server.prices={etag:'"ordinary-latest"',text:JSON.stringify(current)};
+  const freshest=harness({connect:true,items:h.items,server:h.server,assetRecord:h.server.assetRecord});
+  await freshest.restored();
+  assert.equal(JSON.parse(h.items.get('etf-planner-prices')).etag,'"ordinary-latest"');
+  release200();await manual;
+  assert.equal(JSON.parse(h.items.get('etf-planner-prices')).futures[month].close,1350);
+  release404();await latest;
+  assert.equal(h.items.has('etf-planner-prices'),true,'수동 응답 표시는 이미 확인한 나중 자동 조회의 근거를 지우지 않는다');
+  assert.ok(JSON.parse(h.items.get('etf-planner-assets-prices')).futures[month]);
+});

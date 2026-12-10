@@ -21,12 +21,27 @@ function futuresSummary(f, price=futureTargetOf(f)){
 // 실현한 정산손익은 계좌 예수금에 이미 반영되므로 보유분에서 제외한다.
 function futuresHeldProfit(f,s){return s.current-(Number(f.baselinePnl)||0);}
 
-// 자산 자체에서 받은 같은 KIS 파일도 사용한다. 더 새 파일에 근월물이
-// 없으면 옛 가격 또는 다른 월물로 메우지 않는다.
-function futuresMarginPriceSource(planner,assets){
+// 수집 시각은 서로 다른 수집본을 비교하고, 같은 수집 시각의 파일 교체와 404는
+// 로컬 반영 순서로 판정한다. 조회 발행 순서는 늦은 응답을 막는 데 별도로 쓴다.
+// 두 값은 기존 시세 캐시용이며 투자 기록에는 쓰지 않는다.
+let futuresPriceReadOrder=0;
+const futuresPriceReadOf=(cache,atRequest=false)=>atRequest&&Number.isFinite(cache?.futuresPoll)?cache.futuresPoll:
+  Number.isFinite(cache?.futuresRead)?cache.futuresRead:0;
+function futuresPriceReadStamp(after=0){
+  const clock=typeof performance!=="undefined"?performance.timeOrigin+performance.now():NaN;
+  return futuresPriceReadOrder=Math.max(Number.isFinite(clock)?clock:Date.now(),Math.max(after,futuresPriceReadOrder)+0.001);
+}
+function futuresMarginPriceSource(planner,assets,repo){
+  if(repo&&planner?.marginCalendarRepo!==repo)planner=null;
+  if(repo&&assets?.repo!==repo)assets=null;
+  const observed=futuresPriceReadOf(assets),plannerRead=futuresPriceReadOf(planner);
+  if(assets?.futuresFileMissing&&observed>0)return observed>=plannerRead?null:planner;
   if(!assets?.futures)return planner;
-  const newer=Date.parse(assets.updatedAt), old=Date.parse(planner?.updatedAt);
-  return !planner?.futures||Number.isFinite(newer)&&(!Number.isFinite(old)||newer>old)?assets:planner;
+  if(!planner?.futures)return assets;
+  const assetAt=Date.parse(assets.updatedAt),plannerAt=Date.parse(planner.updatedAt);
+  if(Number.isFinite(assetAt)&&(!Number.isFinite(plannerAt)||assetAt>plannerAt))return assets;
+  if(Number.isFinite(plannerAt)&&(!Number.isFinite(assetAt)||plannerAt>assetAt))return planner;
+  return observed>plannerRead?assets:planner;
 }
 function futuresMarginPriceEntries(doc){
   return Object.fromEntries(Object.entries(doc?.futures||{}).filter(([month,q])=>

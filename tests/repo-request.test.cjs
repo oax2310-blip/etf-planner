@@ -50,7 +50,7 @@ function setup(page,{fetcher=()=>reply(),abortSignal}={}){
   const security=vm.runInContext('repoSecurity',context);
   let request,check,decode;
   if(page==='assets'){
-    for(const name of ['ma-ladder.js','assets-calc.js'])vm.runInContext(read(name),context,{filename:name});
+    for(const name of ['ma-ladder.js','futures-holdings.js','assets-calc.js'])vm.runInContext(read(name),context,{filename:name});
     const source=sources.assets.replace('return {get doc(){','return {request:aGh,decode:fromB64A,get doc(){');
     assert.notEqual(source,sources.assets,'자산 내부 요청 래퍼를 테스트에서 노출해야 한다');
     const store=vm.runInContext(source+'\nassetStore',context,{filename:files.assets});

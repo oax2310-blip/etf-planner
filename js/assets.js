@@ -169,7 +169,7 @@ function allocTargetGap(cur, target, trading=false){
   return {d, text:`${d>0?"+":""}${nfFixed1.format(d)}%`, state:off&&!trading?d>0?"over":"under":"", muted:off&&trading};
 }
 // 투자구성은 지역·큰 분류 합계, 자산 배분은 그룹별 종목·현금. 큰 분류(classes) → 그룹(groups) → 종목(items, 소분류 section은 그룹 안 작은 제목).
-function assetFutureMarginPrices(){return futuresMarginPriceSource(memberLink.readPriceDoc(),prices);}
+function assetFutureMarginPrices(){return futuresMarginPriceSource(memberLink.readPriceDoc(),assetStore.futuresPriceCache??prices,assetStore.priceRepo);}
 function refreshAssetMarginHint(){
   const hint=ui.tab==="alloc"&&el("allocFuturesMarginCheck");if(!hint)return;
   const record=memberLink.readFutures()?.marginRateRecord,
