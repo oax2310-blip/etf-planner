@@ -439,8 +439,12 @@ async function refreshPrices(){
     await finishPriceRead(cfg,ticket,async outcome=>{
       applied=true;
       if(!current())throw Error("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");
-      if(!manualPriceReadCurrent(cfg,result.doc,result.read)||await priceReadUnclear(cfg,result.read)||!current()){
-        reloadPriceCache();priceLine(priceCollectionDeferred);return;
+      const superseded=!manualPriceReadCurrent(cfg,result.doc,result.read);
+      const unclear=await priceReadUnclear(cfg,result.read);
+      if(!current())throw Error("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");
+      if(superseded||unclear){
+        // 플래너에는 확인한 응답도 자산 캐시에 공유되지 않았으면 보류를 알린다.
+        reloadPriceCache();priceLine(unclear?priceCollectionDeferred:prices?.futuresFileMissing?noAssetPriceFile:"");return;
       }
       outcome.confirmed=true;const changed=acceptPrices(cfg,result.doc,result.etag,false,result.read,{manual:true});
       if(changed)emit("change");

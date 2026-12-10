@@ -540,7 +540,7 @@ async function refreshPrices(){
     const apply=async outcome=>{
       if(!same())throw Error("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");
       if(assets?.manualPriceReadCurrent&&(!assets.manualPriceReadCurrent(cfg,result.doc,result.read)||await assets.priceReadUnclear(cfg,result.read)||!same())){
-        priceStatus(priceCollectionDeferred);return;
+        priceStatus(priceCollectionDeferred,false,true);return;
       }
       // 내 파일 조회보다 먼저 나간 요청만 취소한다. 나중에 발행한 조회는 404나 파일 교체를 확인할 수 있다.
       if(plannerPriceRead?.read<=result.read)plannerPriceRead=null;
@@ -548,15 +548,15 @@ async function refreshPrices(){
       if(fillPrices(state,priceData)){save();sync.redraw=true;}
       if(!priceReadMessage){
         const message=(typeof assetStore!=="undefined"?assetStore.missingPriceMessage:"")||result.message;
-        priceStatus(message,!message);
+        priceStatus(message,!message,true);
       }
     };
     await (assets?.finishPriceRead?assets.finishPriceRead(cfg,result.ticket,apply):apply({confirmed:false}));
-  }catch(error){priceStatus(`시세 확인 실패 · ${error.message}`);}
+  }catch(error){priceStatus(`시세 확인 실패 · ${error.message}`,false,true);}
   finally{priceRefreshBusy=false;syncBadge();if(sync.redraw)redrawIdle();if(sync.again&&!sync.blocked)scheduleSync(300);}
 }
 // 시세 줄: 종목 수(비트코인 제외)·달러선물 월물 수·현물 환율·비트코인(BTC-USD, 달러) 현재가
-function priceStatus(message,completed=false){const d=priceData,at=Date.parse(d?.updatedAt),fx=fxEntry(d),btc=btcEntry(d),stocks=Object.values(d?.stocks||{}).filter(e=>e?.kind!=="코인").length;
+function priceStatus(message,completed=false,refreshResult=false){const d=priceData,at=Date.parse(d?.updatedAt),fx=fxEntry(d),btc=btcEntry(d),stocks=Object.values(d?.stocks||{}).filter(e=>e?.kind!=="코인").length;
   const now=new Date(),updated=Number.isFinite(at)?new Date(at):null;
   const late=!message&&connected()&&priceCollectionLate(d?.updatedAt,now); // 정기 수집이 늦어짐(예약 실행 누락·지연) — price-collection.js
   const day=updated&&updated.toDateString()!==now.toDateString()?`${updated.toLocaleDateString("ko-KR",{month:"numeric",day:"numeric"})} `:"";
@@ -566,8 +566,9 @@ function priceStatus(message,completed=false){const d=priceData,at=Date.parse(d?
   priceReadMessage=message||"";
   const recent=updated?` · 최근 수집 ${updated.toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}`:"";
   const success=completed?`시세 불러오기 완료${recent}`:"";
-  const notice=message||(late?`${success?`${success} · `:""}수집 지연`:success||(priceRefreshBusy?"시세 수집 준비 중…":""));
-  showPriceRefreshStatus(notice,message?"warning":late?"late":"");
+  const notice=message||(late?`${success?`${success} · `:""}수집 지연`:success);
+  // 자동 조회는 시세 상세·오류만 갱신한다. 버튼 옆 안내는 수동 요청의 진행·최종 결과가 맡는다.
+  if(!priceRefreshBusy||refreshResult)showPriceRefreshStatus(notice,message?"warning":late?"late":"");
   $("priceStatus").textContent=message||(d?`시세 파일${at?` ${new Date(at).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})} 갱신`:""} · 종목 ${stocks}개 · 달러선물 ${Object.keys(d.futures).length}개 월물 · ${fx?`현물 환율 ${priceRound(fx.close,2)}원 (${fx.asOf}${fx.stale?" · 조회 실패":""}${priceOld(fx)?" · 지난 시세":""})`:"현물 환율 없음(기존 값 유지)"}${btc?` · 비트코인 $${priceRound(btc.close,2).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2})} (${btc.asOf} UTC${btc.stale?" · 조회 실패":""}${priceOld(btc)?" · 지난 시세":""})`:""}. 현재가·이동평균선 기준가·달러 계획 환율을 자동으로 채웁니다.${late?" 정기 수집이 예정보다 늦어지고 있습니다(GitHub 예약 실행 지연·누락). 그동안 시세와 알림도 늦을 수 있으며, 시세 즉시 불러오기로 바로 받을 수 있습니다.":""}`:"");}
 // 입력 중인 칸(글자·숫자·선택, 동기화 창의 연결 칸은 제외). 다른 기기 기록을 적용하면 화면을 다시 그리며 저장하지 않은 입력이 지워지고
 // 그 칸의 저장 버튼도 바뀌기 전 기록에 묶이므로, 적용(자동 병합·충돌 창 포함)은 칸에서 나올 때까지 미루고 focusout에서 다시 동기화한다.
