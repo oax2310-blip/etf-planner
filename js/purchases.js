@@ -1,4 +1,4 @@
-// 플래너 분할매수 탭·계획 창. 계산 기준은 assets-calc.js 분할매수 주석, 기록·동기화는 assetStore, 공통 작업 규칙은 AGENTS.md.
+// 플래너 분할매수 탭·계획 창. 회차표만 범위 밖 옛 체결을 앞으로 모으고 체결 순서 안내는 입력 제어에 둔다. 계산 기준은 assets-calc.js 분할매수 주석, 기록·동기화는 assetStore, 공통 작업 규칙은 AGENTS.md.
 const purchasePlanner = (()=>{
 const el=id=>document.getElementById(id), all=sel=>document.querySelectorAll(sel);
 const escA=v=>String(v??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
@@ -1087,7 +1087,7 @@ function purchaseCurveAverageText(value,currency,exact,wholeDollar){
   const integer=end>0?Number(digits.slice(0,end).padEnd(end,"0")):0;
   return format(integer/(places?100:1));
 }
-// 곡선 카드(이평선·회차 기준가): 이동평균선 돌파는 선(단계)마다 점 하나(목표가는 따로), 직접 입력은 회차마다 점 하나를 회차표 순서로 같은 간격에 둔다.
+// 곡선 카드(이평선·회차 기준가): 이동평균선 돌파는 선(단계)마다 점 하나(목표가는 따로), 직접 입력은 회차마다 점 하나를 계산 회차 순서로 같은 간격에 둔다.
 // 강조 회차(부분 체결 → 도달 미체결 → 다음)가 있으면 그 회차, 아니면 기준가가 있는 첫 미완료 회차를 대표로 고른다.
 // 미완료 기준가가 없으면 묶음의 첫 유효 기준가를 쓰고, 기준가가 있는 점이 둘보다 적으면 카드를 만들지 않는다.
 // 화면: 곡선(세로 22~83px, 높이는 아래 글자 위치에 따라 91~111px)과 아래 회차 칩. 직접 입력 카드에는 제목도 둔다. 기본은 현재가를 곡선 위(강조 회차에 가까운 구간)에 둔다.
@@ -1541,7 +1541,11 @@ function renderPurchases(replay){
     const nextGap=now!==null&&next?{label:`다음 ${escA(movingLineText(next.label))}까지`,text:`${gap>0?"+":""}${(Math.abs(gap)<1?nf2:nf1).format(gap)}%`,dir:gap>0?"up":gap<0?"down":""}:null;
     const names=lines?purchaseLineNames(lines):[],waitingLast=!!lines&&!plus(lines.end)&&!lineKnown(lines,entry).includes(names.at(-1));
     const partialCount=rows.filter(r=>r.recorded&&!r.done).length;
-    const completed=rows.filter(r=>r.done), lastDone=completed.at(-1), canFold=completed.length>1;
+    // 회차표만 현재 범위 밖 체결을 맨 위로 모은다. 각 묶음 안의 순서와 계산·곡선·체결 대기 상자의 rows는 유지한다.
+    const inScope=lines?purchaseLineOrderScope(lines):null;
+    const oldRecord=r=>r.recorded&&!inScope(r.line);
+    const tableRows=inScope?[...rows.filter(oldRecord),...rows.filter(r=>!oldRecord(r))]:rows;
+    const completed=tableRows.filter(r=>r.done), lastDone=completed.at(-1), canFold=completed.length>1;
     if(!canFold)openCompletedPurchases.delete(it.id);
     const completedOpen=openCompletedPurchases.has(it.id);
     // 시세 대기·회차 간격 안내는 계획 진행 카드 아래쪽에 둔다(계산 요약 카드는 두지 않음).
@@ -1612,13 +1616,13 @@ function renderPurchases(replay){
         <div class="stage-price">${(t=>`<span class="price${t.length>9?" xlong":t.length>7?" long":""}">${escA(t)}</span>`)(r.price>0?rowPt(r.price):"—")}${exec||krw}</div>
         <div class="purchase-qty">${left?`<small class="qty-left">남은</small>${escA(qtyNum(remaining,actualItem))}`:shown===null?"—":escA(btcTable?qtyNum(shown,actualItem):qtyText(shown,actualItem))}</div>
         <div class="purchase-fill">${r.plannedShares!==null||r.unknownTarget||r.recorded&&!r.stage?.partial?`<input type="number" min="0" ${r.plannedShares!==null&&!(r.line&&r.done&&!purchaseReflectionKnown(doc.allocation?.trades?.[r.key]))?`max="${r.plannedShares}"`:""} step="${unitOf(actualItem)}" inputmode="${unitOf(actualItem)<1?"decimal":"numeric"}" ${r.line?"data-purchase-buy-shares":"data-purchase-shares"}="${id}" ${r.attr} value="${escA(r.shares??"")}" placeholder="0"${blocked||blockedFill?" disabled":""} aria-label="${escA(name)} 누적 체결 수량 (${qtyUnit(actualItem).trim()})">`:""}</div>
-        <div class="status${r.done?" done":partial?" partial":reached?" due":""}">${r.done?"체결":partial?leftText?`<span class="status-sr">부분 체결 · 남은 예상 </span>${escA(leftText)}`:"부분 체결":reached?"도달":"대기"}</div>${sub?`<small class="purchase-sub">${sub}</small>`:""}${blockedFill||blockedClear?`<small class="purchase-sub purchase-order-note">${escA(blockedFill||blockedClear)}</small>`:""}</div>`;
+        <div class="status${r.done?" done":partial?" partial":reached?" due":""}">${r.done?"체결":partial?leftText?`<span class="status-sr">부분 체결 · 남은 예상 </span>${escA(leftText)}`:"부분 체결":reached?"도달":"대기"}</div>${sub?`<small class="purchase-sub">${sub}</small>`:""}${blockedClear?`<small class="purchase-sub purchase-order-note">${escA(blockedClear)}</small>`:""}</div>`;
     };
     const bounds=lines?availableLevels:rows,first=rows.find(r=>r.recorded)||bounds[0],last=waitingLast?null:bounds.at(-1);
     const mixedTickers=new Set(rows.map(r=>linkTicker(r.tradeTicker||assetTradeTicker(r.tradeItem)))).size>1;
     const summaryItem=rows[0]?.tradeItem||trade.target;
     const emptyText=targetReached?"전체 계좌 보유액이 목표 이상이라 추가 매수할 금액이 없습니다.":budgetMissing?"계획에 매수 금액을 입력하면 회차가 표시됩니다.":"기준가가 준비되면 매수 회차가 표시됩니다.";
-    // 계획 진행 카드: 회차 띠(회차표 순서, 완료·부분 체결·도달·다음·대기 색) 위에 현재가 이름표, 양 끝은 첫·마지막 기준가와 선 이름(회차 번호 생략), 가운데 상태·완료 회차,
+    // 계획 진행 카드: 회차 띠(계산 회차 순서, 완료·부분 체결·도달·다음·대기 색) 위에 현재가 이름표, 양 끝은 첫·마지막 기준가와 선 이름(회차 번호 생략), 가운데 상태·완료 회차,
     // 그 아래 카드 너비 한 줄에 체결/남은 수량. 카드의 가격(이름표·양 끝·다음 회차)은 회차표와 같은 rowPt(비트코인 달러는 센트 없이)로 보인다.
     // 이름표는 다음 회차 칸 앞에 둔다. 다음 회차가 없으면 현재가가 지난(도달 방향) 기준가 회차 수만큼 뒤에 둔다. 화면 표시만 하며 기록에 필드를 만들지 않는다.
     const dueRows=rows.filter(r=>!r.recorded&&due(r)),partialRows=rows.filter(r=>r.recorded&&!r.done),qtyOf=(v,item)=>qtyText(Number(Math.max(0,v).toFixed(8)),item);
@@ -1677,7 +1681,7 @@ function renderPurchases(replay){
           <span class="purchase-fold-label">매수 완료 <b>${p.done} / ${p.count}회</b></span>
           <span class="purchase-fold-end"><b>${pctDone}%</b><span class="purchase-fold-arrow" aria-hidden="true"></span>${canFold?`<span class="sync-status" data-completed-action>${completedOpen?"접기":"펼치기"}</span>`:""}</span>
         </button>`:`<p class="purchase-fold-wait">${budgetMissing?"예산 입력 대기":targetReached?"목표 도달":"회차 시세 대기"}</p>`}
-        <div id="purchaseRows">${rows.map(row).join("")||`<div class="empty">${emptyText}</div>`}${complete?'<p class="completed-fold-empty">모든 회차의 매수가 완료되었습니다.</p>':""}</div>
+        <div id="purchaseRows">${tableRows.map(row).join("")||`<div class="empty">${emptyText}</div>`}${complete?'<p class="completed-fold-empty">모든 회차의 매수가 완료되었습니다.</p>':""}</div>
       </section>
       </div>`;
   };

@@ -130,7 +130,7 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
     return f==='purchases.js'&&inspectAverage?source.replace('return {render:renderPurchases,',
       'const originalAverage=purchaseAverages;purchaseAverages=args=>{const value=originalAverage(args);inspectAverage(value);return value;};\nreturn {render:renderPurchases,'):source;
   }).join('\n;\n');
-  const api=vm.runInNewContext(`${code}\n;({purchasePlanner,purchaseAlertRules,syncPurchaseTargets,assetStore,allocLink,purchaseChartData,rebuyAssetBuyFill,split:typeof splitPreview==='function'&&{splitPreview,applySplit,appendSplitLog}})`,ctx);
+  const api=vm.runInNewContext(`${code}\n;({purchasePlanner,purchaseLineSelection,purchaseAlertRules,syncPurchaseTargets,assetStore,allocLink,purchaseChartData,rebuyAssetBuyFill,split:typeof splitPreview==='function'&&{splitPreview,applySplit,appendSplitLog}})`,ctx);
   const chartRepo='fake/quotes',chartData=api.purchaseChartData;
   ctx.plannerPurchaseHistory=ticker=>chartData.forTicker(chartData.parse(storage.get(chartData.key)),chartRepo,ticker);
   ctx.plannerPurchaseQuoteState=()=>"same";
@@ -138,7 +138,7 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
   ctx.ResizeObserver=class{observe(){}disconnect(){}};
   const before=JSON.stringify(doc);api.purchasePlanner.render();assert.equal(JSON.stringify(doc),before,'화면을 여는 것만으로 기록을 바꾸지 않음');
   function change(selector,value){const node=document.querySelectorAll(selector)[0];assert.ok(node,selector);if(typeof value==='boolean')node.checked=value;else node.value=String(value);node.onchange();}
-  return {ctx,doc,item,prices,rebuyAssetBuyFill:api.rebuyAssetBuyFill,split:api.split,at:iso=>{clock=Date.parse(iso);},dispatch:type=>documentEvents.get(type)?.forEach(fn=>fn({type})),store:api.assetStore,link:api.allocLink,storage,htmlWrites:()=>htmlWrites,warningRenders:()=>warningRenders,change,alerts,names:renameDialogs,form:purchaseForm,edit:()=>document.querySelectorAll('[data-purchase-edit]')[0].onclick(),submit:()=>purchaseForm.onsubmit({preventDefault(){}}),rules:()=>api.purchaseAlertRules(doc,prices),sync:before=>api.syncPurchaseTargets(before,doc.allocation,prices),render:api.purchasePlanner.render,initialize:api.purchasePlanner.initialize,emit:(type='change')=>listeners.forEach(fn=>fn(type)),element:document.getElementById.bind(document),html:()=>document.getElementById('buysView').innerHTML,input:selector=>document.querySelectorAll(selector)[0],inputs:selector=>document.querySelectorAll(selector),type(node,value){node.value=value;inputListeners.forEach(fn=>fn({target:node}));node.oninput?.();},
+  return {ctx,doc,item,prices,purchaseLines:()=>api.purchaseLineSelection(item.buyPlan,prices.stocks[ticker]),rebuyAssetBuyFill:api.rebuyAssetBuyFill,split:api.split,at:iso=>{clock=Date.parse(iso);},dispatch:type=>documentEvents.get(type)?.forEach(fn=>fn({type})),store:api.assetStore,link:api.allocLink,storage,htmlWrites:()=>htmlWrites,warningRenders:()=>warningRenders,change,alerts,names:renameDialogs,form:purchaseForm,edit:()=>document.querySelectorAll('[data-purchase-edit]')[0].onclick(),submit:()=>purchaseForm.onsubmit({preventDefault(){}}),rules:()=>api.purchaseAlertRules(doc,prices),sync:before=>api.syncPurchaseTargets(before,doc.allocation,prices),render:api.purchasePlanner.render,initialize:api.purchasePlanner.initialize,emit:(type='change')=>listeners.forEach(fn=>fn(type)),element:document.getElementById.bind(document),html:()=>document.getElementById('buysView').innerHTML,input:selector=>document.querySelectorAll(selector)[0],inputs:selector=>document.querySelectorAll(selector),type(node,value){node.value=value;inputListeners.forEach(fn=>fn({target:node}));node.oninput?.();},
     chartPart:name=>chartParts.get(name),chartSource(raw){storage.set(chartData.key,JSON.stringify(chartData.extract(raw,chartRepo,'fake-etag',[item.ticker])));}};
 }
 
@@ -7697,7 +7697,11 @@ test('돌파 체결은 낮은 도달 회차부터 기록하고 완료·0주 취�
   assert.deepEqual(orderKeys(r),[low,...rest]);
   assert.equal(r.input(orderBox(high)).disabled,true);
   assert.equal(r.input(orderQty(high)).disabled,true);
-  assert.match(r.html(),/더 낮은 도달 회차부터 체결하세요/);
+  assert.doesNotMatch(r.html(),/class="purchase-sub purchase-order-note"[^>]*>더 낮은 도달 회차부터 체결하세요/);
+  const blockedRow=renderedRows(r.html(),'purchaseTable','data-key').find(row=>row.key===high);
+  assert.match(blockedRow.html,/<label class="check" title="더 낮은 도달 회차부터 체결하세요\."/);
+  const dueButton=r.input('[data-purchase-act][data-key="25일선:1"]');
+  assert.ok(dueButton?.disabled,'체결 대기 상자의 뒤 회차도 비활성');
   const before=JSON.stringify(r.doc);
   r.change(orderBox(high),true); // disabled UI 외에 실제 핸들러도 거부
   r.change(orderQty(high),1);
@@ -7711,7 +7715,7 @@ test('돌파 체결은 낮은 도달 회차부터 기록하고 완료·0주 취�
   }
   const filled=JSON.stringify(r.doc);
   assert.equal(r.input(orderBox(low)).disabled,true);
-  assert.match(r.html(),/가장 높은 체결 회차부터 취소하세요/);
+  assert.match(r.html(),/class="purchase-sub purchase-order-note">가장 높은 체결 회차부터 취소하세요/);
   r.change(orderBox(low),false);r.change(orderQty(low),0);
   assert.equal(JSON.stringify(r.doc),filled);
   assert.equal(r.alerts.filter(text=>text.includes('가장 높은 체결')).length,1);
@@ -7722,9 +7726,33 @@ test('돌파 체결은 낮은 도달 회차부터 기록하고 완료·0주 취�
   assert.equal(r.item.shares,10);
 });
 
+test('돌파 표만 범위 밖 옛 체결을 맨 위에 모으고 현재 범위의 마지막 완료를 접어도 남긴다',()=>{
+  const outside='25선:0', inside='25일선:0', partial='25선:1';
+  const r=orderLadderFixture({price:9500,seed(_doc,it){
+    it.buyPlan.buys={
+      [inside]:{price:10000,shares:1,plannedShares:1,actual:1},
+      [outside]:{price:19000,shares:1,plannedShares:1,actual:1.9},
+      [partial]:{price:18000,shares:1,plannedShares:2,actual:1.8,partial:true},
+    };
+  }});
+  const calc=r.purchaseLines().rows, keys=Array.from(calc,row=>row.key), prices=Array.from(calc,row=>row.price);
+  assert.deepEqual(prices,prices.slice().sort((a,b)=>a-b));
+  assert.ok(keys.indexOf(inside)<keys.indexOf(outside));
+  assert.deepEqual(Array.from(r.ctx.historyModel,row=>row.line.key),keys,'렌더 계산·곡선 입력은 가격순을 유지한다');
+  const table=()=>renderedRows(r.html(),'purchaseTable','data-key');
+  assert.deepEqual(table().map(row=>row.key),[partial,outside,...keys.filter(key=>key!==outside&&key!==partial)]);
+  assertLastDone(table(),inside);
+  assert.ok(table()[0].classes.includes('partial'),'범위 밖 부분 체결의 상태는 유지');
+  assert.match(r.html(),/class="purchase-table hide-completed/);
+  assert.equal(r.input('[data-purchase-fold]').disabled,false);
+});
+
 test('높은 미도달·숫자 체결도 낮은 도달 회차를 건너뛸 수 없지만 부분 체결의 계속 입력은 허용한다',()=>{
   const r=orderLadderFixture({price:10500}), high='32일선:0';
   const snapshot=JSON.stringify(r.doc);
+  const waitingRow=renderedRows(r.html(),'purchaseTable','data-key').find(row=>row.key===high);
+  assert.match(waitingRow.html,/<div class="status">대기<\/div>/);
+  assert.doesNotMatch(waitingRow.html,/purchase-order-note/);
   r.change(orderQty(high),1);
   assert.equal(JSON.stringify(r.doc),snapshot);
   assert.match(r.alerts.at(-1),/낮은 도달/);
