@@ -1,5 +1,6 @@
 // 즉시수집: 수집 저장소의 Issues 전용 토큰으로 요청 ID만 보내고 데이터 토큰으로 결과만 읽는다.
 // 두 토큰은 교환하지 않는다. 실패 시 Contents/Actions 권한 요청이나 dispatch로의 우회가 없다.
+const priceCollectionDeferred="시세 수집 결과 반영을 보류했습니다. 마지막으로 확인한 시세를 유지합니다.";
 async function collectPricesNow(cfg, progress=()=>{}, same=()=>true, dispatch=send=>({response:send()}),discard=()=>{}){
   const trigger=repoSecurity.requestConfig(cfg),requestId=crypto.randomUUID(), path=`/repos/${cfg.repo}`;
   const waitingMessage="시세 수집 완료를 아직 확인하지 못했습니다. 잠시 후 다시 불러오거나 데이터 저장소의 수집 작업 상태를 확인해 주세요.";
