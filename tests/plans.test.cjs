@@ -312,13 +312,13 @@ test('시작 기준선이 직접이면 시작 기준가만 필수이며 자동 �
 });
 
 test('이미 있는 자동 시세는 빈 칸을 바로 채우고 직접 고친 기준가는 같은 시세에서 유지한다',()=>{
-  const {ctx,api,fields,submit}=load();
+  const {ctx,api,fields,submit,type}=load();
   ctx.priceData={updatedAt:'2026-10-09T01:00:00Z',stocks:{AAA:{kind:'해외',asOf:'2026-10-09',close:105,ma:{'60일선':110,'25개월선':90}}}};
   fields.ticker.value='AAA';fields.shares.value='10';fields.startUnit.value='일선';fields.startPrice.value='';fields.endPrice.value='';
   api.planLive();assert.equal(fields.startPrice.value,'110');assert.equal(fields.endPrice.value,'90');
-  fields.startPrice.value='107';fields.endPrice.value='87';submit();const p=ctx.state.plans[0];
+  type('startPrice','107');type('endPrice','87');submit();const p=ctx.state.plans[0];
   assert.equal(p.startPrice,107);assert.equal(p.endPrice,87);assert.equal(ctx.fillPrices({plans:[p]},ctx.priceData),false);
-  api.openPlanDialog(p);fields.startPrice.value='';delete ctx.priceData.stocks.AAA.ma['60일선'];submit();
+  api.openPlanDialog(p);delete ctx.priceData.stocks.AAA.ma['60일선'];type('startPrice','');submit();
   assert.equal('startPrice' in p,false);assert.equal('startPrice' in p.auto,false);
   ctx.priceData.stocks.AAA.ma['60일선']=110;assert.equal(ctx.fillPrices({plans:[p]},ctx.priceData),true);assert.equal(p.startPrice,110);
 });

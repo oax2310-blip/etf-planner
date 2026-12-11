@@ -6141,7 +6141,7 @@ test('시세 대기 중 매도 창을 열어도 같은 자동 시세가 돌아�
 });
 
 test('열린 매도 창은 일괄 동기화가 저장한 미편집 기준가를 되돌리지 않는다',async t=>{
-  for(const mode of ['제목만 수정','시작선 변경','종료선 변경','시작가·환율 직접 입력','종료가 직접 입력','시세 반영 뒤 창 열기','저장 검증 실패 뒤 다시 동기화','다음 시세만 먼저 조회','같은 시작 MA의 저장된 직접값'])await t.test(mode,async()=>{
+  for(const mode of ['제목만 수정','시작선 변경','종료선 변경','시작가·환율 직접 입력','종료가 직접 입력','시세 반영 뒤 창 열기','저장 검증 실패 뒤 다시 동기화','다음 시세만 먼저 조회','같은 시작 MA의 저장된 직접값','검증 실패 뒤 양쪽 최초값','반복 검증 실패 뒤 한쪽 최초값','검증 실패 뒤 하락 시세만 조회','반복 검증 실패 뒤 종료가 최초값','새 단일 기준선에 시세 누락'])await t.test(mode,async()=>{
     const usd=mode==='시작가·환율 직접 입력',ticker=usd?'FAKEA':'111111',storedOverride=mode==='같은 시작 MA의 저장된 직접값';
     const plan=makeSellPlan('stable',ticker,{currency:usd?'USD':'KRW',startAuto:true,startLabel:'25일선',endLabel:'42일선',
       auto:{at:'2026-12-09T03:00:00Z',startPrice:storedOverride?14200:10000,endPrice:8000}});
@@ -6171,22 +6171,43 @@ test('열린 매도 창은 일괄 동기화가 저장한 미편집 기준가를 
     if(usd){input('startPrice','13,500');input('fx','1,360');}
     if(mode==='종료가 직접 입력')input('endPrice','8,000');
     input('title','가상 새 제목');
-    const retry=mode==='저장 검증 실패 뒤 다시 동기화',quoteOnly=mode==='다음 시세만 먼저 조회';
-    if(retry){
+    const restored=mode==='검증 실패 뒤 양쪽 최초값',endRestored=mode==='반복 검증 실패 뒤 종료가 최초값';
+    const mixed=mode==='반복 검증 실패 뒤 한쪽 최초값'||endRestored, missing=mode==='새 단일 기준선에 시세 누락';
+    const falling=mode==='검증 실패 뒤 하락 시세만 조회';
+    const retry=mode==='저장 검증 실패 뒤 다시 동기화'||restored||mixed||falling;
+    const quoteOnly=mode==='다음 시세만 먼저 조회'||falling;
+    const setMA=(hour,[start,end])=>{
+      doc.updatedAt=`2026-12-10T0${hour}:00:00Z`;
+      Object.assign(doc.stocks[ticker].ma,{'25일선':start,'42일선':end});
+    };
+    const invalid=()=>{
       form.reportValidity=()=>false;
       form.dispatch('submit');
       assert.equal(readPair(h)[0].plans[0].title,plan.title,'검증 실패는 저장하지 않는다');
+      assert.equal(h.nodes.planDialog.open,true);
       form.reportValidity=()=>true;
+    };
+    if(retry)invalid();
+    if(mixed){
+      setMA(4,[14500,11000]);
+      await h.ctx.syncNow();invalid();
+      assert.deepEqual([f.startPrice.value,f.endPrice.value],['14,500','11,000']);
     }
+    const automatic=restored?[10000,8000]:mixed?(endRestored?[15000,8000]:[10000,11700]):falling?[13200,11300]:retry||quoteOnly?[14400,12300]:current;
     if(retry||quoteOnly){
+      setMA(mixed?5:4,automatic);
+      if(quoteOnly)await h.ctx.readPrices();else await h.ctx.syncNow();
+    }
+    if(missing){
       doc.updatedAt='2026-12-10T04:00:00Z';
-      Object.assign(doc.stocks[ticker].ma,{'25일선':14400,'42일선':12300});
-      if(retry)await h.ctx.syncNow();else await h.ctx.readPrices();
+      doc.stocks[ticker].ma={'25일선':14200};
+      await h.ctx.readPrices();
+      input('startN','32');
     }
     form.dispatch('submit');
-    const automatic=retry||quoteOnly?[14400,12300]:current;
-    const want=[mode==='시작선 변경'?13700:usd?13500:automatic[0],mode==='종료선 변경'?11500:mode==='종료가 직접 입력'?8000:automatic[1]];
-    const mark={at:doc.updatedAt,startPrice:mode==='시작선 변경'?13700:storedOverride?14200:automatic[0],endPrice:mode==='종료선 변경'?11500:automatic[1],...(usd?{fx:1450}:{})};
+    const want=[mode==='시작선 변경'?13700:usd?13500:missing?10000:automatic[0],mode==='종료선 변경'?11500:mode==='종료가 직접 입력'?8000:automatic[1]];
+    const mark={at:missing?at:doc.updatedAt,...(missing?{}:{startPrice:mode==='시작선 변경'?13700:storedOverride?14200:automatic[0]}),
+      endPrice:mode==='종료선 변경'?11500:automatic[1],...(usd?{fx:1450}:{})};
     function check(p){
       assert.equal(p.title,'가상 새 제목');
       assert.deepEqual(readPairPrices(p),want);
@@ -6198,4 +6219,57 @@ test('열린 매도 창은 일괄 동기화가 저장한 미편집 기준가를 
     check(server.record(recordsFiles[0]).plans[0]);
     check(readPair(h)[0].plans[0]);
   });
+});
+
+test('자동 기준가를 지운 입력은 시세가 없으면 비우고, 자동 채움 뒤에는 새 시세를 따른다',async t=>{
+  for(const quoted of [false,true])await t.test(quoted?'지운 칸이 시세로 다시 채워진 뒤 더 새 시세':'시세 없이 명시적으로 비움',async()=>{
+    const plan=makeSellPlan('stable','111111',{startAuto:true,startLabel:'25일선',endLabel:'42일선',
+      auto:{at:'2026-12-09T03:00:00Z',startPrice:10000,endPrice:8000}});
+    const h=makePlanHarness({plans:[plan],realStorage:true});
+    const before=readPair(h),server=gitRecords(before);connectRecords(h,server,before);
+    const doc={updatedAt:'2026-12-10T03:00:00Z',stocks:{111111:{kind:'국내',asOf:'2026-12-10',close:15000,ma:{'25일선':14200,'42일선':12000}}},futures:{}};
+    h.ctx.fetch=(url,options)=>url.endsWith('/contents/etf-planner-prices.json')?
+      Promise.resolve(new Response(quoted?JSON.stringify(doc):null,{status:quoted?200:503})):server.fetch(url,options);
+    await h.ctx.readPrices();
+    h.ctx.openPlanDialog(h.ctx.state.plans[0]);
+    const form=h.nodes.planForm,el=form.elements.startPrice;
+    el.value='';form.dispatch('input',{target:el});
+    assert.equal(el.value,quoted?'14,200':'');
+    if(quoted){
+      doc.updatedAt='2026-12-10T04:00:00Z';
+      doc.stocks[111111].ma['25일선']=14500;
+      await h.ctx.readPrices();
+    }
+    form.dispatch('submit');
+    const saved=readPair(h)[0].plans[0];
+    assert.equal(saved.startPrice,quoted?14500:undefined);
+    assert.equal(saved.auto?.startPrice,quoted?14500:undefined);
+  });
+});
+
+test('비어 있던 미편집 자동 칸도 일괄 동기화가 받은 동일 MA의 직접값을 따른다',async()=>{
+  const plan=makeSellPlan('stable','111111',{startAuto:true,startLabel:'25일선',endLabel:'42일선',startPrice:undefined});
+  const h=makePlanHarness({plans:[plan],realStorage:true});
+  delete h.ctx.state.plans[0].startPrice;h.ctx.save();
+  const before=readPair(h),server=gitRecords(before);connectRecords(h,server,before);
+  const at='2026-12-10T03:00:00Z',doc={updatedAt:at,stocks:{111111:{kind:'국내',asOf:'2026-12-10',close:15000,
+    ma:{'25일선':14200,'42일선':12000}}},futures:{}};
+  let status=503;
+  h.ctx.fetch=(url,options)=>url.endsWith('/contents/etf-planner-prices.json')?
+    Promise.resolve(new Response(status===200?JSON.stringify(doc):null,{status})):server.fetch(url,options);
+  await h.ctx.readPrices();
+  h.ctx.openPlanDialog(h.ctx.state.plans[0]);
+  const form=h.nodes.planForm;
+  assert.equal(form.elements.startPrice.value,'');
+  const remote=plain(before[0]);
+  Object.assign(remote.plans[0],{startPrice:13800,auto:{at,startPrice:14200}});
+  server.change({[recordsFiles[0]]:remote});
+  status=200;await h.ctx.syncNow();
+  assert.equal(readPair(h)[0].plans[0].startPrice,13800);
+  assert.equal(form.elements.startPrice.value,'');
+  form.elements.title.value='가상 제목 변경';form.dispatch('submit');
+  assert.equal(readPair(h)[0].plans[0].startPrice,13800);
+  assert.equal(readPair(h)[0].plans[0].auto.startPrice,14200);
+  await h.ctx.syncNow();
+  assert.equal(server.record(recordsFiles[0]).plans[0].startPrice,13800);
 });
