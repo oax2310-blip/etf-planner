@@ -6035,7 +6035,7 @@ test('달러 계획 환율은 이전 저장소 현물이 아닌 화면에서 직
   assert.equal(saved.fx,1320);
   assert.deepEqual(saved.auto,{fx:1450,at:h.ctx.fxDoc.updatedAt},'같은 저장소의 다음 시세가 달라질 때까지 직접 입력 유지');
 });
-test('합성 A→B→A 연결 전환에서 열린 편집 창에 B 시세가 남은 채 A에 저장되지 않는다',()=>{
+test('합성 A→B→A 연결 전환에서 열린 편집 창은 B 시세를 표시하거나 A에 저장하지 않는다',()=>{
   const h=makePlanHarness({plans:[makeSellPlan('stable','111111')],realStorage:true});
   h.storage.setItem('etf-planner-data-repo','old/records');h.fire('storage',{key:'etf-planner-data-repo'});
   h.ctx.openPlanDialog(h.ctx.state.plans[0]);
@@ -6043,10 +6043,12 @@ test('합성 A→B→A 연결 전환에서 열린 편집 창에 B 시세가 남�
   h.storage.setItem('etf-planner-data-repo',recordsRepo);h.fire('storage',{key:'etf-planner-data-repo'});
   h.ctx.otherDoc={updatedAt:'2026-12-10T04:00:00Z',stocks:{111111:{kind:'국내',asOf:'2026-12-10',close:13500,ma:{'25일선':13500}}},futures:{}};
   runTrade(h,'acceptPlannerPrices({repo:"owner/fixture",token:"synthetic"},otherDoc,"other")');
+  assert.equal(runTrade(h,'planEditPrices()?.marginCalendarRepo'),recordsRepo);
   fields.startN.value='25';fields.startUnit.value='일선';form.dispatch('input',{target:fields.startN});
-  assert.equal(fields.startPrice.value,'13,500');
+  assert.equal(fields.startPrice.value,'10,000','옛 창에 B 자동 기준가를 쓰지 않는다');
   h.storage.setItem('etf-planner-data-repo','old/records');h.fire('storage',{key:'etf-planner-data-repo'});
   form.dispatch('submit');
+  assert.match(h.alerts.at(-1),/연결 설정이 바뀌었습니다/);
   assert.equal(readPair(h)[0].plans[0].startPrice,10000);
 });
 
