@@ -6527,32 +6527,54 @@ test('새 매도 창은 앞 계획에서 확인한 옛 USD 현물을 물려받�
   assert.equal(remote[1].title,'가상 둘째 계획 수정');
 });
 
-test('시세 503 동안 비운 USD 환율은 포커스 아웃·저장에도 비어 있고 200 뒤 자동 복구한다',async()=>{
-  const at0='2026-12-09T03:00:00Z',at1='2026-12-10T03:00:00Z';
-  const plan=makeSellPlan('stable','FAKEA',{currency:'USD',fx:1360,auto:{at:at0,fx:1400}});
-  const h=makePlanHarness({plans:[plan],realStorage:true});
-  const before=readPair(h),server=gitRecords(before);connectRecords(h,server,before);
-  const doc={updatedAt:at1,stocks:{},futures:{},fx:{USDKRW:{kind:'현물환율',asOf:'2026-12-10',close:1400,ma:{}}}};
-  let status=503;
-  h.ctx.fetch=(url,options)=>url.endsWith('/contents/etf-planner-prices.json')?
-    Promise.resolve(new Response(status===200?JSON.stringify(doc):null,{status})):server.fetch(url,options);
-  await h.ctx.readPrices();
-  h.ctx.openPlanDialog(h.ctx.state.plans[0]);
-  const form=h.nodes.planForm,f=form.elements;
-  f.title.value='가상 환율 초기화';form.dispatch('input',{target:f.title});
-  f.fx.value='';form.dispatch('input',{target:f.fx});
-  form.dispatch('focusout',{target:f.fx});
-  assert.equal(f.fx.value,'');
-  assert.equal(f.fx.required,true);
-  form.reportValidity=()=>!f.fx.required||f.fx.value.trim()!=='';
-  form.dispatch('submit');
-  assert.equal(h.nodes.planDialog.open,true);
-  assert.deepEqual(readPair(h)[0].plans[0],before[0].plans[0]);
-  status=200;await h.ctx.readPrices();form.dispatch('submit');
-  assert.equal(h.nodes.planDialog.open,false);
-  const check=p=>assert.deepEqual([p.title,p.fx,p.auto],['가상 환율 초기화',1400,{at:at1,fx:1400}]);
-  check(readPair(h)[0].plans[0]);await h.ctx.syncNow();
-  check(readPair(h)[0].plans[0]);check(server.record(recordsFiles[0]).plans[0]);
+test('시세 503 동안 비운 USD 환율은 200과 포커스 아웃 중 나중에 일어난 단계에서 복구한다',async t=>{
+  for(const mode of ['포커스 아웃 후 조회','조회 후 포커스 아웃','편집 중 명시 제출'])await t.test(mode,async()=>{
+    const at0='2026-12-09T03:00:00Z',at1='2026-12-10T03:00:00Z';
+    const plan=makeSellPlan('stable','FAKEA',{currency:'USD',fx:1360,auto:{at:at0,fx:1450}});
+    const h=makePlanHarness({plans:[plan],realStorage:true});
+    const before=readPair(h),server=gitRecords(before);connectRecords(h,server,before);
+    const doc={updatedAt:at1,stocks:{FAKEA:{kind:'해외',asOf:'2026-12-10',close:15000,ma:{}}},futures:{},
+      fx:{USDKRW:{kind:'현물환율',asOf:'2026-12-10',close:1450,ma:{}}}};
+    let status=503,renders=0;
+    h.ctx.itemSearch.create=()=>({render(){renders++;},clear(){},focus(){}});
+    h.ctx.priceCollectionLate=()=>false;
+    h.ctx.fetch=(url,options)=>url.endsWith('/contents/etf-planner-prices.json')?
+      Promise.resolve(new Response(status===200?JSON.stringify(doc):null,{status})):server.fetch(url,options);
+    await h.ctx.readPrices();h.ctx.openPlanDialog(h.ctx.state.plans[0]);
+    const form=h.nodes.planForm,f=form.elements;
+    const blur=()=>{h.ctx.document.activeElement=f.title;form.dispatch('focusout',{target:f.fx,relatedTarget:f.title});};
+    const show=(fx,worth,auto)=>assert.deepEqual([f.fx.value,f.valueKrw.value,h.nodes.planFxAuto.hidden],[fx,worth,!auto]);
+    h.ctx.document.activeElement=f.title;f.title.value='가상 환율 초기화';form.dispatch('input',{target:f.title});
+    h.ctx.document.activeElement=f.fx;f.fx.value='';form.dispatch('input',{target:f.fx});
+    if(mode==='포커스 아웃 후 조회')blur();
+    show('','',false);assert.equal(f.fx.required,true);
+    form.reportValidity=()=>!f.fx.required||f.fx.value.trim()!=='';
+    form.dispatch('submit');
+    assert.equal(h.nodes.planDialog.open,true);
+    assert.deepEqual(readPair(h)[0].plans[0],before[0].plans[0]);
+    let writes=0,value=f.fx.value;
+    Object.defineProperty(f.fx,'value',{get:()=>value,set:v=>{writes++;value=v;},configurable:true});
+    const prevRenders=renders;
+    const active=h.ctx.document.activeElement;
+    status=200;await h.ctx.readPrices();
+    assert.equal(h.ctx.document.activeElement,active);assert.equal(renders,prevRenders);
+    assert.equal(f.fx.required,false);assert.equal(h.nodes.planFxNote.textContent,'');
+    if(mode!=='포커스 아웃 후 조회'){
+      show('','',false);assert.equal(writes,0);
+      if(mode==='조회 후 포커스 아웃'){blur();assert.equal(renders,prevRenders);}
+    }
+    if(mode!=='편집 중 명시 제출'){
+      show('1,450','43,500',true); // 제목을 추가 입력하기 전에 표시까지 바뀌어야 한다.
+      f.title.value+=' 완료';form.dispatch('input',{target:f.title});
+      show('1,450','43,500',true);
+    }
+    assert.deepEqual(readPair(h)[0].plans[0],before[0].plans[0]);
+    assert.deepEqual(server.record(recordsFiles[0]).plans[0],before[0].plans[0]);
+    form.dispatch('submit');assert.equal(h.nodes.planDialog.open,false);
+    const check=p=>assert.deepEqual([p.title,p.fx,p.auto],[f.title.value,1450,{at:at1,fx:1450}]);
+    check(readPair(h)[0].plans[0]);await h.ctx.syncNow();
+    check(readPair(h)[0].plans[0]);check(server.record(recordsFiles[0]).plans[0]);
+  });
 });
 
 test('동일한 열린 USD 계획에서 다른 기기의 직접 환율 A→B→A는 옛 자동 근거를 되살리지 않는다',async()=>{
@@ -6646,8 +6668,8 @@ test('열린 매도 창은 보호한 입력값과 별개로 시세 표시 및 �
     worth();note();assert.equal(writes,0);
     assert.equal(h.ctx.document.activeElement,focused);assert.equal(renders,savedRenders);
     if(mode==='지운 값'){
-      input('fx','');input('startPrice','');input('endPrice','');
-      h.ctx.document.activeElement=active;
+      input('startPrice','');input('endPrice','');
+      h.ctx.document.activeElement=f.fx;input('fx','');
     }
     const beforeValues=protectedFields.map(el=>el.value), beforeRenders=renders;
     status=503;await h.ctx.readPrices();
@@ -6704,7 +6726,7 @@ test('자동 복구된 USD 환율과 보유 평가액은 저장 전에 다음 �
       h.ctx.document.activeElement=f.fx;
     }
     if(mode==='복구 뒤 직접 입력')input('fx','1,470');
-    if(mode==='복구 뒤 재삭제')input('fx','');
+    if(mode==='복구 뒤 재삭제'){h.ctx.document.activeElement=f.fx;input('fx','');}
     const active=h.ctx.document.activeElement,prevRenders=renders;
     const watchFocus=active===f.fx;
     let writes=0;
@@ -6716,11 +6738,11 @@ test('자동 복구된 USD 환율과 보유 평가액은 저장 전에 다음 �
     await h.ctx.readPrices();
     assert.equal(h.ctx.document.activeElement,active);assert.equal(renders,prevRenders);
     if(watchFocus){
-      show('1,450','43,500',false);assert.equal(writes,0);
+      if(mode==='복구 뒤 재삭제')show('','',false);else show('1,450','43,500',false);
+      assert.equal(writes,0);
       h.ctx.document.activeElement=f.title;form.dispatch('focusout',{target:f.fx,relatedTarget:f.title});
     }
     if(mode==='복구 뒤 직접 입력')show('1,470','44,100',false);
-    else if(mode==='복구 뒤 재삭제')show('','',false);
     else show('1,500','45,000',true);
     assert.equal(f.fx.required,false);assert.equal(h.nodes.planFxNote.textContent,'');
     assert.deepEqual(readPair(h)[0],before[0]);assert.deepEqual(server.record(recordsFiles[0]),before[0]);

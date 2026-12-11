@@ -11,7 +11,7 @@ function load(){
       addEventListener(kind,handler){this.events[kind]=handler;},getAttribute(key){return this.attrs[key]??null;},setCustomValidity(message){this.validityMessage=message;},
       matches(selector){return selector==='input[data-money]'&&Object.hasOwn(this.attrs,'data-money');},setSelectionRange(){},
       reportValidity(){this.reported=true;return !this.validityMessage;},
-      querySelectorAll:()=>[],querySelector:()=>node('close'),classList:{toggle(name,on){if(on)classes.add(name);else classes.delete(name);},contains:name=>classes.has(name)},close(){},showModal(){},focus(){},append(){}});}
+      querySelectorAll:()=>[],querySelector:()=>node('close'),classList:{toggle(name,on){if(on)classes.add(name);else classes.delete(name);},contains:name=>classes.has(name)},open:false,close(){this.open=false;},showModal(){this.open=true;},focus(){},append(){}});}
     return nodes.get(name);
   };
   const fields=Object.fromEntries(Object.entries({ticker:'비트코인',title:'테스트 계획',cardName:'',currency:'USD',shares:'0.01234567',
