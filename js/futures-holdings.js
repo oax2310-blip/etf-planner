@@ -76,12 +76,20 @@ function futuresPnlCurrentCheck(f,raw=futuresPnlRaw(f)){
   const check=f?.monthPnlCheck;
   return check&&externalData.futuresPnlFieldsValid({monthPnlCheck:check})&&futuresPnlMatch(check.raw,raw)?check:null;
 }
+// 전월의 확인 기록은 같은 원값이 유지되면 당월에도 유효하다. 당월 차단만 당월을 닫는다.
+const futuresPnlCheckUsable=(check,month)=>!!check&&check.month<=month&&!(check.month===month&&check.blocked);
+function futuresPnlBasisForCheck(raw,check,month,start){
+  if(month<FUTURES_PNL_FIRST_MONTH||!futuresPnlCheckUsable(check,month)||
+      (start?!futuresPnlVerifiedStart(start):month===FUTURES_PNL_FIRST_MONTH||check.month===month))return null;
+  const basis=start?.raw||raw;
+  return externalData.futuresPnlRawValid(basis)&&basis.lots.every(l=>l.month)?{basis,start}:null;
+}
 // 변경된 원값만 확인 이력을 기록한다. 12월 시작점은 승인된 수동 이관만 인정한다.
 function futuresPnlCapture(before,next,now=Date.now()){
   const prev=futuresPnlRaw(before),raw=futuresPnlRaw(next),month=futuresPnlMonthNow(now);
   if(!next||month<FUTURES_PNL_FIRST_MONTH||!raw||futuresPnlMatch(prev,raw))return next;
   const check=futuresPnlCurrentCheck(before,prev);
-  const trusted=check&&check.month<=month&&!(check.month===month&&check.blocked);
+  const trusted=futuresPnlCheckUsable(check,month);
   const result={...next,monthPnlCheck:{month,raw,...(!trusted?{blocked:true}:{})}};
   // 당월 확인값만으로는 예전의 미확인 월초를 확정할 수 없다.
   if(trusted&&check.month<month&&month>FUTURES_PNL_FIRST_MONTH&&!futuresPnlVerifiedStart(next.monthPnlStarts?.[month])){
@@ -145,8 +153,10 @@ function futuresPnlMerge(next,local,remote,base,preferLocal){
   delete result.monthPnlStarts;delete result.monthPnlCheck;
   if(Object.keys(starts).length)result.monthPnlStarts=starts;
   const checks=[remote,local].map(f=>futuresPnlCurrentCheck(f)).filter(c=>c&&futuresPnlMatch(c.raw,raw));
-  // 같은 달·같은 최종 원값을 별도로 확인한 기기가 있으면 미확인 사본이 막지 않는다.
-  const check=checks.sort((a,b)=>b.month.localeCompare(a.month)||Number(!!a.blocked)-Number(!!b.blocked))[0];
+  // 선택된 보유·시작점으로 당월 계산에 쓰이는 확인을 먼저 고른다. 같은 순위끼리만 최근 월을 우선한다.
+  const usable=c=>!!futuresPnlBasisForCheck(raw,c,nowMonth,starts[nowMonth]);
+  const check=checks.sort((a,b)=>Number(usable(b))-Number(usable(a))||
+    b.month.localeCompare(a.month)||Number(!!a.blocked)-Number(!!b.blocked))[0];
   if(check)result.monthPnlCheck=check;
   return result;
 }
@@ -173,12 +183,9 @@ function futuresPnlMonthSession(month,calendar,direction){
   return null;
 }
 function futuresPnlBasis(f,month){
-  if(!f?.monthPnlCheck)return null;
-  const raw=futuresPnlRaw(f),check=futuresPnlCurrentCheck(f,raw),start=f?.monthPnlStarts?.[month];
-  if(month<FUTURES_PNL_FIRST_MONTH||!check||!externalData.futuresPnlFieldsValid({monthPnlStarts:f?.monthPnlStarts})||check.month>month||check.month===month&&check.blocked||
-      (start?!futuresPnlVerifiedStart(start):month===FUTURES_PNL_FIRST_MONTH||check.month===month))return null;
-  const basis=start?.raw||raw;
-  return externalData.futuresPnlRawValid(basis)&&basis.lots.every(l=>l.month)?{basis,start}:null;
+  if(!f?.monthPnlCheck||!externalData.futuresPnlFieldsValid({monthPnlStarts:f.monthPnlStarts}))return null;
+  const raw=futuresPnlRaw(f);
+  return futuresPnlBasisForCheck(raw,futuresPnlCurrentCheck(f,raw),month,f.monthPnlStarts?.[month]);
 }
 // 예비 입력은 달력으로 첫 정규장(유일한 자동 수집 기회)이 끝났음을
 // 증명할 때만 보인다. 늦게 도착한 공식 값은 입력값보다 항상 우선한다.

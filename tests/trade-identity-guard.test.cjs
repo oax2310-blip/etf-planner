@@ -7342,3 +7342,67 @@ test('R3 표식 없는 월초는 보관해도 현재 확인값만으로 확정�
   assert.deepEqual(server.record(recordsFiles[0]).futures.monthPnlStarts[pnlR1Start],rawStart);
   assert.equal(pnlR1Check(h).reason,'이번 달 기준 없음');
 });
+
+test('R4 전월 확인과 확정 월초가 당월의 복원 후 원위치 차단보다 우선한다',async t=>{
+  for(const direction of ['정상 원격 받기','정상 로컬 올리기'])await t.test(direction,async()=>{
+    const a=makePlanHarness({realStorage:true}),b=makePlanHarness({realStorage:true});
+    await pnlR1Seed(a);
+    pnlR1Clock(b,pnlR1After);
+    const initial=readPair(a);
+    a.ctx.manualQuotes=pnlR1Quotes();
+    assert.equal(await runTrade(a,'setFuturesPnlManual(state.futures,manualQuotes,"202701",1020)&&save();'),true);
+    const verified=readPair(a),point=verified[0].futures.monthPnlStarts[pnlR1Start],priorCheck=verified[0].futures.monthPnlCheck;
+    assert.equal(point.confirmed,true);
+    assert.equal(priorCheck.month,'2026-12');
+    a.ctx.official=pnlR1Quotes(pnlR1Official);runTrade(a,'priceData=official;');
+    assert.equal(pnlR1Check(a).profit,60000);
+    await pnlR1Restore(b,verified[0]);
+    assert.equal(readPair(b)[0].futures.monthPnlStarts[pnlR1Start].confirmed,undefined);
+    for(const v of [45000,33000]){
+      await runTrade(b,`state.futures.baselinePnl=${v};save(undefined,"futures");`);
+      assert.equal(readPair(b)[0].futures.monthPnlCheck.blocked,true);
+    }
+    const restored=readPair(b);
+    assert.equal(restored[0].futures.monthPnlCheck.month,'2027-01');
+    assert.deepEqual(restored[0].futures.monthPnlCheck.raw,priorCheck.raw);
+    b.ctx.official=pnlR1Quotes(pnlR1Official);runTrade(b,'priceData=official;');
+    assert.equal(pnlR1Check(b).reason,'이번 달 기준 없음');
+    const first=direction==='정상 원격 받기'?b:a;
+    const server=gitRecords(first===a?restored:verified);
+    for(const h of [a,b]){
+      connectRecords(h,server,initial);
+      pnlR1Prices(h,server,()=>pnlR1Quotes(pnlR1Official));
+    }
+    await first.ctx.syncNow();
+    assert.equal(pnlR1Check(first).profit,60000,'당월에 유효한 전월 확인이 당월 차단값을 이김');
+    const peer=first===a?b:a;
+    await peer.ctx.syncNow();await first.ctx.syncNow();await peer.ctx.syncNow();
+    for(const f of [server.record(recordsFiles[0]).futures,readPair(a)[0].futures,readPair(b)[0].futures]){
+      assert.deepEqual(f.monthPnlStarts[pnlR1Start],point);
+      assert.deepEqual(f.monthPnlCheck,priorCheck,'병합은 확인 시각이나 형식을 새로 만들지 않음');
+    }
+    assert.equal(pnlR1Check(peer).profit,60000);
+  });
+});
+
+test('R4 당월 기준을 열지 못하는 확인값은 정상 확인값보다 우선하지 않는다',async()=>{
+  const h=makePlanHarness({realStorage:true});await pnlR1Seed(h);
+  const f=readPair(h)[0].futures,check=f.monthPnlCheck;
+  const results=[
+    [{...check,month:'2027-02'},false,'미래 확인값'],
+    [{...check,month:'2027-01'},false,'확정 시작점 없이 같은 달에 남긴 확인값'],
+    [{...check,month:'2027-01',blocked:true},true,'당월 차단값'],
+  ];
+  for(const [invalid,explicit,label] of results){
+    const starts=explicit?{'2027-01':{at:pnlR1Before,raw:check.raw,confirmed:true}}:undefined;
+    const left={...f,monthPnlStarts:starts};
+    const right={...left,monthPnlCheck:invalid};
+    h.ctx.fixture={left,right,quotes:pnlR1Quotes(pnlR1Official)};
+    for(const sides of ['fixture.left,fixture.right','fixture.right,fixture.left']){
+      const merged=runTrade(h,`futuresPnlMerge(fixture.left,${sides},fixture.left,false)`);
+      assert.deepEqual(plain(merged.monthPnlCheck),check,label);
+      h.ctx.result=merged;
+      assert.equal(runTrade(h,'futuresMarginContribution(result,fixture.quotes).profit'),60000,label);
+    }
+  }
+});
