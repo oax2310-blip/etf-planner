@@ -29,9 +29,12 @@ test('KST 월 경계와 옛 기록: 12월은 자동 생성하지 않고 넣어 �
   assert.equal(start(f,quotes(),t0).reason,'이번 달 기준 없음');
   const january=capture(f,changed,now);
   assert.equal(start(january,quotes(),now).value,333000);
-  const migrated=set(f,{monthPnlStarts:{'2026-12':{at:'2026-12-01T01:00:00.000Z',raw:raw(f),settlements:{'202701':1000}}}});
+  const migrated=set(f,{monthPnlStarts:{'2026-12':{at:'2026-12-01T01:00:00.000Z',raw:raw(f),confirmed:true,settlements:{'202701':1000}}}});
   externalData.planner({plans:[],futures:migrated});
   assert.equal(start(migrated,null,t0).value,-267000);
+  delete migrated.monthPnlStarts['2026-12'].confirmed;
+  assert.equal(start(migrated,null,t0).reason,'이번 달 기준 없음');
+  assert.equal(migrated.monthPnlStarts['2026-12'].confirmed,undefined);
 });
 test('순서가 바뀌어도 같은 확인 값이며, 바뀐 옛 앱 저장·확인 값 누락은 틀린 숫자 대신 제외',()=>{
   const f=seed(holding),p=quotes();
@@ -59,6 +62,7 @@ test('전월 말 휴장·일봉 종가·거래일 불명과 예비 입력 경계
   assert.equal(actual(f,p),30000);
   assert.equal(input(f,p,'202701',null,cutoff),true);
   assert.equal(f.monthPnlStarts['2027-01'].settlements,undefined);
+  assert.equal(f.monthPnlStarts['2027-01'].confirmed,true);
   assert.equal(start(f,p,cutoff).reason,'월초 정산가 대기');
   input(f,p,'202701',1022,cutoff);
   assert.equal(actual(f,quotes()),90000);
@@ -106,5 +110,18 @@ test('기록 검증: 형식·범위 밖 가격/계약, 큰 목록·엉뚱한 월
     x=>x.monthPnlStarts['2027-00']=x.monthPnlStarts['2027-01']]){
     const bad=structuredClone(f);mutate(bad);
     assert.throws(()=>externalData.planner({plans:[],futures:bad}),/futures\.monthPnl/);
+  }
+});
+
+test('월초 표식은 누락 또는 true만 허용하며 검증만으로 확정되지 않는다',()=>{
+  const f=capture(seed(holding),set(seed(holding),{baselinePnl:33333}),now);
+  for(const mark of [undefined,true,false,null,0,1,"true",[],{}]){
+    const candidate=structuredClone(f);
+    candidate.monthPnlStarts['2027-01'].confirmed=mark;
+    if(mark===undefined||mark===true){
+      externalData.planner({plans:[],futures:candidate});
+      assert.equal(candidate.monthPnlStarts['2027-01'].confirmed,mark);
+      assert.equal(start(candidate,quotes(),now).reason,mark===true?undefined:'이번 달 기준 없음');
+    }else assert.throws(()=>externalData.planner({plans:[],futures:candidate}),/futures\.monthPnlStarts/);
   }
 });

@@ -246,7 +246,7 @@ function storePlannerNow(next,preferMine,input){
   plannerTradeStorage?.requireReady();
   const raw=plannerLocalRaw(),theirs=raw!==null&&raw!==sync.stored?parsePlanner(raw):null;
   const original=next;
-  if(input)next=preparePlannerInput(next,sync.stored,input==="futures-confirm");
+  if(input)next=preparePlannerInput(next,sync.stored);
   const restart={};
   if(theirs)next=mergePlannerPages(next,theirs,parsePlanner(sync.stored),preferMine,restart);
   backupFutureBuyRestart(restart.discarded);
@@ -308,10 +308,10 @@ function renderLocalSaveWarning(){
   $("plannerLocalSaveExport").onclick=()=>$("exportBtn").click();$("assetLocalSaveExport").onclick=()=>$("purchaseExport").click();
   box.hidden=!sync.localFailed&&!assetsFailed;
 }
-function preparePlannerInput(next,before,confirmFutures=false){
+function preparePlannerInput(next,before){
   if(typeof futuresPnlCapture!=="function"||!next.futures)return next;
   const parsed=parsePlanner(before);
-  const futures=futuresPnlCapture(parsed?.futures,next.futures,Date.now(),confirmFutures);
+  const futures=futuresPnlCapture(parsed?.futures,next.futures);
   return futures===next.futures?next:{...next,futures};
 }
 function save(next,input){
@@ -363,7 +363,7 @@ function saveLinkedTradeNow(change,raw,warn){
     assets=assetStore.stageTrade(change);
     if(!assets.result||!draft.planner)return false;
     if(!assets.after){linkedTrade=null;stored=true;return save(draft.planner,draft.input);}
-    if(draft.input)draft.planner=preparePlannerInput(draft.planner,raw,draft.input==="futures-confirm");
+    if(draft.input)draft.planner=preparePlannerInput(draft.planner,raw);
     const after=JSON.stringify(draft.planner);
     const committed=plannerTradeStorage.commit([{name:STORAGE_KEY,before:raw,after},{name:assets.name,before:assets.before,after:assets.after}]);
     if(!committed){
