@@ -6823,3 +6823,84 @@ test('분할매도 버튼으로 포커스를 옮겨도 안내 자리가 유지�
     check(readPair(h)[0].plans[0]);check(server.record(recordsFiles[0]).plans[0]);
   });
 });
+
+test('선물 입력 저장·실제 시세 읽기·두 기기 동기화: 첫 월초 원값만 기기와 가짜 원격에 남는다',async()=>{
+  const a=makePlanHarness({realStorage:true}),b=makePlanHarness({realStorage:true});
+  const day='2027-01-04',at='2027-01-04T03:00:00.000Z';
+  const init=h=>{
+    h.ctx.Date=class extends Date{static now(){return Date.parse(at);}};
+    runTrade(h,`Object.assign(state.futures,{positions:[{month:"202701",contracts:3,settlementPrice:1010}],baselinePnl:33000,
+      marginRateRecord:[5,"${at}"]});state.futures.monthPnlCheck={month:"2026-12",raw:futuresPnlRaw(state.futures)};save();`);
+  };
+  init(a);init(b);
+  const before=readPair(a),server=gitRecords(before),p={updatedAt:at,stocks:{},
+    futures:{'202701':{kind:'달러선물',asOf:day,close:1023,ma:{}}},
+    usdFuturesCalendar:{days:{'2026-12-30':true,'2026-12-31':false,'2027-01-01':false,'2027-01-04':true}}};
+  for(const h of [a,b]){
+    connectRecords(h,server,before);
+    h.ctx.priceCollectionLate=()=>false;
+    h.ctx.fetch=(url,options)=>url.endsWith('/contents/etf-planner-prices.json')?
+      Promise.resolve(new Response(JSON.stringify(p),{status:200})):server.fetch(url,options);
+    await h.ctx.readPrices();
+    assert.equal(runTrade(h,'futuresMarginContribution(state.futures,priceData).reason'),'월초 정산가 대기');
+    assert.equal(readPair(h)[0].futures.monthPnlStarts,undefined);
+  }
+  p.usdFuturesSettlements={'2026-12-30':{'202701':1020}};
+  for(const h of [a,b])await h.ctx.readPrices();
+  assert.equal(runTrade(a,'futuresMarginContribution(state.futures,priceData).profit'),90000);
+  const write=(h,v)=>runTrade(h,`state.futures.baselinePnl=${v};save(undefined,"futures");`);
+  await write(a,34000);await write(a,35000);
+  const first=readPair(a)[0].futures.monthPnlStarts['2027-01'];
+  assert.equal(first.raw.baselinePnl,33000);
+  await a.ctx.syncNow();
+  assert.deepEqual(server.record(recordsFiles[0]).futures.monthPnlStarts['2027-01'],first);
+  // 뒤늦은 탭은 선물 원값과 무관한 값을 편집한다. 공통 시작점은 사라지지 않는다.
+  await runTrade(b,'state.futures.note="다른 기기 메모";save(undefined,"futures");');
+  await b.ctx.syncNow();
+  const remote=server.record(recordsFiles[0]);
+  assert.equal(remote.futures.note,'다른 기기 메모');
+  assert.deepEqual(remote.futures.monthPnlStarts['2027-01'],first);
+  assert.equal(runTrade(b,'futuresMarginContribution(state.futures,priceData).profit'),92000);
+  // 구버전은 알 수 없는 필드를 그대로 둔 채 T 원값만 바꾼다.
+  remote.futures.baselinePnl=37000;server.change({[recordsFiles[0]]:remote});
+  await b.ctx.syncNow();
+  assert.equal(runTrade(b,'futuresMarginContribution(state.futures,priceData).reason'),'이번 달 기준 없음');
+  assert.deepEqual(readPair(b)[0].futures.monthPnlStarts['2027-01'],first);
+});
+
+test('선물 월초 병합은 공통 시작점·먼저 만든 시작점과 유효한 현재 확인 값만 쓴다',()=>{
+  const h=makePlanHarness();
+  runTrade(h,`globalThis.monthBase={plans:[],futures:{positions:[{month:"202701",contracts:3,settlementPrice:1010}],levels:[],baselinePnl:1000}};
+    monthBase.futures.monthPnlCheck={month:"2026-12",raw:futuresPnlRaw(monthBase.futures)};
+    globalThis.later={...monthBase,futures:futuresPnlCapture(monthBase.futures,{...monthBase.futures,baselinePnl:2000},Date.parse("2027-01-04T04:00:00Z"))};
+    globalThis.earlier={...monthBase,futures:futuresPnlCapture(monthBase.futures,{...monthBase.futures,baselinePnl:3000},Date.parse("2027-01-04T03:00:00Z"))};`);
+  for(const preference of [true,false]){
+    assert.equal(runTrade(h,`mergePlannerFutures(later,earlier,monthBase,${preference}).value.futures.monthPnlStarts["2027-01"].at`),'2027-01-04T03:00:00.000Z');
+    assert.equal(runTrade(h,`mergePlannerFutures(later,earlier,later,${preference}).value.futures.monthPnlStarts["2027-01"].at`),'2027-01-04T04:00:00.000Z');
+  }
+  assert.equal(runTrade(h,`const noProof={...monthBase,futures:{...monthBase.futures}};delete noProof.futures.monthPnlCheck;
+    mergePlannerFutures(noProof,noProof,monthBase,true).value.futures.monthPnlCheck`),undefined);
+});
+
+test('선물 백업 복원은 같은 보유의 기기 기준을 보존하고, 실제 보유가 바뀌면 백업 확인 값으로 달을 열지 않는다',async()=>{
+  const h=makePlanHarness({realStorage:true});
+  runTrade(h,`const monthNow=Date.parse("2027-01-04T03:00:00Z");
+    const f=state.futures;Object.assign(f,{positions:[{month:"202701",contracts:3,settlementPrice:1010}],baselinePnl:33000});
+    f.monthPnlCheck={month:"2026-12",raw:futuresPnlRaw(f)};
+    state.futures=futuresPnlCapture(f,{...f,baselinePnl:35000},monthNow);save();`);
+  const before=readPair(h)[0],anchor=before.futures.monthPnlStarts['2027-01'];
+  const restore=async value=>{
+    const e={target:{files:[{text:async()=>JSON.stringify(value)}],value:'selected'}};
+    await h.nodes.importInput.onchange(e);
+    assert.equal(e.target.value,'');
+    assert.equal(h.alerts.at(-1),'백업을 복원했습니다.');
+  };
+  const same=structuredClone(before);same.futures.monthPnlStarts['2027-01'].raw.baselinePnl=99999;
+  await restore(same);
+  assert.deepEqual(readPair(h)[0].futures.monthPnlStarts['2027-01'],anchor);
+  assert.deepEqual(readPair(h)[0].futures.monthPnlCheck,before.futures.monthPnlCheck);
+  const other=structuredClone(same);other.futures.baselinePnl=38000;other.futures.monthPnlCheck.raw.baselinePnl=38000;
+  await restore(other);
+  assert.equal(readPair(h)[0].futures.monthPnlCheck,undefined);
+  assert.equal(runTrade(h,'futuresPnlAtStart(state.futures,null,monthNow).reason'),'이번 달 기준 없음');
+});

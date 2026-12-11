@@ -14,7 +14,11 @@ function page(data, prices, hash = '#strategy', fixture = {}) {
   const node = id => { if (!nodes.has(id)) nodes.set(id, {dataset: {}, hidden: false, value: '', innerHTML: '', textContent: '', style: {}, classList: {toggle() {}}, querySelector: sel => node(`${id}:${sel}`), querySelectorAll: () => [], setAttribute() {}, getAttribute() {}, showModal() {}, close() {}}); return nodes.get(id); };
   const document = {hidden: false, activeElement: null, getElementById: node, querySelector: node, querySelectorAll: () => [], addEventListener() {}};
   const store = {doc: data, prices, status: {state: 'off'}, config: () => null, recovery: () => [], subscribe() {}, start() {}, saveSection() { throw Error('조회만으로 저장하면 안 된다'); }};
-  const ctx = vm.createContext({document, assetStore: store, splitNotices: {initialize() {}}, URLSearchParams, crypto: require('node:crypto').webcrypto,
+  const DateForTest=fixture.futures?class extends Date {
+    static now(){return Date.parse('2026-12-11T10:00:00Z');}
+    constructor(...args){super(...(args.length?args:[DateForTest.now()]));}
+  }:Date;
+  const ctx = vm.createContext({Date:DateForTest, document, assetStore: store, splitNotices: {initialize() {}}, URLSearchParams, crypto: require('node:crypto').webcrypto,
     localStorage: {getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v))}, addEventListener() {}, setInterval() {}, setTimeout: fn => { fn(); return 1; },
     location: {hash}, history: {replaceState() {}}, scrollTo() {}});
   vm.runInContext(['js/ma-ladder.js', 'js/prices.js', 'js/futures-holdings.js', 'js/data-validation.js', 'js/assets-calc.js', 'js/member-link.js', 'js/ledger-benchmark.js', 'js/money-input.js', 'js/assets.js', 'js/assets-ledger.js', 'js/assets-savings.js', 'js/assets-installments.js', 'js/assets-start.js'].map(read).join('\n;\n'), ctx);
@@ -150,7 +154,16 @@ const profitCard = html => html.match(/<section class="card alloc-profit"[\s\S]*
 const futureHoldings = {
   baselinePnl:777000,marginRateRecord:[5,'2026-12-01T00:00:00.000Z'],
   positions:[{month:'202701',contracts:1,settlementPrice:1400},{month:'202612',contracts:2,settlementPrice:1380}],
-  levels:[{label:'직접 입력',tranches:[{completed:true,price:1360,executionPrice:1370},{completed:true,price:1370,mergedMonth:'202612'},{completed:false,price:1390}]}],
+  levels:[{label:'직접 입력',tranches:[{completed:true,price:1360,executionPrice:1370,month:'202612'},{completed:true,price:1370,mergedMonth:'202612'},{completed:false,price:1390}]}],
+};
+const monthlyFixture=f=>{
+  const baselinePnl=f.baselinePnl;
+  const lots=[...f.positions.filter(p=>p.contracts).map(p=>({month:p.month,contracts:p.contracts,price:p.settlementPrice})),
+    ...f.levels.flatMap(l=>l.tranches.filter(t=>t.completed&&!t.mergedMonth).map(t=>({month:t.month,contracts:1,price:t.executionPrice})))];
+  // 월초 매수 원가와 같은 평가를 만들어 기존 분모·손익 서식을 독립적으로 비교한다.
+  const raw={baselinePnl,lots:[]};
+  return {...f,monthPnlCheck:{month:'2026-12',raw:{baselinePnl,lots}},
+    monthPnlStarts:{'2026-12':{at:'2026-12-01T00:00:00.000Z',raw}}};
 };
 const foreignPrices = (close=1410) => ({updatedAt:'2026-12-04T06:45:00Z',futures:{
   '202612':{kind:'달러선물',asOf:'2026-12-04',ma:{},close},
@@ -162,7 +175,7 @@ const stockQuotes = {stocks:{'111111':{kind:'국내',asOf:'2026-12-04',close:110
 
 test('자산 손익의 원화 합계는 여러 월물·옛 매수 보유분, 위탁증거금 분모를 쓰고 총자산·현금은 불변',()=>{
   const data=stockAsset(),before=page(data,stockQuotes,'#alloc');
-  const withFutures=fixture=>page(data,stockQuotes,'#alloc',{futures:fixture,prices:foreignPrices()});
+  const withFutures=fixture=>page(data,stockQuotes,'#alloc',{futures:monthlyFixture(fixture),prices:foreignPrices()});
   const html=withFutures(futureHoldings),card=profitCard(html);
   assert.equal(summary(html),summary(before),'총자산·배분 막대·현금 합계 그대로');
   assert.match(card,/달러선물 포함/);
@@ -171,14 +184,14 @@ test('자산 손익의 원화 합계는 여러 월물·옛 매수 보유분, 위
   assert.match(card,/\+38\.74%/,'(110만원+1만원) ÷ (55,300,000 × 5% + 100,000)');
   assert.match(card,/계산 가능 2 \/ 보유 2개/);
   assert.match(card,/4계약 포함 · 위탁증거금 기준/);
-  assert.match(card,/진입 후 누적, 총자산 미포함/);
+  assert.match(card,/이번 달 1일부터 · 총자산 미포함 · 수수료 미반영/);
   const placeholder={month:'202702',contracts:0};
   assert.equal(profitCard(withFutures({...futureHoldings,positions:[...futureHoldings.positions,placeholder]})),card);
   const missingCost=profitCard(withFutures({...futureHoldings,positions:[...futureHoldings.positions,{...placeholder,contracts:1}]}));
   assert.match(missingCost,/보유 단순평균가 확인 필요 · 합계 제외/);
   const cashEdit=stockAsset({cash:[{id:'fdeposit',amount:500000,currency:'KRW',name:'다른 이름',minus:false}]});
-  assert.equal(profitCard(page(cashEdit,stockQuotes,'#alloc',{futures:futureHoldings,prices:foreignPrices()})),card);
-  assert.equal(profitCard(page(data,stockQuotes,'#strategy',{futures:futureHoldings,prices:foreignPrices()})),undefined);
+  assert.equal(profitCard(page(cashEdit,stockQuotes,'#alloc',{futures:monthlyFixture(futureHoldings),prices:foreignPrices()})),card);
+  assert.equal(profitCard(page(data,stockQuotes,'#strategy',{futures:monthlyFixture(futureHoldings),prices:foreignPrices()})),undefined);
   const rollover={...futureHoldings,positions:[{month:'202701',contracts:4,settlementPrice:1680}],levels:[]};
   assert.match(profitCard(withFutures(rollover)),/\+810,000원/,'롤오버 뒤 근월물 선택과 매입금액 자동 반영');
 });
@@ -202,15 +215,15 @@ test('증거금률 없음·형식 오류와 근월물 시세 누락은 선물 �
 });
 
 test('선물만 보유해도 원화 합계와 위탁증거금을 넘는 손실률을 그대로 표시',()=>{
-  const card=profitCard(page(stockAsset({groups:[]}),null,'#alloc',{futures:futureHoldings,prices:foreignPrices(1200)}));
+  const card=profitCard(page(stockAsset({groups:[]}),null,'#alloc',{futures:monthlyFixture(futureHoldings),prices:foreignPrices(1200)}));
   assert.match(card,/−7,300,000원/);assert.match(card,/−264\.01%/);
   assert.match(card,/계산 가능 1 \/ 보유 1개/);
 });
 
 test('자산만 새로 받은 시세도 같은 근월물 규칙으로 사용하고, 없는 근월물을 옛 시세로 채우지 않는다',()=>{
   const fresh={...stockQuotes,...foreignPrices(1430),stocks:stockQuotes.stocks,updatedAt:'2026-12-05T06:45:00Z'};
-  const fixture={futures:futureHoldings,prices:foreignPrices()};
-  for(const source of [fixture,{futures:futureHoldings}]){
+  const fixture={futures:monthlyFixture(futureHoldings),prices:foreignPrices()};
+  for(const source of [fixture,{futures:monthlyFixture(futureHoldings)}]){
     const card=profitCard(page(stockAsset(),fresh,'#alloc',source));
     assert.match(card,/\+1,910,000원/);
   }
@@ -223,10 +236,17 @@ test('자산만 새로 받은 시세도 같은 근월물 규칙으로 사용하�
 test('갱신 실패 표식이 없어도 오래된 달러선물 시세는 기준일을 표시하고 합계는 유지한다',()=>{
   for(const ago of [0,3,4,11]){
     const prices=foreignPrices(),quote=prices.futures['202612'];
-    quote.asOf=day(ago);
-    const card=profitCard(page(stockAsset(),stockQuotes,'#alloc',{futures:futureHoldings,prices}));
+    quote.asOf=new Date(Date.parse('2026-12-11T10:00:00Z')-ago*864e5).toISOString().slice(0,10);
+    const card=profitCard(page(stockAsset(),stockQuotes,'#alloc',{futures:monthlyFixture(futureHoldings),prices}));
     assert.match(card,/\+1,110,000원.*\+38\.74%/);
     if(ago>3)assert.ok(card.includes(`지난 시세(${quote.asOf})`),`${ago}일 지난 기준일 안내`);
     else assert.doesNotMatch(card,/지난 시세/);
   }
+});
+
+test('12월 이관값 없이 보유 선물만 월 합계에서 빼고 다른 자산 요약을 보존',()=>{
+  const data=stockAsset(), before=page(data,stockQuotes,'#alloc');
+  const after=page(data,stockQuotes,'#alloc',{futures:futureHoldings,prices:foreignPrices()});
+  assert.equal(summary(before),summary(after));
+  assert.match(profitCard(after),/이번 달 기준 없음 · 합계 제외/);
 });

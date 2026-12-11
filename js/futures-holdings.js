@@ -50,6 +50,144 @@ function futuresMarginPriceEntries(doc){
     [month,{kind:q.kind,asOf:q.asOf,close:Number(q.close),ma:{},...(q.stale?{stale:true}:{})}]));
 }
 
+const FUTURES_PNL_FIRST_MONTH="2026-12";
+const futuresPnlMonthNow=now=>futuresKstDay(now).slice(0,7);
+// T를 만드는 입력만 정규화해 저장한다. 월물 순서·숫자 문자열 차이는 수정이 아니다.
+function futuresPnlRaw(f){
+  if(!f)return null;
+  const lot=(m,contracts,price)=>({month:externalData.futuresPnlContract(String(m))?String(m):null,contracts,price:Number(price)});
+  const lots=(f.positions||[]).filter(p=>Number(p.contracts)).map(p=>lot(p.month,Number(p.contracts),p.settlementPrice));
+  (f.levels||[]).forEach((l,li)=>(l.tranches||[]).forEach((t,ti)=>{
+    if(!t.completed||t.mergedMonth)return;
+    const price=f.buyPlan?.endLine?Number(t.price)||0:futureTranchePrice(f.levels,li,t,ti);
+    lots.push(lot(t.month,1,t.executionPrice??price));
+  }));
+  const raw={baselinePnl:Number(f.baselinePnl)||0,lots};
+  return externalData.futuresPnlRawValid(raw)?raw:null;
+}
+function futuresPnlKey(raw){
+  if(!raw)return null;
+  return JSON.stringify([raw.baselinePnl,raw.lots.map(l=>JSON.stringify([l.month,l.contracts,l.price])).sort()]);
+}
+const futuresPnlMatch=(left,right)=>!!left&&!!right&&futuresPnlKey(left)===futuresPnlKey(right);
+// 확인 값 없는 첫 도입·옛 앱 편집 등은 이번 달만 닫는다. 다음 달까지 입력이 같으면
+// 이번 확인 값이 그 다음 달의 출발점이 된다. 12월 시작점은 승인된 수동 이관만 인정한다.
+function futuresPnlCapture(before,next,now=Date.now(),explicit=false){
+  const prev=futuresPnlRaw(before),raw=futuresPnlRaw(next),month=futuresPnlMonthNow(now);
+  if(!next||month<FUTURES_PNL_FIRST_MONTH||!raw||!explicit&&futuresPnlMatch(prev,raw))return next;
+  const check=before?.monthPnlCheck;
+  const trusted=futuresPnlMatch(check?.raw,prev)&&check.month<=month&&!(check.month===month&&check.blocked);
+  const unchanged=futuresPnlMatch(prev,raw);
+  if(unchanged&&trusted)return next;
+  const result={...next,monthPnlCheck:{month,raw,...(!trusted?{blocked:true}:{})}};
+  if(!unchanged&&trusted&&month>FUTURES_PNL_FIRST_MONTH&&!next.monthPnlStarts?.[month]){
+    const starts={...next.monthPnlStarts,[month]:{at:new Date(now).toISOString(),raw:prev}};
+    result.monthPnlStarts=Object.fromEntries(Object.entries(starts).sort(([a],[b])=>b.localeCompare(a)).slice(0,3));
+  }
+  return result;
+}
+// 병합에서 먼저 캡처한 월초 원값을 하나로 유지한다. 명시적인 예비 입력 수정/삭제는
+// 같은 시작점에서만 3-way로 합친다. 섞인 보유 값에는 일치하는 확인 값이 없으므로 계산하지 않는다.
+function futuresPnlMerge(next,local,remote,base,preferLocal){
+  if(!next)return next;
+  const startsOf=f=>f&&externalData.futuresPnlFieldsValid(f)?f.monthPnlStarts||{}:{};
+  const l=startsOf(local),r=startsOf(remote),b=startsOf(base);
+  const months=[...new Set([...Object.keys(l),...Object.keys(r),...Object.keys(b)])].sort().reverse();
+  const starts={};
+  for(const month of months.slice(0,3)){
+    const candidates=[b[month],r[month],l[month]].filter(Boolean);
+    const first=b[month]??candidates.reduce((a,x)=>x.at<a.at?x:a);
+    const same=x=>x?.at===first.at&&futuresPnlMatch(x.raw,first.raw);
+    const baseValues=same(b[month])?b[month].settlements||{}:{};
+    const valuesL=same(l[month])?l[month].settlements||{}:baseValues;
+    const valuesR=same(r[month])?r[month].settlements||{}:baseValues;
+    const settlements={};
+    for(const key of new Set([...Object.keys(baseValues),...Object.keys(valuesL),...Object.keys(valuesR)])){
+      const a=valuesL[key],d=valuesR[key],prior=baseValues[key],value=a===prior?d:d===prior||preferLocal?a:d;
+      if(value!==undefined)settlements[key]=value;
+    }
+    starts[month]={at:first.at,raw:first.raw,...(Object.keys(settlements).length?{settlements}:{})};
+  }
+  const result={...next};
+  delete result.monthPnlStarts;delete result.monthPnlCheck;
+  if(months.length)result.monthPnlStarts=starts;
+  const raw=futuresPnlRaw(next);
+  const checks=[remote,local].flatMap(f=>{
+    const c=f?.monthPnlCheck;
+    return c&&externalData.futuresPnlFieldsValid(f)&&futuresPnlMatch(c.raw,raw)&&
+      futuresPnlMatch(c.raw,futuresPnlRaw(f))?[c]:[];
+  });
+  const check=checks.sort((a,b)=>b.month.localeCompare(a.month)||Number(!!b.blocked)-Number(!!a.blocked))[0];
+  if(check)result.monthPnlCheck=check;
+  return result;
+}
+function futuresPnlSettlements(incoming){
+  if(!incoming||typeof incoming!=="object"||Array.isArray(incoming))return {};
+  const dates=Object.keys(incoming).filter(day=>/^\d{4}-\d\d-\d\d$/.test(day)&&Number.isFinite(Date.parse(day))&&futuresUtcDay(Date.parse(day))===day).sort().slice(-95);
+  return Object.fromEntries(dates.flatMap(day=>{
+    const quotes=incoming[day];
+    if(!quotes||typeof quotes!=="object"||Array.isArray(quotes))return [];
+    const values=Object.fromEntries(Object.entries(quotes).filter(([m,v])=>externalData.futuresPnlContract(m)&&externalData.futuresPnlPrice(v)).slice(0,250));
+    return Object.keys(values).length?[[day,values]]:[];
+  }));
+}
+// 월말·월초 휴장 날짜를 모르면 주중이라는 이유만으로 거래일로 추정하지 않는다.
+function futuresPnlMonthSession(month,calendar,direction){
+  const day0=Date.parse(month+"-01T00:00:00Z");
+  let t=direction<0?day0-FUTURE_DAY_MS:day0;
+  for(let i=0;i<31;i++,t+=direction*FUTURE_DAY_MS){
+    const day=futuresUtcDay(t),week=new Date(t).getUTCDay(),open=calendar?.days?.[day];
+    if(week===0||week===6)continue;
+    if(open===true)return day;
+    if(open!==false)return null;
+  }
+  return null;
+}
+function futuresPnlBasis(f,month){
+  if(!f?.monthPnlCheck||!externalData.futuresPnlFieldsValid(f))return null;
+  const raw=futuresPnlRaw(f),check=f.monthPnlCheck,start=f.monthPnlStarts?.[month];
+  if(month<FUTURES_PNL_FIRST_MONTH||!futuresPnlMatch(raw,check?.raw)||check.month>month||
+      check.month===month&&check.blocked||!start&&(month===FUTURES_PNL_FIRST_MONTH||check.month===month))return null;
+  const basis=start?.raw||raw;
+  return externalData.futuresPnlRawValid(basis)&&basis.lots.every(l=>l.month)?{basis,start}:null;
+}
+// 예비 입력은 달력으로 첫 정규장(유일한 자동 수집 기회)이 끝났음을
+// 증명할 때만 보인다. 늦게 도착한 공식 값은 입력값보다 항상 우선한다.
+function futuresPnlManualMonths(f,prices,now=Date.now()){
+  const month=futuresPnlMonthNow(now),view=futuresPnlBasis(f,month);
+  const first=futuresPnlMonthSession(month,prices?.usdFuturesCalendar,1);
+  const prior=futuresPnlMonthSession(month,prices?.usdFuturesCalendar,-1);
+  if(!view||month<=FUTURES_PNL_FIRST_MONTH||!first||!prior||now<Date.parse(first+"T16:30:00+09:00"))return [];
+  const official=futuresPnlSettlements(prices?.usdFuturesSettlements)[prior]||{};
+  return [...new Set(view.basis.lots.map(l=>l.month))].filter(m=>!Object.hasOwn(official,m)).sort();
+}
+function setFuturesPnlManual(f,prices,contract,value,now=Date.now()){
+  if(!futuresPnlManualMonths(f,prices,now).includes(contract)||value!==null&&!externalData.futuresPnlPrice(value))return false;
+  const month=futuresPnlMonthNow(now),view=futuresPnlBasis(f,month);
+  const settlements={...view.start?.settlements};
+  if(value===null){
+    if(!Object.hasOwn(settlements,contract))return false;
+    delete settlements[contract];
+  }else settlements[contract]=value;
+  const start={at:view.start?.at??new Date(now).toISOString(),raw:view.basis};
+  if(Object.keys(settlements).length)start.settlements=settlements;
+  f.monthPnlStarts=Object.fromEntries(Object.entries({...f.monthPnlStarts,[month]:start}).sort(([a],[b])=>b.localeCompare(a)).slice(0,3));
+  return true;
+}
+function futuresPnlAtStart(f,prices,now){
+  const month=futuresPnlMonthNow(now),view=futuresPnlBasis(f,month);
+  if(!view)return {reason:"이번 달 기준 없음"};
+  const {basis,start}=view,day=futuresPnlMonthSession(month,prices?.usdFuturesCalendar,-1);
+  const official=day?futuresPnlSettlements(prices?.usdFuturesSettlements)[day]:null;
+  let value=basis.baselinePnl;
+  for(const lot of basis.lots){
+    const price=official?.[lot.month]??start?.settlements?.[lot.month];
+    if(!externalData.futuresPnlPrice(price))return {reason:"월초 정산가 대기"};
+    value+=(price-lot.price)*lot.contracts*FUTURE_CONTRACT_SIZE;
+  }
+  return {value};
+}
+
 // 보유 평가손익 카드에만 쓰는 원화 값. 예수금·총자산·배분 비중은 바꾸지 않는다.
 function futuresMarginContribution(f,prices,now=Date.now()){
   if(!f||typeof f!=="object")return null;
@@ -63,8 +201,12 @@ function futuresMarginContribution(f,prices,now=Date.now()){
     if(!margin)return {contracts,reason:"증거금률 입력 필요"};
     const [rate,enteredAt]=margin,check=futuresMarginWarning(margin,prices?.usdFuturesCalendar,now),day=futuresKstDay(Date.parse(enteredAt));
     if(!(price>0&&Number.isFinite(price)))return {contracts,reason:"시세 대기",check};
-    const cost=s.invested*rate/100,profit=futuresHeldProfit(view,s);
-    if(!s.validHoldings||!(cost>0&&Number.isFinite(cost)&&Number.isFinite(profit)))return {contracts,reason:"보유 단순평균가 확인 필요",check};
+    const cost=s.invested*rate/100;
+    if(!s.validHoldings||!(cost>0&&Number.isFinite(cost)))return {contracts,reason:"보유 단순평균가 확인 필요",check};
+    const start=futuresPnlAtStart(view,prices,now);
+    if(start.reason)return {contracts,reason:start.reason,check};
+    const profit=s.current-start.value;
+    if(!Number.isFinite(profit))return {contracts,reason:"보유 단순평균가 확인 필요",check};
     return {contracts,cost,profit,rate,day,check,quoteDay:quote.asOf,quoteStale:quote.stale===true||priceOld(quote,new Date(now))};
   }catch{return null;}
 }

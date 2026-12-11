@@ -170,7 +170,9 @@ function allocTargetGap(cur, target, trading=false){
 }
 // 투자구성은 지역·큰 분류 합계, 자산 배분은 그룹별 종목·현금. 큰 분류(classes) → 그룹(groups) → 종목(items, 소분류 section은 그룹 안 작은 제목).
 function assetFutureMarginPrices(){return futuresMarginPriceSource(memberLink.readPriceDoc(),assetStore.futuresPriceCache??prices,assetStore.priceRepo);}
+let allocProfitMonth="";
 function refreshAssetMarginHint(){
+  if(ui.tab==="alloc"&&allocProfitMonth&&allocProfitMonth!==futuresPnlMonthNow(Date.now()))redrawIdle();
   const hint=ui.tab==="alloc"&&el("allocFuturesMarginCheck");if(!hint)return;
   const record=memberLink.readFutures()?.marginRateRecord,
     warning=futuresMarginWarning(record,assetFutureMarginPrices()?.usdFuturesCalendar);
@@ -184,11 +186,12 @@ function renderAlloc(tab="alloc"){
   if(!a){ view.innerHTML=emptyCard("자산 배분 기록이 없습니다","데이터 저장소에 etf-planner-assets.json이 있으면 동기화할 때 불러옵니다. 동기화 창의 JSON 복원으로 넣거나 새로 시작할 수 있습니다.",`<button class="btn primary" id="startAlloc" type="button">새로 시작</button>`);
     el("startAlloc").onclick=()=>{ doc.allocation={savedAt:"",total:null,cashFx:null,memo:"",classes:[{id:newId(),region:"미국",name:"주식"},{id:newId(),region:"국내",name:"주식"},{id:newId(),region:"해외",name:"중국"},{id:newId(),region:"현금",name:"현금",cash:true}],groups:[],cash:[]}; saveSection("allocation"); render(); }; return; }
   const s=allocationSummary(a,prices), profits=allocationProfitSummary(a,prices), rows=[...s.items.values()], live=rows.filter(r=>r.how!=="amount").length, count=rows.length, reviewed=a.groups.some(g=>g.items.some(it=>it.done));
+  if(!strategy&&typeof futuresPnlMonthNow==="function")allocProfitMonth=futuresPnlMonthNow(Date.now());
   const futureRecord=strategy?null:memberLink.readFutures?.(), futures=futureRecord?futuresMarginContribution(futureRecord,assetFutureMarginPrices()):null;
   const hasKrwBtcAverage=[...profits.items.values()].some(p=>p.currentPriceKRW!==undefined),profitTotal=profitTotalA(profits,s.fx,futures);
   const futureIncluded=futures&&!futures.reason;
   const futuresHint=futures?`<br>${futures.reason?`달러선물: ${escA(futures.reason)} · 합계 제외`:
-    `달러선물 ${futures.contracts}계약${profitTotal.missingFx?" · 합계 환율 대기":" 포함"} · 위탁증거금 기준 (${futures.rate}%, ${escA(futures.day)} 입력) · 진입 후 누적, 총자산 미포함${futures.quoteStale?` · 지난 시세(${escA(futures.quoteDay)})`:""}`}<span id="allocFuturesMarginCheck"${futures.check?"":" hidden"}><br><span>${escA(futures.check||"")}</span></span>`:"";
+    `달러선물 ${futures.contracts}계약${profitTotal.missingFx?" · 합계 환율 대기":" 포함"} · 위탁증거금 기준 (${futures.rate}%, ${escA(futures.day)} 입력) · 이번 달 1일부터 · 총자산 미포함 · 수수료 미반영(증권사 실현손익보다 클 수 있음)${futures.quoteStale?` · 지난 시세(${escA(futures.quoteDay)})`:""}`}<span id="allocFuturesMarginCheck"${futures.check?"":" hidden"}><br><span>${escA(futures.check||"")}</span></span>`:"";
   const cashPct=pc(s.pct(s.cash));
   const usd=a.cash.filter(c=>c.currency==="USD").reduce((t,c)=>t+(finite(c.amount)||0)*(c.minus?-1:1),0);
   // 달러 환율 안내. 현물 환율은 기준일을 '현물 M/D'로 붙인다. 기준일이 없거나 형식이 깨졌으면 날짜 대신 '기준일 없음',

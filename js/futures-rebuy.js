@@ -443,11 +443,11 @@ function openFutureRebuyDialog(startNew=false){
         try{backupRecord(snapshot,"새 달러선물 손절 계획 시작 전");}catch{error.textContent="이전 계획을 보관하지 못했습니다. 저장 공간을 확인하세요.";return;}
         archivedSnapshot=snapshot;
       }
-      if(!save({...state,futures:{...latest,rebuy:g.rebuy}})){error.textContent="새 계획을 저장하지 못했습니다. 이전 계획을 유지합니다.";return;}
+      if(!save({...state,futures:{...latest,rebuy:g.rebuy}},"futures")){error.textContent="새 계획을 저장하지 못했습니다. 이전 계획을 유지합니다.";return;}
       futureRebuySeen=[];dialog.close();renderFutures();return;
     }
     latest.rebuy=g.rebuy;if(priced)fillPrices({futures:latest},prices);
-    save();dialog.close();renderFutures();
+    save(undefined,"futures");dialog.close();renderFutures();
   };
   $("futureRebuyForm").onsubmit=e=>{
     e.preventDefault();
@@ -505,7 +505,7 @@ function openFutureRebuyStartDialog(mode){
     if(!futureRebuyOf(latest).directPlan&&line()===initial&&endChoice()===initialEnd&&!summary.rangeError&&!summary.waitingEnd){dialog.close();return;}
     const g=futureRebuyWithStart(latest,line(),futuresEntry(futureRebuyEditPrices(),latest),endChoice());
     if(!g){error.textContent="기간은 1~400, 종료선은 시작선과 같거나 뒤로 선택하세요. 종료 기준가는 시작 기준가 이상이어야 합니다.";return;}
-    latest.rebuy=g.rebuy;save();dialog.close();futureRebuyExpanded=true;futureTableState.buys.open=true;renderFutures();
+    latest.rebuy=g.rebuy;save(undefined,"futures");dialog.close();futureRebuyExpanded=true;futureTableState.buys.open=true;renderFutures();
   };
   syncEnd();update();dialog.showModal();
 }
@@ -536,7 +536,7 @@ function openFutureDirectRebuyDialog(){
     const latest=state.futures,now=futureRebuySummary(latest);
     if(futureRebuyOf(latest).directPlan&&now.directBought===0&&initial===JSON.stringify(values())){dialog.close();return;}
     const g=futureRebuyWithDirect(latest,values());if(!g){error.textContent="미복원 계약 수·환율·분할 횟수를 확인하세요. 기존 체결을 포함한 재매수 단계는 80개까지 설정할 수 있습니다.";return;}
-    latest.rebuy=g.rebuy;save();dialog.close();renderFutures();
+    latest.rebuy=g.rebuy;save(undefined,"futures");dialog.close();renderFutures();
   };
   update();dialog.showModal();
 }
@@ -694,7 +694,7 @@ function renderFutureRebuy(f){
     <details class="future-rebuy-details" id="frBuys"${futureTableOpen("buys",buyKey)?" open":""}><summary><h2>2. 반등 단계별 재매수</h2><button class="btn icon-btn" id="frBuyEdit" type="button" aria-label="재매수 기준 수정" title="재매수 기준 수정">${PENCIL}</button><span>잔여 ${s.rest}계약 · ${s.doneTranches} / ${s.tranches.length}회</span></summary><section class="card table-card purchase-table sale-table future-rebuy-table${futureBuysOpen?"":" hide-completed"} no-alert" id="frBuyTable">${buyPlanHeader}${s.rebuyPaused?`<div class="stop-note">재매수 중지 · ${futureRebuyPauseText(s)}</div>`:""}<div class="purchase-table-head"><span>회차</span><span>재매수 환율</span><span>계약</span><span>체결</span><span>상태</span></div>${buyDone.length?`<button class="completed-fold-bar" id="toggleFutureBuys" type="button" aria-expanded="${futureBuysOpen}" aria-controls="frBuyRows"><span>재매수 완료 <b>${buyDone.length}회 · ${buyDone.reduce((n,x)=>n+x.qty,0)}계약</b>${buyMonths.length?` · ${buyMonths.map(esc).join("·")} 반영`:""}</span><span class="completed-fold-action" data-completed-action>${futureBuysOpen?"접기":"펼치기"}</span></button>`:""}<div id="frBuyRows">${buyRows}</div>${s.direct&&!s.directRest&&s.rest&&!s.above?`<div class="completed-fold-empty">이번 계획을 완료했습니다. 대기 ${s.unplannedRest}계약은 재매수 기준에서 새 계획을 정하세요.</div>`:""}${buyDone.length&&!s.rest&&s.tranches.every(x=>x.done||!x.amount)?'<div class="completed-fold-empty">판 계약을 모두 재매수했습니다.</div>':""}${s.above?`<div class="stop-note">평균 손절 환율 ${px(s.sellAvg)} 위 회차는 사지 않고 알림도 보내지 않습니다. 환율별 총손익의 손익분기도 재매수 없이 분할매수만 반영합니다.</div>`:""}${others.length?`<button class="completed-fold-bar future-stage-bar" id="toggleFutureStages" type="button" aria-expanded="${futureBuyStagesOpen}" aria-controls="frStageRows"><span>다른 단계 <b>${others.length}개</b> · 기준 환율</span><span class="completed-fold-action" data-completed-action>${futureBuyStagesOpen?"접기":"펼치기"}</span></button><div id="frStageRows"${futureBuyStagesOpen?"":" hidden"}>${others.map(otherRow).join("")}</div>`:""}<div class="future-rebuy-foot"><button class="btn mini ghost" id="frTimeframes" type="button">＋ 시·일·주·월선 추가</button></div></section></details></section>`;
   if(typeof bindTradeCardSwitch==="function")bindTradeCardSwitch("future-rebuy",priceMonth(f,priceData),renderFutures);
   if(typeof visitAlertCard==="function")visitAlertCard("future-rebuy",priceMonth(f,priceData));
-  $("frTimeframes").onclick=()=>{const r=editFutureRebuy(f),stages=completeMovingStages(r.stages);if(stages.length>80){alert("재매수 단계는 80개까지 설정할 수 있습니다.");return;}r.stages=stages;fillPrices({futures:f},futureRebuyEditPrices());save();renderFutures();};
+  $("frTimeframes").onclick=()=>{const r=editFutureRebuy(f),stages=completeMovingStages(r.stages);if(stages.length>80){alert("재매수 단계는 80개까지 설정할 수 있습니다.");return;}r.stages=stages;fillPrices({futures:f},futureRebuyEditPrices());save(undefined,"futures");renderFutures();};
 
   $("frToggle").onclick=()=>{futureRebuyExpanded=false;if(typeof leaveAlertCard==="function")leaveAlertCard("future-rebuy");renderFutures();};
   bindFutureTable("cuts",$("frCuts"),cutKey);bindFutureTable("buys",$("frBuys"),buyKey);
@@ -732,16 +732,16 @@ function renderFutureRebuy(f){
     const detach=input.checked?false:cutBack(i,0);
     if(detach===null){renderFutures();return;}
     const done=setFutureCutChecked(f,i,input.checked,detach);
-    if(done===false)alert(cutFailMessage(i));else{save();if(done==="unlinked")alert(cutUnlinked);}
+    if(done===false)alert(cutFailMessage(i));else{save(undefined,"futures");if(done==="unlinked")alert(cutUnlinked);}
     renderFutures();});
   onEdit("[data-fcut-qty]",(v,el)=>{const i=Number(el.dataset.fcutQty),t=v.trim(),qty=t===""?0:Number(t);
     if(!Number.isInteger(qty)||qty<0){alert(cutFail);return false;}
     if(cutBackBlocked(i,qty))return false;
     const detach=cutBack(i,qty);if(detach===null)return false;
-    const done=setFutureCutCount(f,i,t,detach);if(done===false){alert(cutFailMessage(i));return false;}if(done==="unlinked")alert(cutUnlinked);},renderFutures);
+    const done=setFutureCutCount(f,i,t,detach);if(done===false){alert(cutFailMessage(i));return false;}if(done==="unlinked")alert(cutUnlinked);},renderFutures,()=>save(undefined,"futures"));
   $$("#futureRebuyPanel input[data-money]").forEach(el=>moneyInputValidate(el));
   onEdit("[data-fcut-price]",(v,el)=>{if(!moneyInputValidate(el)){el.reportValidity();return false;}const i=Number(el.dataset.fcutPrice),done=setFutureCutPrice(f,i,moneyInputNumber(v));
-    if(done===false&&futureRebuyOf(f).cuts?.[i]?.month&&!futureCutPnlOk(futureRebuyOf(f).cuts[i]))alert(futureCutRecordWarning);return done;},renderFutures);
+    if(done===false&&futureRebuyOf(f).cuts?.[i]?.month&&!futureCutPnlOk(futureRebuyOf(f).cuts[i]))alert(futureCutRecordWarning);return done;},renderFutures,()=>save(undefined,"futures"));
   const trKey=v=>String(v).split(":").map(Number);
   $$("[data-fbuy]").forEach(input=>input.onchange=()=>{const [i,t]=trKey(input.dataset.fbuy),fill=futureFillOf(f,i,t),rec=fill?.[0];let detach=false;
     if(!input.checked&&rec?.month){const qty=futureRebuyQty(rec.contracts),month=futureRebuyHeldMonth(f,rec.month,qty);
@@ -751,22 +751,22 @@ function renderFutureRebuy(f){
     // 부분 체결 회차(기록 월물 있음)는 체크도 기록 월물·기록 체결가로 반영하므로 그 기준으로 안내한다(setFutureBuyChecked → setFutureBuyCount).
     if(done===false){const msg=input.checked&&!rec?.month?futureRejectMessage(f,priceMonth(f,typeof priceData==="object"?priceData:null)):futureRejectMessage(f,rec?.month,Number(rec?.[fill?.[1]]));
       alert(input.checked&&msg===futurePositionAverageWarning?`판 계약 수와 배분된 재매수 수량을 확인하세요. ${msg}`:msg);}
-    else{save();if(done==="unlinked")alert("보유 월물이 없어 재매수 기록만 했습니다. 보유 월물을 입력한 뒤 '보유 월물에 반영'을 누르세요.");}
+    else{save(undefined,"futures");if(done==="unlinked")alert("보유 월물이 없어 재매수 기록만 했습니다. 보유 월물을 입력한 뒤 '보유 월물에 반영'을 누르세요.");}
     renderFutures();});
   onEdit("[data-fbuy-qty]",(v,el)=>{const [i,t]=trKey(el.dataset.fbuyQty);if(setFutureBuyCount(f,i,t,v)===false){const fill=futureFillOf(f,i,t),rec=fill?.[0],msg=rec?.month?futureRejectMessage(f,rec.month,Number(rec[fill[1]])):futurePositionAverageWarning;
-    alert(msg===futurePositionAverageWarning?`계약 수는 1 이상 정수로, 판 계약 수 안에서 입력하세요. 기록한 월물의 보유 계약을 확인하세요. ${msg}`:msg);return false;}},renderFutures);
-  onEdit("[data-fbuy-price]",(v,el)=>{if(!moneyInputValidate(el)){el.reportValidity();return false;}const n=moneyInputNumber(v)??0;editFutureRebuy(f).stages[Number(el.dataset.fbuyPrice)].price=n;},renderFutures);
+    alert(msg===futurePositionAverageWarning?`계약 수는 1 이상 정수로, 판 계약 수 안에서 입력하세요. 기록한 월물의 보유 계약을 확인하세요. ${msg}`:msg);return false;}},renderFutures,()=>save(undefined,"futures"));
+  onEdit("[data-fbuy-price]",(v,el)=>{if(!moneyInputValidate(el)){el.reportValidity();return false;}const n=moneyInputNumber(v)??0;editFutureRebuy(f).stages[Number(el.dataset.fbuyPrice)].price=n;},renderFutures,()=>save(undefined,"futures"));
   onEdit("[data-fbuy-exec]",(v,el)=>{if(!moneyInputValidate(el)){el.reportValidity();return false;}const [i,t]=trKey(el.dataset.fbuyExec),n=moneyInputNumber(v);
     let done=setFutureBuyExec(f,i,t,n);
     if(done==="old-price"){if(!confirm(futureOldPriceConfirm))return false;done=setFutureBuyExec(f,i,t,n,true);}
     if(done===false){const rec=futureFillOf(f,i,t)?.[0],bad=futureHoldingBad(f.positions.find(p=>String(p.month)===String(rec?.month)));
       alert(rec?.month&&!bad&&!futureRebuyHeldMonth(f,rec.month,futureRebuyQty(rec.contracts))?"체결 환율과 기록한 월물의 보유 계약을 확인하세요.":rec?.month?futureRejectMessage(f,rec.month):futurePositionAverageWarning);return false;}
-  },renderFutures);
+  },renderFutures,()=>save(undefined,"futures"));
   if($("frLink"))$("frLink").onclick=()=>{const g=futureRebuyLinked(f),held=x=>x.positions.reduce((n,p)=>n+(Number(p.contracts)||0),0);
     // 체결 환율·목표가 없는 미연동 손절(외부 JSON)은 누적 정산손익을 계산할 수 없어 반영하지 않는다(linkFutureCut).
     const noPrice=(futureRebuyOf(f).cuts||[]).some(c=>futureRebuyOpen(c)&&!Number.isFinite(Number(c.price)||Number(c.targetPrice)));
     if(!g){const msg=futureRejectMessage(f,priceMonth(f,typeof priceData==="object"?priceData:null));alert(noPrice?futureCutRecordWarning:msg===futurePositionAverageWarning?`반영할 월물과 보유 계약을 확인하세요. ${msg}`:msg);return;}
     if(!confirm(`보유 ${held(f)}계약 → ${held(g)}계약, 누적 정산손익 ${money(Number(f.baselinePnl)||0)} → ${money(g.baselinePnl)}으로 고칩니다.\n계좌 기준으로 이미 직접 고쳤다면 취소하고 '직접 반영함'을 누르세요.`))return;
-    f.positions=g.positions;f.baselinePnl=g.baselinePnl;f.rebuy=g.rebuy;save();renderFutures();};
-  if($("frManual"))$("frManual").onclick=()=>{if(!confirm(`${unText}을 계좌 기준으로 직접 고친 것으로 표시하고 이 안내를 닫을까요?\n보유 월물·누적 정산손익은 바꾸지 않습니다.`))return;markFutureRebuyManual(f);save();renderFutures();};
+    f.positions=g.positions;f.baselinePnl=g.baselinePnl;f.rebuy=g.rebuy;save(undefined,"futures");renderFutures();};
+  if($("frManual"))$("frManual").onclick=()=>{if(!confirm(`${unText}을 계좌 기준으로 직접 고친 것으로 표시하고 이 안내를 닫을까요?\n보유 월물·누적 정산손익은 바꾸지 않습니다.`))return;markFutureRebuyManual(f);save(undefined,"futures");renderFutures();};
 }
