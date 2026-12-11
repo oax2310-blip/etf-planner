@@ -1292,7 +1292,8 @@ function checkPlanDialogScope(){
   if(samePlanDialogScope())return true;
   alert("연결 설정이 바뀌었습니다. 창을 닫고 다시 열어 주세요.");return false;
 }
-let dialogFxEdit="", dialogFxSeenSpot=null; // 입력 의도와 확인된 옛 현물만 기억한다. 자동으로 그린 초안은 저장 근거가 아니다.
+// 빈 문자열은 미편집, manual은 직접 입력, reset은 비운 상태, restored는 현물로 복구한 상태다.
+let dialogFxEdit="", dialogFxSeenSpot=null; // 자동으로 그린 초안은 옛 현물의 근거가 아니다.
 function resolvePlanTarget(opened,openedId,snap){
   if(!opened)return null;
   if(state.plans.includes(opened))return opened;
@@ -1381,7 +1382,7 @@ function markPlanManualFx(p,prices=planEditPrices()){
   // 더 오래된 스냅샷은 다른 자동 기준가를 포함해 기존 시각 보호를 통과하지 못한다.
   p.auto={...p.auto,fx:priceRound(quote.close,2),at:String(prices.updatedAt||"")};
 }
-function planFxLive(fx,usd,typing,{target,prices,marks}){
+function planFxLive(fx,usd,typing,{target,prices,marks},restoreCleared=false){
   $("planFxField").hidden=!usd;
   fx.disabled=!usd;
   const entry=usd?planFxQuote(target,prices):null, spot=priceRound(entry?.close,2), hasSpot=spot!==null;
@@ -1393,10 +1394,15 @@ function planFxLive(fx,usd,typing,{target,prices,marks}){
     if(hasSpot&&spot===stored)dialogFxSeenSpot=spot;
   }
   const tracked=mark??(dialogFxSeenSpot===stored?dialogFxSeenSpot:null);
-  const useSpot=hasSpot&&(dialogFxEdit==="reset"||stored===null||target?.currency==="KRW"||tracked!==null&&tracked!==spot);
+  const reset=dialogFxEdit==="reset", restored=dialogFxEdit==="restored";
+  // 복구가 끝난 뒤에도 기존 직접값을 버렸다는 의도는 다음 시세와 저장까지 유지한다.
+  const useSpot=hasSpot&&(reset?restoreCleared:restored||stored===null||target?.currency==="KRW"||tracked!==null&&tracked!==spot);
   fx.required=usd&&!hasSpot;
-  if(usd&&!typing&&dialogFxEdit!=="manual")
-    fx.value=moneyInputText(useSpot?spot:dialogFxEdit==="reset"?null:stored);
+  if(usd&&!typing&&dialogFxEdit!=="manual"){
+    const value=moneyInputText(useSpot?spot:reset||restored?null:stored);
+    if(fx.value!==value)fx.value=value;
+    if(reset&&useSpot)dialogFxEdit="restored";
+  }
   const value=moneyInputNumber(fx.value), valid=usd&&moneyInputValidate(fx);
   if(!usd)fx.setCustomValidity("");
   else if(valid&&fx.value!==""&&positivePlanFx(value)===null)fx.setCustomValidity("환율은 저장할 수 있는 범위의 양수로 입력해 주세요.");
@@ -1431,12 +1437,12 @@ function refreshPlanWorth(f,q,currency,fx,held){
   $("worthNote").textContent=worth!=null?"보유 수량 × 현재가 자동":"";
 }
 function refreshOpenPlanQuotes(active=document.activeElement){
-  if(!planDialog.open||!editingPlan||!samePlanDialogScope())return;
-  const target=editingTarget();if(!target)return;
+  if(!planDialog.open||!samePlanDialogScope())return;
+  const target=editingTarget();if(editingPlan&&!target)return;
   const f=$("planForm").elements, currency=f.currency.value, prices=planEditPrices(),ticker=planTicker(f.ticker.value);
   const q=planQuote(ticker,currency,prices),ctx={target,prices,ticker,currency};
   // 직접 입력·포커스는 값 쓰기만 막는다. 자동 표시와 필수 여부는 현재 시세를 따른다.
-  if(currency==="USD")planFxLive(f.fx,true,!!dialogFxEdit||active===f.fx,ctx);
+  if(currency==="USD")planFxLive(f.fx,true,dialogFxEdit==="reset"||active===f.fx,ctx);
   for(const k of ["start","end"]){
     const unit=f[k+"Unit"].value,key=k+"Price",price=f[key];
     if(!unit||unit==="pct")continue;
@@ -1458,7 +1464,7 @@ function planLive(fill=[],fxEvent="",submission=null){
   const scopeOk=!planDialog.open||samePlanDialogScope();
   const quoteContext=submission??(scopeOk?{target:editingTarget(),prices:planEditPrices()}:{target:editingPlan,prices:null});
   const currency=f.currency.value,prices=quoteContext.prices,ticker=planTicker(f.ticker.value),q=planQuote(ticker,currency,prices);
-  const fx=planFxLive(f.fx,currency==="USD",fxEvent==="input",quoteContext);
+  const fx=planFxLive(f.fx,currency==="USD",fxEvent==="input",quoteContext,fxEvent==="focusout"||!!submission);
   // 종료 '% 하락'(기준선 없음): 시작 기준가는 직접, 종료 기준가는 시작 기준가 × (1 − 하락률)로 자동(읽기 전용), 매도 비중은 100% 고정.
   const pctMode=f.endUnit.value==="pct", endPct=Number(f.endN.value);
   if(pctMode&&f.startUnit.value){f.startUnit.value="";startMode(f,true);}
