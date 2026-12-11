@@ -1416,20 +1416,26 @@ function planLive(fill=[],fxEvent="",submitting=false){
   f.endLabel.setCustomValidity(!f.endUnit.value&&autoKey(f.endLabel.value)?"이동평균 기준선은 일선·주선·월선에서 고르세요.":"");
   $("endLineName").textContent=pctMode?"종료 하락률 (%) · 기준선 없음":"종료 기준선";
   if(pctMode)f.salePct.value="100";
-  const target=submitting?editingTarget():null;
+  const target=submitting?editingTarget():null, opened=target&&editingSnap?JSON.parse(editingSnap):null;
   for(const k of ["start","end"]){
     const price=f[k+"Price"], note=$(k+"Note");
     price.required=!f[k+"Unit"].value;
     if(k==="end"&&pctMode){const start=moneyInputNumber(f.startPrice.value),v=start>0&&endPct>0&&endPct<100?pctEndPrice(start,endPct,f.ticker.value,currency):null;price.value=moneyInputText(v);note.textContent=v!=null?`시작 기준가 −${decimal.format(endPct)}% 자동`:"";continue;}
     if(price.required){note.textContent="";continue;}
     const label=lineOf(f,k), v=q?priceRound(maValue(q,label),quoteDigits(f.ticker.value,currency)):null;
-    const basis=dialogPriceBasis[k],value=moneyInputNumber(price.value),reset=fill.includes(k);
-    // 새 시세만 미편집 칸에 반영한다. 같은 선의 이전 자동값과 같다면 저장된 직접값을 유지한다.
-    const sameLine=target&&planTicker(target.ticker)===ticker&&target.currency===currency&&
-      (k!=="start"||target.startAuto===true)&&maKey(target[k+"Label"])===maKey(label);
-    const refresh=submitting&&basis&&!basis.typed&&value===basis.value&&v!=null&&v!==basis.quote&&
-      !(sameLine&&target.auto?.[k+"Price"]===v)&&planPriceTime(target?.auto?.at)<=planPriceTime(prices?.updatedAt);
-    if(reset||refresh||price.value===""&&v!=null){
+    const key=k+"Price", basis=dialogPriceBasis[k], value=moneyInputNumber(price.value), reset=fill.includes(k);
+    const sameLine=p=>p&&planTicker(p.ticker)===ticker&&p.currency===currency&&
+      (k!=="start"||p.startAuto===true)&&maKey(p[k+"Label"])===maKey(label);
+    const untouched=submitting&&basis&&!basis.typed&&value===basis.value;
+    // 같은 자동선은 열린 창의 값이 아니라 동기화가 반영한 최신 기록부터 사용한다.
+    // 시세만 새로 왔다면 새 값을 채우되, 이전 자동 표식과 같은 시세는 저장된 직접값을 덮지 않는다.
+    const latest=sameLine(opened)&&sameLine(target)&&target[key]!==opened[key];
+    const refresh=untouched&&v!=null&&(latest||v!==basis.quote)&&
+      !(sameLine(target)&&target.auto?.[key]===v)&&planPriceTime(target?.auto?.at)<=planPriceTime(prices?.updatedAt);
+    if(untouched&&latest&&!refresh){
+      price.value=moneyInputText(target[key]);
+      dialogPriceBasis[k]={quote:v,value:moneyInputNumber(price.value),typed:false};
+    }else if(reset||refresh||price.value===""&&v!=null){
       price.value=moneyInputText(v??dialogBase[k]);
       dialogPriceBasis[k]={quote:v,value:moneyInputNumber(price.value),typed:false,refreshed:submitting};
     }else if(!basis)dialogPriceBasis[k]={quote:v,value,typed:false};

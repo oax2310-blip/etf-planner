@@ -6139,3 +6139,63 @@ test('시세 대기 중 매도 창을 열어도 같은 자동 시세가 돌아�
   await h.ctx.syncNow();
   assert.deepEqual(server.record(recordsFiles[0]).plans.map(p=>[p.startPrice,p.endPrice]),[[13000,8500]]);
 });
+
+test('열린 매도 창은 일괄 동기화가 저장한 미편집 기준가를 되돌리지 않는다',async t=>{
+  for(const mode of ['제목만 수정','시작선 변경','종료선 변경','시작가·환율 직접 입력','종료가 직접 입력','시세 반영 뒤 창 열기','저장 검증 실패 뒤 다시 동기화','다음 시세만 먼저 조회','같은 시작 MA의 저장된 직접값'])await t.test(mode,async()=>{
+    const usd=mode==='시작가·환율 직접 입력',ticker=usd?'FAKEA':'111111',storedOverride=mode==='같은 시작 MA의 저장된 직접값';
+    const plan=makeSellPlan('stable',ticker,{currency:usd?'USD':'KRW',startAuto:true,startLabel:'25일선',endLabel:'42일선',
+      auto:{at:'2026-12-09T03:00:00Z',startPrice:storedOverride?14200:10000,endPrice:8000}});
+    const h=makePlanHarness({plans:[plan],realStorage:true});
+    const before=readPair(h),server=gitRecords(before);connectRecords(h,server,before);
+    const at='2026-12-10T03:00:00Z',priceFile='/contents/etf-planner-prices.json';
+    const doc={updatedAt:at,stocks:{[ticker]:{kind:usd?'해외':'국내',asOf:'2026-12-10',close:15000,
+      ma:{'25일선':14200,'32일선':13700,'42일선':12000,'50일선':11500}}},
+      fx:{USDKRW:{kind:'현물환율',asOf:'2026-12-10',close:1450,ma:{}}},futures:{}};
+    let status=503;
+    h.ctx.fetch=async(url,options)=>url.endsWith(priceFile)?
+      new Response(status===200?JSON.stringify(doc):null,{status,headers:{ETag:'"new"'}}):server.fetch(url,options);
+    await h.ctx.readPrices();
+    const form=h.nodes.planForm,f=form.elements,already=mode==='시세 반영 뒤 창 열기';
+    const open=()=>h.ctx.openPlanDialog(h.ctx.state.plans[0]);
+    if(!already)open();
+    status=200;await h.ctx.syncNow();
+    const readPairPrices=p=>[p.startPrice,p.endPrice];
+    const current=[storedOverride?10000:14200,12000];
+    assert.deepEqual(readPairPrices(readPair(h)[0].plans[0]),current,'일괄 동기화는 실제 기기 기록을 갱신');
+    assert.deepEqual(readPairPrices(server.record(recordsFiles[0]).plans[0]),current);
+    if(already)open();
+    assert.deepEqual([f.startPrice.value,f.endPrice.value],already?['14,200','12,000']:['10,000','8,000'],'열린 창은 자동으로 다시 그리지 않는다');
+    const input=(key,value)=>{f[key].value=value;form.dispatch('input',{target:f[key]});};
+    if(mode==='시작선 변경')input('startN','32');
+    if(mode==='종료선 변경')input('endN','50');
+    if(usd){input('startPrice','13,500');input('fx','1,360');}
+    if(mode==='종료가 직접 입력')input('endPrice','8,000');
+    input('title','가상 새 제목');
+    const retry=mode==='저장 검증 실패 뒤 다시 동기화',quoteOnly=mode==='다음 시세만 먼저 조회';
+    if(retry){
+      form.reportValidity=()=>false;
+      form.dispatch('submit');
+      assert.equal(readPair(h)[0].plans[0].title,plan.title,'검증 실패는 저장하지 않는다');
+      form.reportValidity=()=>true;
+    }
+    if(retry||quoteOnly){
+      doc.updatedAt='2026-12-10T04:00:00Z';
+      Object.assign(doc.stocks[ticker].ma,{'25일선':14400,'42일선':12300});
+      if(retry)await h.ctx.syncNow();else await h.ctx.readPrices();
+    }
+    form.dispatch('submit');
+    const automatic=retry||quoteOnly?[14400,12300]:current;
+    const want=[mode==='시작선 변경'?13700:usd?13500:automatic[0],mode==='종료선 변경'?11500:mode==='종료가 직접 입력'?8000:automatic[1]];
+    const mark={at:doc.updatedAt,startPrice:mode==='시작선 변경'?13700:storedOverride?14200:automatic[0],endPrice:mode==='종료선 변경'?11500:automatic[1],...(usd?{fx:1450}:{})};
+    function check(p){
+      assert.equal(p.title,'가상 새 제목');
+      assert.deepEqual(readPairPrices(p),want);
+      assert.deepEqual(p.auto,mark);
+      if(usd)assert.equal(p.fx,1360);
+    }
+    check(readPair(h)[0].plans[0]);
+    await h.ctx.syncNow();
+    check(server.record(recordsFiles[0]).plans[0]);
+    check(readPair(h)[0].plans[0]);
+  });
+});
