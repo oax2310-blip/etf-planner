@@ -7090,3 +7090,115 @@ test('R1 새 기기 복원 뒤 정상 원격의 미편집 월초 계산을 백�
     assert.deepEqual(server.record(recordsFiles[0]).futures.monthPnlStarts,historical);
   }
 });
+
+test('R2 미확인 백업 게시가 공통 기준이 돼도 정상 원값·확인값·손익과 과다 게시 회귀를 막는다',async()=>{
+  for(const direction of ['정상 원격 받기','정상 로컬 올리기','같은 원값의 미확인 예비가']){
+    const fromBackup=direction==='같은 원값의 미확인 예비가'?33000:10000;
+    const a=makePlanHarness({realStorage:true}),b=makePlanHarness({realStorage:true}),old=makePlanHarness({realStorage:true});
+    for(const h of [a,b,old])await pnlR1Seed(h);
+    const initial=readPair(a),server=gitRecords(initial);
+    for(const h of [a,b]){
+      connectRecords(h,server,initial);
+      pnlR1Prices(h,server,()=>pnlR1Quotes(pnlR1Official));
+    }
+    const backup=structuredClone(initial[0]),raw=backup.futures.monthPnlCheck.raw;
+    backup.futures.baselinePnl=35000;
+    backup.futures.monthPnlStarts={'2027-01':{at:pnlR1Before,raw:{...raw,baselinePnl:fromBackup},settlements:{'202701':900}}};
+    delete backup.futures.monthPnlCheck;
+    await pnlR1Restore(b,backup);
+    await b.ctx.syncNow();
+    const stale=[server.record(recordsFiles[0]),server.record(recordsFiles[1])];
+    assert.equal(stale[0].futures.monthPnlStarts['2027-01'].raw.baselinePnl,fromBackup);
+    assert.equal(stale[0].futures.monthPnlCheck,undefined);
+    assert.equal(pnlR1Check(b).reason,'이번 달 기준 없음');
+    assert.equal(runTrade(b,`recordsSync.base({repo:"${recordsRepo}"},"planner").futures.monthPnlStarts["2027-01"].raw.baselinePnl`),fromBackup);
+    // 옛 탭은 미확인 게시 상태를 열어 둔다. 정상 기기가 올린 뒤 메모만 저장한다.
+    old.ctx.fixture=structuredClone(stale[0]);await runTrade(old,'state=fixture;save();');
+    connectRecords(old,server,stale);pnlR1Prices(old,server,()=>pnlR1Quotes(pnlR1Official));
+    await runTrade(a,'state.futures.baselinePnl=35000;save(undefined,"futures");');
+    const confirmed=readPair(a)[0];
+    assert.equal(confirmed.futures.monthPnlStarts['2027-01'].raw.baselinePnl,33000);
+    if(direction==='정상 로컬 올리기'){
+      // 공통 기준을 미확인 게시로 바꾼 뒤 원격의 무관한 필드 수정까지 있게 한다.
+      a.storage.setItem('etf-planner-sync-base:'+recordsRepo,JSON.stringify(stale[0]));
+      runTrade(a,'loadConfig()');
+      const remark=structuredClone(stale[0]);remark.futures.targetPrice=1501;
+      server.change({[recordsFiles[0]]:remark});
+    }
+    await a.ctx.syncNow();
+    assert.equal(pnlR1Check(a).profit,62000,'정상 원값으로 게시');
+    assert.equal(server.record(recordsFiles[0]).futures.monthPnlStarts['2027-01'].raw.baselinePnl,33000);
+    const commits=server.published.length;
+    await b.ctx.syncNow();await b.ctx.syncNow();
+    assert.equal(pnlR1Check(b).profit,62000,'아무것도 수정하지 않은 B 재동기화 후에도 손익 정상');
+    assert.equal(server.published.length,commits,'정상 게시를 되돌리는 새 ref 갱신 없음');
+    assert.deepEqual(readPair(b)[0].futures.monthPnlStarts,confirmed.futures.monthPnlStarts);
+    await runTrade(old,'state.futures.note="오래 열어 둔 화면의 메모";save();');
+    await old.ctx.syncNow();await b.ctx.syncNow();
+    const published=server.record(recordsFiles[0]).futures;
+    assert.equal(published.note,'오래 열어 둔 화면의 메모');
+    assert.deepEqual(published.monthPnlStarts,confirmed.futures.monthPnlStarts);
+    assert.deepEqual(published.monthPnlCheck,confirmed.futures.monthPnlCheck);
+    assert.equal(pnlR1Check(b).profit,62000);
+    assert.equal(pnlR1Check(old).profit,62000);
+  }
+});
+
+test('R2 신뢰된 공통 시작점은 다른 원값의 더 빠른 기기 시각보다 우선',async()=>{
+  const h=makePlanHarness({realStorage:true});await pnlR1Seed(h);
+  const seed=readPair(h)[0].futures,raw=seed.monthPnlCheck.raw;
+  const withStart=(at,value,price)=>({...seed,monthPnlStarts:{'2027-01':{at,raw:{...raw,baselinePnl:value},settlements:{'202701':price}}}});
+  const base=withStart(pnlR1After,33000,1020),different=withStart(pnlR1Before,10000,900);
+  const same=structuredClone(base);delete same.monthPnlStarts['2027-01'].settlements;
+  for(const [l,r] of [[same,different],[different,same]]){
+    h.ctx.fixture={l,r,base};
+    const out=runTrade(h,'futuresPnlMerge(fixture.l,fixture.l,fixture.r,fixture.base,true)');
+    assert.deepEqual(plain(out.monthPnlStarts),same.monthPnlStarts);
+    assert.deepEqual(plain(out.monthPnlCheck),base.monthPnlCheck);
+  }
+});
+
+test('R2 공유된 미확인 원값·예비가만 있는 기록이 신뢰된 미편집 월초를 닫지 않는다',async()=>{
+  for(const baselinePnl of [10000,33000]){
+    const h=makePlanHarness({realStorage:true});await pnlR1Seed(h);
+    const initial=readPair(h),confirmed=initial[0].futures,raw=confirmed.monthPnlCheck.raw;
+    const unknown=structuredClone(initial[0]);
+    unknown.futures.monthPnlStarts={'2027-01':{at:pnlR1Before,raw:{...raw,baselinePnl},settlements:{'202701':900}}};
+    delete unknown.futures.monthPnlCheck;
+    const server=gitRecords([unknown,initial[1]]);
+    // 온전한 현재 보유 확인 값을 유지한 기기가, 다른 기기의 미확인 공통값을 뒤늦게 받는다.
+    connectRecords(h,server,[unknown,initial[1]]);
+    server.change({[recordsFiles[0]]:{...unknown,futures:{...unknown.futures,note:'다른 기기 메모'}}});
+    pnlR1Prices(h,server,()=>pnlR1Quotes(pnlR1Official));
+    await h.ctx.syncNow();
+    assert.equal(pnlR1Check(h).profit,60000);
+    const after=server.record(recordsFiles[0]).futures;
+    assert.equal(after.monthPnlStarts,undefined);
+    assert.deepEqual(after.monthPnlCheck,confirmed.monthPnlCheck);
+    assert.equal(after.note,'다른 기기 메모');
+  }
+});
+
+test('R2 같은 원값에서 늦은 미확인 예비가는 확인된 시작점과 미편집 월초 계산 모두를 막지 않는다',async()=>{
+  for(const explicit of [false,true]){
+    const h=makePlanHarness({realStorage:true});await pnlR1Seed(h);
+    const original=readPair(h),f=original[0].futures,raw=f.monthPnlCheck.raw;
+    const anchor={at:pnlR1Before,raw};
+    if(explicit)f.monthPnlStarts={'2027-01':anchor};
+    const common=structuredClone(original[0]);delete common.futures.monthPnlCheck;
+    common.futures.monthPnlStarts={'2027-01':anchor};
+    const stale=structuredClone(common);
+    stale.futures.monthPnlStarts['2027-01'].at=pnlR1After;
+    stale.futures.monthPnlStarts['2027-01'].settlements={'202701':900};
+    // 확인되지 않은 다른 시작점이 실제 백업에서 들어온 기기.
+    const other=makePlanHarness({realStorage:true});pnlR1Clock(other,pnlR1After);
+    await pnlR1Restore(other,stale);
+    const server=gitRecords(original);
+    connectRecords(other,server,[common,original[1]]);pnlR1Prices(other,server,()=>pnlR1Quotes(pnlR1Official));
+    await other.ctx.syncNow();
+    assert.equal(pnlR1Check(other).profit,60000);
+    const result=server.record(recordsFiles[0]).futures;
+    assert.deepEqual(result.monthPnlCheck,f.monthPnlCheck);
+    assert.deepEqual(result.monthPnlStarts,f.monthPnlStarts);
+  }
+});

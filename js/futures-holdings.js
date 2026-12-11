@@ -116,26 +116,31 @@ function futuresPnlMerge(next,local,remote,base,preferLocal){
   const nowMonth=futuresPnlMonthNow(Date.now());
   const observed=f=>f?.monthPnlCheck&&externalData.futuresPnlFieldsValid(f)&&
     futuresPnlMatch(f.monthPnlCheck.raw,futuresPnlRaw(f));
-  const localBasis=futuresPnlBasis(local,nowMonth),remoteBasis=futuresPnlBasis(remote,nowMonth),raw=futuresPnlRaw(next);
+  const localBasis=futuresPnlBasis(local,nowMonth),remoteBasis=futuresPnlBasis(remote,nowMonth);
+  const commonBasis=futuresPnlBasis(base,nowMonth),raw=futuresPnlRaw(next);
   const starts={};
   for(const month of months){
     if(Object.keys(starts).length>=3)break;
     const candidates=[b[month],r[month],l[month]].filter(Boolean);
-    // 복원한 원값만 있는 기기가 처음 연결돼도, 확인된 다른 원값을 앞선 시각으로 덮지 않는다.
-    const solo=month===nowMonth&&!b[month]&&(!!localBasis!==!!remoteBasis);
-    const known=solo?(localBasis?l[month]:r[month]):undefined;
-    if(solo&&!known){
-      // 아직 시작점을 만들지 않은 정상 원격/로컬도 현재 원값으로 평가할 근거가 있다.
-      const confirmed=(localBasis||remoteBasis).basis,unproven=localBasis?r[month]:l[month];
-      if(futuresPnlMatch(raw,confirmed)&&
-         (!futuresPnlMatch(unproven?.raw,confirmed)||unproven.settlements))continue;
-    }
-    const first=b[month]??known??candidates.reduce((a,x)=>x.at<a.at?x:a);
+    const active=month===nowMonth;
+    // 공통 기록은 수정·삭제를 비교하는 출발점일 뿐 곧 월초의 증거는 아니다.
+    // 복원만 한 값이 먼저 게시돼도, 확인된 당월 원값(또는 미편집 상태)을 우선한다.
+    const common=active?commonBasis?.start:b[month];
+    const confirmed=active?[remoteBasis?.start,localBasis?.start].filter(Boolean):[];
+    const implicit=active&&!common&&!confirmed.length&&[remoteBasis,localBasis]
+      .find(view=>view&&!view.start&&futuresPnlMatch(raw,view.basis));
+    // 확인된 미편집 보유에는 시작점이 필요 없다. 미확인 후보 중 이른 값에
+    // 예비값이 없어도 다른 후보의 예비값이 이 뒤에 합쳐질 수 있으므로 건너뛴다.
+    if(implicit)continue;
+    const pool=confirmed.length?confirmed:candidates;
+    const first=common??pool.reduce((a,x)=>x.at<a.at?x:a);
     const same=x=>futuresPnlMatch(x?.raw,first.raw);
     const baseValues=same(b[month])?b[month].settlements||{}:{};
-    // 공통값이 없고 한쪽만 확인된 경우, 옛 복원의 수동값을 현재 정산가로 채택하지 않는다.
-    const valuesL=same(l[month])&&(!solo||localBasis)?l[month].settlements||{}:baseValues;
-    const valuesR=same(r[month])&&(!solo||remoteBasis)?r[month].settlements||{}:baseValues;
+    // 확인된 공통 시작점이 없으면, 다른 쪽의 미확인 입력은 새 변경으로 보지 않는다.
+    // 공통 기록 자체는 예비값의 실제 수정·삭제를 비교하는 데 계속 쓴다.
+    const compared=!common&&confirmed.length>0;
+    const valuesL=same(l[month])&&(!compared||localBasis?.start)?l[month].settlements||{}:baseValues;
+    const valuesR=same(r[month])&&(!compared||remoteBasis?.start)?r[month].settlements||{}:baseValues;
     const settlements={};
     for(const key of new Set([...Object.keys(baseValues),...Object.keys(valuesL),...Object.keys(valuesR)])){
       const a=valuesL[key],d=valuesR[key],prior=baseValues[key],value=a===prior?d:d===prior||preferLocal?a:d;
