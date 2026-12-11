@@ -109,7 +109,7 @@ test('종료 직접은 이름과 가격만 필수이며 시세·창을 열 때 �
 
 test('직접 종료 이름·가격만 저장하고 시세 갱신 뒤에도 유지하며 다시 열거나 월선으로 전환할 수 있다',()=>{
   const {ctx,fields,input,submit}=load({prices:quote(520)});
-  ctx.openPlanDialog();fields.ticker.value='AAA';fields.title.value='가상 ETF';fields.shares.value='10';fields.startPrice.value='500';fields.fx.value='1300';
+  ctx.openPlanDialog();fields.ticker.value='AAA';fields.title.value='가상 ETF';fields.shares.value='10';fields.startPrice.value='500';fields.fx.value='1300';input('fx');
   fields.endUnit.value='';input('endUnit');fields.endLabel.value=' 전고점 ';fields.endPrice.value='375.25';submit();
   const p=ctx.state.plans[0];assert.equal(p.endLabel,'전고점');assert.equal(p.endPrice,375.25);assert.equal('endPct' in p,false);
   assert.deepEqual(Object.keys(p).sort(),['id','ticker','title','currency','holdings','startLabel','endLabel','startPrice','endPrice','stages','checked','valueKrw','fx','note'].sort(),'직접 여부를 저장하는 새 필드가 없다');
@@ -124,7 +124,7 @@ test('직접 종료 이름·가격만 저장하고 시세 갱신 뒤에도 유�
 
 test('직접 종료 이름은 시세로 해석되는 이동평균 별칭을 막고 다른 모드에서 검증을 지운다',()=>{
   const {ctx,fields,input,submit}=load({prices:quote(520)});
-  ctx.openPlanDialog();fields.ticker.value='AAA';fields.title.value='가상 ETF';fields.startPrice.value='500';fields.endPrice.value='375';fields.fx.value='1300';
+  ctx.openPlanDialog();fields.ticker.value='AAA';fields.title.value='가상 ETF';fields.startPrice.value='500';fields.endPrice.value='375';fields.fx.value='1300';input('fx');
   fields.endUnit.value='';input('endUnit');
   for(const label of ['20일선','20주선','20월선','20개월선','20달선','20선','20시선','20분봉','20 일 선','전고점 (20일선)']){
     fields.endLabel.value=label;input('endLabel');
@@ -175,7 +175,7 @@ test('endPct 없는 옛 비이동평균 기록은 직접으로 열고 월선 별
 });
 
 test('% 하락으로 만든 계획은 시작 기준가에서 하락률만큼 내린 종료가까지 보유 전량을 나눠 판다',()=>{
-  const {ctx,fields,submit}=load({prices:quote(520)});
+  const {ctx,fields,submit,input}=load({prices:quote(520)});input('fx');
 fields.ticker.value='AAA';fields.title.value='가상 ETF';fields.shares.value='10';fields.startPrice.value='500';fields.stages.value='5';
   fields.endUnit.value='pct';fields.endN.value='20';fields.salePct.value='50';ctx.planLive();
   assert.equal(fields.endPrice.value,'400');assert.equal(fields.endPrice.readOnly,true);assert.equal(fields.salePct.value,'100');assert.equal(fields.salePct.readOnly,true);
@@ -189,7 +189,7 @@ fields.ticker.value='AAA';fields.title.value='가상 ETF';fields.shares.value='1
 });
 
 test('하락률 계획은 시작을 직접 입력으로 고정하고 잘못된 하락률은 저장하지 않으며 수정 창을 다시 열면 그대로 보인다',()=>{
-  const {ctx,fields,submit}=load({prices:quote(520)});
+  const {ctx,fields,submit,input}=load({prices:quote(520)});input('fx');
   fields.ticker.value='AAA';fields.title.value='가상 ETF';fields.shares.value='10';fields.startUnit.value='일선';fields.startPrice.value='';
   fields.endUnit.value='pct';fields.endN.value='100';ctx.planLive();
   assert.equal(fields.startUnit.value,'');assert.equal(fields.startUnit.disabled,true);assert.equal(fields.startLabel.hidden,false);

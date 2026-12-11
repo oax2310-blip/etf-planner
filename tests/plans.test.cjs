@@ -11,7 +11,7 @@ function load(){
       addEventListener(kind,handler){this.events[kind]=handler;},getAttribute(key){return this.attrs[key]??null;},setCustomValidity(message){this.validityMessage=message;},
       matches(selector){return selector==='input[data-money]'&&Object.hasOwn(this.attrs,'data-money');},setSelectionRange(){},
       reportValidity(){this.reported=true;return !this.validityMessage;},
-      querySelectorAll:()=>[],querySelector:()=>node('close'),classList:{toggle(name,on){if(on)classes.add(name);else classes.delete(name);},contains:name=>classes.has(name)},close(){},showModal(){},focus(){},append(){}});}
+      querySelectorAll:()=>[],querySelector:()=>node('close'),classList:{toggle(name,on){if(on)classes.add(name);else classes.delete(name);},contains:name=>classes.has(name)},open:false,close(){this.open=false;},showModal(){this.open=true;},focus(){},append(){}});}
     return nodes.get(name);
   };
   const fields=Object.fromEntries(Object.entries({ticker:'비트코인',title:'테스트 계획',cardName:'',currency:'USD',shares:'0.01234567',
@@ -49,7 +49,7 @@ test('매도 창의 환율·시작가·종료가·평가액은 쉼표로 입력�
   assert.equal(JSON.stringify(saved),snapshot,'창을 여는 동안 기록·필드를 만들지 않는다');
   for(const [name,[,shown]] of Object.entries(values)){
     for(const invalid of ['잘못된 금액','1e3','Infinity']){
-      r.fields[name].value=invalid;r.submit();assert.equal(JSON.stringify(saved),snapshot,name);assert.ok(r.fields[name].validityMessage,name);
+      if(name==='fx')r.type(name,invalid);else r.fields[name].value=invalid;r.submit();assert.equal(JSON.stringify(saved),snapshot,name);assert.ok(r.fields[name].validityMessage,name);
     }
     r.type(name,shown);
   }
@@ -283,7 +283,7 @@ test('원화에서 비트코인 코드를 입력하면 통화가 USD로 고정�
 });
 
 test('자동 기준가는 시세 없이 저장·수정하고 두 기준가를 채운 뒤에만 체결할 수 있다',()=>{
-  const {ctx,api,fields,node,submit}=load();ctx.priceData=null;
+  const {ctx,api,fields,node,submit,type}=load();type('fx','1000');ctx.priceData=null;
   fields.ticker.value='AAA';fields.shares.value='10';fields.startUnit.value='일선';fields.startPrice.value='';fields.endPrice.value='';
   api.planLive();assert.equal(fields.startPrice.required,false);assert.equal(fields.endPrice.required,false);
   assert.equal(node('startNote').textContent,'다음 시세 수집 때 자동');assert.equal(node('endNote').textContent,'다음 시세 수집 때 자동');
@@ -303,7 +303,7 @@ test('자동 기준가는 시세 없이 저장·수정하고 두 기준가를 �
 });
 
 test('시작 기준선이 직접이면 시작 기준가만 필수이며 자동 모드와 전환해도 검증을 갱신한다',()=>{
-  const {ctx,api,fields,submit}=load();ctx.priceData=null;
+  const {ctx,api,fields,submit,type}=load();type('fx','1000');ctx.priceData=null;
   fields.ticker.value='AAA';fields.shares.value='10';fields.startPrice.value='';fields.endPrice.value='';
   submit();assert.equal(ctx.state.plans.length,0);assert.equal(fields.startPrice.required,true);assert.equal(fields.endPrice.required,false);
   fields.startUnit.value='주선';api.planLive();assert.equal(fields.startPrice.required,false);
@@ -312,7 +312,7 @@ test('시작 기준선이 직접이면 시작 기준가만 필수이며 자동 �
 });
 
 test('이미 있는 자동 시세는 빈 칸을 바로 채우고 직접 고친 기준가는 같은 시세에서 유지한다',()=>{
-  const {ctx,api,fields,submit,type}=load();
+  const {ctx,api,fields,submit,type}=load();type('fx','1000');
   ctx.priceData={updatedAt:'2026-10-09T01:00:00Z',stocks:{AAA:{kind:'해외',asOf:'2026-10-09',close:105,ma:{'60일선':110,'25개월선':90}}}};
   fields.ticker.value='AAA';fields.shares.value='10';fields.startUnit.value='일선';fields.startPrice.value='';fields.endPrice.value='';
   api.planLive();assert.equal(fields.startPrice.value,'110');assert.equal(fields.endPrice.value,'90');
@@ -324,7 +324,7 @@ test('이미 있는 자동 시세는 빈 칸을 바로 채우고 직접 고친 �
 });
 
 test('평가액만 있는 계획의 빈 자동 기준가는 회차 금액을 0으로 계산하지 않는다',()=>{
-  const {ctx,api,fields,submit}=load();ctx.priceData=null;
+  const {ctx,api,fields,submit,type}=load();type('fx','1000');ctx.priceData=null;
   fields.ticker.value='AAA';fields.shares.value='';fields.valueKrw.value='100';fields.startUnit.value='일선';fields.startPrice.value='';fields.endPrice.value='';
   submit();const p=ctx.state.plans[0];assert.equal(api.stageWorth(p,null),null);assert.equal(api.planQuantityProgress(p,0).target,null);
   api.recordPlanQuantity(p,0,1,()=>{});assert.equal(p.fills,undefined);
@@ -484,7 +484,7 @@ test('완료 체크의 남은 비트코인 수량을 정확히 빼고 전량 완
 });
 
 test('비트코인 소수점 입력은 평가액을 계산하고 원래 정밀도로 BTC-USD에 저장한다',()=>{
-  const {api,ctx,fields,node,submit}=load();fields.currency.value='KRW';fields.endPrice.value='1';api.planLive();
+  const {api,ctx,fields,node,submit,type}=load();type('fx','1000');fields.currency.value='KRW';fields.endPrice.value='1';api.planLive();
   assert.equal(fields.currency.value,'USD');assert.equal(fields.currency.disabled,true);
   assert.equal(fields.endPrice.value,'50,000','USD로 전환한 뒤 달러 기준가를 채운다');
   assert.equal(fields.shares.step,'0.00000001');assert.equal(fields.shares.inputMode,'decimal');
@@ -509,7 +509,7 @@ test('정밀도 초과·잘못된 수량은 저장을 막고 수정하면 정상
 });
 
 test('수량을 비운 평가액 계획은 직접 입력과 현재 시세 기준 가격을 저장한다',()=>{
-  const {ctx,fields,submit}=load();fields.shares.value='';fields.valueKrw.value='100';submit();
+  const {ctx,fields,submit,type}=load();fields.shares.value='';fields.valueKrw.value='100';type('fx','1000');submit();
   const p=ctx.state.plans[0];assert.equal(p.holdings.length,0);assert.equal(p.valueKrw,100);assert.equal(p.valueBase,60000);
 });
 
@@ -530,7 +530,7 @@ test('매도 비중은 보유 수량을 최소 단위로 내림해 그만큼만 
 });
 
 test('수정 창의 매도 비중은 100%면 저장하지 않고 아래면 저장하며 매도·남김 수량을 보여 준다',()=>{
-  const {ctx,api,fields,node,submit}=load();
+  const {ctx,api,fields,node,submit,type}=load();type('fx','1000');
   fields.ticker.value='AAA';fields.shares.value='15';fields.salePct.value='50';api.planLive();
   assert.equal(node('saleNote').textContent,'7주 매도 · 8주 남김');
   submit();assert.equal(ctx.state.plans[0].salePct,50);
@@ -540,7 +540,7 @@ test('수정 창의 매도 비중은 100%면 저장하지 않고 아래면 저�
 });
 
 test('매도 비중이 잘못됐거나 매도할 수량이 없으면 저장을 막는다',()=>{
-  const {ctx,fields,api,submit}=load();fields.ticker.value='AAA';
+  const {ctx,fields,api,submit,type}=load();type('fx','1000');fields.ticker.value='AAA';
   for(const v of ['0','101','12.5']){fields.salePct.value=v;submit();assert.equal(ctx.state.plans.length,0);assert.match(fields.salePct.validityMessage,/1~100/);}
   fields.shares.value='1';fields.salePct.value='50';submit();assert.equal(ctx.state.plans.length,0);assert.match(fields.salePct.validityMessage,/매도할 수량/);
   fields.shares.value='';fields.valueKrw.value='100';api.planLive();assert.equal(fields.salePct.validityMessage,'');

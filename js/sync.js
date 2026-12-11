@@ -489,7 +489,7 @@ async function fetchPlannerPrices(cfg,force,same,expected){
           plannerChartDisk={value:disk,local:true}; // 404로 무효화한 기기 값은 삭제 실패 뒤에도 다시 적용하지 않는다.
           had=writePlannerChartDisk(null)||had;
         }
-        priceData=null;if(typeof splitAuto==="object")plannerActionsCache=splitAuto.remember(localStorage,cfg.repo,"",null);if(typeof assetStore!=="undefined")assetStore.acceptPrices(cfg,null,"",true,read);priceStatus(noPlannerPriceFile);if(typeof splitNotices==="object")splitNotices.render();return had;
+        priceData=null;if(typeof splitAuto==="object")plannerActionsCache=splitAuto.remember(localStorage,cfg.repo,"",null);if(typeof assetStore!=="undefined")assetStore.acceptPrices(cfg,null,"",true,read);if(typeof refreshOpenPlanQuotes==="function")refreshOpenPlanQuotes();priceStatus(noPlannerPriceFile);if(typeof splitNotices==="object")splitNotices.render();return had;
       }
       if(!response.ok)throw Error(`시세 읽기 실패 (${response.status})`);
       let doc;try{doc=JSON.parse(text);}catch{throw Error("시세 파일을 읽을 수 없습니다.");}
@@ -526,6 +526,7 @@ function acceptPlannerPrices(cfg,doc,etag,chartDiskAtRequest=plannerChartDisk,re
   const assetsChanged=typeof assetStore!=="undefined"&&assetStore.acceptPrices(cfg,doc,etag,true,read,{manual,applied});
   const serialized=charts?JSON.stringify(charts):null;
   const diskChanged=(saveCharts||serialized!==plannerChartDisk.value)&&writePlannerChartDisk(serialized,chartDiskAtRequest);
+  if(typeof refreshOpenPlanQuotes==="function")refreshOpenPlanQuotes();
   priceStatus();if(typeof splitNotices==="object")splitNotices.render();return changed||assetsChanged||saveCharts||diskChanged||before!==JSON.stringify(plannerCorporateActions());
 }
 // 저장 대기 중인 종목을 먼저 동기화한 뒤 실제 수집을 요청한다. 수집 결과가 확인되기 전에는 마지막 시세를 유지한다.
@@ -620,7 +621,12 @@ function priceStatus(message,completed=false,refreshResult=false){const d=priceD
 function typingIn(el){return !!el&&(el.tagName==="TEXTAREA"||el.tagName==="SELECT"||el.tagName==="INPUT"&&!["checkbox","radio","button","submit","file"].includes(el.type))&&!el.closest?.("#syncDialog");}
 function holdForTyping(){if(!typingIn(document.activeElement))return false;sync.waitTyping=true;syncStatus("입력 중 · 끝나면 동기화");return true;}
 // 시세가 바뀌어 다시 그릴 때 입력 중인 칸이 있으면 다음 동기화까지 미룬다(쓰던 메모·숫자가 지워지지 않게).
-function redrawIdle(){const el=document.activeElement;if(el&&/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))return;sync.redraw=false;render();}
+function redrawIdle(){
+  const el=document.activeElement;
+  if(typeof refreshOpenPlanQuotes==="function")refreshOpenPlanQuotes(el);
+  if(el&&/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))return;
+  sync.redraw=false;render();
+}
 function markSynced(snapshot,sha){
   sync.base=snapshot;if(sha!==undefined)sync.sha=sha;sync.baseSha=sync.sha; // 호출부는 읽은 파일 그대로(sha 전달)이거나 방금 올린 파일(writeRemote가 sha 갱신)이다
   if(!sync.localFailed)try{localStorage.setItem(SYNC_BASE_KEY+sync.repo,snapshot);}catch(error){console.error(error);setLocalSaveFailed(true);}
@@ -634,6 +640,7 @@ function applyRemote(snapshot,expected){
     if(plannerTradeStorage)checkPlannerStorage(expected);
     const incoming=externalData.planner(JSON.parse(snapshot)),next={...state,...incoming};normalize(next);
     try{storePlannerNow(next,false);setLocalSaveFailed(false);}catch(error){setLocalSaveFailed(true);throw error;}
+    if(typeof refreshOpenPlanQuotes==="function")refreshOpenPlanQuotes();
     render();
   });
 }
