@@ -163,7 +163,7 @@ const monthlyFixture=f=>{
   // 월초 매수 원가와 같은 평가를 만들어 기존 분모·손익 서식을 독립적으로 비교한다.
   const raw={baselinePnl,lots:[]};
   return {...f,monthPnlCheck:{month:'2026-12',raw:{baselinePnl,lots}},
-    monthPnlStarts:{'2026-12':{at:'2026-12-01T00:00:00.000Z',raw}}};
+    monthPnlStarts:{'2026-12':{at:'2026-12-01T00:00:00.000Z',raw,confirmed:true}}};
 };
 const foreignPrices = (close=1410) => ({updatedAt:'2026-12-04T06:45:00Z',futures:{
   '202612':{kind:'달러선물',asOf:'2026-12-04',ma:{},close},

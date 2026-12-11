@@ -173,6 +173,7 @@ function futuresPnlMonthSession(month,calendar,direction){
   return null;
 }
 function futuresPnlBasis(f,month){
+  if(!f?.monthPnlCheck)return null;
   const raw=futuresPnlRaw(f),check=futuresPnlCurrentCheck(f,raw),start=f?.monthPnlStarts?.[month];
   if(month<FUTURES_PNL_FIRST_MONTH||!check||!externalData.futuresPnlFieldsValid({monthPnlStarts:f?.monthPnlStarts})||check.month>month||check.month===month&&check.blocked||
       (start?!futuresPnlVerifiedStart(start):month===FUTURES_PNL_FIRST_MONTH||check.month===month))return null;
