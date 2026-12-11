@@ -473,6 +473,8 @@ async function fetchPlannerPrices(cfg,force,same,expected){
           if(same())priceStatus();return false;
         }
         outcome.confirmed=true;
+        // 시세 키를 지울 수 없으면 메모리와 봉을 먼저 지우지 않는다.
+        localStorage.removeItem(PRICE_KEY);
         let had=!!priceData||plannerCharts?.repo===cfg.repo;
         if(plannerCharts?.repo===cfg.repo)plannerCharts=null;
         const disk=readPlannerChartDisk();
@@ -480,7 +482,7 @@ async function fetchPlannerPrices(cfg,force,same,expected){
           plannerChartDisk={value:disk,local:true}; // 404로 무효화한 기기 값은 삭제 실패 뒤에도 다시 적용하지 않는다.
           had=writePlannerChartDisk(null)||had;
         }
-        priceData=null;localStorage.removeItem(PRICE_KEY);if(typeof splitAuto==="object")plannerActionsCache=splitAuto.remember(localStorage,cfg.repo,"",null);if(typeof assetStore!=="undefined")assetStore.acceptPrices(cfg,null,"",true,read);priceStatus(noPlannerPriceFile);if(typeof splitNotices==="object")splitNotices.render();return had;
+        priceData=null;if(typeof splitAuto==="object")plannerActionsCache=splitAuto.remember(localStorage,cfg.repo,"",null);if(typeof assetStore!=="undefined")assetStore.acceptPrices(cfg,null,"",true,read);priceStatus(noPlannerPriceFile);if(typeof splitNotices==="object")splitNotices.render();return had;
       }
       if(!response.ok)throw Error(`시세 읽기 실패 (${response.status})`);
       let doc;try{doc=JSON.parse(text);}catch{throw Error("시세 파일을 읽을 수 없습니다.");}
@@ -509,9 +511,11 @@ function acceptPlannerPrices(cfg,doc,etag,chartDiskAtRequest=plannerChartDisk,re
   const previous=plannerCharts?.repo===cfg.repo?plannerCharts?.entries:null;
   const chartsChanged=JSON.stringify(previous||{})!==JSON.stringify(charts?.entries||{});
   const saveCharts=chartsChanged||plannerCharts?.repo!==charts?.repo||plannerCharts?.etag!==charts?.etag;
+  // 주 시세 캐시 쓰기가 실패하면 시세·봉을 섞거나 이 응답의 기준가를 채우지 않는다.
+  localStorage.setItem(PRICE_KEY,JSON.stringify(next));
   plannerCharts=charts;
   if(typeof splitAuto==="object")plannerActionsCache=splitAuto.remember(localStorage,cfg.repo,etag,doc);
-  priceData=next;localStorage.setItem(PRICE_KEY,JSON.stringify(next));
+  priceData=next;
   const assetsChanged=typeof assetStore!=="undefined"&&assetStore.acceptPrices(cfg,doc,etag,true,read,{manual,applied});
   const serialized=charts?JSON.stringify(charts):null;
   const diskChanged=(saveCharts||serialized!==plannerChartDisk.value)&&writePlannerChartDisk(serialized,chartDiskAtRequest);
@@ -563,17 +567,26 @@ async function refreshPrices(){
       const outOfDate=file=>file&&(file.futuresFileMissing?!!priceData||plannerCharts?.repo===repo:
         !priceData||priceData.marginCalendarRepo!==repo||futuresPriceReadOf(file)>futuresPriceReadOf(priceData));
       checkConnection();
-      // 잠금 밖에서 새 조회를 보낸다. 앞선 조회를 기다리거나 축약 자산 시세로 기준가·차트를 대체하지 않는다.
-      if(outOfDate(assets.latestPriceFile(cfg))){
-        const changed=await readPrices(true);
+      let file=assets.latestPriceFile(cfg),changed=false,failure="";
+      // 첫 조회가 다른 탭 확인에 밀리면 한 번만 다시 읽는다. 같은 ETag의 304여도
+      // 늦은 응답의 순서는 올려 주지 않고, 기준가·봉을 포함한 원본을 새 순번으로 받는다.
+      // 네트워크 대기는 반영 잠금 밖에서 하고, 실패한 조회를 무조건 반복하지 않는다.
+      for(let attempt=0;attempt<2&&outOfDate(file);attempt++){
+        const applied=await readPrices(true);
         checkConnection();
-        if(changed)sync.redraw=true;
-        if(changed&&fillPrices(state,priceData)){save();sync.redraw=true;}
-        if(priceReadMessage&&priceReadMessage!==noPlannerPriceFile){priceStatus(priceReadMessage,false,true);return;}
-        if(outOfDate(assets.latestPriceFile(cfg))){
-          priceStatus("시세 확인 실패 · 더 새 시세를 아직 불러오지 못했습니다.",false,true);return;
-        }
+        if(applied){changed=true;sync.redraw=true;}
+        file=assets.latestPriceFile(cfg);
+        if(priceReadMessage&&priceReadMessage!==noPlannerPriceFile){failure=priceReadMessage;break;}
       }
+      if(outOfDate(file)&&file.futuresFileMissing){
+        priceStatus(`${failure||"시세 확인 실패"} · 최신 확인: 시세 파일 없음. 이 탭에 아직 반영하지 못했습니다.`,false,true);
+        return;
+      }
+      if(failure||outOfDate(file)){
+        priceStatus(failure||"시세 확인 실패 · 더 새 시세를 아직 불러오지 못했습니다.",false,true);
+        return;
+      }
+      if(changed&&fillPrices(state,priceData)){save();sync.redraw=true;}
       priceStatus(priceData?undefined:noPlannerPriceFile,false,true);
     }
   }catch(error){priceStatus(`시세 확인 실패 · ${error.message}`,false,true);}
