@@ -3414,3 +3414,155 @@ test('다른 탭의 시세 갱신 중에도 자산 수동 수집은 진행과 �
     }
   });
 });
+
+const switchedPriceDoc=(price=1350)=>({
+  updatedAt:'2026-12-10T03:00:00Z',
+  stocks:{FAKEA:{kind:'해외',asOf:'2026-12-10',close:price,ma:{'25일선':price}}},
+  futures:{'202612':{kind:'달러선물',asOf:'2026-12-10',close:price,ma:{'25일선':price}}}
+});
+async function plannerPriceConnection({legacy=false}={}){
+  const old='old/records',local=withPlan(plan({ticker:'FAKEA',startAuto:true,startLabel:'25일선',startPrice:98}));
+  local.futures={positions:[{month:'202612',contracts:1,settlementPrice:1300}],levels:[{days:25,unit:'일선',price:1290,contracts:1}]};
+  local.rebuy={items:[{id:'fake-rebuy',ticker:'FAKEA',currentPrice:99,stages:[{name:'25일선',price:97}]}]};
+  let offline=false,hold=false,release;
+  const h=harness({connect:false,local,remote:local,prices:switchedPriceDoc(),
+    stored:{'test-state':JSON.stringify(local),...(legacy?{[plannerPricesKey]:JSON.stringify({...switchedPriceDoc(),etag:'"p1"'})}:{})},
+    fetcher:async(url,options,next)=>{
+      if(url.endsWith('/etf-planner-prices.json')){
+        if(offline)throw new TypeError('synthetic offline');
+        if(hold)await new Promise(resolve=>release=resolve);
+      }
+      return next(url.replace('/repos/'+old,'/repos/'+REPO),options);
+    }});
+  const run=code=>vm.runInContext(code,h.context);
+  const connect=repo=>{h.items.set(REPO_KEY,repo);h.fire('storage',{key:REPO_KEY});};
+  h.items.set(TOKEN_KEY,'test-token');
+  if(legacy){
+    assert.equal(run('priceData?.stocks.FAKEA.close'),1350);
+  }else{
+    connect(old);await run('readPrices()');
+    assert.equal(run('priceData?.marginCalendarRepo'),old);
+  }
+  return {...h,run,connect,old,setOffline:value=>offline=value,setHold:value=>hold=value,release:()=>release,local};
+}
+function confirmUnchangedAutomaticBasis(h,before){
+  assert.equal(h.run('state.plans[0].startPrice'),98);
+  assert.equal(h.items.get('test-state'),before);
+  assert.equal(h.server.writes,0);
+  assert.equal(h.remoteData().plans[0].startPrice,98);
+  assert.equal(h.run('state.futures.levels[0].price'),1290);
+  assert.equal(h.run('state.rebuy.items[0].currentPrice'),99);
+  assert.equal(h.run('state.rebuy.items[0].stages[0].price'),97);
+}
+
+// 회귀로 충돌 창이 열려도 순서대로 닫아 고장 내기가 대기 상태로 멈추지 않게 한다.
+async function syncAndDetectPriceConflict(h){
+  const pending=h.run('syncNow()');
+  await waitFor(()=>h.elements.get('conflictDialog')?.open||!h.run('sync.busy'));
+  const conflict=h.elements.get('conflictDialog')?.open===true;
+  if(conflict)h.elements.get('conflictDialog').close();
+  await pending;
+  return conflict;
+}
+
+test('정기 동기화는 다른 저장소의 시세로 기준가를 기기나 원격에 저장하지 않고 새 시세 조회 뒤 채운다',async t=>{
+  for(const mode of ['503','network','404','legacy'])await t.test(mode,async()=>{
+    const h=await plannerPriceConnection({legacy:mode==='legacy'}),before=h.items.get('test-state');
+    h.connect(REPO);h.server.priceStatus=mode==='404'?404:503;h.setOffline(mode==='network');
+    const conflict=await syncAndDetectPriceConflict(h);
+    confirmUnchangedAutomaticBasis(h,before);
+    assert.equal(conflict,false);
+    assert.equal(h.run('priceData?.marginCalendarRepo'),mode==='404'||mode==='legacy'?undefined:h.old);
+    h.setOffline(false);h.server.priceStatus=0;
+    // 이전 캐시와 ETag가 같아도 새 저장소의 본문을 받아야 한다.
+    h.server.prices.text=JSON.stringify(switchedPriceDoc(1420));
+    await h.run('syncNow()');
+    assert.deepEqual(h.server.priceAsks.slice(-1),[null]);
+    assert.equal(h.run('priceData?.marginCalendarRepo'),REPO);
+    assert.equal(h.run('state.plans[0].startPrice'),1420);
+    assert.equal(JSON.parse(h.items.get('test-state')).plans[0].startPrice,1420);
+    assert.equal(h.remoteData().plans[0].startPrice,1420);
+    assert.equal(h.remoteData().futures.levels[0].price,1420);
+    assert.equal(h.remoteData().rebuy.items[0].currentPrice,1420);
+    assert.equal(h.remoteData().rebuy.items[0].stages[0].price,1420);
+    assert.equal(h.server.writes,1);
+  });
+});
+
+test('같은 저장소의 정기 동기화는 503과 조건부 304에서 마지막 시세로 자동 기준가를 채운다',async t=>{
+  for(const status of [503,304])await t.test(String(status),async()=>{
+    const h=await plannerPriceConnection();
+    h.server.priceStatus=status===503?503:0;
+    await h.run('syncNow()');
+    assert.equal(h.server.priceAsks.at(-1),'"p1"');
+    assert.equal(h.run('state.plans[0].startPrice'),1350);
+    assert.equal(JSON.parse(h.items.get('test-state')).plans[0].startPrice,1350);
+    assert.equal(h.remoteData().plans[0].startPrice,1350);
+    assert.equal(h.server.writes,1);
+  });
+});
+
+test('정기 동기화가 시세를 기다리는 동안 연결이 바뀌면 늦은 응답을 기준가로 저장하지 않는다',async()=>{
+  const h=await plannerPriceConnection(),before=h.items.get('test-state');
+  h.server.prices={etag:'"p2"',text:JSON.stringify(switchedPriceDoc(1420))};
+  h.setHold(true);const pending=h.run('syncNow()');
+  await waitFor(h.release);assert.ok(h.release());
+  h.connect(REPO);h.release()();await pending;
+  confirmUnchangedAutomaticBasis(h,before);
+  assert.equal(h.run('priceData?.marginCalendarRepo'),h.old);
+  assert.equal(h.run('priceData?.etag'),'"p1"');
+});
+
+test('새 저장소의 시세 조회가 실패하면 기기·원격 비교에도 이전 시세를 넣어 충돌을 만들지 않는다',async()=>{
+  const h=await plannerPriceConnection(),before=h.items.get('test-state');
+  h.connect(REPO);h.server.priceStatus=503;
+  assert.equal(await syncAndDetectPriceConflict(h),false);
+  assert.match(h.status(),/^동기화 완료/);
+  confirmUnchangedAutomaticBasis(h,before);
+});
+
+test('저장소 전환 뒤 선물 병합 비교에 이전 시세를 채워 직접 수정과 재시작의 경합을 숨기지 않는다',async()=>{
+  const {base,local,changed:remote}=restartSyncFixtures('restart-only');
+  remote.futures.levels[0].price=1305;
+  const h=harness({connect:false,local,remote,
+    prices:{...switchedPriceDoc(),futures:{'202612':{kind:'달러선물',asOf:'2026-12-10',close:1360,ma:{'25일선':1360}}}},
+    stored:{'test-state':JSON.stringify(local),['etf-planner-sync-base:'+REPO]:snap(base)},
+    fetcher:(url,options,next)=>next(url.replace('/repos/old/records','/repos/'+REPO),options)});
+  const connect=repo=>{h.items.set(REPO_KEY,repo);h.fire('storage',{key:REPO_KEY});};
+  h.items.set(TOKEN_KEY,'test-token');connect('old/records');
+  await vm.runInContext('readPrices()',h.context);
+  assert.equal(vm.runInContext('priceData.futures["202612"].ma["25일선"]',h.context),1360);
+  connect(REPO);h.server.priceStatus=503;await h.run();
+  assert.deepEqual(h.remoteData().futures,remote.futures);
+  assert.deepEqual(JSON.parse(h.items.get('test-state')).futures,remote.futures);
+  assert.equal(JSON.parse(h.items.get('etf-planner-sync-recovery'))[0].futures.buyPlanEpoch,'local-epoch');
+});
+
+test('자산 탭이 같은 ETag의 새 저장소 시세를 먼저 받아도 플래너는 본문을 확인한다',async()=>{
+  const assetRecord={version:1};
+  const local=withPlan(plan({ticker:'FAKEA',startAuto:true,startLabel:'25일선',startPrice:98}));
+  const h=harness({connect:false,local,remote:local,assetRecord,prices:switchedPriceDoc(),
+    stored:{'test-state':JSON.stringify(local)},
+    fetcher:(url,options,next)=>next(url.replace('/repos/old/records','/repos/'+REPO),options)});
+  const run=code=>vm.runInContext(code,h.context);
+  run('assetStore.start()');
+  const connect=repo=>{h.items.set(REPO_KEY,repo);h.fire('storage',{key:REPO_KEY});};
+  h.items.set(TOKEN_KEY,'test-token');connect('old/records');
+  await run('readPrices()');
+  assert.equal(run('priceData?.marginCalendarRepo'),'old/records');
+  connect(REPO);
+  h.server.prices.text=JSON.stringify(switchedPriceDoc(1420));
+  const peer=harness({connect:false,assetRecord,prices:switchedPriceDoc(1420)});
+  peer.context.localStorage=h.context.localStorage;
+  await vm.runInContext('assetStore.sync()',peer.context);
+  h.fire('storage',{key:sharedPricesKey});
+  h.fire('storage',{key:run('splitAuto.key')});
+  assert.equal(run('assetStore.prices?.repo'),REPO);
+  assert.equal(run('assetStore.prices?.etag'),run('priceData.etag'));
+  assert.equal(run('plannerChartTickers().length'),0);
+  await h.run();
+  assert.deepEqual(h.server.priceAsks.slice(-1),[null]);
+  assert.equal(run('state.plans[0].startPrice'),1420);
+  assert.equal(h.remoteData().plans[0].startPrice,1420);
+  assert.equal(run('priceData?.marginCalendarRepo'),REPO);
+});

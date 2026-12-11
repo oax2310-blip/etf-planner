@@ -5902,3 +5902,46 @@ test('일괄 동기화에서 증거금률 삭제와 재시작·체결이 충돌�
     }
   }
 });
+
+test('일괄 동기화도 저장소 시세의 출처를 확인해 자동값만으로 게시하거나 충돌을 만들지 않는다',async t=>{
+  for(const mode of ['새 연결·기준 없음','새 연결·다른 기기 수정','같은 연결·503'])await t.test(mode,async()=>{
+    const [planner,assets]=readPair(makeStorageSale());
+    Object.assign(planner.plans[0],{startAuto:true,startLabel:'25일선',startPrice:9800});
+    const remote=plain(planner);
+    delete remote.tab;delete remote.selectedPlan;
+    if(mode==='새 연결·다른 기기 수정')remote.plans[0].note='다른 기기에서 추가한 가상 메모';
+    const anchor=mode==='새 연결·기준 없음'?undefined:[planner,assets];
+    const server=gitRecords([remote,assets]);
+    const h=makeStorageSale(true,makeStorage({[plannerTradeKey]:JSON.stringify(planner),[assetTradeKey]:JSON.stringify(assets)}));
+    const same=mode==='같은 연결·503',old=same?recordsRepo:'old/records';
+    h.storage.setItem('etf-planner-data-repo',old);
+    h.storage.setItem('etf-planner-github-token',dataToken);
+    runTrade(h,'loadConfig()');
+    const doc=price=>({updatedAt:'2026-12-10T03:00:00Z',stocks:{111111:{kind:'국내',asOf:'2026-12-10',close:price,ma:{'25일선':price}}},futures:{}});
+    const priceFile='/contents/etf-planner-prices.json';
+    h.ctx.fetch=async url=>{
+      assert.equal(new URL(url).pathname,`/repos/${old}${priceFile}`);
+      return new Response(JSON.stringify(doc(13500)),{headers:{ETag:'"synthetic-old"'}});
+    };
+    await h.ctx.readPrices();
+    assert.equal(runTrade(h,'priceData?.marginCalendarRepo'),old);
+    connectRecords(h,server,anchor);
+    let status=503;
+    h.ctx.fetch=async(url,options)=>url.endsWith(priceFile)?
+      new Response(status===200?JSON.stringify(doc(14200)):null,{status,headers:{ETag:'"synthetic-new"'}}):server.fetch(url,options);
+    const pending=h.ctx.syncNow();
+    await eventually(()=>h.nodes.conflictDialog?.open||!runTrade(h,'sync.busy'));
+    const conflict=!!h.nodes.conflictDialog?.open;
+    if(conflict)h.nodes.conflictDialog.onclose();
+    await pending;
+    assert.equal(conflict,false);
+    assert.equal(readPair(h)[0].plans[0].startPrice,same?13500:9800);
+    assert.equal(server.record(recordsFiles[0]).plans[0].startPrice,same?13500:9800);
+    assert.equal(server.published.length,same?1:0);
+    if(mode==='새 연결·다른 기기 수정')assert.equal(readPair(h)[0].plans[0].note,remote.plans[0].note);
+    status=200;await h.ctx.syncNow();
+    assert.equal(readPair(h)[0].plans[0].startPrice,14200);
+    assert.equal(server.record(recordsFiles[0]).plans[0].startPrice,14200);
+    assert.equal(server.published.length,same?2:1);
+  });
+});
