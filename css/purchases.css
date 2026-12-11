@@ -169,7 +169,11 @@
 /* 세 계획 창 공통 칸 간격 */
 :is(#purchaseDialog,#planDialog,#rebuyDialog) .dialog-inner>.field,#planDialog .plan-dialog-help{margin-top:16px}:is(#purchaseDialog,#planDialog,#rebuyDialog) .dialog-head+.field{margin-top:18px}
 :is(#planDialog,#rebuyDialog) .purchase-target-info{margin:12px 0 0}
-#planDialog .field-hint:empty{display:none}#planDialog .purchase-line-bounds .hold-input{grid-template-columns:minmax(0,1fr) 172px}
+#planDialog .field-hint:empty{display:none}
+/* 포커스를 벗어날 때 시세 안내가 채워져도 누르고 있던 버튼의 위치는 그대로 둔다. */
+#planDialog :is(#planFxNote,#startNote,#endNote),
+#planDialog input[name="valueKrw"][readonly]+#worthNote{display:block;min-block-size:1lh}
+#planDialog .purchase-line-bounds .hold-input{grid-template-columns:minmax(0,1fr) 172px}
 .plan-form-foot{padding:12px 0 0}
 @media(max-width:700px){.plan-form-grid{gap:12px 10px}}
 

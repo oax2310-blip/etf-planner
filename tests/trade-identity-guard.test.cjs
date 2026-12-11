@@ -6777,3 +6777,49 @@ test('새 USD 매도 창에서도 복구한 환율과 읽기 전용 평가액은
   form.dispatch('submit');assert.equal(h.nodes.planDialog.open,false);
   assert.equal(readPair(h)[0].plans[0].fx,1500);
 });
+
+test('분할매도 버튼으로 포커스를 옮겨도 안내 자리가 유지되고 첫 제출에 자동값이 저장된다',async t=>{
+  // 가짜 DOM은 좌표를 계산하지 않는다. 실제 스타일/마크업의 한 줄 확보 계약을 확인하고,
+  // 화면의 mousedown→mouseup 좌표와 click 대상은 Chromium의 실제 탭으로 별도 확인한다.
+  const css=fs.readFileSync(path.join(root,'css','purchases.css'),'utf8');
+  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
+  assert.match(css,/#planDialog \.field-hint:empty\s*\{display:none\}[\s\S]*?#planDialog :is\(#planFxNote,#startNote,#endNote\),\s*#planDialog input\[name="valueKrw"\]\[readonly\]\+#worthNote\s*\{display:block;min-block-size:1lh\}/,
+    '빈 안내를 접는 기본 스타일보다 뒤에서 시세 안내 자리를 항상 한 줄 확보한다');
+  for(const id of ['planFxNote','startNote','endNote','worthNote'])
+    assert.match(html,new RegExp('<small class="field-hint" id="'+id+'"></small>'),id+'는 텍스트를 넣기 전부터 같은 노드다');
+  assert.match(html,/<input name="valueKrw"[^>]*\/><small class="field-hint" id="worthNote">/,'읽기 전용 평가액 바로 뒤가 안내 자리다');
+
+  for(const name of ['fx','startPrice','endPrice'])await t.test(name,async()=>{
+    const at0='2026-12-09T03:00:00Z',at='2026-12-10T03:00:00Z';
+    const plan=makeSellPlan('stable','FAKEA',{currency:'USD',fx:1360,startAuto:true,startLabel:'25일선',endLabel:'42일선',
+      auto:{at:at0,fx:1450,startPrice:10000,endPrice:8000}});
+    const h=makePlanHarness({plans:[plan],realStorage:true});
+    const before=readPair(h),server=gitRecords(before);connectRecords(h,server,before);
+    const doc={updatedAt:at,stocks:{FAKEA:{kind:'해외',asOf:'2026-12-10',close:15000,ma:{'25일선':14200,'42일선':12000}}},
+      fx:{USDKRW:{kind:'현물환율',asOf:'2026-12-10',close:1450,ma:{}}},futures:{}};
+    let status=503,renders=0;
+    h.ctx.itemSearch.create=()=>({render(){renders++;},clear(){},focus(){}});
+    h.ctx.priceCollectionLate=()=>false;
+    h.ctx.fetch=(url,options)=>url.endsWith('/contents/etf-planner-prices.json')?
+      Promise.resolve(new Response(status===200?JSON.stringify(doc):null,{status})):server.fetch(url,options);
+    await h.ctx.readPrices();h.ctx.openPlanDialog(h.ctx.state.plans[0]);
+    const form=h.nodes.planForm,f=form.elements,field=f[name],save=runTrade(h,'$("savePlanBtn")');
+    const hint=name==='fx'?h.nodes.worthNote:h.nodes[name==='startPrice'?'startNote':'endNote'];
+    h.ctx.document.activeElement=field;
+    if(name==='fx'){field.value='';form.dispatch('input',{target:field});}
+    status=200;await h.ctx.readPrices();
+    assert.equal(hint.textContent,'');
+    if(name==='fx')assert.deepEqual([f.fx.value,f.valueKrw.value,f.valueKrw.readOnly],['','',true]);
+    const prevRenders=renders;
+    h.ctx.document.activeElement=save;
+    form.dispatch('focusout',{target:field,relatedTarget:save});
+    assert.equal(renders,prevRenders,'검색·보유량 버튼을 다시 만들지 않는다');
+    assert.match(hint.textContent,/자동$/);
+    assert.deepEqual(readPair(h)[0],before[0],'포커스 이탈은 저장하지 않는다');
+    assert.deepEqual(server.record(recordsFiles[0]),before[0]);
+    form.dispatch('submit');assert.equal(h.nodes.planDialog.open,false,'한 번의 제출로 닫힌다');
+    const check=p=>assert.deepEqual([p.fx,p.auto.fx,p.auto.at,p.startPrice,p.endPrice],[name==='fx'?1450:1360,1450,at,14200,12000]);
+    check(readPair(h)[0].plans[0]);await h.ctx.syncNow();
+    check(readPair(h)[0].plans[0]);check(server.record(recordsFiles[0]).plans[0]);
+  });
+});
