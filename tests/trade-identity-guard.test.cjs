@@ -6025,12 +6025,12 @@ test('달러 계획 환율은 이전 저장소 현물이 아닌 화면에서 직
   const edit=()=>h.ctx.openPlanDialog(h.ctx.state.plans[0]),form=h.nodes.planForm;
   edit();
   assert.match(h.nodes.planFxNote.textContent,/직접 입력/);
-  form.elements.fx.value='1310';form.dispatch('submit');
+  form.elements.fx.value='1310';form.dispatch('input',{target:form.elements.fx});form.dispatch('submit');
   let saved=readPair(h)[0].plans[0];
   assert.equal(saved.fx,1310);
   assert.equal(saved.auto,undefined);
   runTrade(h,'acceptPlannerPrices({repo:"owner/fixture",token:"synthetic"},fxDoc,"current")');
-  edit();form.elements.fx.value='1320';form.dispatch('submit');
+  edit();form.elements.fx.value='1320';form.dispatch('input',{target:form.elements.fx});form.dispatch('submit');
   saved=readPair(h)[0].plans[0];
   assert.equal(saved.fx,1320);
   assert.deepEqual(saved.auto,{fx:1450,at:h.ctx.fxDoc.updatedAt},'같은 저장소의 다음 시세가 달라질 때까지 직접 입력 유지');
@@ -6272,4 +6272,132 @@ test('비어 있던 미편집 자동 칸도 일괄 동기화가 받은 동일 MA
   assert.equal(readPair(h)[0].plans[0].auto.startPrice,14200);
   await h.ctx.syncNow();
   assert.equal(server.record(recordsFiles[0]).plans[0].startPrice,13800);
+});
+
+test('매도 창의 미편집 자동 환율은 제출 때 최신 기록과 확인된 현물에서 다시 정한다',async t=>{
+  for(const mode of ['일괄 반영','조회만','검증 실패 뒤 최초 환율 복귀','직접 입력','같은 값 직접 입력','지운 뒤 포커스 아웃','같은 표식의 기존 직접값','원화 숨은 값','다른 저장소 캐시'])await t.test(mode,async()=>{
+    const krw=mode==='원화 숨은 값',ticker=krw?'111111':'FAKEA',at0='2026-12-09T03:00:00Z',at1='2026-12-10T03:00:00Z',at2='2026-12-10T04:00:00Z';
+    const override=mode==='같은 표식의 기존 직접값'||mode==='지운 뒤 포커스 아웃';
+    const plan=makeSellPlan('stable',ticker,{currency:krw?'KRW':'USD',fx:override?1360:1400,
+      ...(!krw?{auto:{at:at0,fx:1400}}:{})});
+    const h=makePlanHarness({plans:[plan],realStorage:true});
+    const before=readPair(h),server=gitRecords(before);connectRecords(h,server,before);
+    const doc={updatedAt:at1,stocks:{},futures:{},fx:{USDKRW:{kind:'현물환율',asOf:'2026-12-10',close:override?1400:1450,ma:{}}}};
+    let status=503;
+    if(mode==='다른 저장소 캐시'){
+      h.ctx.foreign={...doc,fx:{USDKRW:{...doc.fx.USDKRW,close:1590}}};
+      h.ctx.priceCollectionLate=()=>false;
+      runTrade(h,'acceptPlannerPrices({repo:"old/records",token:"synthetic"},foreign,"foreign")');
+    }
+    h.ctx.fetch=(url,options)=>url.endsWith('/contents/etf-planner-prices.json')?
+      Promise.resolve(new Response(status===200?JSON.stringify(doc):null,{status})):server.fetch(url,options);
+    await h.ctx.readPrices();
+    h.ctx.openPlanDialog(h.ctx.state.plans[0]);
+    const form=h.nodes.planForm,f=form.elements;
+    const type=(k,value)=>{f[k].value=value;form.dispatch('input',{target:f[k]});};
+    const input=mode==='직접 입력'||mode==='같은 값 직접 입력';
+    type('title','가상 새 제목');
+    if(input)type('fx',mode==='직접 입력'?'1,360':'1,400');
+    if(mode==='다른 저장소 캐시'){
+      assert.match(h.nodes.planFxNote.textContent,/직접 입력/);
+    }else{
+      status=200;
+      if(['일괄 반영','검증 실패 뒤 최초 환율 복귀'].includes(mode)){
+        await h.ctx.syncNow();
+        assert.equal(readPair(h)[0].plans[0].fx,1450);
+        assert.equal(f.fx.value,'1,400');
+      }else await h.ctx.readPrices();
+    }
+    if(mode==='검증 실패 뒤 최초 환율 복귀'){
+      form.reportValidity=()=>false;form.dispatch('submit');
+      assert.equal(f.fx.value,'1,450');
+      assert.equal(readPair(h)[0].plans[0].title,plan.title);
+      doc.updatedAt=at2;doc.fx.USDKRW.close=1400;
+      await h.ctx.syncNow();
+      form.reportValidity=()=>true;
+    }
+    if(mode==='지운 뒤 포커스 아웃'){
+      type('fx','');assert.equal(f.fx.value,'');
+      form.dispatch('focusout',{target:f.fx});
+      assert.equal(f.fx.value,'1,400');
+      form.reportValidity=()=>false;form.dispatch('submit');form.reportValidity=()=>true;
+    }
+    form.dispatch('submit');
+    const want=mode==='직접 입력'||mode==='같은 표식의 기존 직접값'?1360:
+      ['일괄 반영','조회만'].includes(mode)?1450:1400;
+    const wantMark=krw?undefined:mode==='검증 실패 뒤 최초 환율 복귀'?{at:at2,fx:1400}:
+      ['다른 저장소 캐시','같은 표식의 기존 직접값'].includes(mode)?{at:at0,fx:1400}:
+      {at:at1,fx:override?1400:1450};
+    function check(p){
+      assert.equal(p.title,'가상 새 제목');
+      assert.equal(p.fx,want);
+      assert.deepEqual(p.auto,wantMark);
+    }
+    check(readPair(h)[0].plans[0]);
+    // 캐시 출처 테스트는 다음 503에서도 가짜 원격 게시에 오염이 없는지 본다.
+    await h.ctx.syncNow();
+    check(readPair(h)[0].plans[0]);check(server.record(recordsFiles[0]).plans[0]);
+  });
+});
+
+test('옛 USD 환율은 열린 창에서 같은 연결의 현물임을 확인한 경우에만 다음 시세를 따른다',async t=>{
+  for(const matches of [true,false])await t.test(matches?'현물과 일치한 옛 값':'현물과 다른 옛 직접값',async()=>{
+    const at='2026-12-10T04:00:00Z';
+    const plan=makeSellPlan('stable','FAKEA',{currency:'USD',fx:1400});
+    const h=makePlanHarness({plans:[plan],realStorage:true});
+    const before=readPair(h),server=gitRecords(before);connectRecords(h,server,before);
+    const doc={updatedAt:'2026-12-10T03:00:00Z',stocks:{},futures:{},
+      fx:{USDKRW:{kind:'현물환율',asOf:'2026-12-10',close:matches?1400:1390,ma:{}}}};
+    h.ctx.fetch=(url,options)=>url.endsWith('/contents/etf-planner-prices.json')?
+      Promise.resolve(new Response(JSON.stringify(doc))):server.fetch(url,options);
+    await h.ctx.readPrices();h.ctx.openPlanDialog(h.ctx.state.plans[0]);
+    const form=h.nodes.planForm,f=form.elements;
+    assert.equal(h.nodes.planFxAuto.hidden,!matches);
+    doc.updatedAt=at;doc.fx.USDKRW.close=1450;
+    await h.ctx.readPrices();
+    f.title.value='가상 새 제목';form.dispatch('input',{target:f.title});form.dispatch('submit');
+    const saved=readPair(h)[0].plans[0];
+    assert.deepEqual([saved.fx,saved.auto],[matches?1450:1400,matches?{at,fx:1450}:undefined]);
+    // 기존에 표식이 없는 직접값은 이후 실제 일괄 동기화의 기존 처리를 그대로 따른다.
+    await h.ctx.syncNow();
+    assert.equal(server.record(recordsFiles[0]).plans[0].fx,1450);
+  });
+});
+
+test('시세 없이 지운 시작·종료 칸은 제출 때 같은 MA의 기존 직접값 대신 새로 확인한 자동값을 채운다',async t=>{
+  for(const k of ['start','end'])await t.test(k,async()=>{
+    const at0='2026-12-09T03:00:00Z',at1='2026-12-10T03:00:00Z',at2='2026-12-10T04:00:00Z';
+    const key=k+'Price',values=k==='start'?[14200,14500]:[12000,12300],line=k==='start'?'25일선':'42일선';
+    const plan=makeSellPlan('stable','111111',{startAuto:true,startLabel:'25일선',endLabel:'42일선',
+      startPrice:13700,endPrice:11700,auto:{at:at0,startPrice:14200,endPrice:12000}});
+    const h=makePlanHarness({plans:[plan],realStorage:true});
+    const before=readPair(h),server=gitRecords(before);connectRecords(h,server,before);
+    const doc={updatedAt:at1,stocks:{111111:{kind:'국내',asOf:'2026-12-10',close:15000,
+      ma:{'25일선':14200,'42일선':12000}}},futures:{}};
+    let status=503;
+    h.ctx.fetch=(url,options)=>url.endsWith('/contents/etf-planner-prices.json')?
+      Promise.resolve(new Response(status===200?JSON.stringify(doc):null,{status})):server.fetch(url,options);
+    await h.ctx.readPrices();
+    h.ctx.openPlanDialog(h.ctx.state.plans[0]);
+    const form=h.nodes.planForm,f=form.elements;
+    f.title.value='가상 새 제목';form.dispatch('input',{target:f.title});
+    f[key].value='';form.dispatch('input',{target:f[key]});
+    assert.equal(f[key].value,'');
+    status=200;await h.ctx.readPrices();
+    // 실제 저장과 재시도 경로를 각각 검사: 첫 시세가 직접 수정 표시를 해제해야 한다.
+    form.reportValidity=()=>false;form.dispatch('submit');
+    assert.equal(f[key].value,new Intl.NumberFormat('en-US').format(values[0]));
+    assert.equal(readPair(h)[0].plans[0][key],plan[key],'검증 실패는 저장하지 않는다');
+    doc.updatedAt=at2;doc.stocks[111111].ma[line]=values[1];await h.ctx.readPrices();
+    form.reportValidity=()=>true;form.dispatch('submit');
+    function check(p){
+      assert.equal(p.title,'가상 새 제목');
+      assert.equal(p[key],values[1]);
+      assert.equal(p.auto[key],values[1]);
+      assert.equal(p.auto.at,at2);
+      assert.equal(p[k==='start'?'endPrice':'startPrice'],k==='start'?11700:13700);
+    }
+    check(readPair(h)[0].plans[0]);await h.ctx.syncNow();
+    check(server.record(recordsFiles[0]).plans[0]);check(readPair(h)[0].plans[0]);
+  });
 });
