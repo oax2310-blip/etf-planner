@@ -152,10 +152,14 @@ function futuresPnlMerge(next,local,remote,base,preferLocal){
   const result={...next};
   delete result.monthPnlStarts;delete result.monthPnlCheck;
   if(Object.keys(starts).length)result.monthPnlStarts=starts;
-  // 기기 시계가 월초를 앞서도 미래 확인값을 당월의 기록으로 게시하지 않는다.
-  const checks=[remote,local].map(f=>futuresPnlCurrentCheck(f)).filter(c=>c&&c.month<=nowMonth&&futuresPnlMatch(c.raw,raw));
-  // 선택된 보유·시작점으로 당월 계산에 쓰이는 확인을 먼저 고른다. 같은 순위끼리만 최근 월을 우선한다.
-  const usable=c=>!!futuresPnlBasisForCheck(raw,c,nowMonth,starts[nowMonth]);
+  const checks=[remote,local].map(f=>futuresPnlCurrentCheck(f)).filter(c=>c&&futuresPnlMatch(c.raw,raw));
+  // 선택된 보유·시작점으로 계산에 쓰이는 확인을 먼저 고른다. 같은 순위끼리만 최근 월을 우선한다.
+  // 순위는 이 기기 달과 후보 중 가장 늦은 달 가운데 늦은 쪽에서 매긴다. 월 경계에서 기기 시계가
+  // 엇갈려도 두 기기가 같은 확인을 골라 번갈아 게시하지 않는다. 앞선 시계의 차단은 그달에 쓸 수
+  // 없어 같은 원값의 앞 달 확인에 밀리고, 홀로 남은 미래 확인은 기록에 남아도 그달 전에는
+  // futuresPnlCheckUsable이 계산·확인 근거로 쓰지 않는다.
+  const rankMonth=checks.reduce((m,c)=>c.month>m?c.month:m,nowMonth);
+  const usable=c=>!!futuresPnlBasisForCheck(raw,c,rankMonth,starts[rankMonth]);
   const check=checks.sort((a,b)=>Number(usable(b))-Number(usable(a))||
     b.month.localeCompare(a.month)||Number(!!a.blocked)-Number(!!b.blocked))[0];
   if(check)result.monthPnlCheck=check;
