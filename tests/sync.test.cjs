@@ -3090,6 +3090,89 @@ test('플래너 맞춤 GET으로 받은 기준가를 실제 계획에 채우고 
   assert.equal(JSON.parse(f.h.items.get('test-state')).plans[0].startPrice,1420);
 });
 
+function addAutomaticPricePlan(f){
+  f.run(`state.plans=[{id:"test-ma",ticker:"FAKEA",currency:"USD",startAuto:true,startLabel:"25일선",startPrice:98}]`);
+}
+function assertSavedAutomaticPrice(f,expected){
+  assert.equal(f.run('state.plans[0].startPrice'),expected);
+  const saved=f.h.items.get('test-state');
+  assert.ok(saved,'현재 기준가를 기기에 저장해야 함');
+  assert.equal(JSON.parse(saved).plans[0].startPrice,expected);
+}
+
+test('첫 맞춤으로 받은 기준가는 두 번째 조회가 실패하거나 밀려도 채우고 저장한다',async t=>{
+  for(const ending of ['503','더 새 파일','파일 없음'])await t.test(ending,async()=>{
+    const f=await plannerCatchupRace();
+    addAutomaticPricePlan(f);
+    await f.startCatchup();
+    let confirmed,firstApplied=false;
+    f.afterNextLock(async applied=>{
+      assert.equal(f.run('priceData.etag'),'"newer"');
+      assert.equal(f.run('state.plans[0].startPrice'),98,'첫 GET은 시세만 바꾸고 아직 채우지 않음');
+      firstApplied=true;
+      f.setPrice('"next"','04',1450);await f.issue(1,'assets',0);
+      confirmed=f.cache();
+      if(ending==='503')f.h.server.priceStatus=503;
+      return applied;
+    });
+    const release=f.requests[0].release,reads=f.reads();
+    f.pauseNext();release();
+    await f.started(0);
+    assert.equal(firstApplied,true);
+    assert.equal(f.requests[0].status,ending==='503'?503:200);
+    if(ending!=='503'){
+      if(ending==='파일 없음')f.h.server.prices=null;
+      else f.setPrice('"latest"','05',1470);
+      await f.issue(1,'assets',0);
+      confirmed=f.cache();
+    }
+    const newReads=f.reads();
+    await f.release(0);await f.manual;
+    assert.equal(newReads-reads,ending==='503'?2:3);
+    assert.equal(f.reads(),newReads,'세 번째 맞춤 요청은 없음');
+    assert.equal(f.run('priceData.etag'),'"newer"','실패하거나 밀린 04시 시세를 사용하지 않음');
+    assert.equal(JSON.parse(f.h.items.get(CHART_KEY)).etag,'"newer"','첫 맞춤 봉을 유지');
+    assert.deepEqual(f.cache(),confirmed,'더 새 자산 확인을 되돌리지 않음');
+    assert.match(f.status(),ending==='503'?/시세 확인 실패.*503/:ending==='파일 없음'?/최신 확인: 시세 파일 없음/:/더 새 시세를 아직 불러오지 못했습니다/);
+    assertSavedAutomaticPrice(f,1420);
+  });
+});
+
+test('같은 탭의 최신 시세로 수동 조회가 밀리면 추가 GET 없이 기준가를 채우고 저장한다',async()=>{
+  const f=await plannerCatchupRace();
+  addAutomaticPricePlan(f);
+  await f.issue(0,'planner',0);
+  assert.equal(f.run('priceData.etag'),'"newer"');
+  assert.equal(f.run('state.plans[0].startPrice'),98,'자동 조회 단독으로는 기준가를 채우지 않음');
+  const reads=f.reads(),cache=f.cache(),chart=f.h.items.get(CHART_KEY);
+  let redraws=0;f.tab.context.render=()=>redraws++;
+  f.releaseManual();await f.manual;
+  assert.equal(f.reads(),reads,'이미 최신 파일이라 GET이 추가되지 않음');
+  assert.deepEqual(f.cache(),cache);
+  assert.equal(f.h.items.get(CHART_KEY),chart);
+  assert.match(f.detail(),/^시세 파일.*갱신/);
+  assert.doesNotMatch(f.status(),/실패|보류/);
+  assertSavedAutomaticPrice(f,1420);
+  assert.ok(redraws>0,'GET 없이 기준가만 바뀌어도 다시 그림');
+});
+
+test('밀린 수동 종료에서 새 저장소 조회가 실패해도 이전 저장소의 기준가를 저장하지 않는다',async()=>{
+  const f=await plannerCatchupRace();
+  addAutomaticPricePlan(f);
+  // 연결을 바꾼 뒤 메모리에 보존된 이전 저장소 시세의 실제 캐시 모양을 사용한다.
+  f.tab.context.oldDocument={...f.doc(1300),stocks:{FAKEA:{kind:'해외',asOf:'2026-12-10',close:1350,ma:{'25일선':1350}}}};
+  f.run(`acceptPlannerPrices({repo:"old/records",token:"test-token"},oldDocument,'"old-repo"')`);
+  assert.equal(f.run('priceData.marginCalendarRepo'),'old/records');
+  const before=f.h.items.get('test-state'),shared=f.cache();
+  f.h.server.priceStatus=503;
+  f.releaseManual();await f.manual;
+  assert.match(f.status(),/시세 확인 실패.*503/);
+  assert.equal(f.run('priceData.marginCalendarRepo'),'old/records');
+  assert.equal(f.run('state.plans[0].startPrice'),98);
+  assert.equal(f.h.items.get('test-state'),before);
+  assert.deepEqual(f.cache(),shared);
+});
+
 test('플래너 캐시 자체를 쓰거나 지울 수 없으면 시세·봉과 실제 실패 안내를 보존한다',async t=>{
   for(const status of [200,404])await t.test(String(status),async()=>{
     const f=await plannerCatchupRace(),keys=f.tab.context.localStorage;

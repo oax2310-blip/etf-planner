@@ -567,17 +567,19 @@ async function refreshPrices(){
       const outOfDate=file=>file&&(file.futuresFileMissing?!!priceData||plannerCharts?.repo===repo:
         !priceData||priceData.marginCalendarRepo!==repo||futuresPriceReadOf(file)>futuresPriceReadOf(priceData));
       checkConnection();
-      let file=assets.latestPriceFile(cfg),changed=false,failure="";
+      let file=assets.latestPriceFile(cfg),failure="";
       // 첫 조회가 다른 탭 확인에 밀리면 한 번만 다시 읽는다. 같은 ETag의 304여도
       // 늦은 응답의 순서는 올려 주지 않고, 기준가·봉을 포함한 원본을 새 순번으로 받는다.
       // 네트워크 대기는 반영 잠금 밖에서 하고, 실패한 조회를 무조건 반복하지 않는다.
       for(let attempt=0;attempt<2&&outOfDate(file);attempt++){
         const applied=await readPrices(true);
         checkConnection();
-        if(applied){changed=true;sync.redraw=true;}
+        if(applied)sync.redraw=true;
         file=assets.latestPriceFile(cfg);
         if(priceReadMessage&&priceReadMessage!==noPlannerPriceFile){failure=priceReadMessage;break;}
       }
+      // 종료 안내와 별개로, 이 탭이 현재 저장소에서 실제 반영한 시세로만 계획 기준가를 채운다.
+      if(priceData?.marginCalendarRepo===repo&&fillPrices(state,priceData)){save();sync.redraw=true;}
       if(outOfDate(file)&&file.futuresFileMissing){
         priceStatus(`${failure||"시세 확인 실패"} · 최신 확인: 시세 파일 없음. 이 탭에 아직 반영하지 못했습니다.`,false,true);
         return;
@@ -586,7 +588,6 @@ async function refreshPrices(){
         priceStatus(failure||"시세 확인 실패 · 더 새 시세를 아직 불러오지 못했습니다.",false,true);
         return;
       }
-      if(changed&&fillPrices(state,priceData)){save();sync.redraw=true;}
       priceStatus(priceData?undefined:noPlannerPriceFile,false,true);
     }
   }catch(error){priceStatus(`시세 확인 실패 · ${error.message}`,false,true);}
