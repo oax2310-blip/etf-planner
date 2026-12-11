@@ -5945,3 +5945,107 @@ test('일괄 동기화도 저장소 시세의 출처를 확인해 자동값만�
     assert.equal(server.published.length,same?2:1);
   });
 });
+
+test('저장소 전환 직후 편집은 이전 저장소의 자동 기준가·시각을 붙이지 않고 새 시세를 기다린다',async()=>{
+  const plan=makeSellPlan('stable','111111'),h=makePlanHarness({plans:[plan],realStorage:true});
+  const doc=(at,price)=>({updatedAt:at,stocks:{111111:{kind:'국내',asOf:at.slice(0,10),close:price,ma:{'25일선':price}}},futures:{}});
+  const previous=doc('2026-12-10T04:00:00Z',13500),fresh=doc('2026-12-10T03:00:00Z',14200);
+  const priceFile='/contents/etf-planner-prices.json',before=readPair(h),server=gitRecords(before);
+  h.storage.setItem('etf-planner-data-repo','old/records');
+  h.storage.setItem('etf-planner-github-token',dataToken);
+  runTrade(h,'loadConfig()');
+  h.ctx.fetch=async url=>{
+    assert.equal(new URL(url).pathname,`/repos/old/records${priceFile}`);
+    return new Response(JSON.stringify(previous),{headers:{ETag:'"old"'}});
+  };
+  await h.ctx.readPrices();
+  assert.equal(runTrade(h,'priceData?.marginCalendarRepo'),'old/records');
+  connectRecords(h,server,before);
+  let status=503;
+  h.ctx.fetch=async(url,options)=>url.endsWith(priceFile)?
+    new Response(status===200?JSON.stringify(fresh):null,{status,headers:{ETag:'"new"'}}):server.fetch(url,options);
+  await h.ctx.readPrices();
+  h.ctx.openPlanDialog(h.ctx.state.plans[0]);
+  const form=h.nodes.planForm,fields=form.elements;
+  fields.startN.value='25';fields.startUnit.value='일선';form.dispatch('input',{target:fields.startN});
+  const shown=fields.startPrice.value;
+  form.dispatch('submit');
+  const edited=readPair(h)[0].plans[0];
+  assert.equal(edited.startAuto,true);
+  status=200;await h.ctx.syncNow();
+  assert.deepEqual([shown,edited.startPrice,edited.auto?.at,readPair(h)[0].plans[0].startPrice,server.record(recordsFiles[0]).plans[0].startPrice],
+    [String(plan.startPrice).replace(/\B(?=(\d{3})+(?!\d))/g,','),plan.startPrice,undefined,14200,14200]);
+});
+
+test('시·일·주·월선 추가는 ETF와 달러선물 모두 확인된 저장소 시세만 자동으로 저장한다',()=>{
+  const r=rebuyForTrade('a','111111'),h=makePlanHarness({rebuy:{items:[r]},realStorage:true});
+  vm.runInContext(loadFile("futures-plan.js"),h.ctx,{filename:"futures-plan.js"});
+  const doc={updatedAt:'2026-12-10T04:00:00Z',stocks:{111111:{kind:'국내',asOf:'2026-12-10',close:12345,ma:{'25일선':12345}}},
+    futures:{202612:{kind:'달러선물',asOf:'2026-12-10',close:1330,ma:{'25일선':1340}}}};
+  const f=h.ctx.state.futures;
+  f.positions=[{month:'202612',contracts:3,settlementPrice:1400}];
+  f.rebuy={lowPrice:1400,floorPrice:1300,steps:2,stages:[{name:'25일선',price:1320}],cuts:[]};
+  h.ctx.state.tab='rebuy';h.ctx.selectRebuyCard(h.ctx.state.rebuy.items[0]);h.ctx.save();
+  h.ctx.fakeQuotes=doc;
+  runTrade(h,'acceptPlannerPrices({repo:"old/records",token:"synthetic"},fakeQuotes,"old")');
+  h.storage.setItem('etf-planner-data-repo',recordsRepo);
+  h.ctx.renderRebuy();h.nodes.rTimeframes.onclick();
+  for(const id of ["frCuts","frBuys"])(h.nodes[id]??=makeEl(id)).querySelector=()=>makeEl("summary");
+  runTrade(h,'futureRebuyExpanded=true;renderFutureRebuy(state.futures)');
+  h.nodes.frTimeframes.onclick();
+  const read=()=>{const d=readPair(h)[0];return [d.rebuy.items[0],d.futures.rebuy].map(x=>[x.stages.length,x.stages.find(v=>v.name==='25일선').price,x.auto?.at]);};
+  assert.deepEqual(read().map(x=>x.slice(1)),[[9000,undefined],[1320,undefined]]);
+  assert.ok(read().every(x=>x[0]>1));
+  runTrade(h,'acceptPlannerPrices({repo:"owner/fixture",token:"synthetic"},fakeQuotes,"current")');
+  h.nodes.rTimeframes.onclick();
+  runTrade(h,'futureRebuyExpanded=true;renderFutureRebuy(state.futures)');
+  h.nodes.frTimeframes.onclick();
+  assert.deepEqual(read().map(x=>x.slice(1)),[[12345,doc.updatedAt],[1340,doc.updatedAt]]);
+});
+
+test('매도 편집 창이 열려 있는 동안 저장소가 바뀌면 확인 전 자동값을 제출하지 않는다',()=>{
+  const h=makePlanHarness({plans:[makeSellPlan('stable','111111')]});
+  h.storage.setItem('etf-planner-data-repo','old/records');
+  h.ctx.openPlanDialog(h.ctx.state.plans[0]);
+  h.nodes.planForm.elements.title.value='가상 변경 제목';
+  const before=h.storage.getItem(plannerTradeKey);
+  h.storage.setItem('etf-planner-data-repo',recordsRepo);
+  h.nodes.planForm.dispatch('submit');
+  assert.equal(h.storage.getItem(plannerTradeKey),before);
+  assert.equal(h.nodes.planDialog.open,true);
+  assert.match(h.alerts.at(-1),/연결 설정이 바뀌었습니다/);
+});
+
+test('달러 계획 환율은 이전 저장소 현물이 아닌 화면에서 직접 입력한 값으로 저장한다',()=>{
+  const h=makePlanHarness({plans:[makeSellPlan('usd','FAKEA',{currency:'USD',fx:1300})],realStorage:true});
+  h.ctx.fxDoc={updatedAt:'2026-12-10T04:00:00Z',stocks:{},futures:{},
+    fx:{USDKRW:{kind:'현물환율',asOf:'2026-12-10',close:1450,ma:{}}}};
+  runTrade(h,'acceptPlannerPrices({repo:"old/records",token:"synthetic"},fxDoc,"old")');
+  h.storage.setItem('etf-planner-data-repo',recordsRepo);
+  const edit=()=>h.ctx.openPlanDialog(h.ctx.state.plans[0]),form=h.nodes.planForm;
+  edit();
+  assert.match(h.nodes.planFxNote.textContent,/직접 입력/);
+  form.elements.fx.value='1310';form.dispatch('submit');
+  let saved=readPair(h)[0].plans[0];
+  assert.equal(saved.fx,1310);
+  assert.equal(saved.auto,undefined);
+  runTrade(h,'acceptPlannerPrices({repo:"owner/fixture",token:"synthetic"},fxDoc,"current")');
+  edit();form.elements.fx.value='1320';form.dispatch('submit');
+  saved=readPair(h)[0].plans[0];
+  assert.equal(saved.fx,1320);
+  assert.deepEqual(saved.auto,{fx:1450,at:h.ctx.fxDoc.updatedAt},'같은 저장소의 다음 시세가 달라질 때까지 직접 입력 유지');
+});
+test('합성 A→B→A 연결 전환에서 열린 편집 창에 B 시세가 남은 채 A에 저장되지 않는다',()=>{
+  const h=makePlanHarness({plans:[makeSellPlan('stable','111111')],realStorage:true});
+  h.storage.setItem('etf-planner-data-repo','old/records');h.fire('storage',{key:'etf-planner-data-repo'});
+  h.ctx.openPlanDialog(h.ctx.state.plans[0]);
+  const form=h.nodes.planForm,fields=form.elements;
+  h.storage.setItem('etf-planner-data-repo',recordsRepo);h.fire('storage',{key:'etf-planner-data-repo'});
+  h.ctx.otherDoc={updatedAt:'2026-12-10T04:00:00Z',stocks:{111111:{kind:'국내',asOf:'2026-12-10',close:13500,ma:{'25일선':13500}}},futures:{}};
+  runTrade(h,'acceptPlannerPrices({repo:"owner/fixture",token:"synthetic"},otherDoc,"other")');
+  fields.startN.value='25';fields.startUnit.value='일선';form.dispatch('input',{target:fields.startN});
+  assert.equal(fields.startPrice.value,'13,500');
+  h.storage.setItem('etf-planner-data-repo','old/records');h.fire('storage',{key:'etf-planner-data-repo'});
+  form.dispatch('submit');
+  assert.equal(readPair(h)[0].plans[0].startPrice,10000);
+});

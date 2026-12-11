@@ -418,6 +418,11 @@ async function writeRemote(snapshot,sha,expected){
 }
 // 연결을 바꿔도 표시 캐시는 남을 수 있다. 기록을 채우거나 비교할 때는 출처가 확인된 시세만 쓴다.
 function plannerPricesForRecords(repo){return repo&&priceData?.marginCalendarRepo===repo?priceData:null;}
+// 저장소 없는 기기 전용 편집은 기존 캐시를 쓴다. 새 설정은 storage 이벤트가 오기 전에도 적용한다.
+const plannerEditRepo=()=>localStorage.getItem(REPO_KEY)||"";
+// 열린 초안은 저장소 이름이 돌아와도 연결을 바꾸기 전 초안과 구분한다.
+const plannerEditScope=()=>JSON.stringify([plannerEditRepo(),plannerConnectionRevision]);
+function plannerEditPrices(){const repo=plannerEditRepo();return repo?plannerPricesForRecords(repo):priceData;}
 // 시세 파일 읽기: ETag로 바뀌었을 때만 받는다(안 바뀌면 304, 이 기기에 둔 시세가 옛 형식(PRICE_FORMAT)이면 다시 받음). 실패해도 동기화는 계속하고 지난 시세를 쓴다. 시세가 바뀌었으면 true.
 // 플래너 탭 안에서는 자산 동기화도 같은 시세 요청을 기다린다. 한 응답에서 봉과 평가 시세를 함께 반영한다.
 function readPrices(force=false,expected){
@@ -440,7 +445,7 @@ async function fetchPlannerPrices(cfg,force,same,expected){
   const chartDiskAtRequest=plannerChartDisk,assets=typeof assetStore==="undefined"?null:assetStore;
   let read,ticket,applied=false;
   try{
-    // 옛 시세 캐시나 새 분할매수 종목은 304로 건너뛰면 차트용 봉을 받을 수 없다.
+    // 옛 캐시·새 분할매수 종목은 304에서 봉을 받지 못한다. 다른 저장소 캐시도 ETag가 같으면 새 본문과 출처를 확인할 수 없으므로 조건부 조회하지 않는다.
     const etag=priceData?.etag,chartCovered=()=>purchaseChartData.covers(plannerCharts,cfg.repo,etag,plannerChartTickers());
     const dispatch=start=>assets?.dispatchPriceRead?
       assets.dispatchPriceRead(cfg,same,value=>{ticket=value;read=cfg.read=ticket.read;return start();}):

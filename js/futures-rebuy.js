@@ -308,11 +308,14 @@ function futureNewStopBase(f,renewEpoch=true){
 }
 // 손절 하단 칸: 숫자 + 단위(원 = 직접 가격, 일선·주선·월선 = 그 기간의 하단선). 선을 고르면 숫자는 기간(1~400)이고 아래 작은 글씨에 그 선의 지금 시세를 보인다.
 // 하단선은 setFutureRebuyField('floorLine')로 저장하며, 직접 가격 칸은 선을 고른 동안 비활성이라 바꾼 칸에 들어가지 않는다.
+const futureRebuyEditPrices=()=>typeof plannerEditPrices==="function"?plannerEditPrices():priceData;
+const futureRebuyEditScope=()=>typeof plannerEditScope==="function"?plannerEditScope():"";
 function openFutureRebuyDialog(startNew=false){
+  const scope=futureRebuyEditScope();
   const previous=state.futures,old=futureRebuySummary(previous),unlinked=startNew?futureRebuyUnlinked(previous):null;
   const previousJson=startNew?JSON.stringify({futures:previous}):null;
   let archivedSnapshot=null;
-  const f=startNew?futureNewStopBase(previous,false):previous,r=futureRebuyOf(f),s=startNew?futureRebuySummary(f):old,fe=futuresEntry(priceData,f),locked=futureRebuyLocked(f),dialog=$("futureRebuyDialog"),opt=v=>Number(v)>0?futureShown(v):"";
+  const f=startNew?futureNewStopBase(previous,false):previous,r=futureRebuyOf(f),s=startNew?futureRebuySummary(f):old,fe=futuresEntry(futureRebuyEditPrices(),f),locked=futureRebuyLocked(f),dialog=$("futureRebuyDialog"),opt=v=>Number(v)>0?futureShown(v):"";
   const field=(key,label,value,attrs,off=false)=>`<label class="field"><span>${label}</span><input data-fr-field="${key}" ${key.endsWith("Price")?'type="text" inputmode="decimal" autocomplete="off" data-money':'type="number"'} ${attrs} value="${key.endsWith("Price")?moneyInputText(value):value}"${off?" disabled":""}></label>`;
   const floorLine=futureFloorLine(r.floorLine),floorUnits=[["","원"],["일선","일선"],["주선","주선"],["개월선","월선"]];
   const floorField=`<div class="field future-floor"><span>손절 하단</span><div class="hold-input"><input data-fr-field="floorPrice" type="text" inputmode="decimal" autocomplete="off" data-money data-money-min="0" data-money-step="any" value="${opt(r.floorPrice)}" aria-label="손절 하단 (원)"${floorLine?" hidden disabled":""}><input id="frFloorPeriod" type="number" min="1" max="400" step="1" inputmode="numeric" value="${parseInt(floorLine)||60}" required aria-label="손절 하단 이동평균 기간"${floorLine?"":" hidden disabled"}><select id="frFloorUnit" aria-label="손절 하단 단위">${floorUnits.map(([v,label])=>`<option value="${v}"${movingLineUnit(floorLine)===v?" selected":""}>${label}</option>`).join("")}</select></div><small id="frFloorPrice"></small></div>`;
@@ -335,11 +338,11 @@ function openFutureRebuyDialog(startNew=false){
   const inputs=[...dialog.querySelectorAll("[data-fr-field]")],initial=Object.fromEntries(inputs.map(el=>[el.dataset.frField,el.value])),error=$("futureRebuyError");
   const price=dialog.querySelector('[data-fr-field="floorPrice"]'),period=$("frFloorPeriod"),unit=$("frFloorUnit"),floorNote=$("frFloorPrice");
   const chosenLine=()=>unit.value?futureFloorLine(`${Number(period.value)}${unit.value}`):"";
-  const lineValue=line=>priceRound(maValue(fe,line),2)||(line===floorLine?Number(r.floorPrice)||0:0); // 시세 파일 값, 없으면 저장한 같은 선의 하단
+  const lineValue=line=>priceRound(maValue(futuresEntry(futureRebuyEditPrices(),f),line),2)||(line===floorLine?Number(r.floorPrice)||0:0); // 시세 파일 값, 없으면 저장한 같은 선의 하단
   const syncFloor=()=>{
     const ma=!!unit.value,line=chosenLine(),v=line?lineValue(line):0;
     price.hidden=ma;price.disabled=ma;period.hidden=!ma;period.disabled=!ma;
-    const last=line===floorLine&&futureFloorStale(f,r),short=!(v>0)&&futureFloorShort(fe,line); // 마지막 값 표시 중 / 이 월물의 봉이 모자라 계산할 수 없음
+    const entry=futuresEntry(futureRebuyEditPrices(),f),last=line===floorLine&&v>0&&!(priceRound(maValue(entry,line),2)>0),short=!(v>0)&&futureFloorShort(entry,line); // 마지막 값 표시 중 / 이 월물의 봉이 모자라 계산할 수 없음
     floorNote.textContent=!ma?"":!line?"기간은 1~400으로 입력하세요.":v>0?`${movingLineText(line)} ${last?"시세 없음 · 마지막 값 ":""}${fmtPrice(v)}원`
       :short?`${movingLineText(line)}은 보유 근월물 봉 ${short.have}개로 계산할 수 없습니다 · ${short.max}까지 고를 수 있습니다`:`${movingLineText(line)} 시세 대기`;
     floorNote.classList.toggle("warn",last||!!short);
@@ -383,7 +386,7 @@ function openFutureRebuyDialog(startNew=false){
   // kept: 저장했을 때 이번 손절 계획의 체결 기록이 남는지(futureRebuyEditBase: 이어서 새 손절이면 1회부터 다시 짜므로 false).
   const autoCutPreview=()=>{
     const edits={...dialogEdits(),steps:String(FUTURE_CUT_AUTO_STEPS)},kept=futureCutRecords(futureRebuyOf(futureRebuyEditBase(f,edits))).some(Boolean),g=applyFutureRebuyEdits(f,edits);if(!g)return {kept};
-    if(priceData)fillPrices({futures:g},priceData);
+    fillPrices({futures:g},futureRebuyEditPrices());
     const low=Number(g.rebuy.lowPrice)||0,floor=Number(g.rebuy.floorPrice)||0,goal=futureCutGoal(g);
     const all=futureCutPlan(g);return low>floor&&floor>0&&goal>0?{goal,cuts:futureCutsShown(all,true),rounds:all.length,kept}:{kept};
   };
@@ -412,6 +415,8 @@ function openFutureRebuyDialog(startNew=false){
   period.oninput=unit.onchange=()=>{error.textContent="";syncFloor();syncSteps();};
   const submitRebuy=()=>{
     if(hasUnlinked||!dialog.open&&typeof withPlannerStorage==="function")return;
+    if(futureRebuyEditScope()!==scope){error.textContent="연결 설정이 바뀌었습니다. 창을 닫고 다시 열어 주세요.";return;}
+    const prices=futureRebuyEditPrices();
     const open=inputs.filter(el=>!el.disabled&&!el.hidden),invalid=[...open,period].find(el=>!el.disabled&&!el.hidden&&((el.hasAttribute("data-money")&&!moneyInputValidate(el))||!el.checkValidity()));if(invalid){invalid.reportValidity();return;}
     const edits=dialogEdits(),line=chosenLine();
     if(!startNew&&!Object.keys(edits).length){dialog.close();return;}
@@ -419,7 +424,7 @@ function openFutureRebuyDialog(startNew=false){
       try{absorbPlanner();}catch{error.textContent="최신 기록을 읽지 못했습니다. 다시 시도하세요.";return;}
       // 창을 연 기록에 최신 시세를 채운 결과와 일치하면 시세 갱신으로 보고, 보유·체결·설정의 변경은 계속 막는다.
       const currentJson=JSON.stringify({futures:state.futures});
-      if(currentJson!==previousJson&&currentJson!==pricedSnapshot(previousJson,priceData)){
+      if(currentJson!==previousJson&&currentJson!==pricedSnapshot(previousJson,prices)){
         error.textContent="달러선물 기록이 바뀌었습니다. 보유·체결·설정이 바뀌었거나 최신 시세만으로 변경을 확인할 수 없습니다. 새 계획을 다시 열어 확인하세요.";return;
       }
     }
@@ -427,7 +432,7 @@ function openFutureRebuyDialog(startNew=false){
     const editBase=futureRebuyEditBase(base,edits),autoLow=editBase!==base&&!(Number(edits.lowPrice)>0)&&Number(futureRebuyOf(editBase).lowPrice)!==Number(futureRebuyOf(base).lowPrice)?Number(futureRebuyOf(editBase).lowPrice)||0:0; // 실제로 자동 이동했을 때만
     const keptLow=!autoLow&&futureLowKept(base,edits)?Number(futureRebuyOf(editBase).lowPrice)||0:0; // 비운 신저점 칸을 적용하지 않아 그대로 남는 신저점
     if(!g){error.textContent=futureRebuyEditError(editBase,{...Object.fromEntries(inputs.map(el=>[el.dataset.frField,el.hasAttribute("data-money")?(moneyInputNumber(el.value)??0):el.value])),...(line?{floorLine:line,floorPrice:String(lineValue(line)||"")}:{})},autoLow,keptLow);return;}
-    const priced=priceData&&Object.keys(edits).some(key=>key!=="currentPrice");if(priced)fillPrices({futures:g},priceData);
+    const priced=prices&&Object.keys(edits).some(key=>key!=="currentPrice");if(priced)fillPrices({futures:g},prices);
     const gl=futureFloorLine(g.rebuy.floorLine),floor=Number(g.rebuy.floorPrice)||0; // 새로 고른 하단선·신저점은 지금 시세로 하단이 신저점보다 낮은지 확인한다
     if(gl&&(Object.hasOwn(edits,"floorLine")||Object.hasOwn(edits,"lowPrice"))&&floor>0&&Number(g.rebuy.lowPrice)>0&&floor>=Number(g.rebuy.lowPrice)){error.textContent=futureFloorAbove(gl,floor);return;}
     if(startNew){
@@ -441,7 +446,7 @@ function openFutureRebuyDialog(startNew=false){
       if(!save({...state,futures:{...latest,rebuy:g.rebuy}})){error.textContent="새 계획을 저장하지 못했습니다. 이전 계획을 유지합니다.";return;}
       futureRebuySeen=[];dialog.close();renderFutures();return;
     }
-    latest.rebuy=g.rebuy;if(priced)fillPrices({futures:latest},priceData);
+    latest.rebuy=g.rebuy;if(priced)fillPrices({futures:latest},prices);
     save();dialog.close();renderFutures();
   };
   $("futureRebuyForm").onsubmit=e=>{
@@ -457,7 +462,7 @@ const futureRebuyLineText = name => movingLineUnit(name)==="선"?`${parseInt(nam
 const futureRebuyModeField = direct => `<label class="field"><span>재매수 방식</span><select id="futureRebuyMode"><option value="average"${direct?"":" selected"}>이동평균선 분할</option><option value="direct"${direct?" selected":""}>직접 분할</option></select></label>`;
 function openFutureRebuyStartDialog(mode){
   if(mode!=="average"&&futureRebuyOf(state.futures).directPlan)return openFutureDirectRebuyDialog();
-  const dialog=$("futureRebuyStartDialog"),f=state.futures,r=futureRebuyOf(f),initial=movingLineName(r.startLine)||movingLineName(futureRebuyStages(r)[0]?.name)||"25선";
+  const scope=futureRebuyEditScope(),dialog=$("futureRebuyStartDialog"),f=state.futures,r=futureRebuyOf(f),initial=movingLineName(r.startLine)||movingLineName(futureRebuyStages(r)[0]?.name)||"25선";
   const initialLine=movingLineName(r.endLine),initialEnd=initialLine||(Number(r.endPrice)>0?Number(r.endPrice):""),kind=initialLine?movingLineUnit(initialLine):initialEnd?"direct":"auto";
   const units=[["선","시선 · 60분봉"],["일선","일선"],["주선","주선"],["개월선","월선"]],endUnits=[["direct","직접 가격"],...units,["auto","평균 손절 환율 · 자동"]];
   const options=(list,value)=>list.map(([key,label])=>`<option value="${key}"${value===key?" selected":""}>${label}</option>`).join("");
@@ -482,7 +487,7 @@ function openFutureRebuyStartDialog(mode){
   };
   const update=()=>{
     error.textContent="";
-    const latest=state.futures,g=futureRebuyWithStart(latest,line(),futuresEntry(priceData,latest),endChoice());
+    const latest=state.futures,g=futureRebuyWithStart(latest,line(),futuresEntry(futureRebuyEditPrices(),latest),endChoice());
     if(!g){$("futureRebuyStartPreview").innerHTML='<p class="hint">기간은 1~400으로, 종료선은 시작선과 같거나 뒤로 선택하세요. 종료 기준가는 시작 기준가 이상이어야 합니다.</p>';return;}
     const s=futureRebuySummary(g),start=s.stages[s.active[0]],rows=s.tranches.filter(x=>!x.done&&x.amount>0);
     $("futureRebuyStartPrice").textContent=Number(start?.price)>0?`시작 기준가 ${fmtPrice(start.price)}원`:"시작 기준선 시세 대기";
@@ -494,10 +499,11 @@ function openFutureRebuyStartDialog(mode){
   endUnit.onchange=()=>{if(lastKind==="direct")directValue=end.value;else if(lastKind!=="auto")lineValue=end.value;lastKind=endUnit.value;end.type=lastKind==="direct"?"text":"number";end.value=lastKind==="auto"?"":lastKind==="direct"?directValue:lineValue;syncEnd();update();};
   dialog.querySelectorAll("[data-close-rebuy-start]").forEach(b=>b.onclick=()=>dialog.close());
   $("futureRebuyStartForm").onsubmit=e=>{
-    e.preventDefault();const invalid=[period,end].find(el=>!el.disabled&&!el.hidden&&((el.hasAttribute("data-money")&&!moneyInputValidate(el))||!el.checkValidity()));if(invalid){invalid.reportValidity();return;}
+    e.preventDefault();if(futureRebuyEditScope()!==scope){error.textContent="연결 설정이 바뀌었습니다. 창을 닫고 다시 열어 주세요.";return;}
+    const invalid=[period,end].find(el=>!el.disabled&&!el.hidden&&((el.hasAttribute("data-money")&&!moneyInputValidate(el))||!el.checkValidity()));if(invalid){invalid.reportValidity();return;}
     const latest=state.futures,summary=futureRebuySummary(latest);
     if(!futureRebuyOf(latest).directPlan&&line()===initial&&endChoice()===initialEnd&&!summary.rangeError&&!summary.waitingEnd){dialog.close();return;}
-    const g=futureRebuyWithStart(latest,line(),futuresEntry(priceData,latest),endChoice());
+    const g=futureRebuyWithStart(latest,line(),futuresEntry(futureRebuyEditPrices(),latest),endChoice());
     if(!g){error.textContent="기간은 1~400, 종료선은 시작선과 같거나 뒤로 선택하세요. 종료 기준가는 시작 기준가 이상이어야 합니다.";return;}
     latest.rebuy=g.rebuy;save();dialog.close();futureRebuyExpanded=true;futureTableState.buys.open=true;renderFutures();
   };
@@ -688,7 +694,7 @@ function renderFutureRebuy(f){
     <details class="future-rebuy-details" id="frBuys"${futureTableOpen("buys",buyKey)?" open":""}><summary><h2>2. 반등 단계별 재매수</h2><button class="btn icon-btn" id="frBuyEdit" type="button" aria-label="재매수 기준 수정" title="재매수 기준 수정">${PENCIL}</button><span>잔여 ${s.rest}계약 · ${s.doneTranches} / ${s.tranches.length}회</span></summary><section class="card table-card purchase-table sale-table future-rebuy-table${futureBuysOpen?"":" hide-completed"} no-alert" id="frBuyTable">${buyPlanHeader}${s.rebuyPaused?`<div class="stop-note">재매수 중지 · ${futureRebuyPauseText(s)}</div>`:""}<div class="purchase-table-head"><span>회차</span><span>재매수 환율</span><span>계약</span><span>체결</span><span>상태</span></div>${buyDone.length?`<button class="completed-fold-bar" id="toggleFutureBuys" type="button" aria-expanded="${futureBuysOpen}" aria-controls="frBuyRows"><span>재매수 완료 <b>${buyDone.length}회 · ${buyDone.reduce((n,x)=>n+x.qty,0)}계약</b>${buyMonths.length?` · ${buyMonths.map(esc).join("·")} 반영`:""}</span><span class="completed-fold-action" data-completed-action>${futureBuysOpen?"접기":"펼치기"}</span></button>`:""}<div id="frBuyRows">${buyRows}</div>${s.direct&&!s.directRest&&s.rest&&!s.above?`<div class="completed-fold-empty">이번 계획을 완료했습니다. 대기 ${s.unplannedRest}계약은 재매수 기준에서 새 계획을 정하세요.</div>`:""}${buyDone.length&&!s.rest&&s.tranches.every(x=>x.done||!x.amount)?'<div class="completed-fold-empty">판 계약을 모두 재매수했습니다.</div>':""}${s.above?`<div class="stop-note">평균 손절 환율 ${px(s.sellAvg)} 위 회차는 사지 않고 알림도 보내지 않습니다. 환율별 총손익의 손익분기도 재매수 없이 분할매수만 반영합니다.</div>`:""}${others.length?`<button class="completed-fold-bar future-stage-bar" id="toggleFutureStages" type="button" aria-expanded="${futureBuyStagesOpen}" aria-controls="frStageRows"><span>다른 단계 <b>${others.length}개</b> · 기준 환율</span><span class="completed-fold-action" data-completed-action>${futureBuyStagesOpen?"접기":"펼치기"}</span></button><div id="frStageRows"${futureBuyStagesOpen?"":" hidden"}>${others.map(otherRow).join("")}</div>`:""}<div class="future-rebuy-foot"><button class="btn mini ghost" id="frTimeframes" type="button">＋ 시·일·주·월선 추가</button></div></section></details></section>`;
   if(typeof bindTradeCardSwitch==="function")bindTradeCardSwitch("future-rebuy",priceMonth(f,priceData),renderFutures);
   if(typeof visitAlertCard==="function")visitAlertCard("future-rebuy",priceMonth(f,priceData));
-  $("frTimeframes").onclick=()=>{const r=editFutureRebuy(f),stages=completeMovingStages(r.stages);if(stages.length>80){alert("재매수 단계는 80개까지 설정할 수 있습니다.");return;}r.stages=stages;if(priceData)fillPrices({futures:f},priceData);save();renderFutures();};
+  $("frTimeframes").onclick=()=>{const r=editFutureRebuy(f),stages=completeMovingStages(r.stages);if(stages.length>80){alert("재매수 단계는 80개까지 설정할 수 있습니다.");return;}r.stages=stages;fillPrices({futures:f},futureRebuyEditPrices());save();renderFutures();};
 
   $("frToggle").onclick=()=>{futureRebuyExpanded=false;if(typeof leaveAlertCard==="function")leaveAlertCard("future-rebuy");renderFutures();};
   bindFutureTable("cuts",$("frCuts"),cutKey);bindFutureTable("buys",$("frBuys"),buyKey);

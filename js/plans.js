@@ -105,7 +105,7 @@ function selected(){
   return rememberPlanCard(list,record,!!state.selectedPlan||list.length===1);
 }
 // 계획 종목 시세(prices.js): 통화가 맞을 때만(국내=원화 계획, 해외·비트코인=달러 계획)
-const planQuote = (ticker, currency) => { const e=stockEntry(priceData,planTicker(ticker));return e&&e.kind===planQuoteKind(ticker,currency)?e:null; };
+const planQuote = (ticker, currency, prices=priceData) => { const e=stockEntry(prices,planTicker(ticker));return e&&e.kind===planQuoteKind(ticker,currency)?e:null; };
 // 평가액(만원) = 수량 × 현재가(달러 계획은 × 환율) ÷ 1만. 시세가 없으면 null. 화면에만 쓰고 저장하지 않는다(현재가처럼).
 // 보유 수량이 있는 계획은 이 값만 쓰고 valueKrw(직접 입력한 평가액)는 보유 수량 없이 평가액만 있는 계획에만 쓴다.
 const planWorth = (shares, close, currency, fx) => { const rate=currency==="KRW"?1:Number(fx); return shares>0&&Number(close)>0&&rate>0?shares*Number(close)*rate/1e4:null; };
@@ -1285,7 +1285,8 @@ function renderPlans(){
   if(typeof bindTradeCardSwitch==="function")bindTradeCardSwitch("plan",planTicker(p.ticker),renderPlans);
   fitNames();
 }
-const planDialog=$("planDialog"); let editingId=null, editingPlan=null, editingSnap=null, dialogBase={};
+const planDialog=$("planDialog"); let editingId=null, editingPlan=null, editingSnap=null, dialogBase={}, planDialogScope="";
+const planEditPrices=()=>typeof plannerEditPrices==="function"?plannerEditPrices():priceData;
 let dialogFxBase=null; // 창에서 마지막으로 채운 현물 환율 또는 숨겨 둔 원화 계획 환율. 이 값 그대로일 때만 새 현물로 갱신한다.
 function resolvePlanTarget(opened,openedId,snap){
   if(!opened)return null;
@@ -1363,22 +1364,22 @@ function positivePlanFx(value){
   return n>0&&n<=Number.MAX_SAFE_INTEGER?n:null;
 }
 const planPriceTime = value => Date.parse(value)||0; // fillMarked와 같은 오래된 시세 판정
-function planFxQuote(p){
-  const quote=fxEntry(priceData);
+function planFxQuote(p,prices=priceData){
+  const quote=fxEntry(prices);
   return quote&&positivePlanFx(priceRound(quote.close,2))!==null&&
-    planPriceTime(p?.auto?.at)<=planPriceTime(priceData?.updatedAt)?quote:null;
+    planPriceTime(p?.auto?.at)<=planPriceTime(prices?.updatedAt)?quote:null;
 }
-function markPlanManualFx(p){
-  const quote=planFxQuote(p);
+function markPlanManualFx(p,prices=planEditPrices()){
+  const quote=planFxQuote(p,prices);
   if(!quote)return;
   // 방금 본 현물은 값과 함께 기록한다. 같은 스냅샷은 직접 입력을 유지하고,
   // 더 오래된 스냅샷은 다른 자동 기준가를 포함해 기존 시각 보호를 통과하지 못한다.
-  p.auto={...p.auto,fx:priceRound(quote.close,2),at:String(priceData.updatedAt||"")};
+  p.auto={...p.auto,fx:priceRound(quote.close,2),at:String(prices.updatedAt||"")};
 }
 function planFxLive(fx,usd,typing){
   $("planFxField").hidden=!usd;
   fx.disabled=!usd;
-  const entry=usd?planFxQuote(editingTarget()):null, spot=priceRound(entry?.close,2), hasSpot=spot!==null;
+  const entry=usd?planFxQuote(editingTarget(),planEditPrices()):null, spot=priceRound(entry?.close,2), hasSpot=spot!==null;
   fx.required=usd&&!hasSpot;
   let value=moneyInputNumber(fx.value);
   if(hasSpot&&!typing&&(!fx.value.trim()||dialogFxBase!==null&&value===dialogFxBase&&value!==spot)){
@@ -1400,7 +1401,7 @@ function planLive(fill=[],fxEvent=""){
   // 비트코인은 Coinbase 달러 시세만 사용한다. 원화 선택 상태에서 입력해도 조회 전에 USD로 바꾸고, 통화 선택은 고정한다.
   if(btc)f.currency.value="USD";f.currency.disabled=btc;
   if(changedCurrency)fill=["start","end"];
-  const currency=f.currency.value, q=planQuote(f.ticker.value,currency), auto=q?`시세 ${Number(q.asOf.slice(5,7))}/${Number(q.asOf.slice(8))} 자동`:"";
+  const currency=f.currency.value, q=planQuote(f.ticker.value,currency,planEditPrices()), auto=q?`시세 ${Number(q.asOf.slice(5,7))}/${Number(q.asOf.slice(8))} 자동`:"";
   const fx=planFxLive(f.fx,currency==="USD",fxEvent==="input");
   // 종료 '% 하락'(기준선 없음): 시작 기준가는 직접, 종료 기준가는 시작 기준가 × (1 − 하락률)로 자동(읽기 전용), 매도 비중은 100% 고정.
   const pctMode=f.endUnit.value==="pct", endPct=Number(f.endN.value);
@@ -1449,7 +1450,7 @@ $("planForm").addEventListener("input",e=>{if(e.target===planPicker().input)retu
   planLive(n==="ticker"||n==="currency"?["start","end"]:n==="startN"||n==="startUnit"?["start"]:n==="endN"||n==="endUnit"?["end"]:[],n==="fx"?"input":"");});
 // 값을 지우고 새로 입력할 수 있도록, 빈 환율은 포커스를 벗어나거나 저장할 때 현물로 되돌린다.
 $("planForm").addEventListener("focusout",e=>{if(e.target.name==="fx"&&!e.target.value.trim())planLive([],"focusout");});
-function openPlanDialog(p){editingPlan=p||null;editingId=p?.id||null;editingSnap=p?JSON.stringify(p):null; const form=$("planForm"), f=form.elements;form.reset();planPicker().clear();planPick=p&&planAllocOptions().some(o=>o.ticker===linkTicker(p.ticker))?linkTicker(p.ticker):null;$("dialogTitle").textContent=p?`${p.ticker} 계획 수정`:"새 분할매도 계획";$("deletePlanBtn").classList.toggle("hidden",!p);
+function openPlanDialog(p){planDialogScope=typeof plannerEditScope==="function"?plannerEditScope():"";editingPlan=p||null;editingId=p?.id||null;editingSnap=p?JSON.stringify(p):null; const form=$("planForm"), f=form.elements;form.reset();planPicker().clear();planPick=p&&planAllocOptions().some(o=>o.ticker===linkTicker(p.ticker))?linkTicker(p.ticker):null;$("dialogTitle").textContent=p?`${p.ticker} 계획 수정`:"새 분할매도 계획";$("deletePlanBtn").classList.toggle("hidden",!p);
   dialogFxBase=p?.currency==="KRW"?positivePlanFx(p.fx):null;f.valueKrw.readOnly=false;f.valueKrw.dataset.typed="";
   if(p){for(const [k,v] of Object.entries({ticker:p.ticker,title:p.title,cardName:p.cardName??"",currency:p.currency,startLabel:p.startLabel,startPrice:p.startPrice??"",endPrice:p.endPrice??"",stages:p.stages,valueKrw:p.valueKrw??"",fx:p.fx})){if(f[k])f[k].value=["fx","startPrice","endPrice","valueKrw"].includes(k)?moneyInputText(v):v;}f.shares.value=p.holdings[0]?.shares||"";f.salePct.value=planSalePct(p);
     const m=/^(\d+)(일선|주선|개월선)$/.exec(maKey(p.endLabel));f.endN.value=m?m[1]:"";f.endUnit.value=m?m[2]:"";if(planEndPct(p)){f.endN.value=planEndPct(p);f.endUnit.value="pct";}else if(!m)f.endLabel.value=p.endLabel??"";
@@ -1483,7 +1484,9 @@ $("nameForm").addEventListener("submit",e=>{
 // 빈 자동 기준가는 저장하지 않고 다음 시세를 기다린다. 이전 auto 표시도 비워 같은 값의 시세가 다시 들어오면 채울 수 있게 한다.
 $("planForm").addEventListener("submit",e=>{
   // planLive에서 최신 환율과 필수 상태를 맞춘 뒤 브라우저 검증을 실행한다.
-  e.preventDefault();planLive();if(!e.target.reportValidity())return;
+  e.preventDefault();
+  if(typeof plannerEditScope==="function"&&plannerEditScope()!==planDialogScope){alert("연결 설정이 바뀌었습니다. 창을 닫고 다시 열어 주세요.");return;}
+  planLive();if(!e.target.reportValidity())return;
   const f=new FormData(e.target), val=k=>String(f.get(k)||"").trim(), ticker=planTicker(val("ticker")), stages=Math.max(2,Math.min(250,Number(val("stages"))||30)), old=editingTarget();
   if(editingPlan&&!old){if(typeof alert==="function")alert("동기화에서 분할매도 계획이 바뀌었거나 삭제되어 저장하지 않았습니다. 창을 닫고 다시 열어 주세요.");return;}
   const endPct=val("endUnit")==="pct"?Number(val("endN")):null, shares=Number(val("shares")), held=hasPlanShares(ticker,shares), endLabel=endPct?pctEndLabel(endPct):!val("endUnit")?val("endLabel"):lineOf(e.target.elements,"end"), startAuto=!endPct&&!!val("startUnit"), startLabel=startAuto?lineOf(e.target.elements,"start"):val("startLabel"), currency=val("currency")==="KRW"?"KRW":"USD", moved=old&&(old.ticker!==ticker||old.endLabel!==endLabel||old.currency!==currency||!!old.startAuto!==startAuto||startAuto&&old.startLabel!==startLabel);
@@ -1492,24 +1495,24 @@ $("planForm").addEventListener("submit",e=>{
     alert("체결 기록이 있어 종목·통화·보유량·분할 횟수·매도 비중은 유지합니다. 체결 수량은 계획 화면에서 수정하세요.");return;
   }
   const rebase=valueKrw!=null&&(!old||old.valueKrw!==valueKrw||old.ticker!==ticker||old.currency!==currency), p=old||defaultPlan(ticker,val("title"),{});
-  const priorFx=p.fx,priorAuto=p.auto,quote=planFxQuote(old);
+  const priorFx=p.fx,priorAuto=p.auto,prices=planEditPrices(),quote=planFxQuote(old,prices);
   const fx=currency==="USD"?positivePlanFx(moneyInputNumber(val("fx")))
     :positivePlanFx(old?.fx)??priceRound(quote?.close,2)??DEFAULT_PLAN_FX;
   if(fx===null)return;
   Object.assign(p,{ticker,title:val("title"),currency,startLabel,endLabel,startPrice:moneyInputNumber(val("startPrice")),endPrice:moneyInputNumber(val("endPrice")),stages,valueKrw,fx,holdings:locked?old.holdings:held?[{name:val("title"),shares}]:[],checked:Array.from({length:stages},(_,i)=>old?.checked?.[i]===true),note:old?.note||""});const cardName=val("cardName");if(cardName)p.cardName=cardName;else delete p.cardName;const salePct=planSalePct({salePct:Number(val("salePct"))});if(salePct<100)p.salePct=salePct;else delete p.salePct;if(startAuto)p.startAuto=true;else delete p.startAuto;if(endPct)p.endPct=endPct;else delete p.endPct;
   for(const key of ["startPrice","endPrice"])if(val(key)===""){delete p[key];if(p.auto)delete p.auto[key];}
-  if(rebase||valueKrw==null){const base=valueKrw==null?null:priceRound(planQuote(ticker,currency)?.close,currency==="KRW"?0:2);if(base)p.valueBase=base;else delete p.valueBase;} // 평가액 기준 가격(규칙은 stageWorth 위 주석)
+  if(rebase||valueKrw==null){const base=valueKrw==null?null:priceRound(planQuote(ticker,currency,prices)?.close,currency==="KRW"?0:2);if(base)p.valueBase=base;else delete p.valueBase;} // 평가액 기준 가격(규칙은 stageWorth 위 주석)
   if(moved||!old){
     delete p.auto;
     // 기준선과 종목이 바뀌어도 과거 스냅샷을 새 자동 기준으로 삼지 않는다.
-    if(planPriceTime(priorAuto?.at)>planPriceTime(priceData?.updatedAt)){
+    if(planPriceTime(priorAuto?.at)>planPriceTime(prices?.updatedAt)){
       p.auto={at:priorAuto.at,...(currency==="USD"&&positivePlanFx(priorAuto.fx)!==null?{fx:priorAuto.fx}:{})};
     }else{
-      const mark=JSON.parse(JSON.stringify(p));if(fillPrices({plans:[mark],futures:state.futures},priceData))p.auto=mark.auto;
+      const mark=JSON.parse(JSON.stringify(p));if(fillPrices({plans:[mark],futures:state.futures},prices))p.auto=mark.auto;
       if(old&&currency==="USD"&&!quote&&positivePlanFx(priorAuto?.fx)!==null)p.auto={at:String(priorAuto.at||""),...p.auto,fx:priorAuto.fx};
     }
   }
-  if(old&&currency==="USD"&&fx!==positivePlanFx(priorFx))markPlanManualFx(p);
+  if(old&&currency==="USD"&&fx!==positivePlanFx(priorFx))markPlanManualFx(p,prices);
   if(!old)state.plans.push(p);editingPlan=null;editingId=null;editingSnap=null;selectPlanCard(p);save();planDialog.close();render();});
 // 자산 페이지에서 계좌·보유량 또는 실제 ETF 시세가 바뀌면 분할매도에도 반영한다. 입력 중에는 다시 그리지 않는다.
 if(typeof assetStore==="object"&&typeof assetStore.subscribe==="function")assetStore.subscribe(type=>{
