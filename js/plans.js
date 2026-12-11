@@ -1421,21 +1421,34 @@ function planAutoPriceNote(price,label,v,q,ticker){
   return v!=null&&moneyInputNumber(price.value)===v?`시세 ${Number(q.asOf.slice(5,7))}/${Number(q.asOf.slice(8))} 자동`:
     ticker&&maKey(label)&&v==null?"다음 시세 수집 때 자동":"";
 }
+// 평가액은 같은 수량·시세·표시 환율로 계산하며 수량 없는 직접 입력은 건드리지 않는다.
+function refreshPlanWorth(f,q,currency,fx,held){
+  const worth=held?planWorth(Number(f.shares.value),q?.close,currency,fx):null;
+  if(held){
+    const value=moneyInputText(worth!=null?Math.round(worth*10)/10:null);
+    if(f.valueKrw.value!==value)f.valueKrw.value=value;
+  }
+  $("worthNote").textContent=worth!=null?"보유 수량 × 현재가 자동":"";
+}
 function refreshOpenPlanQuotes(active=document.activeElement){
   if(!planDialog.open||!editingPlan||!samePlanDialogScope())return;
   const target=editingTarget();if(!target)return;
   const f=$("planForm").elements, currency=f.currency.value, prices=planEditPrices(),ticker=planTicker(f.ticker.value);
   const q=planQuote(ticker,currency,prices),ctx={target,prices,ticker,currency};
-  // 가격·환율 칸과 표시만 바꾼다. 다른 입력, 커서, 검색 결과는 다시 만들지 않는다.
-  if(!dialogFxEdit&&active!==f.fx&&currency==="USD")planFxLive(f.fx,true,false,ctx);
+  // 직접 입력·포커스는 값 쓰기만 막는다. 자동 표시와 필수 여부는 현재 시세를 따른다.
+  if(currency==="USD")planFxLive(f.fx,true,!!dialogFxEdit||active===f.fx,ctx);
   for(const k of ["start","end"]){
     const unit=f[k+"Unit"].value,key=k+"Price",price=f[key];
-    if(!unit||unit==="pct"||active===price||dialogPriceEdits.has(key))continue;
+    if(!unit||unit==="pct")continue;
     const label=lineOf(f,k),v=q?priceRound(maValue(q,label),quoteDigits(f.ticker.value,currency)):null;
-    price.value=moneyInputText(planAutoPrice(k,label,v,false,ctx).value);
+    if(active!==price&&!dialogPriceEdits.has(key)){
+      const value=moneyInputText(planAutoPrice(k,label,v,false,ctx).value);
+      if(price.value!==value)price.value=value;
+      moneyInputValidate(price);
+    }
     $(k+"Note").textContent=planAutoPriceNote(price,label,v,q,ticker);
-    moneyInputValidate(price);
   }
+  refreshPlanWorth(f,q,currency,moneyInputNumber(f.fx.value),f.valueKrw.readOnly&&hasPlanShares(f.ticker.value,Number(f.shares.value)));
 }
 function planLive(fill=[],fxEvent="",submission=null){
   const f=$("planForm").elements, btc=isBitcoinTicker(f.ticker.value), changedCurrency=btc&&f.currency.value!=="USD";
@@ -1479,15 +1492,14 @@ function planLive(fill=[],fxEvent="",submission=null){
     }
     note.textContent=planAutoPriceNote(price,label,v,q,ticker);
   }
-  const shares=Number(f.shares.value), held=hasPlanShares(f.ticker.value,shares), worth=held?planWorth(shares,q?.close,currency,fx):null, el=f.valueKrw;
+  const shares=Number(f.shares.value), held=hasPlanShares(f.ticker.value,shares), el=f.valueKrw;
   f.shares.step=btc?"0.00000001":"1";f.shares.inputMode=btc?"decimal":"numeric";
   $("sharesLabel").textContent=btc?"보유 수량 (BTC)":"보유 수량 (주)";
   $("tickerNote").textContent=btc?"달러(USD) 자동":"";
   f.shares.setCustomValidity(f.shares.value!==""&&shares!==0&&!held?btc?"비트코인 수량은 소수점 8자리까지 입력해 주세요.":"보유 수량은 정수로 입력해 주세요.":"");
   if(held!==el.readOnly){if(held)el.dataset.typed=el.value;else el.value=moneyInputText(el.dataset.typed);el.readOnly=held;}
-  if(held)el.value=moneyInputText(worth!=null?Math.round(worth*10)/10:null);
   el.placeholder=held?"시세 대기":"수량 없을 때";
-  $("worthNote").textContent=worth!=null?"보유 수량 × 현재가 자동":"";
+  refreshPlanWorth(f,q,currency,fx,held);
   // 매도 비중: 비우면 100%(전량). 100% 아래면 매도·남길 수량(평가액만 넣은 계획은 매도 금액)을 칸 이름 옆에 보여 준다.
   const pctText=String(f.salePct.value).trim(), pct=pctText===""?100:Number(pctText), pctOk=Number.isInteger(pct)&&pct>=1&&pct<=100, plan={ticker:f.ticker.value,salePct:pct};
   const sale=held&&pctOk?saleShares(shares,plan):null, value=moneyInputNumber(el.value);

@@ -6594,3 +6594,76 @@ test('동일한 열린 USD 계획에서 다른 기기의 직접 환율 A→B→A
   const remote=server.record(recordsFiles[0]).plans[0];
   assert.deepEqual([remote.title,remote.fx,remote.auto],['가상 열린 제목 수정',1400,undefined]);
 });
+
+test('열린 매도 창은 보호한 입력값과 별개로 시세 표시 및 읽기 전용 평가액을 갱신한다',async t=>{
+  for(const mode of ['직접값','환율 포커스','시작가 포커스','종료가 포커스','지운 값','직접 평가액'])await t.test(mode,async()=>{
+    const at='2026-12-10T03:00:00Z',at0='2026-12-09T03:00:00Z';
+    const directWorth=mode==='직접 평가액';
+    const plan=makeSellPlan('stable','FAKEA',{currency:'USD',fx:1400,startAuto:true,startLabel:'25일선',endLabel:'42일선',
+      auto:{at:at0,fx:1400,startPrice:10000,endPrice:8000},...(directWorth?{holdings:[],valueKrw:77}: {})});
+    const h=makePlanHarness({plans:[plan],realStorage:true});
+    const before=readPair(h),server=gitRecords(before);connectRecords(h,server,before);
+    const doc={updatedAt:at,stocks:{FAKEA:{kind:'해외',asOf:'2026-12-10',close:15000,ma:{'25일선':14200,'42일선':12000}}},
+      fx:{USDKRW:{kind:'현물환율',asOf:'2026-12-10',close:1450,ma:{}}},futures:{}};
+    let status=503,renders=0;
+    h.ctx.itemSearch.create=()=>({render(){renders++;},clear(){},focus(){}});
+    h.ctx.priceCollectionLate=()=>false;
+    h.ctx.fetch=(url,options)=>url.endsWith('/contents/etf-planner-prices.json')?
+      Promise.resolve(new Response(status===200?JSON.stringify(doc):null,{status})):server.fetch(url,options);
+    await h.ctx.readPrices();h.ctx.openPlanDialog(h.ctx.state.plans[0]);
+    const form=h.nodes.planForm,f=form.elements;
+    const input=(key,value)=>{f[key].value=value;form.dispatch('input',{target:f[key]});};
+    const active=f.title;h.ctx.document.activeElement=active;
+    const worth=()=>assert.equal(f.valueKrw.value,directWorth?'77':status===200?(f.fx.value?'43,500':''):'');
+    const note=()=>assert.equal(h.nodes.worthNote.textContent,!directWorth&&status===200&&f.fx.value?'보유 수량 × 현재가 자동':'');
+    assert.equal(f.valueKrw.readOnly,!directWorth);
+    worth();note();
+    const initialRenders=renders;
+    status=200;await h.ctx.readPrices();
+    assert.equal(f.fx.value,'1,450');worth();note(); // 제목을 더 입력하기 전
+    assert.equal(renders,initialRenders);
+    if(mode==='직접값'){
+      input('fx','1,450');input('startPrice','14,200');input('endPrice','12,000');
+    }
+    const focused=mode==='환율 포커스'?f.fx:mode==='시작가 포커스'?f.startPrice:mode==='종료가 포커스'?f.endPrice:active;
+    h.ctx.document.activeElement=focused;
+    assert.equal(h.nodes.planFxAuto.hidden,false);
+    assert.match(h.nodes.startNote.textContent,/시세.*자동/);
+    assert.match(h.nodes.endNote.textContent,/시세.*자동/);
+    const savedRenders=renders, protectedFields=mode==='직접값'?[f.fx,f.startPrice,f.endPrice]:focused===active?[]:[focused];
+    // 값 대입 자체가 커서/선택 영역을 바꾸므로 동일값 대입도 검출한다.
+    let writes=0;
+    for(const el of protectedFields){
+      let value=el.value;
+      Object.defineProperty(el,'value',{configurable:true,get:()=>value,set:v=>{writes++;value=v;}});
+    }
+    status=404;await h.ctx.readPrices();
+    assert.equal(h.nodes.planFxAuto.hidden,true);
+    assert.equal(f.fx.classList.contains('auto-filled'),false);
+    assert.match(h.nodes.planFxNote.textContent,/현물 시세 대기/);
+    assert.equal(f.fx.required,true);
+    for(const key of ['start','end'])assert.match(h.nodes[key+'Note'].textContent,/다음 시세 수집 때 자동/);
+    worth();note();assert.equal(writes,0);
+    assert.equal(h.ctx.document.activeElement,focused);assert.equal(renders,savedRenders);
+    if(mode==='지운 값'){
+      input('fx','');input('startPrice','');input('endPrice','');
+      h.ctx.document.activeElement=active;
+    }
+    const beforeValues=protectedFields.map(el=>el.value), beforeRenders=renders;
+    status=503;await h.ctx.readPrices();
+    status=200;await h.ctx.readPrices();
+    assert.deepEqual(protectedFields.map(el=>el.value),beforeValues);
+    assert.equal(writes,0);assert.equal(renders,beforeRenders);
+    assert.equal(f.fx.required,false);assert.equal(h.nodes.planFxNote.textContent,'');
+    if(mode==='지운 값'){
+      assert.deepEqual([f.fx.value,f.startPrice.value,f.endPrice.value],['','','']);
+      assert.equal(h.nodes.planFxAuto.hidden,true);
+      assert.equal(h.nodes.startNote.textContent,'');assert.equal(h.nodes.endNote.textContent,'');
+    }else{
+      assert.equal(h.nodes.planFxAuto.hidden,false);
+      for(const key of ['start','end'])assert.match(h.nodes[key+'Note'].textContent,/시세.*자동/);
+    }
+    worth();note();assert.deepEqual(readPair(h)[0],before[0],'표시만 갱신하고 기기 기록은 저장하지 않는다');
+    assert.deepEqual(server.record(recordsFiles[0]),before[0]);
+  });
+});
