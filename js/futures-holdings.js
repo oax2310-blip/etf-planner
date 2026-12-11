@@ -152,7 +152,8 @@ function futuresPnlMerge(next,local,remote,base,preferLocal){
   const result={...next};
   delete result.monthPnlStarts;delete result.monthPnlCheck;
   if(Object.keys(starts).length)result.monthPnlStarts=starts;
-  const checks=[remote,local].map(f=>futuresPnlCurrentCheck(f)).filter(c=>c&&futuresPnlMatch(c.raw,raw));
+  // 기기 시계가 월초를 앞서도 미래 확인값을 당월의 기록으로 게시하지 않는다.
+  const checks=[remote,local].map(f=>futuresPnlCurrentCheck(f)).filter(c=>c&&c.month<=nowMonth&&futuresPnlMatch(c.raw,raw));
   // 선택된 보유·시작점으로 당월 계산에 쓰이는 확인을 먼저 고른다. 같은 순위끼리만 최근 월을 우선한다.
   const usable=c=>!!futuresPnlBasisForCheck(raw,c,nowMonth,starts[nowMonth]);
   const check=checks.sort((a,b)=>Number(usable(b))-Number(usable(a))||
