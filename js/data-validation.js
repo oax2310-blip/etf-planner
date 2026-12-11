@@ -146,6 +146,37 @@ const externalData = (()=>{
     }
     if(!ids.has(epoch))fail("futures.buyPlanEpoch");
   }
+  const futuresPnlMonth=v=>typeof v==="string"&&/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(v);
+  const futuresPnlContract=v=>typeof v==="string"&&/^(?!0000)\d{4}(0[1-9]|1[0-2])$/.test(v);
+  const futuresPnlPrice=v=>typeof v==="number"&&v>0&&v<=1000000;
+  function futuresPnlRawValid(v){
+    return object(v)&&typeof v.baselinePnl==="number"&&Math.abs(v.baselinePnl)<=Number.MAX_SAFE_INTEGER&&
+      Array.isArray(v.lots)&&v.lots.length<=250&&v.lots.every(l=>object(l)&&
+        (l.month===null||futuresPnlContract(l.month))&&Number.isInteger(l.contracts)&&l.contracts>=1&&
+        l.contracts<=10000&&futuresPnlPrice(l.price));
+  }
+  function futuresPnlFields(f){
+    const path="futures.monthPnlStarts",starts=f.monthPnlStarts,c=f.monthPnlCheck;
+    if(starts!==undefined){
+      record(starts,path);
+      if(Object.keys(starts).length>3)fail(path);
+      for(const [month,start] of Object.entries(starts)){
+        if(!futuresPnlMonth(month)||!object(start)||typeof start.at!=="string"||
+           !Number.isFinite(Date.parse(start.at))||new Date(Date.parse(start.at)).toISOString()!==start.at||
+           new Date(Date.parse(start.at)+9*36e5).toISOString().slice(0,7)!==month||
+           !futuresPnlRawValid(start.raw)||!(start.confirmed===undefined||start.confirmed===true))fail(path);
+        if(start.settlements!==undefined){
+          record(start.settlements,path);
+          const contracts=new Set(start.raw.lots.map(l=>l.month));
+          if(Object.keys(start.settlements).length>250||Object.entries(start.settlements).some(([m,v])=>
+            !futuresPnlContract(m)||!contracts.has(m)||!futuresPnlPrice(v)))fail(path);
+        }
+      }
+    }
+    if(c!==undefined&&(!object(c)||!futuresPnlMonth(c.month)||!futuresPnlRawValid(c.raw)||
+       c.blocked!==undefined&&c.blocked!==true))fail("futures.monthPnlCheck");
+  }
+  function futuresPnlFieldsValid(f){try{futuresPnlFields(f);return true;}catch{return false;}}
   function planner(data){
     record(data,"플래너");tree(data);
     splitLog(data.splitLog);
@@ -162,7 +193,7 @@ const externalData = (()=>{
       recordMap(p.fills,`${path}.fills`,trade);child(p,"auto",path);child(p,"notify",path,notify);child(p,"fullSell",path,(v,k)=>{numbers(v,["price"],k,0);strings(v,["condition"],k);}); // 이전 전액매도 기준가 입력(현재 화면에서 쓰지 않음) 기록 호환
       list(p.sellPriority,`${path}.sellPriority`,(v,k)=>{if(typeof v!=="string")fail(k);});
     });
-    const f=data.futures;child(f,"notify","futures",notify);futureBuyArchive(f);
+    const f=data.futures;child(f,"notify","futures",notify);futureBuyArchive(f);futuresPnlFields(f);
     if(f.marginRateRecord!==undefined&&!futureMarginRateValid(f.marginRateRecord))fail("futures.marginRateRecord");
     numbers(f,["targetPrice","baselinePnl","targetProfit","lossPrice","rollSpread"],"futures");strings(f,["note","targetLine"],"futures");
     records(f.positions,"futures.positions",(v,p)=>{trade(v,p);numbers(v,["contracts"],p,0);if(!absent(v.month)&&!["string","number"].includes(typeof v.month))fail(`${p}.month`);});
@@ -275,7 +306,7 @@ const externalData = (()=>{
     });
     return data;
   }
-  return {planner,assets,purchaseCompletion,futureMarginRateValid};
+  return {planner,assets,purchaseCompletion,futureMarginRateValid,futuresPnlMonth,futuresPnlContract,futuresPnlPrice,futuresPnlRawValid,futuresPnlFieldsValid};
 })();
 // 백업·복구 파일 이름 날짜(Asia/Seoul 기준 YYYY-MM-DD, 해석할 수 없는 시각은 빈 문자열).
 function backupFileDay(at){

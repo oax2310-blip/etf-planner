@@ -276,7 +276,7 @@ function renderFuturePlanDialog(){
       if(!draft.autoEnabled)delete next.buyPlan;
       if(locked)return savePlannerNow({...state,futures:next});
       latest.levels=next.levels;if(next.buyPlan)latest.buyPlan=next.buyPlan;else delete latest.buyPlan;
-      save();return true;
+      save(undefined,"futures");return true;
     };
     draft.saving=true;body.inert=true;submit.disabled=true;
     const report=result=>{

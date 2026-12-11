@@ -1,0 +1,127 @@
+// 월초 설정·계산·검증은 실제 앱 함수에 합성 기록과 시세만 넣는다.
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const vm=require('node:vm');
+const source=['ma-ladder','prices','data-validation','futures-holdings'].map(n=>fs.readFileSync(`${__dirname}/../js/${n}.js`,'utf8')).join('\n;\n');
+const {futuresSummary,futuresPnlRaw:raw,futuresPnlCapture:capture,futuresMarginContribution:profit,
+  futuresPnlAtStart:start,futuresPnlManualMonths:manual,setFuturesPnlManual:input,externalData}=vm.runInNewContext(source+
+  '\n;({futuresSummary,futuresPnlRaw,futuresPnlCapture,futuresMarginContribution,futuresPnlAtStart,futuresPnlManualMonths,setFuturesPnlManual,externalData})');
+const at=Date.parse;
+const t0=at('2026-12-31T14:59:59.999Z'),t1=t0+1;
+const now=at('2027-01-04T04:00:00Z');
+const holding={positions:[{month:'202701',contracts:3,settlementPrice:1010}],baselinePnl:33000,levels:[]};
+const seed=f=>({...f,marginRateRecord:[5,'2027-01-04T00:00:00.000Z'],
+  monthPnlCheck:{month:'2026-12',raw:raw(f)}});
+const quotes=(p=1023)=>({updatedAt:'2027-01-04T04:00:00Z',futures:Object.fromEntries(['202701','202702'].map(month=>
+  [month,{kind:'달러선물',asOf:'2027-01-04',close:p,ma:{}}])),
+  usdFuturesCalendar:{days:{'2026-12-30':true,'2026-12-31':false,'2027-01-01':false,'2027-01-04':true}},
+  usdFuturesSettlements:{'2026-12-30':{'202701':1020,'202702':1021}}});
+const set=(f,properties)=>({...f,...properties});
+const near=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-6,`${actual} ≈ ${expected}`);
+const actual=(f,q=quotes(),n=now)=>profit(f,q,n).profit;
+
+test('KST 월 경계와 옛 기록: 12월은 자동 생성하지 않고 넣어 준 시작점만 사용',()=>{
+  const f=seed(holding);
+  const changed=set(f,{baselinePnl:35000});
+  assert.equal(capture(f,changed,t0).monthPnlStarts,undefined);
+  assert.equal(capture(f,changed,t1).monthPnlStarts['2027-01'].raw.baselinePnl,33000);
+  assert.equal(start(f,quotes(),t0).reason,'이번 달 기준 없음');
+  const january=capture(f,changed,now);
+  assert.equal(start(january,quotes(),now).value,333000);
+  const migrated=set(f,{monthPnlStarts:{'2026-12':{at:'2026-12-01T01:00:00.000Z',raw:raw(f),confirmed:true,settlements:{'202701':1000}}}});
+  externalData.planner({plans:[],futures:migrated});
+  assert.equal(start(migrated,null,t0).value,-267000);
+  delete migrated.monthPnlStarts['2026-12'].confirmed;
+  assert.equal(start(migrated,null,t0).reason,'이번 달 기준 없음');
+  assert.equal(migrated.monthPnlStarts['2026-12'].confirmed,undefined);
+});
+test('순서가 바뀌어도 같은 확인 값이며, 바뀐 옛 앱 저장·확인 값 누락은 틀린 숫자 대신 제외',()=>{
+  const f=seed(holding),p=quotes();
+  assert.equal(actual(f,p),90000);
+  for(const old of [set(f,{baselinePnl:34000}),holding,set(f,{monthPnlCheck:undefined})]){
+    assert.equal(start(old,p,now).reason,'이번 달 기준 없음');
+    const edit=capture(old,set(old,{baselinePnl:35000}),now);
+    assert.equal(edit.monthPnlStarts,undefined);
+    assert.equal(start(edit,p,now).reason,'이번 달 기준 없음');
+  }
+  const repr=set(f,{positions:[{...f.positions[0],contracts:'3',month:202701}]});
+  assert.equal(actual(repr,p),90000);
+});
+test('전월 말 휴장·일봉 종가·거래일 불명과 예비 입력 경계, 공식 값 우선',()=>{
+  const f=seed(holding),p=quotes();
+  p.usdFuturesSettlements={'2026-12-29':{'202701':987},'2026-12-31':{'202701':1001}};
+  const cutoff=at('2027-01-04T16:30:00+09:00');
+  assert.equal(start(f,p,now).reason,'월초 정산가 대기');
+  p.usdFuturesCalendar.days['2027-01-02']=true; // 잘못 들어온 주말 표식도 거래일 근거가 아님
+  assert.equal(manual(f,p,cutoff-1).length,0);
+  assert.deepEqual([...manual(f,p,cutoff)],['202701']);
+  assert.equal(input(f,p,'202702',1100,cutoff),false);
+  assert.equal(input(f,p,'202701',0,cutoff),false);
+  assert.equal(input(f,p,'202701',1022,cutoff),true);
+  assert.equal(actual(f,p),30000);
+  assert.equal(input(f,p,'202701',null,cutoff),true);
+  assert.equal(f.monthPnlStarts['2027-01'].settlements,undefined);
+  assert.equal(f.monthPnlStarts['2027-01'].confirmed,true);
+  assert.equal(start(f,p,cutoff).reason,'월초 정산가 대기');
+  input(f,p,'202701',1022,cutoff);
+  assert.equal(actual(f,quotes()),90000);
+  assert.equal(manual(f,quotes(),cutoff).length,0);
+  p.usdFuturesCalendar={days:{'2026-12-30':true,'2027-01-04':true}};
+  assert.equal(manual(f,p,cutoff).length,0,'12/31과 1/1 거래 여부 불명');
+});
+test('월초 월물 밖 옛 매수는 자기 월물 공식 정산가만 쓰며 월물 불명은 제외',()=>{
+  const filling=(month)=>seed(set(holding,{levels:[{price:1000,step:0,tranches:[{completed:true,executionPrice:1000,month}]}]}));
+  assert.equal(actual(filling('202702')),110000);
+  assert.equal(start(filling(undefined),quotes(),now).reason,'이번 달 기준 없음');
+});
+test('한 달: 매일 정산가·장중 반복 평균가 수정·롤오버·부분 매도의 T 보존과 정산차금 합',()=>{
+  const open=seed(holding);
+  let f=open,prev=1020,total=0;
+  const edit=(month,contracts,average,quote,t)=>{
+    const before=futuresSummary(f,quote).current;
+    const after=set(f,{positions:[{month,contracts,settlementPrice:average}],baselinePnl:before-(quote-average)*contracts*10000});
+    f=capture(f,after,t);
+    near(futuresSummary(f,quote).current,before);
+    assert.equal(f.monthPnlStarts['2027-01'].at,new Date(now).toISOString());
+    assert.deepEqual(f.monthPnlStarts['2027-01'].raw,raw(open));
+  };
+  total+=(1023-prev)*3*10000;prev=1023;
+  near(actual(f),total);
+  edit('202701',3,1023,1023,now);near(actual(f),total);
+  edit('202701',3,1021,1023,now+60e3);near(actual(f),total);
+  total+=(1028-prev)*3*10000;prev=1028;
+  edit('202702',3,1028,1028,now+864e5);near(actual(f,quotes(1028)),total);
+  edit('202702',2,1028,1028,now+865e5);near(actual(f,quotes(1028)),total);
+  total+=(1031-prev)*2*10000;
+  near(actual(f,quotes(1031)),total);
+  assert.equal(profit(f,quotes(1031),now).cost,2*1028*10000*0.05);
+});
+test('기록 검증: 형식·범위 밖 가격/계약, 큰 목록·엉뚱한 월물 거부, 옛 기록 안 바꿈',()=>{
+  externalData.planner({plans:[],futures:holding});
+  const f=capture(seed(holding),set(seed(holding),{baselinePnl:33333}),now);
+  externalData.planner({plans:[],futures:f});
+  const malformed=structuredClone(f);malformed.monthPnlStarts['2027-01'].at='2026-12-31T00:00:00.000Z';
+  assert.equal(start(malformed,quotes(),now).reason,'이번 달 기준 없음','손상된 기기 캐시는 JSON 가져오기처럼 거절');
+  for(const mutate of [x=>x.monthPnlCheck.raw.lots[0].contracts=1.5,x=>x.monthPnlCheck.raw.lots[0].contracts=10001,
+    x=>x.monthPnlCheck.raw.lots[0].price=0,x=>x.monthPnlCheck.raw.lots[0].month='202713',
+    x=>x.monthPnlCheck.raw.lots=Array(251).fill(x.monthPnlCheck.raw.lots[0]),
+    x=>x.monthPnlStarts['2027-01'].settlements={'202702':1234},
+    x=>x.monthPnlStarts['2027-00']=x.monthPnlStarts['2027-01']]){
+    const bad=structuredClone(f);mutate(bad);
+    assert.throws(()=>externalData.planner({plans:[],futures:bad}),/futures\.monthPnl/);
+  }
+});
+
+test('월초 표식은 누락 또는 true만 허용하며 검증만으로 확정되지 않는다',()=>{
+  const f=capture(seed(holding),set(seed(holding),{baselinePnl:33333}),now);
+  for(const mark of [undefined,true,false,null,0,1,"true",[],{}]){
+    const candidate=structuredClone(f);
+    candidate.monthPnlStarts['2027-01'].confirmed=mark;
+    if(mark===undefined||mark===true){
+      externalData.planner({plans:[],futures:candidate});
+      assert.equal(candidate.monthPnlStarts['2027-01'].confirmed,mark);
+      assert.equal(start(candidate,quotes(),now).reason,mark===true?undefined:'이번 달 기준 없음');
+    }else assert.throws(()=>externalData.planner({plans:[],futures:candidate}),/futures\.monthPnlStarts/);
+  }
+});
