@@ -1287,8 +1287,9 @@ function renderPlans(){
 }
 const planDialog=$("planDialog"); let editingId=null, editingPlan=null, editingSnap=null, dialogBase={}, dialogPriceEdits=new Set(), planDialogScope="";
 const planEditPrices=()=>typeof plannerEditPrices==="function"?plannerEditPrices():priceData;
+const samePlanDialogScope=()=>typeof plannerEditScope!=="function"||plannerEditScope()===planDialogScope;
 function checkPlanDialogScope(){
-  if(typeof plannerEditScope!=="function"||plannerEditScope()===planDialogScope)return true;
+  if(samePlanDialogScope())return true;
   alert("연결 설정이 바뀌었습니다. 창을 닫고 다시 열어 주세요.");return false;
 }
 let dialogFxEdit="", dialogFxSeenSpot=null; // 입력 의도와 확인된 옛 현물만 기억한다. 자동으로 그린 초안은 저장 근거가 아니다.
@@ -1380,10 +1381,9 @@ function markPlanManualFx(p,prices=planEditPrices()){
   // 더 오래된 스냅샷은 다른 자동 기준가를 포함해 기존 시각 보호를 통과하지 못한다.
   p.auto={...p.auto,fx:priceRound(quote.close,2),at:String(prices.updatedAt||"")};
 }
-function planFxLive(fx,usd,typing,submission){
+function planFxLive(fx,usd,typing,{target,prices,marks}){
   $("planFxField").hidden=!usd;
   fx.disabled=!usd;
-  const target=submission?submission.target:editingTarget(), prices=submission?submission.prices:planEditPrices();
   const entry=usd?planFxQuote(target,prices):null, spot=priceRound(entry?.close,2), hasSpot=spot!==null;
   const stored=positivePlanFx(target?.fx), mark=positivePlanFx(target?.auto?.fx);
   // 표식 없는 옛 USD 값은 같은 연결에서 현물과 일치함을 본 경우에만 이후 시세를 따른다.
@@ -1401,19 +1401,51 @@ function planFxLive(fx,usd,typing,submission){
   if(!usd)fx.setCustomValidity("");
   else if(valid&&fx.value!==""&&positivePlanFx(value)===null)fx.setCustomValidity("환율은 저장할 수 있는 범위의 양수로 입력해 주세요.");
   const auto=valid&&hasSpot&&value===spot;
-  if(submission&&usd&&hasSpot&&(dialogFxEdit==="manual"||useSpot))submission.marks.fx=spot;
+  if(marks&&usd&&hasSpot&&(dialogFxEdit==="manual"||useSpot))marks.fx=spot;
   fx.classList.toggle("auto-filled",auto);
   $("planFxAuto").hidden=!auto;
   $("planFxNote").textContent=usd&&!hasSpot?"현물 시세 대기 · 직접 입력":"";
   return value;
+}
+// 화면 갱신과 제출은 같은 저장 기록·시세로 미편집 기준가를 고른다.
+function planAutoPrice(k,label,v,cleared,{target,prices,ticker,currency}){
+  const key=k+"Price";
+  const same=target&&planTicker(target.ticker)===ticker&&target.currency===currency&&
+    (k!=="start"||target.startAuto===true)&&maKey(target[k+"Label"])===maKey(label);
+  const fresh=v!=null&&planPriceTime(target?.auto?.at)<=planPriceTime(prices?.updatedAt);
+  const useQuote=fresh&&(!same||target.auto?.[key]!==v||target[key]==null||cleared);
+  // 같은 자동 표식의 시세로는 저장해 둔 직접값을 덮지 않는다.
+  return {same,fresh,useQuote,value:useQuote?v:same?target[key]:dialogBase[k]};
+}
+function planAutoPriceNote(price,label,v,q,ticker){
+  return v!=null&&moneyInputNumber(price.value)===v?`시세 ${Number(q.asOf.slice(5,7))}/${Number(q.asOf.slice(8))} 자동`:
+    ticker&&maKey(label)&&v==null?"다음 시세 수집 때 자동":"";
+}
+function refreshOpenPlanQuotes(active=document.activeElement){
+  if(!planDialog.open||!editingPlan||!samePlanDialogScope())return;
+  const target=editingTarget();if(!target)return;
+  const f=$("planForm").elements, currency=f.currency.value, prices=planEditPrices(),ticker=planTicker(f.ticker.value);
+  const q=planQuote(ticker,currency,prices),ctx={target,prices,ticker,currency};
+  // 가격·환율 칸과 표시만 바꾼다. 다른 입력, 커서, 검색 결과는 다시 만들지 않는다.
+  if(!dialogFxEdit&&active!==f.fx&&currency==="USD")planFxLive(f.fx,true,false,ctx);
+  for(const k of ["start","end"]){
+    const unit=f[k+"Unit"].value,key=k+"Price",price=f[key];
+    if(!unit||unit==="pct"||active===price||dialogPriceEdits.has(key))continue;
+    const label=lineOf(f,k),v=q?priceRound(maValue(q,label),quoteDigits(f.ticker.value,currency)):null;
+    price.value=moneyInputText(planAutoPrice(k,label,v,false,ctx).value);
+    $(k+"Note").textContent=planAutoPriceNote(price,label,v,q,ticker);
+    moneyInputValidate(price);
+  }
 }
 function planLive(fill=[],fxEvent="",submission=null){
   const f=$("planForm").elements, btc=isBitcoinTicker(f.ticker.value), changedCurrency=btc&&f.currency.value!=="USD";
   // 비트코인은 Coinbase 달러 시세만 사용한다. 원화 선택 상태에서 입력해도 조회 전에 USD로 바꾸고, 통화 선택은 고정한다.
   if(btc)f.currency.value="USD";f.currency.disabled=btc;
   if(changedCurrency)fill=["start","end"];
-  const currency=f.currency.value,prices=submission?submission.prices:planEditPrices(),ticker=planTicker(f.ticker.value),q=planQuote(ticker,currency,prices), auto=q?`시세 ${Number(q.asOf.slice(5,7))}/${Number(q.asOf.slice(8))} 자동`:"";
-  const fx=planFxLive(f.fx,currency==="USD",fxEvent==="input",submission);
+  const scopeOk=!planDialog.open||samePlanDialogScope();
+  const quoteContext=submission??(scopeOk?{target:editingTarget(),prices:planEditPrices()}:{target:editingPlan,prices:null});
+  const currency=f.currency.value,prices=quoteContext.prices,ticker=planTicker(f.ticker.value),q=planQuote(ticker,currency,prices);
+  const fx=planFxLive(f.fx,currency==="USD",fxEvent==="input",quoteContext);
   // 종료 '% 하락'(기준선 없음): 시작 기준가는 직접, 종료 기준가는 시작 기준가 × (1 − 하락률)로 자동(읽기 전용), 매도 비중은 100% 고정.
   const pctMode=f.endUnit.value==="pct", endPct=Number(f.endN.value);
   if(pctMode&&f.startUnit.value){f.startUnit.value="";startMode(f,true);}
@@ -1433,24 +1465,19 @@ function planLive(fill=[],fxEvent="",submission=null){
     if(submission){
       if(fill.includes(k))dialogPriceEdits.delete(key);
       const target=submission.target;
-      const same=target&&planTicker(target.ticker)===ticker&&target.currency===currency&&
-        (k!=="start"||target.startAuto===true)&&maKey(target[k+"Label"])===maKey(label);
-      const fresh=v!=null&&planPriceTime(target?.auto?.at)<=planPriceTime(prices?.updatedAt);
       const empty=price.value.trim()==="";
       const cleared=empty&&dialogPriceEdits.has(key);
+      const {same,fresh,useQuote,value}=planAutoPrice(k,label,v,cleared,{target,prices,ticker,currency});
       if(fresh&&cleared)dialogPriceEdits.delete(key);
       const typed=dialogPriceEdits.has(key);
-      const useQuote=fresh&&(!same||target.auto?.[key]!==v||target[key]==null||cleared);
-      // 재시도 때도 미편집 칸은 이전 제출이 그린 값이 아닌 최신 기록과 시세에서 정한다.
-      // 같은 자동 표식의 시세로는 저장해 둔 직접값을 덮지 않는다.
-      if(!typed)price.value=moneyInputText(useQuote?v:same?target[key]:dialogBase[k]);
+      if(!typed)price.value=moneyInputText(value);
       if(fresh&&(useQuote||typed))submission.marks[key]=v;
       else if(same&&!(typed&&empty)&&target.auto?.[key]!=null)submission.inherited[key]=target.auto[key];
     }else if(fill.includes(k)||price.value===""&&v!=null){
       dialogPriceEdits.delete(key);
       price.value=moneyInputText(v??dialogBase[k]);
     }
-    note.textContent=v!=null&&moneyInputNumber(price.value)===v?auto:planTicker(f.ticker.value)&&maKey(label)&&v==null?"다음 시세 수집 때 자동":"";
+    note.textContent=planAutoPriceNote(price,label,v,q,ticker);
   }
   const shares=Number(f.shares.value), held=hasPlanShares(f.ticker.value,shares), worth=held?planWorth(shares,q?.close,currency,fx):null, el=f.valueKrw;
   f.shares.step=btc?"0.00000001":"1";f.shares.inputMode=btc?"decimal":"numeric";
@@ -1482,7 +1509,10 @@ $("planForm").addEventListener("input",e=>{if(e.target===planPicker().input)retu
   if(n==="fx")dialogFxEdit=e.target.value.trim()?"manual":"reset";
   planLive(n==="ticker"||n==="currency"?["start","end"]:n==="startN"||n==="startUnit"?["start"]:n==="endN"||n==="endUnit"?["end"]:[],n==="fx"?"input":"");});
 // 값을 지우고 새로 입력할 수 있도록, 빈 환율은 포커스를 벗어나거나 저장할 때 현물로 되돌린다.
-$("planForm").addEventListener("focusout",e=>{if(e.target.name==="fx"&&!e.target.value.trim())planLive([],"focusout");});
+$("planForm").addEventListener("focusout",e=>{
+  if(e.target.name==="fx"&&!e.target.value.trim()&&dialogFxEdit==="reset"&&samePlanDialogScope())planLive([],"focusout");
+  if(["fx","startPrice","endPrice"].includes(e.target.name))refreshOpenPlanQuotes(e.relatedTarget??null);
+});
 function openPlanDialog(p){planDialogScope=typeof plannerEditScope==="function"?plannerEditScope():"";editingPlan=p||null;editingId=p?.id||null;editingSnap=p?JSON.stringify(p):null; const form=$("planForm"), f=form.elements;form.reset();planPicker().clear();planPick=p&&planAllocOptions().some(o=>o.ticker===linkTicker(p.ticker))?linkTicker(p.ticker):null;$("dialogTitle").textContent=p?`${p.ticker} 계획 수정`:"새 분할매도 계획";$("deletePlanBtn").classList.toggle("hidden",!p);
   dialogFxEdit="";dialogFxSeenSpot=null;f.valueKrw.readOnly=false;f.valueKrw.dataset.typed="";
   if(p){for(const [k,v] of Object.entries({ticker:p.ticker,title:p.title,cardName:p.cardName??"",currency:p.currency,startLabel:p.startLabel,startPrice:p.startPrice??"",endPrice:p.endPrice??"",stages:p.stages,valueKrw:p.valueKrw??"",fx:p.fx})){if(f[k])f[k].value=["fx","startPrice","endPrice","valueKrw"].includes(k)?moneyInputText(v):v;}f.shares.value=p.holdings[0]?.shares||"";f.salePct.value=planSalePct(p);
