@@ -1005,16 +1005,7 @@ $("importInput").onchange=async e=>{const file=e.target.files?.[0];if(!file)retu
   const archiveWarning=(state.futures.buyPlanArchive?.length||incoming.futures.buyPlanArchive?.length)?"\n달러선물의 지난 매수 계획도 이 파일의 기록으로 바뀝니다. 파일에 보관 이력이 없으면 화면에서 사라집니다.":"";
   if(confirm(`이 백업으로 플래너 기록을 바꿀까요?\n백업 파일: ${at?`${at} 백업`:"백업 시각 없음"} · ${recordSummary(incoming)}\n지금 기록: ${recordSummary(state)}${archiveWarning}\n지금 기록은 이 기기에 보관합니다(동기화 창에서 내려받기).`)){
     backupRecord(dataSnapshot(),"JSON 복원 전 이 기기 기록");const next={...state,...incoming};normalize(next);
-    // 복원 파일의 과거 확인 값은 현재 보유 변경을 승인한 증거가 아니다.
-    if(typeof futuresPnlMatch==="function"){
-      const prior=futuresPnlRaw(state.futures),restored=futuresPnlRaw(next.futures);
-      // 기기에서 확인한 월초 원값을 백업의 이전 원값으로 바꾸지 않는다.
-      if(state.futures.monthPnlStarts)next.futures.monthPnlStarts=state.futures.monthPnlStarts;
-      else delete next.futures.monthPnlStarts;
-      if(!futuresPnlMatch(prior,restored))delete next.futures.monthPnlCheck;
-      else if(futuresPnlMatch(state.futures.monthPnlCheck?.raw,prior))next.futures.monthPnlCheck=state.futures.monthPnlCheck;
-      else delete next.futures.monthPnlCheck;
-    }
+    if(typeof futuresPnlRestore==="function")next.futures=futuresPnlRestore(state.futures,next.futures);
     try{await storePlanner(next);setLocalSaveFailed(false);}catch(error){setLocalSaveFailed(true);throw error;}
     if(connected()&&dataSnapshot()!==sync.base)scheduleSync();if(typeof stockNames==="object")stockNames.remember();
     render();alert("백업을 복원했습니다.");
