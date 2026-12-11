@@ -60,6 +60,7 @@ function plannerPurchaseQuoteState(quotes){
 }
 let plannerPriceRead=null,plannerConnectionRevision=0;
 let priceRefreshBusy=false, priceReadMessage="";
+const noPlannerPriceFile="데이터 저장소에 시세 파일(etf-planner-prices.json)이 없어 현재가·기준가를 채우지 않습니다.";
 // stored: 이 페이지가 마지막으로 읽거나 쓴 플래너 기록 원문(같은 브라우저의 다른 페이지가 그 뒤 저장했는지 비교, storePlanner·absorbPlanner).
 // baseSha: base와 내용이 같은 저장소 파일 SHA(markSynced에서만 정함, 떠날 때 바로 올리기 flushPlanner 전용). sha는 충돌 대기·입력 중 보류 때도 최신 원격 값으로 바뀌므로 대신 쓰지 않는다.
 // running: 진행 중인 syncNow·flushPlanner가 끝나면 풀리는 Promise(없으면 null).
@@ -472,6 +473,8 @@ async function fetchPlannerPrices(cfg,force,same,expected){
           if(same())priceStatus();return false;
         }
         outcome.confirmed=true;
+        // 시세 키를 지울 수 없으면 메모리와 봉을 먼저 지우지 않는다.
+        localStorage.removeItem(PRICE_KEY);
         let had=!!priceData||plannerCharts?.repo===cfg.repo;
         if(plannerCharts?.repo===cfg.repo)plannerCharts=null;
         const disk=readPlannerChartDisk();
@@ -479,14 +482,15 @@ async function fetchPlannerPrices(cfg,force,same,expected){
           plannerChartDisk={value:disk,local:true}; // 404로 무효화한 기기 값은 삭제 실패 뒤에도 다시 적용하지 않는다.
           had=writePlannerChartDisk(null)||had;
         }
-        priceData=null;localStorage.removeItem(PRICE_KEY);if(typeof splitAuto==="object")plannerActionsCache=splitAuto.remember(localStorage,cfg.repo,"",null);if(typeof assetStore!=="undefined")assetStore.acceptPrices(cfg,null,"",true,read);priceStatus("데이터 저장소에 시세 파일(etf-planner-prices.json)이 없어 현재가·기준가를 채우지 않습니다.");if(typeof splitNotices==="object")splitNotices.render();return had;
+        priceData=null;if(typeof splitAuto==="object")plannerActionsCache=splitAuto.remember(localStorage,cfg.repo,"",null);if(typeof assetStore!=="undefined")assetStore.acceptPrices(cfg,null,"",true,read);priceStatus(noPlannerPriceFile);if(typeof splitNotices==="object")splitNotices.render();return had;
       }
       if(!response.ok)throw Error(`시세 읽기 실패 (${response.status})`);
       let doc;try{doc=JSON.parse(text);}catch{throw Error("시세 파일을 읽을 수 없습니다.");}
       if(!same()||!plannerPriceReadCurrent(cfg,read)||await assets?.priceReadUnclear?.(cfg,read)||!same()){
         if(same())priceStatus();return false;
       }
-      outcome.confirmed=!!(doc&&doc.stocks&&typeof doc.stocks==="object"&&!Array.isArray(doc.stocks));
+      if(!doc?.stocks||typeof doc.stocks!=="object"||Array.isArray(doc.stocks))throw Error("시세 파일 형식을 확인할 수 없습니다.");
+      outcome.confirmed=true;
       return acceptPlannerPrices(cfg,doc,response.headers?.get?.("ETag")||"",chartDiskAtRequest,read);
     };
     return await (assets?.finishPriceRead?assets.finishPriceRead(cfg,ticket,apply):apply({confirmed:false}));
@@ -507,9 +511,11 @@ function acceptPlannerPrices(cfg,doc,etag,chartDiskAtRequest=plannerChartDisk,re
   const previous=plannerCharts?.repo===cfg.repo?plannerCharts?.entries:null;
   const chartsChanged=JSON.stringify(previous||{})!==JSON.stringify(charts?.entries||{});
   const saveCharts=chartsChanged||plannerCharts?.repo!==charts?.repo||plannerCharts?.etag!==charts?.etag;
+  // 주 시세 캐시 쓰기가 실패하면 시세·봉을 섞거나 이 응답의 기준가를 채우지 않는다.
+  localStorage.setItem(PRICE_KEY,JSON.stringify(next));
   plannerCharts=charts;
   if(typeof splitAuto==="object")plannerActionsCache=splitAuto.remember(localStorage,cfg.repo,etag,doc);
-  priceData=next;localStorage.setItem(PRICE_KEY,JSON.stringify(next));
+  priceData=next;
   const assetsChanged=typeof assetStore!=="undefined"&&assetStore.acceptPrices(cfg,doc,etag,true,read,{manual,applied});
   const serialized=charts?JSON.stringify(charts):null;
   const diskChanged=(saveCharts||serialized!==plannerChartDisk.value)&&writePlannerChartDisk(serialized,chartDiskAtRequest);
@@ -537,26 +543,57 @@ async function refreshPrices(){
       return assets?.dispatchPriceRead?assets.dispatchPriceRead(cfg,same,issue):issue({read:futuresPriceReadStamp(futuresPriceReadOf(priceData))});
     };
     const result=await collectPricesNow(cfg,showPriceRefreshStatus,same,dispatch,ticket=>assets?.discardPriceRead?.(cfg,ticket));
-    const apply=async outcome=>{
+    const checkConnection=()=>{
       if(!same())throw Error("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");
-      if(assets?.manualPriceReadCurrent&&(!assets.manualPriceReadCurrent(cfg,result.doc,result.read)||await assets.priceReadUnclear(cfg,result.read)||!same())){
-        priceStatus(priceCollectionDeferred);return;
-      }
+    };
+    const apply=async outcome=>{
+      checkConnection();
+      const superseded=assets?.manualPriceReadCurrent&&!assets.manualPriceReadCurrent(cfg,result.doc,result.read);
+      const unclear=await assets?.priceReadUnclear?.(cfg,result.read);
+      checkConnection();
+      if(unclear){priceStatus(priceCollectionDeferred,false,true);return;}
+      if(superseded)return true;
       // 내 파일 조회보다 먼저 나간 요청만 취소한다. 나중에 발행한 조회는 404나 파일 교체를 확인할 수 있다.
       if(plannerPriceRead?.read<=result.read)plannerPriceRead=null;
       outcome.confirmed=true;if(acceptPlannerPrices(cfg,result.doc,result.etag,chartDiskAtRequest,result.read,true))sync.redraw=true;
       if(fillPrices(state,priceData)){save();sync.redraw=true;}
       if(!priceReadMessage){
         const message=(typeof assetStore!=="undefined"?assetStore.missingPriceMessage:"")||result.message;
-        priceStatus(message,!message);
+        priceStatus(message,!message,true);
       }
     };
-    await (assets?.finishPriceRead?assets.finishPriceRead(cfg,result.ticket,apply):apply({confirmed:false}));
-  }catch(error){priceStatus(`시세 확인 실패 · ${error.message}`);}
+    const superseded=await (assets?.finishPriceRead?assets.finishPriceRead(cfg,result.ticket,apply):apply({confirmed:false}));
+    if(superseded){
+      const outOfDate=file=>file&&(file.futuresFileMissing?!!priceData||plannerCharts?.repo===repo:
+        !priceData||priceData.marginCalendarRepo!==repo||futuresPriceReadOf(file)>futuresPriceReadOf(priceData));
+      checkConnection();
+      let file=assets.latestPriceFile(cfg),changed=false,failure="";
+      // 첫 조회가 다른 탭 확인에 밀리면 한 번만 다시 읽는다. 같은 ETag의 304여도
+      // 늦은 응답의 순서는 올려 주지 않고, 기준가·봉을 포함한 원본을 새 순번으로 받는다.
+      // 네트워크 대기는 반영 잠금 밖에서 하고, 실패한 조회를 무조건 반복하지 않는다.
+      for(let attempt=0;attempt<2&&outOfDate(file);attempt++){
+        const applied=await readPrices(true);
+        checkConnection();
+        if(applied){changed=true;sync.redraw=true;}
+        file=assets.latestPriceFile(cfg);
+        if(priceReadMessage&&priceReadMessage!==noPlannerPriceFile){failure=priceReadMessage;break;}
+      }
+      if(outOfDate(file)&&file.futuresFileMissing){
+        priceStatus(`${failure||"시세 확인 실패"} · 최신 확인: 시세 파일 없음. 이 탭에 아직 반영하지 못했습니다.`,false,true);
+        return;
+      }
+      if(failure||outOfDate(file)){
+        priceStatus(failure||"시세 확인 실패 · 더 새 시세를 아직 불러오지 못했습니다.",false,true);
+        return;
+      }
+      if(changed&&fillPrices(state,priceData)){save();sync.redraw=true;}
+      priceStatus(priceData?undefined:noPlannerPriceFile,false,true);
+    }
+  }catch(error){priceStatus(`시세 확인 실패 · ${error.message}`,false,true);}
   finally{priceRefreshBusy=false;syncBadge();if(sync.redraw)redrawIdle();if(sync.again&&!sync.blocked)scheduleSync(300);}
 }
 // 시세 줄: 종목 수(비트코인 제외)·달러선물 월물 수·현물 환율·비트코인(BTC-USD, 달러) 현재가
-function priceStatus(message,completed=false){const d=priceData,at=Date.parse(d?.updatedAt),fx=fxEntry(d),btc=btcEntry(d),stocks=Object.values(d?.stocks||{}).filter(e=>e?.kind!=="코인").length;
+function priceStatus(message,completed=false,refreshResult=false){const d=priceData,at=Date.parse(d?.updatedAt),fx=fxEntry(d),btc=btcEntry(d),stocks=Object.values(d?.stocks||{}).filter(e=>e?.kind!=="코인").length;
   const now=new Date(),updated=Number.isFinite(at)?new Date(at):null;
   const late=!message&&connected()&&priceCollectionLate(d?.updatedAt,now); // 정기 수집이 늦어짐(예약 실행 누락·지연) — price-collection.js
   const day=updated&&updated.toDateString()!==now.toDateString()?`${updated.toLocaleDateString("ko-KR",{month:"numeric",day:"numeric"})} `:"";
@@ -566,8 +603,9 @@ function priceStatus(message,completed=false){const d=priceData,at=Date.parse(d?
   priceReadMessage=message||"";
   const recent=updated?` · 최근 수집 ${updated.toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}`:"";
   const success=completed?`시세 불러오기 완료${recent}`:"";
-  const notice=message||(late?`${success?`${success} · `:""}수집 지연`:success||(priceRefreshBusy?"시세 수집 준비 중…":""));
-  showPriceRefreshStatus(notice,message?"warning":late?"late":"");
+  const notice=message||(late?`${success?`${success} · `:""}수집 지연`:success);
+  // 자동 조회는 시세 상세·오류만 갱신한다. 버튼 옆 안내는 수동 요청의 진행·최종 결과가 맡는다.
+  if(!priceRefreshBusy||refreshResult)showPriceRefreshStatus(notice,message?"warning":late?"late":"");
   $("priceStatus").textContent=message||(d?`시세 파일${at?` ${new Date(at).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})} 갱신`:""} · 종목 ${stocks}개 · 달러선물 ${Object.keys(d.futures).length}개 월물 · ${fx?`현물 환율 ${priceRound(fx.close,2)}원 (${fx.asOf}${fx.stale?" · 조회 실패":""}${priceOld(fx)?" · 지난 시세":""})`:"현물 환율 없음(기존 값 유지)"}${btc?` · 비트코인 $${priceRound(btc.close,2).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2})} (${btc.asOf} UTC${btc.stale?" · 조회 실패":""}${priceOld(btc)?" · 지난 시세":""})`:""}. 현재가·이동평균선 기준가·달러 계획 환율을 자동으로 채웁니다.${late?" 정기 수집이 예정보다 늦어지고 있습니다(GitHub 예약 실행 지연·누락). 그동안 시세와 알림도 늦을 수 있으며, 시세 즉시 불러오기로 바로 받을 수 있습니다.":""}`:"");}
 // 입력 중인 칸(글자·숫자·선택, 동기화 창의 연결 칸은 제외). 다른 기기 기록을 적용하면 화면을 다시 그리며 저장하지 않은 입력이 지워지고
 // 그 칸의 저장 버튼도 바뀌기 전 기록에 묶이므로, 적용(자동 병합·충돌 창 포함)은 칸에서 나올 때까지 미루고 focusout에서 다시 동기화한다.
