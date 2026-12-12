@@ -632,6 +632,46 @@ test('평균선을 버리던 옛 캐시는 ETag 없이 다시 받고 새 캐시�
   assert.equal(store.prices.fx.ma['125개월선'],1320);assert.deepEqual(clone(store.doc),original);
 });
 
+test('달력 분쟁: 자산 단독 화면은 증거가 빠진 옛 캐시를 첫 요청부터 무조건부로 갱신한다',async t=>{
+  for(const field of ['usdCalendarDisputedDays','usdCalendarEvidenceAt'])await t.test(field,async()=>{
+    const original=fake(),cacheKey='etf-planner-assets-prices',etag='"asset-migration"',day='2026-12-31';
+    const asks=[],quote={updatedAt:'2026-12-30T14:50:00+09:00',stocks:{},
+      usdFuturesCalendar:{days:{'2026-12-30':true,'2027-01-01':false,'2027-01-04':true}},usdCalendarDisputedDays:[day]};
+    const fetcher=async(url,options)=>{
+      if(url.endsWith('/repos/example/private-data'))return json({private:true});
+      if(url.endsWith('/contents/etf-planner-assets.json'))return contents(original);
+      if(!url.endsWith('/contents/etf-planner-prices.json'))throw Error('unexpected request');
+      assert.equal(options.method??'GET','GET');
+      const sent=options.headers['If-None-Match'];
+      asks.push(sent);
+      return sent===etag?new Response(null,{status:304}):new Response(JSON.stringify(quote),{headers:{ETag:etag}});
+    };
+    const seed=setup(original,fetcher);
+    connect(seed.storage);
+    const {usdCalendarDisputedDays,...open}=quote;
+    seed.store.acceptPrices(seed.store.config(),{...open,updatedAt:'2026-12-30T14:44:00+09:00',
+      usdFuturesCalendar:{days:{...open.usdFuturesCalendar.days,[day]:true}}},etag);
+    await seed.store.sync();
+    assert.deepEqual(asks.splice(0),[etag],'나머지 조건이 맞으면 자산 단독 경로도 304를 요청');
+    const legacy=JSON.parse(seed.storage.get(cacheKey));
+    assert.equal(legacy.usdFuturesCalendar.days[day],true);
+    assert.equal(Object.hasOwn(legacy,field),true);
+    delete legacy[field];
+    seed.storage.set(cacheKey,JSON.stringify(legacy));
+    // assets.html처럼 플래너 스크립트를 불러오지 않은 새 자산 탭에서 실제 readAssetPrices로 들어간다.
+    const {store}=setup(null,fetcher,seed.storage);
+    assert.equal(Object.hasOwn(store.prices,field),false);
+    await store.sync();
+    assert.deepEqual(asks.splice(0),[undefined],'옛 캐시는 첫 시세 요청에서 If-None-Match를 생략');
+    assert.deepEqual(clone(store.prices.usdCalendarDisputedDays),[day]);
+    assert.equal(store.prices.usdFuturesCalendar.days[day],undefined);
+    assert.equal(store.prices.usdCalendarEvidenceAt[day],Date.parse(quote.updatedAt));
+    await store.sync();
+    assert.deepEqual(asks,[etag],'갱신한 자산 캐시는 조건부 요청 재사용');
+    assert.deepEqual(clone(store.doc),original,'시세 확인은 기록을 고치지 않는다');
+  });
+});
+
 test('자산 시세도 원본 감지 필드를 별도 보관하며 현재 형식 옛 캐시를 한 번 재조회하고 기록을 보존한다',async()=>{
   const original=fake(),detected={id:'TEST:2026-11-05:1:3',ticker:'TEST',kind:'split',from:1,to:3,exDate:'2026-11-05',basisThrough:'2026-11-04',detectedAt:'2026-11-05T12:00:00Z'};
   const storage=new Map([[KEY,JSON.stringify(original)],['etf-planner-assets-prices',JSON.stringify({format:2,repo:'example/private-data',etag:'same',stocks:{}})]]),asks=[];

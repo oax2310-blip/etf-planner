@@ -39,9 +39,10 @@ function futuresMarginPriceSource(planner,assets,repo){
   if(!assets?.futures)return planner;
   if(!planner?.futures)return assets;
   const assetAt=Date.parse(assets.updatedAt),plannerAt=Date.parse(planner.updatedAt);
-  if(Number.isFinite(assetAt)&&(!Number.isFinite(plannerAt)||assetAt>plannerAt))return assets;
-  if(Number.isFinite(plannerAt)&&(!Number.isFinite(assetAt)||plannerAt>assetAt))return planner;
-  return observed>plannerRead?assets:planner;
+  const latest=observed>plannerRead?assets:planner;
+  const selected=Number.isFinite(assetAt)&&(!Number.isFinite(plannerAt)||assetAt>plannerAt)?assets:
+    Number.isFinite(plannerAt)&&(!Number.isFinite(assetAt)||plannerAt>assetAt)?planner:latest;
+  return futuresCalendarEvidence(selected,latest);
 }
 function futuresMarginPriceEntries(doc){
   return Object.fromEntries(Object.entries(doc?.futures||{}).filter(([month,q])=>
@@ -331,20 +332,76 @@ function futuresMarginContribution(f,prices,now=Date.now()){
 const FUTURE_DAY_MS=864e5, FUTURE_KST_MS=9*36e5;
 const futuresUtcDay=ms=>new Date(ms).toISOString().slice(0,10);
 const futuresKstDay=ms=>futuresUtcDay(ms+FUTURE_KST_MS);
-// 시세 파일의 KRX 달력은 날짜별 확정 상태다. 같은 날짜가 다시 오면 새 값을 우선한다.
-// 캐시가 짧게 굴러가도 이미 받은 최근 달력으로 과거 조정일을 계속 확인한다.
-function futuresMarginCalendar(incoming,previous,updatedAt){
-  const t=Date.parse(updatedAt);
-  if(!Number.isFinite(t))return null;
-  const first=futuresKstDay(t-93*FUTURE_DAY_MS),last=futuresKstDay(t+31*FUTURE_DAY_MS), days={};
-  for(const calendar of [previous,incoming]){
-    const map=calendar?.days;
-    if(!map||typeof map!=="object"||Array.isArray(map))continue;
-    for(const [day,open] of Object.entries(map))
-      if(typeof open==="boolean"&&/^\d{4}-\d\d-\d\d$/.test(day)&&day>=first&&day<=last&&
-         Number.isFinite(Date.parse(day))&&futuresUtcDay(Date.parse(day))===day)days[day]=open;
+function futuresCalendarDay(day){
+  return typeof day==="string"&&/^(?!0000)\d{4}-\d\d-\d\d$/.test(day)&&
+    Number.isFinite(Date.parse(day))&&futuresUtcDay(Date.parse(day))===day;
+}
+function futuresCalendarTimestamp(value){
+  if(typeof value!=="string")return NaN;
+  const m=/^(\d{4}-\d\d-\d\d)T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+  return m&&futuresCalendarDay(m[1])?Date.parse(value):NaN;
+}
+// 일반 누락은 이전 달력을 보존한다. 분쟁 표식과 해소의 순서는 HTTP 응답 순서나
+// ETag가 아니라 그 날짜를 실제로 담은 수집본의 시각으로 판정한다.
+function futuresCalendarSnapshot(incoming,previous,updatedAt,reported,latest,older,cachedOnly=false){
+  const t=futuresCalendarTimestamp(updatedAt),fresh=!cachedOnly&&Number.isFinite(t);
+  const first=fresh?futuresKstDay(t-93*FUTURE_DAY_MS):null,last=fresh?futuresKstDay(t+31*FUTURE_DAY_MS):null,days={};
+  const valid=day=>futuresCalendarDay(day)&&(!fresh||day>=first&&day<=last);
+  const flags=(map,check=valid)=>map&&typeof map==="object"&&!Array.isArray(map)?
+    Object.entries(map).filter(([day,open])=>check(day)&&typeof open==="boolean"):[];
+  const dates=(values,check=valid)=>Array.isArray(values)?values.filter(check):[];
+  const evidence=new Map();
+  const knownAt=(cache,day)=>{
+    const at=cache?.usdCalendarEvidenceAt?.[day];
+    if(Number.isFinite(at)&&Math.abs(at)<8.63e15)return at;
+    const previousT=futuresCalendarTimestamp(cache?.updatedAt);
+    return Number.isFinite(previousT)?previousT:-Infinity;
+  };
+  // 오래된 본문이 들어와도 기존 분쟁의 보관 범위를 과거로 되돌리지 않는다.
+  let bound=t;
+  if(fresh)for(const cache of [older,latest]){
+    for(const day of dates(cache?.usdCalendarDisputedDays,futuresCalendarDay))bound=Math.max(bound,knownAt(cache,day));
+    for(const [day] of flags(cache?.usdCalendarResolvedDays,futuresCalendarDay))bound=Math.max(bound,knownAt(cache,day));
   }
-  return Object.keys(days).length?{days}:null;
+  const proofDay=day=>futuresCalendarDay(day)&&(!fresh||
+    day>=futuresKstDay(bound-93*FUTURE_DAY_MS)&&day<=futuresKstDay(bound+31*FUTURE_DAY_MS));
+  const remember=(day,open,at)=>{
+    const previous=evidence.get(day);
+    if(!previous||at>previous.at||at===previous.at&&(open===null||previous.open!==null))
+      evidence.set(day,{open,at});
+  };
+  for(const cache of [older,latest]){
+    for(const [day,open] of flags(cache?.usdCalendarResolvedDays,proofDay))remember(day,open,knownAt(cache,day));
+    for(const day of dates(cache?.usdCalendarDisputedDays,proofDay))remember(day,null,knownAt(cache,day));
+  }
+  // 잘못된 수집 시각의 응답은 새 달력이나 증거를 공급하지 못한다.
+  if(fresh||cachedOnly)for(const [day,open] of flags(previous?.days))days[day]=open;
+  if(fresh){
+    for(const [day,open] of flags(incoming?.days)){
+      if(!evidence.has(day))days[day]=open;
+      else if(t>evidence.get(day).at)remember(day,open,t);
+    }
+    // 같은 수집 시각 또는 같은 파일에서 둘 다 보고하면 분쟁이 우선한다.
+    for(const day of dates(reported))remember(day,null,t);
+  }
+  if(fresh||cachedOnly)for(const [day,{open}] of evidence){
+    if(open===null)delete days[day];
+    else if(valid(day))days[day]=open;
+  }
+  const kept=[...evidence.keys()].sort().slice(-125),pending=kept.filter(day=>evidence.get(day).open===null);
+  const confirmed=kept.filter(day=>evidence.get(day).open!==null).map(day=>[day,evidence.get(day).open]);
+  const timestamps=kept.filter(day=>Number.isFinite(evidence.get(day).at)).map(day=>[day,evidence.get(day).at]);
+  return {usdFuturesCalendar:Object.keys(days).length?{days}:null,usdCalendarDisputedDays:pending,
+    usdCalendarEvidenceAt:Object.fromEntries(timestamps),
+    ...(confirmed.length?{usdCalendarResolvedDays:Object.fromEntries(confirmed)}:{})};
+}
+// 종가나 정산가 선택은 그대로 두고, 다른 경로가 확인한 분쟁 날짜만 공유한다.
+function futuresCalendarEvidence(selected,latest){
+  if(!selected||!latest||selected===latest||
+    !(selected.usdCalendarDisputedDays?.length||latest.usdCalendarDisputedDays?.length||
+      latest.usdCalendarResolvedDays))return selected;
+  const {usdCalendarResolvedDays:unused,...quote}=selected;
+  return {...quote,...futuresCalendarSnapshot(null,selected.usdFuturesCalendar,null,null,latest,selected,true)};
 }
 // 매월 첫 월요일(휴장이면 다음 거래일) 시행, 산출 적용은 직전 정규장 종료 15:45 KST.
 // 시세 파일에 없는 평일은 거래일로 가정한다. 달력을 쓰지 못할 때는 직전 금요일이다.

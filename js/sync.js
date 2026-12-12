@@ -463,7 +463,11 @@ function plannerPricesForRecords(repo){return repo&&priceData?.marginCalendarRep
 const plannerEditRepo=()=>localStorage.getItem(REPO_KEY)||"";
 // 열린 초안은 저장소 이름이 돌아와도 연결을 바꾸기 전 초안과 구분한다.
 const plannerEditScope=()=>JSON.stringify([plannerEditRepo(),plannerConnectionRevision]);
-function plannerEditPrices(){const repo=plannerEditRepo();return repo?plannerPricesForRecords(repo):priceData;}
+function plannerEditPrices(){
+  const repo=plannerEditRepo(),current=repo?plannerPricesForRecords(repo):priceData;
+  if(!current||!repo||typeof assetStore==="undefined")return current;
+  return futuresCalendarEvidence(current,assetStore.latestPriceFile?.({repo}));
+}
 // 시세 파일 읽기: ETag로 바뀌었을 때만 받는다(안 바뀌면 304, 이 기기에 둔 시세가 옛 형식(PRICE_FORMAT)이면 다시 받음). 실패해도 동기화는 계속하고 지난 시세를 쓴다. 시세가 바뀌었으면 true.
 // 플래너 탭 안에서는 자산 동기화도 같은 시세 요청을 기다린다. 한 응답에서 봉과 평가 시세를 함께 반영한다.
 function readPrices(force=false,expected){
@@ -491,8 +495,9 @@ async function fetchPlannerPrices(cfg,force,same,expected){
     const dispatch=start=>assets?.dispatchPriceRead?
       assets.dispatchPriceRead(cfg,same,value=>{ticket=value;read=cfg.read=ticket.read;return start();}):
       (read=cfg.read=futuresPriceReadStamp(futuresPriceReadOf(priceData)),start());
-    const assetCovered=!assets||assets.prices?.repo===cfg.repo&&assets.prices.etag===etag;
-    const conditional=!force&&etag&&plannerPricesForRecords(cfg.repo)&&priceData.format===PRICE_FORMAT&&Object.hasOwn(priceData,"usdFuturesCalendar")&&Object.hasOwn(priceData,"usdFuturesSettlements")&&Object.hasOwn(priceData,"futuresPnlCollectedAt")&&chartCovered()&&assetCovered&&(typeof splitAuto!=="object"||splitAuto.cached(plannerActionsCache,cfg.repo,etag)!==null);
+    const assetCovered=!assets||assets.prices?.repo===cfg.repo&&assets.prices.etag===etag&&
+      Array.isArray(assets.prices.usdCalendarDisputedDays)&&Object.hasOwn(assets.prices,"usdCalendarEvidenceAt");
+    const conditional=!force&&etag&&plannerPricesForRecords(cfg.repo)&&priceData.format===PRICE_FORMAT&&Object.hasOwn(priceData,"usdFuturesCalendar")&&Object.hasOwn(priceData,"usdFuturesSettlements")&&Object.hasOwn(priceData,"futuresPnlCollectedAt")&&Array.isArray(priceData.usdCalendarDisputedDays)&&Object.hasOwn(priceData,"usdCalendarEvidenceAt")&&chartCovered()&&assetCovered&&(typeof splitAuto!=="object"||splitAuto.cached(plannerActionsCache,cfg.repo,etag)!==null);
     const path=`/repos/${cfg.repo}/contents/${PRICE_FILE}`,headers={Accept:"application/vnd.github.raw+json"};
     let requestTag=conditional?etag:"";
     let response=await gh(path,{headers:requestTag?{...headers,"If-None-Match":requestTag}:headers},expected,dispatch);
@@ -521,6 +526,7 @@ async function fetchPlannerPrices(cfg,force,same,expected){
           if(same())priceStatus();return false;
         }
         outcome.confirmed=true;
+        const calendarProof=plannerPricesForRecords(cfg.repo);
         // 시세 키를 지울 수 없으면 메모리와 봉을 먼저 지우지 않는다.
         localStorage.removeItem(PRICE_KEY);
         let had=!!priceData||plannerCharts?.repo===cfg.repo;
@@ -530,7 +536,7 @@ async function fetchPlannerPrices(cfg,force,same,expected){
           plannerChartDisk={value:disk,local:true}; // 404로 무효화한 기기 값은 삭제 실패 뒤에도 다시 적용하지 않는다.
           had=writePlannerChartDisk(null)||had;
         }
-        priceData=null;if(typeof splitAuto==="object")plannerActionsCache=splitAuto.remember(localStorage,cfg.repo,"",null);if(typeof assetStore!=="undefined")assetStore.acceptPrices(cfg,null,"",true,read);if(typeof refreshOpenPlanQuotes==="function")refreshOpenPlanQuotes();priceStatus(noPlannerPriceFile);if(typeof splitNotices==="object")splitNotices.render();return had;
+        priceData=null;if(typeof splitAuto==="object")plannerActionsCache=splitAuto.remember(localStorage,cfg.repo,"",null);if(typeof assetStore!=="undefined")assetStore.acceptPrices(cfg,null,"",true,read,{calendarProof});if(typeof refreshOpenPlanQuotes==="function")refreshOpenPlanQuotes();priceStatus(noPlannerPriceFile);if(typeof splitNotices==="object")splitNotices.render();return had;
       }
       if(!response.ok)throw Error(`시세 읽기 실패 (${response.status})`);
       let doc;try{doc=JSON.parse(text);}catch{throw Error("시세 파일을 읽을 수 없습니다.");}
@@ -551,9 +557,10 @@ function acceptPlannerPrices(cfg,doc,etag,chartDiskAtRequest=plannerChartDisk,re
   const applied=assets?.priceReadStamp?.(cfg)??futuresPriceReadStamp(futuresPriceReadOf(priceData));
   const observed=manual?Math.max(read,assets?.latestPriceRequest?.(cfg)??0):read;
   // 원본에서 검증한 차트용 봉은 이 기기에 따로 둔다. prices.js의 축약 결과는 기존대로 사용한다.
-  const slim=slimPrices(doc),usdFuturesCalendar=futuresMarginCalendar(doc.usdFuturesCalendar,
-    priceData?.marginCalendarRepo===cfg.repo?priceData?.usdFuturesCalendar:null,slim.updatedAt),
-    next={...(typeof goldEstimate==="object"?goldEstimate.attach(slim,doc):slim),usdFuturesCalendar,
+  const slim=slimPrices(doc),sameCalendar=priceData?.marginCalendarRepo===cfg.repo?priceData:null,
+    calendar=futuresCalendarSnapshot(doc.usdFuturesCalendar,sameCalendar?.usdFuturesCalendar,doc.updatedAt,doc.usdCalendarDisputedDays,
+      assets?.latestPriceFile?.(cfg),sameCalendar),
+    next={...(typeof goldEstimate==="object"?goldEstimate.attach(slim,doc):slim),...calendar,
       futuresPnlCollectedAt:typeof futuresPnlProofStamp==="function"?futuresPnlProofStamp(doc.updatedAt):null,
       usdFuturesSettlements:typeof futuresPnlSettlements==="function"?futuresPnlSettlements(doc.usdFuturesSettlements):{},marginCalendarRepo:cfg.repo,futuresRead:applied,futuresPoll:observed,etag},plain=d=>JSON.stringify({...d,etag:"",futuresRead:undefined,futuresPoll:undefined}),changed=!priceData||plain(priceData)!==plain(next);
   const before=JSON.stringify(plannerCorporateActions());
