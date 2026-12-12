@@ -1565,10 +1565,22 @@ test('플래너에서 1% 미만 증거금률은 저장되고 재확인 후에도
     assert.equal(warning.test(r.el('futuresView').innerHTML),shown,value);
     r.c.refreshFutureMarginHint();
     assert.equal(warning.test(r.el('fmarginHint').textContent),shown,value);
-    if(shown){
-      r.el('fmarginConfirm').onclick();
-      assert.equal(r.saved().futures.marginRateRecord[0],Number(value),value);
-      assert.match(r.el('futuresView').innerHTML,warning);
-    }
+    assert.match(r.el('futuresView').innerHTML,/id="fmarginConfirm" hidden/,value);
+    assert.equal(r.el('fmarginConfirm').hidden,true,value);
   }
+  r.f.marginRateRecord=[0.3,'2020-01-01T00:00:00.000Z'];
+  r.c.renderFutures();
+  assert.match(r.el('futuresView').innerHTML,/id="fmarginConfirm">/);
+  r.c.refreshFutureMarginHint();
+  assert.equal(r.el('fmarginConfirm').hidden,false);
+  assert.match(r.el('fmarginHint').textContent,warning);
+  assert.match(r.el('fmarginHint').textContent,/정기조정/);
+  r.el('fmarginConfirm').onclick();
+  assert.equal(r.saved().futures.marginRateRecord[0],0.3);
+  assert.notEqual(r.saved().futures.marginRateRecord[1],'2020-01-01T00:00:00.000Z');
+  assert.match(r.el('futuresView').innerHTML,/id="fmarginConfirm" hidden/);
+  r.c.refreshFutureMarginHint();
+  assert.equal(r.el('fmarginConfirm').hidden,true);
+  assert.match(r.el('fmarginHint').textContent,warning);
+  assert.doesNotMatch(r.el('fmarginHint').textContent,/정기조정/);
 });

@@ -38,7 +38,7 @@ function page(data, prices, hash = '#strategy', fixture = {}) {
     fixture.folds.forEach((open,i)=>node(`fold-${i}`).setAttribute('aria-expanded',open));
   }
   const beforePlanner=storage.get('etf-exit-planner-standalone-v1');
-  const document = {hidden: false, activeElement: null, getElementById: node, querySelector: node, querySelectorAll: sel => fixture.folds&&sel==='[data-alloc-fold-all]'?[node('foldAll')]:[], addEventListener() {}};
+  const document = {hidden: false, activeElement: null, getElementById: id => id==='allocGroupsEmpty'&&!node('allocView').innerHTML.includes('id="allocGroupsEmpty"')?null:node(id), querySelector: node, querySelectorAll: sel => fixture.folds&&sel==='[data-alloc-fold-all]'?[node('foldAll')]:[], addEventListener() {}};
   const store = {doc: data, prices, status: {state: 'off'}, config: () => null, recovery: () => [], subscribe() {}, start() {}, saveSection() { throw Error('조회만으로 저장하면 안 된다'); }};
   const DateForTest=fixture.futures?class extends Date {
     static now(){return Date.parse(fixture.now||'2026-12-11T10:00:00Z');}
@@ -339,6 +339,19 @@ test('접힌 그룹과 같은 달러선물 카드를 별도로 검색하되 손�
     if(q)assert.equal(h.node('allocSearchStatus').textContent,`검색 결과 ${found?1:0} / 1개 종목`);
   }
   assert.equal(h.calculations(),1,'검색으로 손익을 다시 계산하지 않는다');
+});
+
+test('그룹과 선물이 없으면 빈 상태 안내는 검색과 초기화에서 한 장만 보인다',()=>{
+  let h;
+  const html=page(stockAsset({groups:[]}),stockQuotes,'#alloc',{capture:value=>h=value});
+  assert.match(html,/id="allocGroupsEmpty">그룹이 없습니다/);
+  assert.equal(h.node('allocGroupsEmpty').classList.contains('hidden'),false);
+  assert.equal(h.node('allocSearchEmpty').classList.contains('hidden'),true);
+  for(const [q,searching] of [['선물',true],['  ',false],['다른 종목',true],['',false]]){
+    h.node('allocSearch').value=q;h.node('allocSearch').oninput();
+    assert.equal(h.node('allocGroupsEmpty').classList.contains('hidden'),searching,q);
+    assert.equal(h.node('allocSearchEmpty').classList.contains('hidden'),!searching,q);
+  }
 });
 
 test('선물 라벨은 보유가 있을 때만 카드 바로 위에 붙고 일반 분류나 그룹을 추가하지 않는다',()=>{

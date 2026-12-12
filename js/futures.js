@@ -356,18 +356,22 @@ function futureTargetSelect(f,fe){
   return `<select id="ftargetLine" aria-label="목표 환율 기준"${lines.length||line?"":" disabled"}>${options.join("")}</select>`;
 }
 const futureMarginHint="KRX 미국달러선물 위탁증거금률(스프레드 증거금률 아님)을 입력하세요. 비우면 자산 평가손익 합계에서 제외합니다.";
+function futureMarginPresentation(record,calendar){
+  const {spread,schedule}=futuresMarginWarnings(record,calendar);
+  return {text:[spread,schedule].filter(Boolean).join(" · ")||futureMarginHint,canConfirm:!!schedule};
+}
 function futureMarginSetting(f,prices){
   const record=f.marginRateRecord,valid=typeof externalData==="object"&&externalData.futureMarginRateValid(record);
-  const warning=valid?futuresMarginWarning(record,prices?.usdFuturesCalendar):"",value=valid?record[0]:"";
-  return `<div class="future-margin-field"><label class="field"><span>위탁증거금률 (%)</span><input id="fmarginRate" type="text" inputmode="decimal" autocomplete="off" data-money data-money-min="0" data-money-max="100" data-money-step="any" value="${esc(value)}" aria-describedby="fmarginHint"></label><button type="button" class="btn mini" id="fmarginConfirm"${warning?"":" hidden"}>현재 값 재확인</button><p id="fmarginHint" class="hint">${warning||futureMarginHint}</p></div>`;
+  const {text,canConfirm}=valid?futureMarginPresentation(record,prices?.usdFuturesCalendar):{text:futureMarginHint,canConfirm:false};
+  const value=valid?record[0]:"";
+  return `<div class="future-margin-field"><label class="field"><span>위탁증거금률 (%)</span><input id="fmarginRate" type="text" inputmode="decimal" autocomplete="off" data-money data-money-min="0" data-money-max="100" data-money-step="any" value="${esc(value)}" aria-describedby="fmarginHint"></label><button type="button" class="btn mini" id="fmarginConfirm"${canConfirm?"":" hidden"}>현재 값 재확인</button><p id="fmarginHint" class="hint">${text}</p></div>`;
 }
 // 정규장 종료 경계를 지난 열린 화면은 입력칸을 다시 그리지 않고 안내만 갱신한다.
 function refreshFutureMarginHint(){
   const hint=$("fmarginHint");if(!hint||state.tab!=="futures")return;
-  const warning=futuresMarginWarning(state.futures.marginRateRecord,priceData?.usdFuturesCalendar);
-  const text=warning||futureMarginHint;
+  const {text,canConfirm}=futureMarginPresentation(state.futures.marginRateRecord,priceData?.usdFuturesCalendar);
   if(hint.textContent!==text)hint.textContent=text;
-  $("fmarginConfirm").hidden=!warning;
+  $("fmarginConfirm").hidden=!canConfirm;
   if(typeof futuresPnlManualMonths!=="function")return;
   // 첫 거래일 수집 기한을 열린 창에서 넘겨도, 입력 중이거나 대화상자가
   // 열렸으면 폼을 다시 만들지 않는다.
