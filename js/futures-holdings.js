@@ -71,6 +71,7 @@ function futuresPnlKey(raw){
 }
 const futuresPnlMatch=(left,right)=>!!left&&!!right&&futuresPnlKey(left)===futuresPnlKey(right);
 const futuresPnlVerifiedStart=start=>start?.confirmed===true;
+const futuresPnlDisputedStart=start=>start?.disputed===true;
 const futuresPnlStartsOf=f=>externalData.futuresPnlFieldsValid({monthPnlStarts:f?.monthPnlStarts})?f?.monthPnlStarts||{}:{};
 function futuresPnlCurrentCheck(f,raw=futuresPnlRaw(f)){
   const check=f?.monthPnlCheck;
@@ -116,10 +117,13 @@ function futuresPnlCapture(before,next,now=Date.now(),prices=null){
   const month=proven>device?proven:device;
   if(!next||month<FUTURES_PNL_FIRST_MONTH||!raw||futuresPnlMatch(prev,raw))return next;
   const check=futuresPnlCurrentCheck(before,prev);
+  const existing=futuresPnlStartsOf(next)[month];
+  // 격리된 달은 새 보유·수집 시각으로도 다시 열지 않는다.
+  if(futuresPnlDisputedStart(existing))return {...next,monthPnlCheck:{month,raw,blocked:true}};
   // 당월 확인값만으로는 예전의 미확인 월초를 확정할 수 없다.
-  const opens=!!check&&check.month<month&&month>FUTURES_PNL_FIRST_MONTH&&!futuresPnlVerifiedStart(next.monthPnlStarts?.[month]);
+  const opens=!!check&&check.month<month&&month>FUTURES_PNL_FIRST_MONTH&&!futuresPnlVerifiedStart(existing);
   const trusted=futuresPnlCheckUsable(check,month)&&(!opens||proven>=month)&&
-    !futuresPnlStartConflict(check,month,futuresPnlStartsOf(next)[month]);
+    !futuresPnlStartConflict(check,month,existing);
   const result={...next,monthPnlCheck:{month,raw,...(!trusted?{blocked:true}:{})}};
   if(trusted&&opens){
     // 저장 검증은 at의 KST 달이 키와 같기를 요구한다. 늦은 시계면 수집 시각을 쓴다.
@@ -134,13 +138,16 @@ function futuresPnlRestore(before,restored,now=Date.now()){
   const result={...restored},month=futuresPnlMonthNow(now);
   const local=futuresPnlStartsOf(before);
   const starts={...local};
-  for(const key of Object.keys(restored.monthPnlStarts||{}).sort().reverse()){
-    if(Object.keys(starts).length>=3)break;
-    if(key<=month&&!Object.hasOwn(starts,key)){
-      const start={...restored.monthPnlStarts[key]};
-      delete start.confirmed;
-      starts[key]=start;
-    }
+  const incoming=futuresPnlStartsOf(restored);
+  for(const key of Object.keys(incoming).sort().reverse()){
+    if(key>month)continue;
+    const start=incoming[key];
+    if(Object.hasOwn(starts,key)){
+      if(!futuresPnlDisputedStart(start)||futuresPnlDisputedStart(starts[key]))continue;
+    }else if(Object.keys(starts).length>=3)continue;
+    const copy={...start};
+    delete copy.confirmed;
+    starts[key]=copy;
   }
   delete result.monthPnlStarts;delete result.monthPnlCheck;
   if(Object.keys(starts).length)result.monthPnlStarts=starts;
@@ -163,17 +170,18 @@ function futuresPnlMerge(next,local,remote,base,preferLocal){
     if(Object.keys(starts).length>=3)break;
     const candidates=[b[month],r[month],l[month]].filter(Boolean);
     const confirmed=candidates.filter(futuresPnlVerifiedStart);
+    const quarantined=candidates.filter(futuresPnlDisputedStart);
     // 신뢰된 미편집 보유의 암묵적 월초는 복원한 미확인 월초보다 우선한다.
-    if(!confirmed.length&&month===nowMonth&&[local,remote].some(f=>{
+    if(!quarantined.length&&!confirmed.length&&month===nowMonth&&[local,remote].some(f=>{
       const view=futuresPnlBasis(f,month);
       return view&&!view.start&&futuresPnlMatch(raw,view.basis);
     }))continue;
-    const pool=confirmed.length?confirmed:candidates;
+    const pool=quarantined.length?quarantined:confirmed.length?confirmed:candidates;
     const earliest=points=>points.reduce((a,x)=>x.at<a.at||
       x.at===a.at&&JSON.stringify(x.raw)<JSON.stringify(a.raw)?x:a);
     // 공통 확정 원값은 보호한다. 원값이 같으면 이미 저장소에 있는 at을 유지하여
     // 각 기기가 자신의 공통 시각만 되살리는 반복 게시를 막는다.
-    let first=futuresPnlVerifiedStart(b[month])?b[month]:earliest(pool);
+    let first=!quarantined.length&&futuresPnlVerifiedStart(b[month])?b[month]:earliest(pool);
     if(futuresPnlVerifiedStart(first)){
       const active=observations.filter(({check,starts:s})=>check?.month===month&&!check.blocked&&
         futuresPnlVerifiedStart(s[month]));
@@ -189,8 +197,9 @@ function futuresPnlMerge(next,local,remote,base,preferLocal){
       const contradicted=claimed&&matching.map(o=>o.check).find(c=>futuresPnlStartConflict(c,month,first));
       if(unproven||contradicted)disputed.set(month,{month,contradicted});
     }
-    if(pool.includes(r[month])&&futuresPnlMatch(r[month].raw,first.raw))first=r[month];
-    const same=x=>futuresPnlVerifiedStart(x)===futuresPnlVerifiedStart(first)&&futuresPnlMatch(x?.raw,first.raw);
+    if(!quarantined.length&&pool.includes(r[month])&&futuresPnlMatch(r[month].raw,first.raw))first=r[month];
+    const same=x=>futuresPnlDisputedStart(x)===futuresPnlDisputedStart(first)&&
+      futuresPnlVerifiedStart(x)===futuresPnlVerifiedStart(first)&&futuresPnlMatch(x?.raw,first.raw);
     const baseValues=same(b[month])?b[month].settlements||{}:{};
     const valuesL=same(l[month])?l[month].settlements||{}:baseValues;
     const valuesR=same(r[month])?r[month].settlements||{}:baseValues;
@@ -201,7 +210,10 @@ function futuresPnlMerge(next,local,remote,base,preferLocal){
     }
     const {settlements:unused,...point}=first;
     // 다른 보유의 증거와 섞였으면 원값·예비값 사본만 남기고 확정 근거로 쓰지 않는다.
-    if(disputed.has(month))delete point.confirmed;
+    if(disputed.has(month)){
+      delete point.confirmed;
+      point.disputed=true;
+    }
     starts[month]={...point,...(Object.keys(settlements).length?{settlements}:{})};
   }
   const result={...next};

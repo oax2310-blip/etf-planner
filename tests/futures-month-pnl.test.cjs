@@ -139,3 +139,22 @@ test('월초 표식은 누락 또는 true만 허용하며 검증만으로 확정
     }else assert.throws(()=>externalData.planner({plans:[],futures:candidate}),/futures\.monthPnlStarts/);
   }
 });
+
+test('월초 disputed는 true만 허용하며 confirmed와 양립할 수 없다',()=>{
+  const f=capture(seed(holding),set(seed(holding),{baselinePnl:33333}),now,quotes());
+  const point=f.monthPnlStarts['2027-01'];
+  delete point.confirmed;
+  point.disputed=true;
+  externalData.planner({plans:[],futures:f});
+  assert.equal(point.disputed,true);
+  assert.equal(start(f,quotes(),now).reason,'이번 달 기준 없음');
+  assert.deepEqual([...manual(f,quotes(),now)],[]);
+  assert.throws(()=>externalData.planner({plans:[],futures:{...f,monthPnlStarts:{
+    '2027-01':{...point,confirmed:true}
+  }}}),/futures\.monthPnlStarts/);
+  for(const disputed of [false,null,0,1,"true",[],{}]){
+    assert.throws(()=>externalData.planner({plans:[],futures:{...f,monthPnlStarts:{
+      '2027-01':{...point,disputed}
+    }}}),/futures\.monthPnlStarts/);
+  }
+});
