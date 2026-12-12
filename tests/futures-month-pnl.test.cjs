@@ -42,6 +42,19 @@ test('KST 월 경계와 옛 기록: 12월은 자동 생성하지 않고 넣어 �
   assert.equal(start(migrated,null,t0).reason,'이번 달 기준 없음');
   assert.equal(migrated.monthPnlStarts['2026-12'].confirmed,undefined);
 });
+test('2026년 12월은 11월의 일치하는 보유 확인만 있어도 확정된 월초가 없으면 손익을 제외한다',()=>{
+  const f={...holding,positions:[{...holding.positions[0],month:'202612'}],marginRateRecord:[5,'2026-12-01T00:00:00.000Z']};
+  f.monthPnlCheck={month:'2026-11',raw:raw(f)};
+  const december=at('2026-12-04T06:45:00Z'),p={updatedAt:new Date(december).toISOString(),
+    futures:{'202612':{kind:'달러선물',asOf:'2026-12-04',close:1023,ma:{}}},
+    usdFuturesCalendar:{days:{'2026-11-30':true,'2026-12-01':true}},
+    usdFuturesSettlements:{'2026-11-30':{'202612':1020}}};
+  externalData.planner({plans:[],futures:f});
+  assert.equal(start(f,p,december).reason,'이번 달 기준 없음');
+  const excluded=profit(f,p,december);
+  assert.equal(excluded.reason,'이번 달 기준 없음');
+  assert.equal(excluded.profit,undefined);
+});
 test('순서가 바뀌어도 같은 확인 값이며, 바뀐 옛 앱 저장·확인 값 누락은 틀린 숫자 대신 제외',()=>{
   const f=seed(holding),p=quotes();
   assert.equal(actual(f,p),90000);

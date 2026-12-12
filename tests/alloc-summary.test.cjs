@@ -22,9 +22,16 @@ function page(data, prices, hash = '#strategy', fixture = {}) {
     return nodes.get(id);
   };
   const hasFutureCard=()=>node('allocView').innerHTML.includes('class="card group-card alloc-futures-card"');
-  node('allocItems').querySelector=sel=>sel==='.alloc-futures-card'&&hasFutureCard()?node('futureCard'):null;
-  node('futureCard').querySelector=()=>null; // 이 카드는 자산 종목 행 또는 접기 버튼을 포함하지 않는다.
-  node('allocItems').querySelectorAll=sel=>hasFutureCard()&&sel.split(',').some(part=>part.trim()==='.group-card')?[node('futureCard')]:[];
+  const hasFutureBlock=()=>node('allocView').innerHTML.includes('class="alloc-class alloc-futures-block"');
+  node('allocItems').querySelector=sel=>sel==='.alloc-futures-block'&&hasFutureBlock()?node('futureBlock'):
+    sel==='.alloc-futures-card'&&hasFutureCard()?node('futureCard'):null;
+  // 라벨과 카드는 자산 종목 행을 포함하지 않으므로 일반 분류 필터가 적용되면 잘못 숨겨진다.
+  for(const id of ['futureCard','futureBlock'])node(id).querySelector=()=>null;
+  node('allocItems').querySelectorAll=sel=>{
+    const selectors=sel.split(',').map(part=>part.trim());
+    return [...(hasFutureCard()&&selectors.includes('.group-card')?[node('futureCard')]:[]),
+      ...(hasFutureBlock()&&selectors.includes('.alloc-class')?[node('futureBlock')]:[])];
+  };
   if(fixture.folds){
     node('allocView').querySelectorAll=sel=>sel==='[data-alloc-fold]'?
       [...fixture.folds.map((open,i)=>node(`fold-${i}`)),...(futuresCard(node('allocView').innerHTML)?.includes('data-alloc-fold')?[node('futureFold')]:[])]:[];
@@ -326,11 +333,26 @@ test('접힌 그룹과 같은 달러선물 카드를 별도로 검색하되 손�
   assert.equal(h.node('allocSearchStatus').textContent,'전체 1개 종목');
   for(const [q,found] of [['달러',true],['선물',true],['달러선물',true],['달러 선물',true],['외국',false],['달러 외국',false],['',true]]){
     h.node('allocSearch').value=q;h.node('allocSearch').oninput();
-    assert.equal(h.node('futureCard').classList.contains('hidden'),!found,q);
+    assert.equal(h.node('futureBlock').classList.contains('hidden'),!found,q);
+    assert.equal(h.node('futureCard').classList.contains('hidden'),false,'그룹 검색은 선물 카드를 따로 숨기지 않는다');
     assert.equal(h.node('allocSearchEmpty').classList.contains('hidden'),found,q);
     if(q)assert.equal(h.node('allocSearchStatus').textContent,`검색 결과 ${found?1:0} / 1개 종목`);
   }
   assert.equal(h.calculations(),1,'검색으로 손익을 다시 계산하지 않는다');
+});
+
+test('선물 라벨은 보유가 있을 때만 카드 바로 위에 붙고 일반 분류나 그룹을 추가하지 않는다',()=>{
+  const fixture={futures:monthlyFixture(futureHoldings),prices:foreignPrices()};
+  for(const data of [stockAsset(),stockAsset({groups:[]})]){
+    const html=page(data,stockQuotes,'#alloc',fixture), card=futuresCard(html);
+    const label='<div class="alloc-class alloc-futures-block"><div class="class-label">선물</div>';
+    assert.ok(card&&html.includes(label+card+'</div>'),'라벨과 카드가 같은 검색 블록에 있다');
+    assert.ok(html.indexOf(label)<html.indexOf('<h2>현금</h2>'));
+    assert.equal(html.includes('그룹이 없습니다'),false,'선물만 있으면 빈 그룹 안내를 그리지 않는다');
+    assert.match(html,new RegExp(`그룹 ${data.allocation.groups.length}개`));
+    assert.doesNotMatch(page(data,stockQuotes,'#alloc'),/alloc-futures-block|class-label">선물</);
+    assert.doesNotMatch(page(data,stockQuotes,'#strategy',fixture),/alloc-futures-block|class-label">선물</);
+  }
 });
 
 test('정기조정 안내를 시각에 맞춰 갱신하고 플래너 기록·월이 바뀌면 카드와 줄을 함께 갱신',()=>{
@@ -419,4 +441,23 @@ test('달러선물 제목 높이·가운데 맞춤과 월물 단어 단위 줄�
   const groupTitle=rules('.group-head h3');
   assert.match(groupTitle,/(?:^|;)\s*overflow-wrap\s*:\s*anywhere\s*(?:;|$)/,'일반 그룹 제목은 기존 긴 이름 줄바꿈을 유지한다');
   assert.doesNotMatch(groupTitle,/(?:^|;)\s*(?:display|align-items|min-height)\s*:/,'일반 그룹 제목은 접기 버튼의 배치를 유지한다');
+});
+
+test('자산 화면에서 1% 미만 증거금률은 합산을 유지하며 같은 경로로 스프레드 경고를 갱신한다',()=>{
+  const spread=/스프레드 증거금률일 수 있습니다\. KRX 위탁증거금률을 확인하세요/;
+  for(const [rate,shown] of [[0.3,true],[0.99,true],[1,false],[4.89,false]]){
+    let h;
+    const entered='2026-12-11T08:00:00.000Z';
+    const futures=monthlyFixture({...futureHoldings,marginRateRecord:[rate,entered]});
+    const html=page(stockAsset(),stockQuotes,'#alloc',{futures,prices:foreignPrices(),capture:v=>h=v});
+    const card=profitCard(html), hint=card.match(/<span id="allocFuturesMarginCheck"[^>]*><br><span>[^<]*/)[0];
+    assert.equal(spread.test(hint),shown,rate);
+    assert.equal(hint.includes(' hidden'),!shown,rate);
+    assert.match(card,/달러선물 포함/);
+    assert.match(card,/\+1,110,000원/);
+    const refresh=h.interval.at(-1), active=h.node('allocFuturesMarginCheck');
+    refresh();
+    assert.equal(active.hidden,!shown,rate);
+    assert.equal(spread.test(active.querySelector('span').textContent),shown,rate);
+  }
 });

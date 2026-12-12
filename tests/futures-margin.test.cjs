@@ -50,3 +50,15 @@ test('외부 검증과 병합: 선택 요율 없음은 유지, 잘못된 값은 
   assert.deepEqual([...mergeThreeWay(local,base,base,false).value.futures.marginRateRecord],local.futures.marginRateRecord);
   assert.equal(Object.hasOwn(mergeThreeWay(base,local,local,true).value.futures,'marginRateRecord'),false);
 });
+
+test('1% 미만 스프레드 의심 안내와 정기조정 확인은 각각의 조건이 사라져야 없어진다',()=>{
+  const low='스프레드 증거금률일 수 있습니다. KRX 위탁증거금률을 확인하세요';
+  const now=when('2026-08-03T10:00:00+09:00'), before='2026-07-25T12:00:00+09:00', fresh='2026-08-03T09:00:00+09:00';
+  for(const [rate,expectLow] of [[0.3,true],[0.99,true],[1,false],[4.89,false]]){
+    assert.equal(warn([rate,iso(fresh)],null,now),expectLow?low:'');
+  }
+  const stale=warn([0.3,iso(before)],null,now);
+  assert.ok(stale.includes(low));assert.match(stale,/증거금률 확인 필요\(8월 정기조정\)/);
+  assert.equal(warn([1,iso(before)],null,now),'증거금률 확인 필요(8월 정기조정)');
+  assert.equal(warn([0,iso(fresh)],null,now),'');
+});

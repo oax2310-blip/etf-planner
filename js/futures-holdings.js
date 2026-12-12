@@ -424,6 +424,7 @@ function futuresCalendarEvidence(selected,latest){
   const {usdCalendarResolvedDays:unused,...quote}=selected;
   return {...quote,...futuresCalendarSnapshot(null,selected.usdFuturesCalendar,null,null,latest,selected,true)};
 }
+// 1% 미만은 스프레드 요율 혼동 가능성만 안내한다. 정기조정과 별개이며 저장은 제한하지 않는다.
 // 매월 첫 월요일(휴장이면 다음 거래일) 시행, 산출 적용은 직전 정규장 종료 15:45 KST.
 // 시세 파일에 없는 평일은 거래일로 가정한다. 달력을 쓰지 못할 때는 직전 금요일이다.
 function futuresMarginWarning(record,calendar,now=Date.now()){
@@ -442,5 +443,7 @@ function futuresMarginWarning(record,calendar,now=Date.now()){
     const cutoff=prior+(15*60+45)*60e3-FUTURE_KST_MS;
     if(cutoff<=now&&(!latest||cutoff>latest.cutoff))latest={cutoff,month:new Date(first).getUTCMonth()+1};
   }
-  return latest&&Date.parse(record[1])<latest.cutoff?`증거금률 확인 필요(${latest.month}월 정기조정)`:"";
+  const spread=record[0]<1?"스프레드 증거금률일 수 있습니다. KRX 위탁증거금률을 확인하세요":"";
+  const schedule=latest&&Date.parse(record[1])<latest.cutoff?`증거금률 확인 필요(${latest.month}월 정기조정)`:"";
+  return [spread,schedule].filter(Boolean).join(" · ");
 }

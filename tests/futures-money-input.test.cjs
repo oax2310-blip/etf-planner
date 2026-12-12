@@ -1552,3 +1552,23 @@ test('보유·계산 기준에서 위탁증거금률은 입력 때만 저장하�
   r.change('#fmarginRate','');
   assert.equal(Object.hasOwn(r.saved().futures,'marginRateRecord'),false);
 });
+
+test('플래너에서 1% 미만 증거금률은 저장되고 재확인 후에도 스프레드 경고가 남는다',()=>{
+  const r=setup();
+  r.c.state.tab="futures";
+  r.c.renderFutures();
+  const warning=/스프레드 증거금률일 수 있습니다\. KRX 위탁증거금률을 확인하세요/;
+  assert.match(r.el('futuresView').innerHTML,/KRX 미국달러선물 위탁증거금률\(스프레드 증거금률 아님\)을 입력하세요\. 비우면 자산 평가손익 합계에서 제외합니다\./);
+  for(const [value,shown] of [['0.3',true],['0.99',true],['1',false],['4.89',false]]){
+    r.change('#fmarginRate',value);
+    assert.equal(r.saved().futures.marginRateRecord[0],Number(value),value);
+    assert.equal(warning.test(r.el('futuresView').innerHTML),shown,value);
+    r.c.refreshFutureMarginHint();
+    assert.equal(warning.test(r.el('fmarginHint').textContent),shown,value);
+    if(shown){
+      r.el('fmarginConfirm').onclick();
+      assert.equal(r.saved().futures.marginRateRecord[0],Number(value),value);
+      assert.match(r.el('futuresView').innerHTML,warning);
+    }
+  }
+});
