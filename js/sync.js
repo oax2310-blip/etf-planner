@@ -308,10 +308,18 @@ function renderLocalSaveWarning(){
   $("plannerLocalSaveExport").onclick=()=>$("exportBtn").click();$("assetLocalSaveExport").onclick=()=>$("purchaseExport").click();
   box.hidden=!sync.localFailed&&!assetsFailed;
 }
+// 월초 확정은 시세 파일 수집 시각(실제 시각의 하한)을 근거로 쓴다. 자산 화면이 같은 저장소의
+// 시세 파일을 더 최근에 받았으면 그 수집 시각을 쓴다. 둘 다 같은 파일의 수집 시각이라 하한이다.
+function plannerPnlEvidence(){
+  const repo=plannerEditRepo(),planner=plannerEditPrices();
+  const assets=repo&&typeof assetStore!=="undefined"&&assetStore.prices?.repo===repo?assetStore.prices:null;
+  const at=p=>typeof futuresPnlProvenAt==="function"&&futuresPnlProvenAt(p)||-Infinity;
+  return at(assets)>at(planner)?assets:planner;
+}
 function preparePlannerInput(next,before){
   if(typeof futuresPnlCapture!=="function"||!next.futures)return next;
   const parsed=parsePlanner(before);
-  const futures=futuresPnlCapture(parsed?.futures,next.futures);
+  const futures=futuresPnlCapture(parsed?.futures,next.futures,Date.now(),plannerPnlEvidence());
   return futures===next.futures?next:{...next,futures};
 }
 function save(next,input){

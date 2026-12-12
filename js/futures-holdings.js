@@ -78,22 +78,38 @@ function futuresPnlCurrentCheck(f,raw=futuresPnlRaw(f)){
 }
 // 전월의 확인 기록은 같은 원값이 유지되면 당월에도 유효하다. 당월 차단만 당월을 닫는다.
 const futuresPnlCheckUsable=(check,month)=>!!check&&check.month<=month&&!(check.month===month&&check.blocked);
+// 전월 확인 뒤 보유가 그대로면 그 보유가 당월 월초 보유다. 확정 월초의 원값이 전월 확인과 다르면 서로
+// 받지 못한 두 기기가 월 경계 앞뒤로 보유를 바꾼 것이라(충돌 창에서 원격 선택 등) 어느 쪽도 증거가 아니다.
+const futuresPnlStartConflict=(check,month,start)=>!!check&&check.month<month&&futuresPnlVerifiedStart(start)&&
+  !futuresPnlMatch(start.raw,check.raw);
 function futuresPnlBasisForCheck(raw,check,month,start){
-  if(month<FUTURES_PNL_FIRST_MONTH||!futuresPnlCheckUsable(check,month)||
+  if(month<FUTURES_PNL_FIRST_MONTH||!futuresPnlCheckUsable(check,month)||futuresPnlStartConflict(check,month,start)||
       (start?!futuresPnlVerifiedStart(start):month===FUTURES_PNL_FIRST_MONTH||check.month===month))return null;
   const basis=start?.raw||raw;
   return externalData.futuresPnlRawValid(basis)&&basis.lots.every(l=>l.month)?{basis,start}:null;
 }
+// 시세 파일 updatedAt은 수집기(GitHub 서버)가 수집할 때 쓴 시각이라 실제 시각의 하한이다.
+// 기기 시계는 앞서거나 늦을 수 있어 새 달이 시작됐다는 증거가 되지 못한다.
+const futuresPnlProvenAt=prices=>typeof prices?.updatedAt==="string"?Date.parse(prices.updatedAt):NaN;
+const futuresPnlProvenMonth=prices=>{const at=futuresPnlProvenAt(prices);return Number.isFinite(at)?futuresPnlMonthNow(at):"";};
 // 변경된 원값만 확인 이력을 기록한다. 12월 시작점은 승인된 수동 이관만 인정한다.
-function futuresPnlCapture(before,next,now=Date.now()){
-  const prev=futuresPnlRaw(before),raw=futuresPnlRaw(next),month=futuresPnlMonthNow(now);
+// 기록할 달은 기기 달과 수집 시각의 달 중 늦은 달이다. 전월 확인으로 새 달 월초를 열 때는 수집 시각이
+// 그달에 들어야 확정한다. 증거가 없으면 앞선 시계가 전월 말 변경을 새 달 월초로 삼을 수 있으므로
+// 그달 확인을 차단으로 남기고 월초는 만들지 않는다(그달 손익은 '이번 달 기준 없음').
+function futuresPnlCapture(before,next,now=Date.now(),prices=null){
+  const prev=futuresPnlRaw(before),raw=futuresPnlRaw(next);
+  const provenAt=futuresPnlProvenAt(prices),proven=futuresPnlProvenMonth(prices),device=futuresPnlMonthNow(now);
+  const month=proven>device?proven:device;
   if(!next||month<FUTURES_PNL_FIRST_MONTH||!raw||futuresPnlMatch(prev,raw))return next;
   const check=futuresPnlCurrentCheck(before,prev);
-  const trusted=futuresPnlCheckUsable(check,month);
-  const result={...next,monthPnlCheck:{month,raw,...(!trusted?{blocked:true}:{})}};
   // 당월 확인값만으로는 예전의 미확인 월초를 확정할 수 없다.
-  if(trusted&&check.month<month&&month>FUTURES_PNL_FIRST_MONTH&&!futuresPnlVerifiedStart(next.monthPnlStarts?.[month])){
-    const starts={...next.monthPnlStarts,[month]:{at:new Date(now).toISOString(),raw:prev,confirmed:true}};
+  const opens=!!check&&check.month<month&&month>FUTURES_PNL_FIRST_MONTH&&!futuresPnlVerifiedStart(next.monthPnlStarts?.[month]);
+  const trusted=futuresPnlCheckUsable(check,month)&&(!opens||proven>=month)&&
+    !futuresPnlStartConflict(check,month,futuresPnlStartsOf(next)[month]);
+  const result={...next,monthPnlCheck:{month,raw,...(!trusted?{blocked:true}:{})}};
+  if(trusted&&opens){
+    // 저장 검증은 at의 KST 달이 키와 같기를 요구한다. 늦은 시계면 수집 시각을 쓴다.
+    const starts={...next.monthPnlStarts,[month]:{at:new Date(Math.max(now,provenAt)).toISOString(),raw:prev,confirmed:true}};
     result.monthPnlStarts=Object.fromEntries(Object.entries(starts).sort(([a],[b])=>b.localeCompare(a)).slice(0,3));
   }
   return result;
@@ -194,11 +210,15 @@ function futuresPnlBasis(f,month){
 }
 // 예비 입력은 달력으로 첫 정규장(유일한 자동 수집 기회)이 끝났음을
 // 증명할 때만 보인다. 늦게 도착한 공식 값은 입력값보다 항상 우선한다.
+// 시작점이 없으면 입력이 지금 보유로 새 월초를 확정하므로, 기기 시계와 별개로
+// 수집 시각이 기기와 같은 달이면서 그달 첫 정규장 종료(16:30) 뒤여야 한다.
 function futuresPnlManualMonths(f,prices,now=Date.now()){
   const month=futuresPnlMonthNow(now),view=futuresPnlBasis(f,month);
   const first=futuresPnlMonthSession(month,prices?.usdFuturesCalendar,1);
   const prior=futuresPnlMonthSession(month,prices?.usdFuturesCalendar,-1);
-  if(!view||month<=FUTURES_PNL_FIRST_MONTH||!first||!prior||now<Date.parse(first+"T16:30:00+09:00"))return [];
+  const closed=first?Date.parse(first+"T16:30:00+09:00"):NaN;
+  if(!view||month<=FUTURES_PNL_FIRST_MONTH||!first||!prior||now<closed)return [];
+  if(!view.start&&!(futuresPnlProvenMonth(prices)===month&&futuresPnlProvenAt(prices)>=closed))return [];
   const official=futuresPnlSettlements(prices?.usdFuturesSettlements)[prior]||{};
   return [...new Set(view.basis.lots.map(l=>l.month))].filter(m=>!Object.hasOwn(official,m)).sort();
 }
