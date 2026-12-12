@@ -260,36 +260,58 @@ function futuresCalendarTimestamp(value){
   const m=/^(\d{4}-\d\d-\d\d)T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
   return m&&futuresCalendarDay(m[1])?Date.parse(value):NaN;
 }
-// 일반 누락은 이전 달력을 보존한다. 분쟁은 같은 저장소의 검증된 새
-// 시세 파일이 해당 날짜를 명시해야 해소된다. 캐시를 합친 상태로는 새로 확인하지 않는다.
+// 일반 누락은 이전 달력을 보존한다. 분쟁 표식과 해소의 순서는 HTTP 응답 순서나
+// ETag가 아니라 그 날짜를 실제로 담은 수집본의 시각으로 판정한다.
 function futuresCalendarSnapshot(incoming,previous,updatedAt,reported,latest,older,cachedOnly=false){
   const t=futuresCalendarTimestamp(updatedAt),fresh=!cachedOnly&&Number.isFinite(t);
   const first=fresh?futuresKstDay(t-93*FUTURE_DAY_MS):null,last=fresh?futuresKstDay(t+31*FUTURE_DAY_MS):null,days={};
   const valid=day=>futuresCalendarDay(day)&&(!fresh||day>=first&&day<=last);
-  const flags=map=>map&&typeof map==="object"&&!Array.isArray(map)?
-    Object.entries(map).filter(([day,open])=>valid(day)&&typeof open==="boolean"):[];
-  const dates=values=>Array.isArray(values)?values.filter(valid):[];
-  const disputed=new Set(),resolved=new Map();
+  const flags=(map,check=valid)=>map&&typeof map==="object"&&!Array.isArray(map)?
+    Object.entries(map).filter(([day,open])=>check(day)&&typeof open==="boolean"):[];
+  const dates=(values,check=valid)=>Array.isArray(values)?values.filter(check):[];
+  const evidence=new Map();
+  const knownAt=(cache,day)=>{
+    const at=cache?.usdCalendarEvidenceAt?.[day];
+    if(Number.isFinite(at)&&Math.abs(at)<8.63e15)return at;
+    const previousT=futuresCalendarTimestamp(cache?.updatedAt);
+    return Number.isFinite(previousT)?previousT:-Infinity;
+  };
+  // 오래된 본문이 들어와도 기존 분쟁의 보관 범위를 과거로 되돌리지 않는다.
+  let bound=t;
+  if(fresh)for(const cache of [older,latest]){
+    for(const day of dates(cache?.usdCalendarDisputedDays,futuresCalendarDay))bound=Math.max(bound,knownAt(cache,day));
+    for(const [day] of flags(cache?.usdCalendarResolvedDays,futuresCalendarDay))bound=Math.max(bound,knownAt(cache,day));
+  }
+  const proofDay=day=>futuresCalendarDay(day)&&(!fresh||
+    day>=futuresKstDay(bound-93*FUTURE_DAY_MS)&&day<=futuresKstDay(bound+31*FUTURE_DAY_MS));
+  const remember=(day,open,at)=>{
+    const previous=evidence.get(day);
+    if(!previous||at>previous.at||at===previous.at&&(open===null||previous.open!==null))
+      evidence.set(day,{open,at});
+  };
   for(const cache of [older,latest]){
-    for(const [day,open] of flags(cache?.usdCalendarResolvedDays)){disputed.delete(day);resolved.set(day,open);}
-    for(const day of dates(cache?.usdCalendarDisputedDays)){disputed.add(day);resolved.delete(day);}
+    for(const [day,open] of flags(cache?.usdCalendarResolvedDays,proofDay))remember(day,open,knownAt(cache,day));
+    for(const day of dates(cache?.usdCalendarDisputedDays,proofDay))remember(day,null,knownAt(cache,day));
   }
-  // 잘못된 수집 시각의 응답은 달력을 공급하지 못하지만 기존 분쟁도 지우지 못한다.
-  if(fresh||cachedOnly){
-    for(const [day,open] of flags(previous?.days))days[day]=open;
-    for(const [day,open] of resolved)days[day]=open;
-  }
+  // 잘못된 수집 시각의 응답은 새 달력이나 증거를 공급하지 못한다.
+  if(fresh||cachedOnly)for(const [day,open] of flags(previous?.days))days[day]=open;
   if(fresh){
     for(const [day,open] of flags(incoming?.days)){
-      days[day]=open;
-      if(disputed.delete(day)||resolved.has(day))resolved.set(day,open);
+      if(!evidence.has(day))days[day]=open;
+      else if(t>evidence.get(day).at)remember(day,open,t);
     }
-    for(const day of dates(reported)){disputed.add(day);resolved.delete(day);}
+    // 같은 수집 시각 또는 같은 파일에서 둘 다 보고하면 분쟁이 우선한다.
+    for(const day of dates(reported))remember(day,null,t);
   }
-  for(const day of disputed)delete days[day];
-  const kept=[...disputed,...resolved.keys()].sort().slice(-125),pending=kept.filter(day=>disputed.has(day));
-  const confirmed=kept.filter(day=>resolved.has(day)).map(day=>[day,resolved.get(day)]);
+  if(fresh||cachedOnly)for(const [day,{open}] of evidence){
+    if(open===null)delete days[day];
+    else if(valid(day))days[day]=open;
+  }
+  const kept=[...evidence.keys()].sort().slice(-125),pending=kept.filter(day=>evidence.get(day).open===null);
+  const confirmed=kept.filter(day=>evidence.get(day).open!==null).map(day=>[day,evidence.get(day).open]);
+  const timestamps=kept.filter(day=>Number.isFinite(evidence.get(day).at)).map(day=>[day,evidence.get(day).at]);
   return {usdFuturesCalendar:Object.keys(days).length?{days}:null,usdCalendarDisputedDays:pending,
+    usdCalendarEvidenceAt:Object.fromEntries(timestamps),
     ...(confirmed.length?{usdCalendarResolvedDays:Object.fromEntries(confirmed)}:{})};
 }
 // 종가나 정산가 선택은 그대로 두고, 다른 경로가 확인한 분쟁 날짜만 공유한다.

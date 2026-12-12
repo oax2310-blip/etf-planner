@@ -360,7 +360,7 @@ async function readAssetPrices(cfg,{force=false,expected,notify=false}={}){
   let ticket,applied=false;
   try{
     const dispatch=start=>dispatchPriceRead(cfg,current,value=>{ticket=value;return start();});
-    const etag=!force&&prices?.repo===cfg.repo&&prices.format===A_PRICE_FORMAT&&Object.hasOwn(prices,"futures")&&Object.hasOwn(prices,"usdFuturesSettlements")&&Array.isArray(prices.usdCalendarDisputedDays)&&prices.etag&&
+    const etag=!force&&prices?.repo===cfg.repo&&prices.format===A_PRICE_FORMAT&&Object.hasOwn(prices,"futures")&&Object.hasOwn(prices,"usdFuturesSettlements")&&Array.isArray(prices.usdCalendarDisputedDays)&&Object.hasOwn(prices,"usdCalendarEvidenceAt")&&prices.etag&&
       (typeof splitAuto!=="object"||splitAuto.cached(actionsCache,cfg.repo,prices.etag)!==null)?prices.etag:"";
     const r=await aGh(cfg,`/repos/${cfg.repo}/contents/${A_PRICE_FILE}`,{headers:{Accept:"application/vnd.github.raw+json",...(etag?{"If-None-Match":etag}:{})}},expected,dispatch);
     const d=r.status===304||r.status===404?null:r.ok?JSON.parse(await r.text()):null;

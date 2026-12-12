@@ -488,8 +488,8 @@ async function fetchPlannerPrices(cfg,force,same,expected){
       assets.dispatchPriceRead(cfg,same,value=>{ticket=value;read=cfg.read=ticket.read;return start();}):
       (read=cfg.read=futuresPriceReadStamp(futuresPriceReadOf(priceData)),start());
     const assetCovered=!assets||assets.prices?.repo===cfg.repo&&assets.prices.etag===etag&&
-      Array.isArray(assets.prices.usdCalendarDisputedDays);
-    const conditional=!force&&etag&&plannerPricesForRecords(cfg.repo)&&priceData.format===PRICE_FORMAT&&Object.hasOwn(priceData,"usdFuturesCalendar")&&Object.hasOwn(priceData,"usdFuturesSettlements")&&Array.isArray(priceData.usdCalendarDisputedDays)&&chartCovered()&&assetCovered&&(typeof splitAuto!=="object"||splitAuto.cached(plannerActionsCache,cfg.repo,etag)!==null);
+      Array.isArray(assets.prices.usdCalendarDisputedDays)&&Object.hasOwn(assets.prices,"usdCalendarEvidenceAt");
+    const conditional=!force&&etag&&plannerPricesForRecords(cfg.repo)&&priceData.format===PRICE_FORMAT&&Object.hasOwn(priceData,"usdFuturesCalendar")&&Object.hasOwn(priceData,"usdFuturesSettlements")&&Array.isArray(priceData.usdCalendarDisputedDays)&&Object.hasOwn(priceData,"usdCalendarEvidenceAt")&&chartCovered()&&assetCovered&&(typeof splitAuto!=="object"||splitAuto.cached(plannerActionsCache,cfg.repo,etag)!==null);
     const path=`/repos/${cfg.repo}/contents/${PRICE_FILE}`,headers={Accept:"application/vnd.github.raw+json"};
     let requestTag=conditional?etag:"";
     let response=await gh(path,{headers:requestTag?{...headers,"If-None-Match":requestTag}:headers},expected,dispatch);

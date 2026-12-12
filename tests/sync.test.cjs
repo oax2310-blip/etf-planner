@@ -112,7 +112,7 @@ function harness({local = empty(), remote = null, base = '', hadStoredState = tr
     }
   });
   if(allocation)context.assetStore={doc:{allocation},prices:JSON.parse(items.get('test-asset-etag')||'null'),acceptPrices(cfg,doc,etag){
-    this.prices=doc?{repo:cfg.repo,etag,usdCalendarDisputedDays:doc.usdCalendarDisputedDays??[]}:null;items.set('test-asset-etag',JSON.stringify(this.prices));
+    this.prices=doc?{repo:cfg.repo,etag,usdCalendarDisputedDays:doc.usdCalendarDisputedDays??[],usdCalendarEvidenceAt:{}}:null;items.set('test-asset-etag',JSON.stringify(this.prices));
   }};
   if(fetcher){const request=context.fetch;context.fetch=(url,options)=>fetcher(url,options,request);}
   if(includeHistory)for(const name of ['alert-history-store.js','alert-history.js'])vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../js',name),'utf8'),context);
@@ -3622,7 +3622,7 @@ test('달력 분쟁: 실제 시세 조회에서 따뜻한·새 기기의 플래�
       const read=holidayDisputeRead(run,source);
       assert.equal(read.day,null);assert.deepEqual(read.proof,[holidayDisputeDay]);assert.deepEqual(read.manual,[]);
     }
-    holidayDisputeSend(h,'confirmed',holidayDisputeFile(raw,{flag:true,official:false}));
+    holidayDisputeSend(h,'confirmed',holidayDisputeFile(raw,{flag:true,official:false,stamp:'2026-12-30T14:51:00+09:00'}));
     await run(assetFirst?'assetStore.sync()':'readPrices(true)');
     for(const source of [holidayDisputePlanner,holidayDisputeAssets]){
       const read=holidayDisputeRead(run,source);
@@ -3650,6 +3650,14 @@ test('달력 분쟁: 예전 ETag 캐시에 무조건부 조회하고 현재 캐�
     assert.equal(h.server.priceAsks[first],null,'예전 ETag는 첫 시세 요청부터 새 본문을 받음');
     assert.equal(holidayDisputeRead(run,holidayDisputeAssets).day,null);
     await run(read);assert.equal(h.server.priceAsks.at(-1),'"same-etag"');
+    run(`for(const cache of [priceData,assetStore.prices])delete cache.usdCalendarEvidenceAt;
+      for(const key of ["etf-planner-prices","etf-planner-assets-prices"]){
+        const c=JSON.parse(localStorage.getItem(key));delete c.usdCalendarEvidenceAt;
+        localStorage.setItem(key,JSON.stringify(c));
+      }`);
+    const migration=h.server.priceAsks.length;
+    await run(read);
+    assert.equal(h.server.priceAsks[migration],null,'기존 분쟁 배열만 남은 캐시도 원문부터 확인');
     h.server.priceStatus=503;await run(read);
     assert.equal(holidayDisputeRead(run,holidayDisputeAssets).day,null);
   });
@@ -3700,7 +3708,7 @@ test('달력 분쟁: 확인된 404는 시세만 지우고 불완전한 복구로
     assert.equal(holidayDisputeRead(run,holidayDisputeAssets).day,null);
     assert.deepEqual(holidayDisputeRead(run,holidayDisputeAssets).manual,[]);
     assert.deepEqual(holidayDisputeRead(run,holidayDisputeAssets).proof,[holidayDisputeDay]);
-    holidayDisputeSend(h,'resolved',holidayDisputeFile(raw,{flag:true,official:false}));
+    holidayDisputeSend(h,'resolved',holidayDisputeFile(raw,{flag:true,official:false,stamp:'2026-12-30T14:51:00+09:00'}));
     await run('readPrices(true)');
     assert.deepEqual(holidayDisputeRead(run,holidayDisputeAssets).manual,[holidayDisputeMonth]);
   });
@@ -3767,11 +3775,51 @@ test('달력 분쟁: 잘못된 수집 시각은 기존 분쟁을 해소하지 �
     stillDisputed(holidayDisputePlanner);stillDisputed(holidayDisputeAssets);
     holidayDisputeSend(h,'valid-partial',holidayDisputeFile(raw,{official:false}));await run('assetStore.sync()');
     stillDisputed(holidayDisputeAssets);
-    holidayDisputeSend(h,'valid-explicit',holidayDisputeFile(raw,{flag:true,official:false}));await run('readPrices(true)');
+    holidayDisputeSend(h,'valid-explicit',holidayDisputeFile(raw,{flag:true,official:false,stamp:'2026-12-30T14:51:00+09:00'}));await run('readPrices(true)');
     for(const source of [holidayDisputePlanner,holidayDisputeAssets]){
       const read=holidayDisputeRead(run,source);
       assert.equal(read.day,holidayDisputeDay);assert.deepEqual(read.proof,[]);
       assert.deepEqual(read.manual,[holidayDisputeMonth]);
     }
+  });
+});
+
+test('달력 분쟁: 뒤늦게 새로 조회한 이전 수집본은 해소 근거가 아니다',async t=>{
+  const when=minute=>`2026-12-30T14:${minute}:00+09:00`;
+  for(const asset of [false,true])await t.test(asset?'자산 일반 조회':'플래너 일반 조회',async()=>{
+    const {h,run,raw}=await sharedChartPrices();
+    const read=asset?'assetStore.sync()':'readPrices(true)';
+    holidayDisputeSend(h,'warm-44',holidayDisputeFile(raw,{flag:true,stamp:when(44)}));
+    await run('readPrices(true)');
+    holidayDisputeSend(h,'marked-50',holidayDisputeFile(raw,{marked:true,stamp:when(50)}));
+    await run(read);
+    for(const source of [holidayDisputePlanner,holidayDisputeAssets])assert.equal(holidayDisputeRead(run,source).day,null);
+    holidayDisputeSend(h,'rollback-45',holidayDisputeFile(raw,{flag:true,stamp:when(45)}));
+    await run(read);
+    const cache=asset?'assetStore.futuresPriceCache':'priceData';
+    assert.equal(run(cache+'.etag'),'"rollback-45"','이전 요청의 늦은 응답이 아니라 새 200으로 수신한 파일');
+    const pending=source=>{
+      const current=holidayDisputeRead(run,source);
+      assert.equal(current.day,null);
+      assert.deepEqual(current.proof,[holidayDisputeDay]);
+      assert.equal(current.pnl.reason,'월초 정산가 대기');
+      assert.deepEqual(current.manual,[]);
+    };
+    for(const source of [holidayDisputePlanner,holidayDisputeAssets])pending(source);
+    holidayDisputeSend(h,'much-older',holidayDisputeFile(raw,{stamp:'2026-11-01T14:50:00+09:00'}));
+    await run(read);
+    assert.deepEqual(holidayDisputeRead(run,holidayDisputeAssets).proof,[holidayDisputeDay],
+      '더 오래된 200도 분쟁의 보관 범위를 과거로 되돌리지 않음');
+    holidayDisputeSend(h,'equal-50',holidayDisputeFile(raw,{flag:true,stamp:when(50)}));
+    await run(read);
+    for(const source of [holidayDisputePlanner,holidayDisputeAssets])pending(source);
+    holidayDisputeSend(h,'recover-51',holidayDisputeFile(raw,{flag:true,stamp:when(51)}));
+    await run(read);
+    for(const source of [holidayDisputePlanner,holidayDisputeAssets])
+      assert.equal(holidayDisputeRead(run,source).day,holidayDisputeDay);
+    holidayDisputeSend(h,'old-dispute-50',holidayDisputeFile(raw,{marked:true,stamp:when(50)}));
+    await run(read);
+    for(const source of [holidayDisputePlanner,holidayDisputeAssets])
+      assert.equal(holidayDisputeRead(run,source).day,holidayDisputeDay,'이미 해소된 날을 더 옛 분쟁이 닫지 않음');
   });
 });
