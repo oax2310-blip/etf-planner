@@ -7,22 +7,50 @@ const vm = require('node:vm');
 // 투자구성·자산 배분 맨 위 요약(기준 총자산 · 지역 구성 막대 · 합계·시세·환율 안내). assets.js를 가상 DOM으로 불러 그리며 종목·금액·시세는 모두 테스트용 가짜 값이다.
 const read = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
 function page(data, prices, hash = '#strategy', fixture = {}) {
-  const nodes = new Map(), storage = new Map();
+  const nodes = new Map(), storage = new Map(), interval=[], listeners={};
+  const beforeDoc=JSON.stringify(data);
   if(fixture.futures)storage.set('etf-exit-planner-standalone-v1',JSON.stringify({plans:[],futures:fixture.futures}));
   if(fixture.prices)storage.set('etf-planner-prices',JSON.stringify(fixture.prices));
   const before=[...storage];
-  const node = id => { if (!nodes.has(id)) nodes.set(id, {dataset: {}, hidden: false, value: '', innerHTML: '', textContent: '', style: {}, classList: {toggle() {}}, querySelector: sel => node(`${id}:${sel}`), querySelectorAll: () => [], setAttribute() {}, getAttribute() {}, showModal() {}, close() {}}); return nodes.get(id); };
-  const document = {hidden: false, activeElement: null, getElementById: node, querySelector: node, querySelectorAll: () => [], addEventListener() {}};
+  const node = id => {
+    if(!nodes.has(id)){
+      const classes=new Set(),attrs=new Map();
+      nodes.set(id,{dataset:{},hidden:false,value:'',innerHTML:'',textContent:'',style:{},
+        classList:{toggle(name,on){if(on)classes.add(name);else classes.delete(name);},contains(name){return classes.has(name);}},
+        querySelector:sel=>node(`${id}:${sel}`),querySelectorAll:()=>[],setAttribute:(name,value)=>attrs.set(name,String(value)),getAttribute:name=>attrs.get(name)??null,showModal(){},close(){}});
+    }
+    return nodes.get(id);
+  };
+  const hasFutureCard=()=>node('allocView').innerHTML.includes('class="card group-card alloc-futures-card"');
+  node('allocItems').querySelector=sel=>sel==='.alloc-futures-card'&&hasFutureCard()?node('futureCard'):null;
+  node('futureCard').querySelector=()=>null; // 이 카드는 자산 종목 행 또는 접기 버튼을 포함하지 않는다.
+  node('allocItems').querySelectorAll=sel=>hasFutureCard()&&sel.split(',').some(part=>part.trim()==='.group-card')?[node('futureCard')]:[];
+  if(fixture.folds){
+    node('allocView').querySelectorAll=sel=>sel==='[data-alloc-fold]'?
+      [...fixture.folds.map((open,i)=>node(`fold-${i}`)),...(futuresCard(node('allocView').innerHTML)?.includes('data-alloc-fold')?[node('futureFold')]:[])]:[];
+    fixture.folds.forEach((open,i)=>node(`fold-${i}`).setAttribute('aria-expanded',open));
+  }
+  const beforePlanner=storage.get('etf-exit-planner-standalone-v1');
+  const document = {hidden: false, activeElement: null, getElementById: node, querySelector: node, querySelectorAll: sel => fixture.folds&&sel==='[data-alloc-fold-all]'?[node('foldAll')]:[], addEventListener() {}};
   const store = {doc: data, prices, status: {state: 'off'}, config: () => null, recovery: () => [], subscribe() {}, start() {}, saveSection() { throw Error('조회만으로 저장하면 안 된다'); }};
   const DateForTest=fixture.futures?class extends Date {
-    static now(){return Date.parse('2026-12-11T10:00:00Z');}
+    static now(){return Date.parse(fixture.now||'2026-12-11T10:00:00Z');}
     constructor(...args){super(...(args.length?args:[DateForTest.now()]));}
   }:Date;
   const ctx = vm.createContext({Date:DateForTest, document, assetStore: store, splitNotices: {initialize() {}}, URLSearchParams, crypto: require('node:crypto').webcrypto,
-    localStorage: {getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v))}, addEventListener() {}, setInterval() {}, setTimeout: fn => { fn(); return 1; },
+    localStorage: {getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v))}, addEventListener:(event,fn)=>(listeners[event]??=[]).push(fn),
+    setInterval:fn=>interval.push(fn), setTimeout: fn => { fn(); return 1; },
     location: {hash}, history: {replaceState() {}}, scrollTo() {}});
-  vm.runInContext(['js/ma-ladder.js', 'js/prices.js', 'js/futures-holdings.js', 'js/data-validation.js', 'js/assets-calc.js', 'js/member-link.js', 'js/ledger-benchmark.js', 'js/money-input.js', 'js/assets.js', 'js/assets-ledger.js', 'js/assets-savings.js', 'js/assets-installments.js', 'js/assets-start.js'].map(read).join('\n;\n'), ctx);
+  const files=['js/ma-ladder.js','js/prices.js','js/futures-holdings.js','js/data-validation.js','js/assets-calc.js','js/member-link.js','js/ledger-benchmark.js','js/money-input.js','js/assets.js','js/assets-ledger.js','js/assets-savings.js','js/assets-installments.js'];
+  vm.runInContext(files.map(read).join('\n;\n'),ctx);
+  let calculations=0;
+  const contribution=ctx.futuresMarginContribution;
+  ctx.futuresMarginContribution=(...args)=>{calculations++;return contribution(...args);};
+  vm.runInContext(read('js/assets-start.js'),ctx);
   for(const [key,value] of before)assert.equal(storage.get(key),value,'자산 조회는 플래너·시세 원본을 변경하지 않음');
+  assert.equal(JSON.stringify(data),beforeDoc,'조회가 자산 문서를 수정하지 않음');
+  assert.equal(storage.get('etf-exit-planner-standalone-v1'),beforePlanner);
+  if(fixture.capture)fixture.capture({node,ctx,store,storage,interval,listeners,calculations:()=>calculations});
   return node(hash.slice(1) + 'View').innerHTML;
 }
 // 요약 카드만: <section class="card alloc-summary"> … </section>
@@ -151,6 +179,9 @@ test('밝은 화면의 앞 5개 지역 색은 삼성 다크 색 변환 뒤에도
 });
 
 const profitCard = html => html.match(/<section class="card alloc-profit"[\s\S]*?<\/section>/)?.[0];
+const futuresCard = html => html.match(/<section class="card group-card alloc-futures-card"[\s\S]*?<\/section>/)?.[0];
+const excludedNote=/달러선물은 손익 계산 전이라 이번 합계에서 빠짐/;
+const retiredCopy=/총자산 미포함|합계 제외|수수료 미반영|1일부터|위탁증거금 기준/;
 const futureHoldings = {
   baselinePnl:777000,marginRateRecord:[5,'2026-12-01T00:00:00.000Z'],
   positions:[{month:'202701',contracts:1,settlementPrice:1400},{month:'202612',contracts:2,settlementPrice:1380}],
@@ -183,15 +214,28 @@ test('자산 손익의 원화 합계는 여러 월물·옛 매수 보유분, 위
   assert.match(card,/\+1,110,000원/,'근월물 동일 시세로 보유 3계약 + 옛 매수 1계약, 정산·편입·미체결분 제외');
   assert.match(card,/\+38\.74%/,'(110만원+1만원) ÷ (55,300,000 × 5% + 100,000)');
   assert.match(card,/계산 가능 2 \/ 보유 2개/);
-  assert.match(card,/4계약 포함 · 위탁증거금 기준/);
-  assert.match(card,/이번 달 1일부터 · 총자산 미포함 · 수수료 미반영/);
+  assert.equal((card.match(/달러선물/g)||[]).length,1,'정상이면 카드 머리에서만 달러선물 포함 표시');
+  assert.doesNotMatch(html,retiredCopy);
+  assert.match(html,/달러선물 증거금은 비중·합계에 넣지 않고, 이번 달 손익만 보유 평가손익 합계에 더합니다\./);
+  const row=futuresCard(html);
+  assert.match(row,/<div class="title-row"><h3>달러선물<\/h3><a class="btn icon-btn" href="index\.html#futures" aria-label="달러선물 수정"/);
+  assert.match(row,/12월물 2 · 1월물 1 · 월물 밖 1계약 · 1,410원/);
+  assert.match(row,/<b>276\.5만원<\/b> · 위탁증거금/);
+  assert.match(row,/이번 달 <b class="profit-gain">\+110만원<\/b><b class="profit-gain">\+39\.78%/);
+  assert.doesNotMatch(row,/<input|asset-row|asset-pct|목표|점검|data-alloc-fold/);
+  assert.ok(html.indexOf('<div id="allocItems">')<html.indexOf('class="card group-card alloc-futures-card"'));
+  assert.ok(html.lastIndexOf('class="card group-card"')<html.indexOf('class="card group-card alloc-futures-card"'));
+  assert.ok(html.indexOf('class="card group-card alloc-futures-card"')<html.indexOf('<h2>현금</h2>'));
+  const groupCard=x=>x.match(/<section class="card group-card"[\s\S]*?<\/section>/)?.[0];
+  assert.equal(groupCard(html),groupCard(before),'그룹 표시·계산은 달러선물과 관계없음');
   const placeholder={month:'202702',contracts:0};
   assert.equal(profitCard(withFutures({...futureHoldings,positions:[...futureHoldings.positions,placeholder]})),card);
   const missingCost=profitCard(withFutures({...futureHoldings,positions:[...futureHoldings.positions,{...placeholder,contracts:1}]}));
-  assert.match(missingCost,/보유 단순평균가 확인 필요 · 합계 제외/);
+  assert.match(missingCost,excludedNote);
   const cashEdit=stockAsset({cash:[{id:'fdeposit',amount:500000,currency:'KRW',name:'다른 이름',minus:false}]});
   assert.equal(profitCard(page(cashEdit,stockQuotes,'#alloc',{futures:monthlyFixture(futureHoldings),prices:foreignPrices()})),card);
-  assert.equal(profitCard(page(data,stockQuotes,'#strategy',{futures:monthlyFixture(futureHoldings),prices:foreignPrices()})),undefined);
+  const strategy=page(data,stockQuotes,'#strategy',{futures:monthlyFixture(futureHoldings),prices:foreignPrices()});
+  assert.equal(profitCard(strategy),undefined);assert.equal(futuresCard(strategy),undefined);
   const rollover={...futureHoldings,positions:[{month:'202701',contracts:4,settlementPrice:1680}],levels:[]};
   assert.match(profitCard(withFutures(rollover)),/\+810,000원/,'롤오버 뒤 근월물 선택과 매입금액 자동 반영');
 });
@@ -201,21 +245,22 @@ test('증거금률 없음·형식 오류와 근월물 시세 누락은 선물 �
     [100.01,futureHoldings.marginRateRecord[1]],['5',futureHoldings.marginRateRecord[1]],[5,'잘못된 날짜']]){
     const futures={...futureHoldings,marginRateRecord:record};
     const card=profitCard(page(stockAsset(),stockQuotes,'#alloc',{futures,prices:foreignPrices()}));
-    assert.match(card,/증거금률 입력 필요 · 합계 제외/);
+    assert.match(card,excludedNote);
     assert.match(card,/\+10,000원.*\+10%/);
     assert.match(card,/계산 가능 1 \/ 보유 2개/);
   }
   for(const prices of [null,{futures:{'202701':foreignPrices().futures['202701']}},foreignPrices(0)]){
     const card=profitCard(page(stockAsset(),stockQuotes,'#alloc',{futures:futureHoldings,prices}));
-    assert.match(card,/달러선물: 시세 대기 · 합계 제외/);
+    assert.match(card,excludedNote);
     assert.match(card,/\+10,000원.*\+10%/);
   }
-  const zero=profitCard(page(stockAsset(),stockQuotes,'#alloc',{futures:{...futureHoldings,positions:[],levels:[]},prices:foreignPrices()}));
-  assert.match(zero,/계산 가능 1 \/ 보유 1개/);assert.doesNotMatch(zero,/달러선물/);
+  const zeroHtml=page(stockAsset(),stockQuotes,'#alloc',{futures:{...futureHoldings,positions:[{month:'202612',contracts:0}],levels:[]},prices:foreignPrices()}),zero=profitCard(zeroHtml);
+  assert.match(zero,/계산 가능 1 \/ 보유 1개/);assert.doesNotMatch(zero,/달러선물/);assert.equal(futuresCard(zeroHtml),undefined);
 });
 
 test('선물만 보유해도 원화 합계와 위탁증거금을 넘는 손실률을 그대로 표시',()=>{
-  const card=profitCard(page(stockAsset({groups:[]}),null,'#alloc',{futures:monthlyFixture(futureHoldings),prices:foreignPrices(1200)}));
+  const html=page(stockAsset({groups:[]}),null,'#alloc',{futures:monthlyFixture(futureHoldings),prices:foreignPrices(1200)}),card=profitCard(html);
+  assert.match(futuresCard(html),/이번 달 <b class="profit-loss">−730만원<\/b><b class="profit-loss">−264\.01%/);
   assert.match(card,/−7,300,000원/);assert.match(card,/−264\.01%/);
   assert.match(card,/계산 가능 1 \/ 보유 1개/);
 });
@@ -228,19 +273,21 @@ test('자산만 새로 받은 시세도 같은 근월물 규칙으로 사용하�
     assert.match(card,/\+1,910,000원/);
   }
   const omitted=structuredClone(fresh);delete omitted.futures['202612'];
-  assert.match(profitCard(page(stockAsset(),omitted,'#alloc',fixture)),/시세 대기/);
+  assert.match(futuresCard(page(stockAsset(),omitted,'#alloc',fixture)),/손익 계산 대기/);
   fresh.futures['202612'].stale=true;
-  assert.match(profitCard(page(stockAsset(),fresh,'#alloc',fixture)),/지난 시세\(2026-12-04\)/);
+  const html=page(stockAsset(),fresh,'#alloc',fixture);
+  assert.match(futuresCard(html),/지난 시세 12\/4/);assert.doesNotMatch(profitCard(html),/지난 시세/);
 });
 
 test('갱신 실패 표식이 없어도 오래된 달러선물 시세는 기준일을 표시하고 합계는 유지한다',()=>{
   for(const ago of [0,3,4,11]){
     const prices=foreignPrices(),quote=prices.futures['202612'];
     quote.asOf=new Date(Date.parse('2026-12-11T10:00:00Z')-ago*864e5).toISOString().slice(0,10);
-    const card=profitCard(page(stockAsset(),stockQuotes,'#alloc',{futures:monthlyFixture(futureHoldings),prices}));
+    const html=page(stockAsset(),stockQuotes,'#alloc',{futures:monthlyFixture(futureHoldings),prices}),card=profitCard(html),row=futuresCard(html);
     assert.match(card,/\+1,110,000원.*\+38\.74%/);
-    if(ago>3)assert.ok(card.includes(`지난 시세(${quote.asOf})`),`${ago}일 지난 기준일 안내`);
-    else assert.doesNotMatch(card,/지난 시세/);
+    if(ago>3)assert.ok(row.includes(`지난 시세 ${md(quote.asOf)}`),`${ago}일 지난 기준일 안내`);
+    else assert.doesNotMatch(row,/지난 시세/);
+    assert.doesNotMatch(card,/지난 시세/);
   }
 });
 
@@ -248,5 +295,128 @@ test('12월 이관값 없이 보유 선물만 월 합계에서 빼고 다른 자
   const data=stockAsset(), before=page(data,stockQuotes,'#alloc');
   const after=page(data,stockQuotes,'#alloc',{futures:futureHoldings,prices:foreignPrices()});
   assert.equal(summary(before),summary(after));
-  assert.match(profitCard(after),/이번 달 기준 없음 · 합계 제외/);
+  assert.match(profitCard(after),excludedNote);
+});
+
+
+test('다섯 가지 제외 이유는 종목 줄과 카드가 함께 보이며 손익·비율을 합하지 않는다',()=>{
+  const incomplete={...futureHoldings,positions:[{month:'202612',contracts:1,settlementPrice:0}]};
+  const waiting=monthlyFixture(futureHoldings);
+  waiting.monthPnlStarts['2026-12'].raw=waiting.monthPnlCheck.raw;
+  for(const [futures,prices,label,cost] of [
+    [futureHoldings,foreignPrices(),'이번 달 손익 계산 불가','276.5만원'],
+    [waiting,foreignPrices(),'손익 계산 대기','276.5만원'],
+    [{...futureHoldings,marginRateRecord:undefined},foreignPrices(),'증거금률 입력 필요','—'],
+    [futureHoldings,null,'손익 계산 대기','276.5만원'],[incomplete,foreignPrices(),'단순평균가 확인 필요','—']
+  ]){
+    const html=page(stockAsset(),stockQuotes,'#alloc',{futures,prices}), card=profitCard(html), row=futuresCard(html);
+    assert.match(card,excludedNote);
+    assert.doesNotMatch(html,retiredCopy);
+    assert.match(card,/계산 가능 1 \/ 보유 2개/);assert.match(card,/\+10,000원.*\+10%/);
+    assert.ok(row.includes(`<span class="group-profit">${label}</span>`),label);
+    assert.doesNotMatch(row,/이번 달 <b/);
+    assert.ok(row.includes(`<b>${cost}</b> · 위탁증거금`),label);
+  }
+});
+
+test('접힌 그룹과 같은 달러선물 카드를 별도로 검색하되 손익은 한 번만 계산한다',()=>{
+  let h;
+  page(stockAsset({groups:[]}),stockQuotes,'#alloc',{futures:monthlyFixture(futureHoldings),prices:foreignPrices(),capture:value=>h=value});
+  assert.equal(h.calculations(),1);
+  assert.equal(h.node('allocSearchStatus').textContent,'전체 1개 종목');
+  for(const [q,found] of [['달러',true],['선물',true],['달러선물',true],['달러 선물',true],['외국',false],['달러 외국',false],['',true]]){
+    h.node('allocSearch').value=q;h.node('allocSearch').oninput();
+    assert.equal(h.node('futureCard').classList.contains('hidden'),!found,q);
+    assert.equal(h.node('allocSearchEmpty').classList.contains('hidden'),found,q);
+    if(q)assert.equal(h.node('allocSearchStatus').textContent,`검색 결과 ${found?1:0} / 1개 종목`);
+  }
+  assert.equal(h.calculations(),1,'검색으로 손익을 다시 계산하지 않는다');
+});
+
+test('정기조정 안내를 시각에 맞춰 갱신하고 플래너 기록·월이 바뀌면 카드와 줄을 함께 갱신',()=>{
+  let h;
+  const f=monthlyFixture(futureHoldings),fixture={futures:f,prices:foreignPrices(),now:'2026-12-04T06:44:00Z',capture:value=>h=value};
+  const first=page(stockAsset(),stockQuotes,'#alloc',fixture);
+  assert.match(profitCard(first),/id="allocFuturesMarginCheck" hidden/);
+  const refresh=h.interval.at(-1),hint=h.node('allocFuturesMarginCheck');hint.hidden=true;
+  fixture.now='2026-12-04T06:45:00Z';refresh();
+  assert.equal(hint.hidden,false);
+  assert.equal(hint.querySelector('span').textContent,'증거금률 확인 필요(12월 정기조정)');
+  const key='etf-exit-planner-standalone-v1',f2=monthlyFixture({...f,positions:[{month:'202612',contracts:1,settlementPrice:1380}],levels:[]});
+  h.storage.set(key,JSON.stringify({plans:[],futures:f2}));h.listeners.storage.forEach(fn=>fn({key}));
+  const getHtml=()=>h.node('allocView').innerHTML;
+  assert.match(profitCard(getHtml()),/달러선물 포함/);assert.match(futuresCard(getHtml()),/12월물 1계약/);
+  fixture.now='2026-12-31T15:00:00Z';refresh();
+  assert.match(profitCard(getHtml()),excludedNote);
+  assert.match(futuresCard(getHtml()),/손익 계산 대기/);
+});
+
+
+test('확인되는 월물은 옛 매수 기록이 깨져도 남기되 손익과 증거금은 추측하지 않는다',()=>{
+  const broken={levels:[{tranches:[null]}]}, scoped={...futureHoldings,...broken,buyPlan:{endLine:"25일선"}};
+  // 자동 회차에서는 현재 보유 계산, 직접 회차에서는 월초 원본 비교에서 같은 깨진 회차가 검출된다.
+  for(const futures of [scoped,{...monthlyFixture(futureHoldings),...broken}]){
+    const html=page(stockAsset(),stockQuotes,'#alloc',{futures,prices:foreignPrices()}),row=futuresCard(html),card=profitCard(html);
+    assert.match(row,/12월물 2 · 1월물 1계약 · 1,410원/);
+    assert.match(row,/단순평균가 확인 필요/);
+    assert.match(row,/<b>—<\/b> · 위탁증거금/);
+    assert.doesNotMatch(row,/월물 밖|위탁증거금 [0-9]|이번 달 <b/);
+    assert.match(card,excludedNote);
+    assert.match(card,/\+10,000원.*\+10%/);
+    assert.match(card,/id="allocFuturesMarginCheck"[^>]*><br><span>증거금률 확인 필요/);
+  }
+  assert.equal(futuresCard(page(stockAsset(),stockQuotes,'#alloc',{futures:{...scoped,positions:[{month:'202612',contracts:0}]},prices:foreignPrices()})),undefined);
+});
+
+test('펼칠 내용이 없는 달러선물 카드는 전체 접기·펼치기 상태를 바꾸지 않는다',()=>{
+  for(const open of [false,true]){
+    for(const futures of [null,monthlyFixture(futureHoldings)]){
+      let h;
+      page(stockAsset(),stockQuotes,'#alloc',{futures,prices:foreignPrices(),folds:[open,open,open],capture:value=>h=value});
+      assert.equal(h.node('foldAll').textContent,open?'전체 접기':'전체 펼치기');
+      assert.equal(h.node('foldAll').getAttribute('aria-expanded'),String(open));
+    }
+  }
+});
+
+test('표에 없는 손익 사유는 원문을 안전하게 표시한다',()=>{
+  let h;
+  page(stockAsset(),stockQuotes,'#alloc',{capture:value=>h=value});
+  const html=h.ctx.allocFuturesCard({byMonth:new Map([['202612',1]]),price:null,reason:'<새 사유>'});
+  assert.match(html,/<span class="group-profit">&lt;새 사유&gt;<\/span>/);
+  assert.doesNotMatch(html,/<새 사유>/);
+});
+
+test('같은 월 번호의 다른 연도만 월물에 연도를 붙인다',()=>{
+  const positions=[
+    {month:'202612',contracts:2,settlementPrice:1380},
+    {month:'202701',contracts:1,settlementPrice:1400},
+    {month:'202712',contracts:3,settlementPrice:1410},
+    {month:'202803',contracts:1,settlementPrice:1420}
+  ];
+  const fixture={futures:monthlyFixture({...futureHoldings,positions}),prices:foreignPrices(),now:'2026-12-04T07:00:00Z'};
+  const html=page(stockAsset(),stockQuotes,'#alloc',fixture), card=futuresCard(html);
+  assert.match(card,/<small class="group-target">2026년 12월물 2 · 1월물 1 · 2027년 12월물 3 · 3월물 1 · 월물 밖 1계약 · 1,410원<\/small>/);
+  assert.match(card,/이번 달 <b/,'정상 손익과 함께 실제 카드에 표시');
+});
+
+test('달러선물 제목 높이·가운데 맞춤과 월물 단어 단위 줄바꿈은 해당 카드에만 적용한다',()=>{
+  const css=read('css/assets.css').replace(/\/\*[\s\S]*?\*\//g,'');
+  const rules=selector=>{
+    const blocks=[...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .filter(([,selectors])=>selectors.split(',').some(value=>value.trim()===selector))
+      .map(([, ,declarations])=>declarations);
+    assert.ok(blocks.length,`${selector} 규칙`);
+    return blocks.join(';');
+  };
+  const title=rules('.alloc-futures-card .title-row h3');
+  assert.match(title,/(?:^|;)\s*display\s*:\s*flex\s*(?:;|$)/);
+  assert.match(title,/(?:^|;)\s*align-items\s*:\s*center\s*(?:;|$)/);
+  assert.match(title,/(?:^|;)\s*min-height\s*:\s*44px\s*(?:;|$)/);
+  const holdings=rules('.alloc-futures-card .group-target');
+  assert.match(holdings,/(?:^|;)\s*word-break\s*:\s*keep-all\s*(?:;|$)/);
+  assert.doesNotMatch(holdings,/(?:^|;)\s*overflow-wrap\s*:\s*anywhere\b/);
+  const groupTitle=rules('.group-head h3');
+  assert.match(groupTitle,/(?:^|;)\s*overflow-wrap\s*:\s*anywhere\s*(?:;|$)/,'일반 그룹 제목은 기존 긴 이름 줄바꿈을 유지한다');
+  assert.doesNotMatch(groupTitle,/(?:^|;)\s*(?:display|align-items|min-height)\s*:/,'일반 그룹 제목은 접기 버튼의 배치를 유지한다');
 });

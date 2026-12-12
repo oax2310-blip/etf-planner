@@ -100,6 +100,10 @@
   .asset-body>.asset-name,.asset-body>.asset-meta,.asset-body>.asset-extra{align-self:start}.asset-body:not(:has(>.asset-meta))>.asset-extra{grid-column:1/3}.asset-extra{margin-top:0}
   .asset-profit{flex-direction:column;align-items:flex-end;gap:1px;margin:0;padding:0;border:0}.asset-profit-result{margin-left:0}
 }
+/* 일반 그룹의 접기 버튼(.alloc-fold) 높이만 맞추고 제목에는 동작을 달지 않는다. */
+.alloc-futures-card .title-row h3{display:flex;align-items:center;min-height:44px}
+.alloc-futures-card .group-target{min-width:0;word-break:keep-all;overflow-wrap:normal}
+.alloc-futures-card .icon-btn{text-decoration:none}
 .alloc-profit{margin:0 0 20px;padding:16px 20px}.alloc-profit-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px}.alloc-profit-head h2{margin:0;font-size:14px}.alloc-profit-head>span{font-size:11px;color:var(--text-3)}
 .alloc-profit-totals{display:flex;flex-wrap:wrap;gap:12px 40px;margin-top:12px}.alloc-profit-totals>div{display:grid;grid-template-columns:auto auto;align-items:baseline;gap:2px 14px;font-variant-numeric:tabular-nums}.alloc-profit-totals>div>span{grid-column:1/-1;font-size:11px;color:var(--text-3)}.alloc-profit-totals strong{font-size:21px;letter-spacing:-.03em}.alloc-profit-totals b{font-size:14px}.alloc-profit>.hint{margin:10px 0 0;font-size:11px}.alloc-profit-totals>.hint{margin:0}
 .average-price-label{color:var(--text-2);font-size:12.5px;font-weight:600}.average-price-inputs{display:flex;align-items:center;gap:8px}.average-price-inputs>input{min-width:0;min-height:44px}.average-price-inputs>select{width:auto;flex-shrink:0;min-height:44px}

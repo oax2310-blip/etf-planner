@@ -306,26 +306,47 @@ function futuresPnlAtStart(f,prices,now){
   return {value};
 }
 
-// 보유 평가손익 카드에만 쓰는 원화 값. 예수금·총자산·배분 비중은 바꾸지 않는다.
+// 자산 배분 보유 평가손익 카드와 달러선물 줄에서 같은 한 번의 계산을 쓴다. 예수금·총자산·배분 비중은 바꾸지 않는다.
 function futuresMarginContribution(f,prices,now=Date.now()){
   if(!f||typeof f!=="object")return null;
   // 오래된 플래너 기록을 읽기만 한다. 배열 기본값도 원본에는 쓰지 않는다.
   const view={...f,positions:Array.isArray(f.positions)?f.positions.filter(Boolean):[],levels:Array.isArray(f.levels)?f.levels.filter(Boolean):[]};
   try{
-    const quote=futuresEntry(prices,view),price=Number(quote?.close),s=futuresSummary(view,Number.isFinite(price)?price:0);
-    const contracts=s.posContracts+s.legacyCount;
+    const quote=futuresEntry(prices,view),price=Number(quote?.close),hasPrice=price>0&&Number.isFinite(price);
+    const byMonth=new Map();let knownContracts=0;
+    for(const p of view.positions){
+      const n=Number(p.contracts);
+      if(!(n>0&&Number.isFinite(n)))continue;
+      const month=externalData.futuresPnlContract(String(p.month))?String(p.month):"";
+      byMonth.set(month,(byMonth.get(month)||0)+n);knownContracts+=n;
+    }
+    // 월물 밖 옛 매수 기록이 깨지면 손익을 추측하지 않는다. 확인되는 보유 월물만 표시한다.
+    let s=null;
+    try{s=futuresSummary(view,hasPrice?price:0);}catch{}
+    const contracts=s?s.posContracts+s.legacyCount:knownContracts;
     if(!(contracts>0))return null;
+    const result={contracts,byMonth,legacyCount:s?.legacyCount??0,price:hasPrice?price:null,
+      quoteDay:hasPrice?quote.asOf:"",quoteStale:hasPrice&&(quote.stale===true||priceOld(quote,new Date(now)))};
     const margin=externalData.futureMarginRateValid(f.marginRateRecord)?f.marginRateRecord:null;
-    if(!margin)return {contracts,reason:"증거금률 입력 필요"};
-    const [rate,enteredAt]=margin,check=futuresMarginWarning(margin,prices?.usdFuturesCalendar,now),day=futuresKstDay(Date.parse(enteredAt));
-    if(!(price>0&&Number.isFinite(price)))return {contracts,reason:"시세 대기",check};
-    const cost=s.invested*rate/100;
-    if(!s.validHoldings||!(cost>0&&Number.isFinite(cost)))return {contracts,reason:"보유 단순평균가 확인 필요",check};
-    const start=futuresPnlAtStart(view,prices,now);
-    if(start.reason)return {contracts,reason:start.reason,check};
+    if(margin){
+      const [rate,enteredAt]=margin,check=futuresMarginWarning(margin,prices?.usdFuturesCalendar,now),day=futuresKstDay(Date.parse(enteredAt));
+      const cost=s?s.invested*rate/100:0;
+      Object.assign(result,{rate,day,check,...(s?.validHoldings&&cost>0&&Number.isFinite(cost)?{cost}:{})});
+    }
+    if(!s)return {...result,reason:"보유 단순평균가 확인 필요"};
+    if(!margin)return {...result,reason:"증거금률 입력 필요"};
+    if(!hasPrice)return {...result,reason:"시세 대기"};
+    if(result.cost===undefined)return {...result,reason:"보유 단순평균가 확인 필요"};
+    let start;
+    try{start=futuresPnlAtStart(view,prices,now);}catch{
+      // 보유 합계에서 건너뛴 깨진 옛 매수도 월초 보유 확인에서는 증거가 되지 못한다.
+      const {cost:unused,...known}=result;
+      return {...known,reason:"보유 단순평균가 확인 필요"};
+    }
+    if(start.reason)return {...result,reason:start.reason};
     const profit=s.current-start.value;
-    if(!Number.isFinite(profit))return {contracts,reason:"보유 단순평균가 확인 필요",check};
-    return {contracts,cost,profit,rate,day,check,quoteDay:quote.asOf,quoteStale:quote.stale===true||priceOld(quote,new Date(now))};
+    if(!Number.isFinite(profit))return {...result,reason:"보유 단순평균가 확인 필요"};
+    return {...result,profit};
   }catch{return null;}
 }
 

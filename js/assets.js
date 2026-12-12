@@ -54,6 +54,9 @@ const profitColorA = value => value>0?"profit-gain":value<0?"profit-loss":"";
 // 손익률은 소수 둘째 자리로 보이므로 그 자리에서 반올림한 값으로 부호·색을 정한다(분할매수·분할매도 alloc-link.js profitRate·profitColor와 같음). 손익 금액 색은 그대로.
 const profitRound2A = value => typeof value==="number"?Math.sign(value)*Math.round(Math.abs(value)*100)/100||0:value;
 const profitRateColorA = value => profitColorA(profitRound2A(value));
+// 원화 손익을 화면의 만원(소수 첫째 자리)으로 표시할 때, 서로 같은 절댓값은 양쪽 방향에서 같게 반올림한다.
+const profitManRoundA = value => Math.sign(value)*Math.round(Math.abs(value)/1e4*10)/10||0;
+const profitManSignedA = amount => `${amount>0?"+":amount<0?"−":""}${man(Math.abs(amount))}`;
 // 평균매수가 표시: 달러는 소수 첫째 자리까지(반올림해 0이면 원래 자릿수), 원화·기타는 profitMoneyA와 같다. 저장값은 바꾸지 않는다.
 const averageMoneyA = (value,currency) => currency==="USD"?`$${(Math.round(value*10)>0?nf1:nfShares).format(value)}`:profitMoneyA(value,currency);
 const profitMoneyA = (value,currency,signed=false) => value===null?"—":`${signed&&value>0?"+":value<0?"−":""}${currency==="USD"?`$${nf2.format(Math.abs(value))}`:currency==="KRW"?wonA(Math.abs(value)):nfShares.format(Math.abs(value))}`;
@@ -147,12 +150,15 @@ function filterAllocItems(){
     if(terms.every(term=>hay.some(text=>text.includes(term))))matches.add(it.id);
   }
   list.querySelectorAll("[data-alloc-item]").forEach(row=>row.classList.toggle("hidden",!matches.has(row.dataset.allocItem)));
-  list.querySelectorAll(".asset-section, .group-card, .alloc-class").forEach(box=>box.classList.toggle("hidden",!!terms.length&&!box.querySelector(".asset-row:not(.hidden)")));
+  const futures=list.querySelector(".alloc-futures-card"), futuresMatch=!!futures&&terms.every(term=>"달러선물".includes(term));
+  if(futures){count++;futures.classList.toggle("hidden",!futuresMatch);}
+  list.querySelectorAll(".asset-section, .group-card:not(.alloc-futures-card), .alloc-class").forEach(box=>box.classList.toggle("hidden",!!terms.length&&!box.querySelector(".asset-row:not(.hidden)")));
   // 검색 중에는 일치한 그룹을 펼쳐 종목을 보여 주고, 검색을 비우면 직접 고른 접힘 상태로 돌아간다.
   list.querySelectorAll("[data-alloc-fold]").forEach(button=>setAllocCardOpen(button,terms.length?!button.closest(".group-card").classList.contains("hidden"):allocOpenCards.has(button.dataset.allocFold)));
-  el("allocSearchStatus").textContent=terms.length?`검색 결과 ${matches.size} / ${count}개 종목`:`전체 ${count}개 종목`;
+  const found=matches.size+(futuresMatch?1:0);
+  el("allocSearchStatus").textContent=terms.length?`검색 결과 ${found} / ${count}개 종목`:`전체 ${count}개 종목`;
   el("allocSearchClear").classList.toggle("hidden",!allocQuery);
-  el("allocSearchEmpty").classList.toggle("hidden",!terms.length||matches.size>0);
+  el("allocSearchEmpty").classList.toggle("hidden",!terms.length||found>0);
   updateAllocFoldAll();
 }
 // 자산 배분 목표 대비(그룹·종목): 현재 비중 − 목표 비중(%p)을 소수 첫째 자리로 반올림해 '+3.0%'·'-2.0%'처럼 표시한다(음수 반올림도 0에서 먼 쪽).
@@ -180,18 +186,49 @@ function refreshAssetMarginHint(){
   if(text.textContent!==warning)text.textContent=warning;
   hint.hidden=!warning;
 }
+// 원래 제외 사유(계산 결과)는 수정하지 않고 자산 카드의 표시 문구만 바꾼다.
+const allocFuturesReasonText = new Map([
+  ["증거금률 입력 필요","증거금률 입력 필요"],
+  ["보유 단순평균가 확인 필요","단순평균가 확인 필요"],
+  ["시세 대기","손익 계산 대기"],
+  ["월초 정산가 대기","손익 계산 대기"],
+  ["이번 달 기준 없음","이번 달 손익 계산 불가"]
+]);
+function allocFuturesCard(f){
+  if(!f)return "";
+  const months=[...f.byMonth.entries()].sort(([a],[b])=>a.localeCompare(b)), monthNumbers=months.map(([m])=>m.slice(4));
+  const holdings=months.map(([m,n])=>{
+    const mm=m.slice(4),label=!m?"월물 미확인":monthNumbers.filter(x=>x===mm).length>1?`${m.slice(0,4)}년 ${Number(mm)}월물`:`${Number(mm)}월물`;
+    return `${label} ${nfShares.format(n)}`;
+  });
+  if(f.legacyCount)holdings.push(`월물 밖 ${nf0.format(f.legacyCount)}`);
+  if(holdings.length)holdings[holdings.length-1]+="계약";
+  if(f.price!==null)holdings.push(`${nf2.format(f.price)}원`);
+  const staleDay=f.quoteStale&&/^\d{4}-(\d{2})-(\d{2})$/.exec(f.quoteDay);
+  if(staleDay)holdings.push(`지난 시세 ${Number(staleDay[1])}/${Number(staleDay[2])}`);
+  const amount=f.reason?0:profitManRoundA(f.profit), rate=f.reason?null:f.profit/f.cost*100;
+  const result=f.reason?escA(allocFuturesReasonText.get(f.reason)??f.reason):
+    `이번 달 <b class="${profitColorA(amount)}">${profitManSignedA(amount)}</b><b class="${profitRateColorA(rate)}">${profitRateA(rate)}</b>`;
+  return `<section class="card group-card alloc-futures-card"><div class="group-head">
+    <div class="title-row"><h3>달러선물</h3><a class="btn icon-btn" href="index.html#futures" aria-label="달러선물 수정" title="달러선물 수정">${PEN}</a></div>
+    <p><b>${f.cost===undefined?"—":man(f.cost/1e4)}</b> · 위탁증거금</p>
+    <div class="group-sub"><small class="group-target">${escA(holdings.join(" · "))}</small><span class="group-profit">${result}</span></div>
+  </div></section>`;
+}
 function renderAlloc(tab="alloc"){
   const a=doc.allocation, view=el(tab+"View"), strategy=tab==="strategy";
   el((strategy?"alloc":"strategy")+"View").innerHTML=""; // 같은 입력칸 id가 두 화면에 남지 않게
   if(!a){ view.innerHTML=emptyCard("자산 배분 기록이 없습니다","데이터 저장소에 etf-planner-assets.json이 있으면 동기화할 때 불러옵니다. 동기화 창의 JSON 복원으로 넣거나 새로 시작할 수 있습니다.",`<button class="btn primary" id="startAlloc" type="button">새로 시작</button>`);
     el("startAlloc").onclick=()=>{ doc.allocation={savedAt:"",total:null,cashFx:null,memo:"",classes:[{id:newId(),region:"미국",name:"주식"},{id:newId(),region:"국내",name:"주식"},{id:newId(),region:"해외",name:"중국"},{id:newId(),region:"현금",name:"현금",cash:true}],groups:[],cash:[]}; saveSection("allocation"); render(); }; return; }
   const s=allocationSummary(a,prices), profits=allocationProfitSummary(a,prices), rows=[...s.items.values()], live=rows.filter(r=>r.how!=="amount").length, count=rows.length, reviewed=a.groups.some(g=>g.items.some(it=>it.done));
-  if(!strategy&&typeof futuresPnlMonthNow==="function")allocProfitMonth=futuresPnlMonthNow(Date.now());
-  const futureRecord=strategy?null:memberLink.readFutures?.(), futures=futureRecord?futuresMarginContribution(futureRecord,assetFutureMarginPrices()):null;
+  const now=Date.now();
+  if(!strategy&&typeof futuresPnlMonthNow==="function")allocProfitMonth=futuresPnlMonthNow(now);
+  const futureRecord=strategy?null:memberLink.readFutures?.(), futures=futureRecord?futuresMarginContribution(futureRecord,assetFutureMarginPrices(),now):null;
+  const futureCard=allocFuturesCard(futures);
   const hasKrwBtcAverage=[...profits.items.values()].some(p=>p.currentPriceKRW!==undefined),profitTotal=profitTotalA(profits,s.fx,futures);
   const futureIncluded=futures&&!futures.reason;
-  const futuresHint=futures?`<br>${futures.reason?`달러선물: ${escA(futures.reason)} · 합계 제외`:
-    `달러선물 ${futures.contracts}계약${profitTotal.missingFx?" · 합계 환율 대기":" 포함"} · 위탁증거금 기준 (${futures.rate}%, ${escA(futures.day)} 입력) · 이번 달 1일부터 · 총자산 미포함 · 수수료 미반영(증권사 실현손익보다 클 수 있음)${futures.quoteStale?` · 지난 시세(${escA(futures.quoteDay)})`:""}`}<span id="allocFuturesMarginCheck"${futures.check?"":" hidden"}><br><span>${escA(futures.check||"")}</span></span>`:"";
+  const futuresHint=futures?`${futures.reason?"<br>달러선물은 손익 계산 전이라 이번 합계에서 빠짐":""}
+    <span id="allocFuturesMarginCheck"${futures.check?"":" hidden"}><br><span>${escA(futures.check||"")}</span></span>`:"";
   const cashPct=pc(s.pct(s.cash));
   const usd=a.cash.filter(c=>c.currency==="USD").reduce((t,c)=>t+(finite(c.amount)||0)*(c.minus?-1:1),0);
   // 달러 환율 안내. 현물 환율은 기준일을 '현물 M/D'로 붙인다. 기준일이 없거나 형식이 깨졌으면 날짜 대신 '기준일 없음',
@@ -317,11 +354,11 @@ function renderAlloc(tab="alloc"){
   // 손익 금액은 man과 같은 만원 소수 첫째 자리로 반올림한다. 0으로 표시되는 금액은 부호·색을 없애고 손익률은 기존 표시를 유지한다.
   const groupProfitLine=p=>{
     if(!p.eligible)return "";
-    const amount=Math.sign(p.profit)*Math.round(Math.abs(p.profit)/1e4*10)/10||0;
+    const amount=profitManRoundA(p.profit);
     const tip=[`평균매수가·수량·현재가가 있는 보유 ${p.count}개 중 ${p.eligible}개 합산`];
     if(p.missingFx)tip.push("환율 없음 · 달러 종목 합산 제외");
     else if(p.hasUsd)tip.push(`달러 종목은 현재 환율 ${nf2.format(s.fx)}원으로 환산 · 환차손익 제외`);
-    return `<span class="group-profit" title="${escA(tip.join(" · "))}">손익 <b class="${profitColorA(amount)}">${amount>0?"+":amount<0?"−":""}${man(Math.abs(amount))}</b><b class="${profitRateColorA(p.rate)}">${profitRateA(p.rate)}</b>${p.eligible<p.count?` · ${p.eligible}/${p.count}개`:""}${p.missingFx?" · 환율 없음":""}</span>`;
+    return `<span class="group-profit" title="${escA(tip.join(" · "))}">손익 <b class="${profitColorA(amount)}">${profitManSignedA(amount)}</b><b class="${profitRateColorA(p.rate)}">${profitRateA(p.rate)}</b>${p.eligible<p.count?` · ${p.eligible}/${p.count}개`:""}${p.missingFx?" · 환율 없음":""}</span>`;
   };
   const groupCard=g=>{ const v=s.groups.get(g.id)||0, target=s.targets.groups.get(g.id),t=target.target, plain=g.items.filter(it=>!it.section), names=[...new Set([...(g.sections||[]).map(x=>x.name),...g.items.map(it=>it.section).filter(Boolean)])];
     const sec=name=>{const meta=(g.sections||[]).find(x=>x.name===name)||{},sv=s.section(g.id,name),st=s.targets.section(g.id,name),cid=sectionClassId(a,g,name),classLabel=cid!==g.classId?classLabels.get(cid):"";return `<div class="sub-head"><b>${escA(name)}</b><span>${man(sv)} · ${pc(s.pct(sv))}${st.target!==null?` / 목표 ${pc(st.target)}${st.linked?" · 종목 합산":""}`:""}</span>${classLabel?`<small class="sub-class">투자구성 · ${escA(classLabel)}</small>`:""}${meta.note?`<small title="${escA(meta.note)}">${noteLineA(meta.note)}</small>`:""}</div>`;};
@@ -379,14 +416,14 @@ function renderAlloc(tab="alloc"){
     ${strategy?"":`<section class="card alloc-profit" aria-label="보유 평가손익 합계"><div class="alloc-profit-head"><h2>보유 평가손익</h2><span>${futureIncluded?"원화 합산 · 달러선물 포함":hasKrwBtcAverage?"원화 합산 · 평균매수가 통화 기준":"원화 합산 · 환차손익 제외"}</span></div><div class="alloc-profit-totals">${profitTotal.eligible||profitTotal.missingFx?`<div><span>원화 합계</span><strong class="${profitColorA(profitTotal.profit)}">${profitTotal.missingFx?"환율 대기":profitMoneyA(profitTotal.profit,"KRW",true)}</strong><b class="${profitRateColorA(profitTotal.rate)}">${profitRateA(profitTotal.rate)}</b></div>`:'<p class="hint">종목별 평균매수가와 보유 수량을 입력하면 합산 손익을 확인할 수 있습니다.</p>'}</div><p class="hint">계산 가능 ${profitTotal.eligible} / 보유 ${profitTotal.count}개 · 평균매수가·수량·현재가가 있는 종목만 합산${profitTotal.missingFx?"<br>달러 보유를 환산할 환율이 없어 전체 원화 합계와 손익률을 기다립니다.":profits.currencies.has("USD")?`<br>달러 손익·매입금액은 현재 환율 ${nf2.format(s.fx)}원으로 환산${hasKrwBtcAverage?" · 달러 평균가 보유의 환차손익 제외":""}`:""}${hasKrwBtcAverage?"<br>원화 평균매수가 비트코인은 달러 시세 × 현재 환율로 계산":""}${futuresHint}</p></section>`}
     ${strategy?`<div class="section-heading"><h2>배분 개요</h2><span>지역별 합계와 목표 · 목표 합계 ${pc(s.regions.some(r=>r.target!==null)?s.regions.reduce((n,r)=>n+(r.target??0),0):null)}</span><button class="btn mini" type="button" id="addClass">＋ 분류</button></div>
     <div class="region-grid">${regionCards||`<div class="card empty">분류가 없습니다</div>`}</div>
-    <p class="footnote">목표 비중은 자산 배분의 종목에서 수정하면 소분류·그룹·분류에 자동 합산됩니다. 모든 목표 비중은 기준 총자산 대비입니다. 하위 목표가 하나라도 있으면 그 합계를 쓰고, 전부 비어 있으면 직접 입력한 목표를 씁니다. 목표 없는 종목 ${a.groups.reduce((n,g)=>n+g.items.filter(it=>finite(it.target)===null).length,0)}개.</p>`:`<div class="section-heading"><h2>종목별</h2><span>그룹 ${a.groups.length}개 · 종목 ${count}개</span><div class="alloc-actions"><button class="btn mini" type="button" id="clearAllocDone" title="검색 결과와 관계없이 모든 종목의 점검완료를 해제합니다."${reviewed?"":" disabled"}>점검완료 일괄해제</button><button class="btn mini" type="button" id="addGroup">＋ 그룹</button></div></div>
+    <p class="footnote">목표 비중은 자산 배분의 종목에서 수정하면 소분류·그룹·분류에 자동 합산됩니다. 모든 목표 비중은 기준 총자산 대비입니다. 하위 목표가 하나라도 있으면 그 합계를 쓰고, 전부 비어 있으면 직접 입력한 목표를 씁니다. 목표 없는 종목 ${a.groups.reduce((n,g)=>n+g.items.filter(it=>finite(it.target)===null).length,0)}개.</p>`:`<div class="section-heading"><h2>종목별</h2><span>그룹 ${a.groups.length}개 · 종목 ${count+(futures?1:0)}개</span><div class="alloc-actions"><button class="btn mini" type="button" id="clearAllocDone" title="검색 결과와 관계없이 모든 종목의 점검완료를 해제합니다."${reviewed?"":" disabled"}>점검완료 일괄해제</button><button class="btn mini" type="button" id="addGroup">＋ 그룹</button></div></div>
     ${memberPanel()}
     <div class="alloc-search"><label class="field"><span>종목 검색</span><input id="allocSearch" type="search" value="${escA(allocQuery)}" placeholder="종목명 · 코드 · 그룹 · 소분류" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-controls="allocItems" aria-describedby="allocSearchStatus"></label><button class="btn hidden" id="allocSearchClear" type="button">초기화</button><div class="alloc-search-meta"><p class="hint" id="allocSearchStatus" role="status" aria-live="polite" aria-atomic="true"></p>${foldAllButton("toggleAllocAllMobile"," alloc-fold-all-mobile")}</div></div>
-    <div id="allocItems">${detail||`<div class="card empty">그룹이 없습니다</div>`}</div>
+    <div id="allocItems">${detail||(!futureCard?`<div class="card empty">그룹이 없습니다</div>`:"")}${futureCard}</div>
     <div class="card empty assets-empty hidden" id="allocSearchEmpty"><h2>검색 결과가 없습니다</h2><p>종목명이나 코드를 확인하거나 검색어를 줄여보세요.</p></div>
     <div class="section-heading"><h2>현금</h2><span>${fxNote}</span><button class="btn mini" type="button" id="addCash">＋ 현금</button></div>
     <section class="card cash-card"><div class="cash-total">${foldButton("cash","allocCashBody","현금 상세",`<span>합계</span><b><span>${man(s.cash)}</span><small class="cash-pct" title="기준 총자산 대비 비중">(${cashPct})</small></b>`)}</div><div class="alloc-fold-body" id="allocCashBody"${allocOpenCards.has("cash")?"":" hidden"}>${cashRows||`<p class="group-empty">현금 항목 없음</p>`}</div></section>
-    <p class="footnote">금액은 만원 단위, 비중은 기준 총자산 대비입니다. 종목 이름을 눌러 목표를 수정하세요. 체크는 점검을 끝냈다는 직접 표시입니다.</p>`}
+    <p class="footnote">금액은 만원 단위, 비중은 기준 총자산 대비입니다. 종목 이름을 눌러 목표를 수정하세요. 체크는 점검을 끝냈다는 직접 표시입니다. 달러선물 증거금은 비중·합계에 넣지 않고, 이번 달 손익만 보유 평가손익 합계에 더합니다.</p>`}
     <section class="card panel memo assets-memo"><div class="memo-head"><h2>${strategy?'<label for="allocMemo">배분 메모</label>':foldButton("memo","allocMemoBody","배분 메모","<span>배분 메모</span>")}</h2></div><div class="alloc-fold-body" id="allocMemoBody"${strategy||allocOpenCards.has("memo")?"":" hidden"}><textarea id="allocMemo" aria-label="배분 메모" maxlength="4000">${escA(a.memo||"")}</textarea></div></section>`;
   view.querySelectorAll("[data-alloc-fold]").forEach(button=>{
     // 입력 저장으로 화면이 다시 그려져 클릭이 사라지지 않게, 접힘을 먼저 바꾼 뒤 포커스를 옮긴다.
