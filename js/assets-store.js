@@ -403,7 +403,7 @@ function acceptPrices(cfg,d,etag="",notify=true,read=priceReadStamp(cfg),confirm
     const keepShared=shared&&(!latestCalendar||priceCacheOrder(shared,latestCalendar)>=0);
     const source=keepShared?shared:latestCalendar,older=keepShared?latestCalendar:shared??sameCalendar;
     const checked=source?.updatedAt??older?.updatedAt;
-    const {usdFuturesCalendar:unused,...proof}=futuresCalendarSnapshot(null,null,checked,null,source,older);
+    const {usdFuturesCalendar:unused,...proof}=futuresCalendarSnapshot(null,null,checked,null,source,older,true);
     if(proof.usdCalendarDisputedDays.length||proof.usdCalendarResolvedDays)next={...next,updatedAt:checked,...proof};
   }
   if(d){const stocks={};for(const [k,e] of Object.entries(d.stocks||{})){if(!e||typeof e!=="object")continue;stocks[k]=Number(e.close)>0?{kind:e.kind,asOf:e.asOf,close:Number(e.close),...(e.stale?{stale:true}:{})}:{error:true};}
@@ -411,7 +411,7 @@ function acceptPrices(cfg,d,etag="",notify=true,read=priceReadStamp(cfg),confirm
   if(d){
     next.futures=futuresMarginPriceEntries(d);
     next.usdFuturesSettlements=typeof futuresPnlSettlements==="function"?futuresPnlSettlements(d.usdFuturesSettlements):{};
-    Object.assign(next,futuresCalendarSnapshot(d.usdFuturesCalendar,sameCalendar?.usdFuturesCalendar,next.updatedAt,d.usdCalendarDisputedDays,
+    Object.assign(next,futuresCalendarSnapshot(d.usdFuturesCalendar,sameCalendar?.usdFuturesCalendar,d.updatedAt,d.usdCalendarDisputedDays,
       latestCalendar,sameCalendar));
   }
   // 원본 상태를 검증해 자산 페이지 축약 시세에도 붙인다. 평가 종가는 바꾸지 않는다.

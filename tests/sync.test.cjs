@@ -3738,3 +3738,40 @@ test('달력 분쟁: 교차 캐시의 승계 플래그는 해소 증거가 아�
   await run('assetStore.sync()');
   assert.equal(holidayDisputeRead(run,holidayDisputeAssets).day,'2026-12-30');
 });
+
+test('달력 분쟁: 잘못된 수집 시각은 기존 분쟁을 해소하지 않는다',async t=>{
+  const values=[['누락',undefined],['해석 실패','invalid'],['달력상 없는 날','2027-02-30T14:59:00+09:00'],
+    ['문자열로 바뀌는 배열',['2026-12-30T14:59:00+09:00']]];
+  for(const [mode,stamp] of values)await t.test(mode,async()=>{
+    const {h,run,raw}=await sharedChartPrices();
+    holidayDisputeSend(h,'open',holidayDisputeFile(raw,{flag:true,stamp:'2026-12-30T14:45:00+09:00'}));
+    await run('readPrices(true)');
+    assert.equal(holidayDisputeRead(run,holidayDisputePlanner).day,holidayDisputeDay);
+    h.context.oldHolidayPlanner=JSON.parse(h.items.get('etf-planner-prices'));
+    holidayDisputeSend(h,'dispute',holidayDisputeFile(raw,{marked:true}));
+    await run('assetStore.sync()');
+    assert.equal(holidayDisputeRead(run,holidayDisputePlanner).day,null);
+    const malformed=holidayDisputeFile(raw,{flag:true});
+    if(stamp===undefined)delete malformed.updatedAt;else malformed.updatedAt=stamp;
+    const sleepy='futuresMarginPriceSource(oldHolidayPlanner,assetStore.futuresPriceCache,assetStore.priceRepo)';
+    const stillDisputed=source=>{
+      const read=holidayDisputeRead(run,source);
+      assert.equal(read.day,null);
+      assert.deepEqual(read.proof,[holidayDisputeDay]);
+      assert.equal(read.pnl.reason,'월초 정산가 대기');
+      assert.deepEqual(read.manual,[]);
+    };
+    holidayDisputeSend(h,'malformed-asset',malformed);await run('assetStore.sync()');
+    stillDisputed(sleepy);
+    holidayDisputeSend(h,'malformed-planner',malformed);await run('readPrices(true)');
+    stillDisputed(holidayDisputePlanner);stillDisputed(holidayDisputeAssets);
+    holidayDisputeSend(h,'valid-partial',holidayDisputeFile(raw,{official:false}));await run('assetStore.sync()');
+    stillDisputed(holidayDisputeAssets);
+    holidayDisputeSend(h,'valid-explicit',holidayDisputeFile(raw,{flag:true,official:false}));await run('readPrices(true)');
+    for(const source of [holidayDisputePlanner,holidayDisputeAssets]){
+      const read=holidayDisputeRead(run,source);
+      assert.equal(read.day,holidayDisputeDay);assert.deepEqual(read.proof,[]);
+      assert.deepEqual(read.manual,[holidayDisputeMonth]);
+    }
+  });
+});

@@ -550,7 +550,7 @@ function acceptPlannerPrices(cfg,doc,etag,chartDiskAtRequest=plannerChartDisk,re
   const observed=manual?Math.max(read,assets?.latestPriceRequest?.(cfg)??0):read;
   // 원본에서 검증한 차트용 봉은 이 기기에 따로 둔다. prices.js의 축약 결과는 기존대로 사용한다.
   const slim=slimPrices(doc),sameCalendar=priceData?.marginCalendarRepo===cfg.repo?priceData:null,
-    calendar=futuresCalendarSnapshot(doc.usdFuturesCalendar,sameCalendar?.usdFuturesCalendar,slim.updatedAt,doc.usdCalendarDisputedDays,
+    calendar=futuresCalendarSnapshot(doc.usdFuturesCalendar,sameCalendar?.usdFuturesCalendar,doc.updatedAt,doc.usdCalendarDisputedDays,
       assets?.latestPriceFile?.(cfg),sameCalendar),
     next={...(typeof goldEstimate==="object"?goldEstimate.attach(slim,doc):slim),...calendar,
       usdFuturesSettlements:typeof futuresPnlSettlements==="function"?futuresPnlSettlements(doc.usdFuturesSettlements):{},marginCalendarRepo:cfg.repo,futuresRead:applied,futuresPoll:observed,etag},plain=d=>JSON.stringify({...d,etag:"",futuresRead:undefined,futuresPoll:undefined}),changed=!priceData||plain(priceData)!==plain(next);

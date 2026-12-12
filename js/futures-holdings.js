@@ -251,14 +251,21 @@ function futuresMarginContribution(f,prices,now=Date.now()){
 const FUTURE_DAY_MS=864e5, FUTURE_KST_MS=9*36e5;
 const futuresUtcDay=ms=>new Date(ms).toISOString().slice(0,10);
 const futuresKstDay=ms=>futuresUtcDay(ms+FUTURE_KST_MS);
-// 일반 누락은 기존 달력을 보존한다. 분쟁 해소의 근거는 캐시가 합친 날짜가
-// 아니라, 받아들인 같은 저장소의 시세 파일이 그 날짜를 명시한 경우뿐이다.
-function futuresCalendarSnapshot(incoming,previous,updatedAt,reported,latest,older){
-  const t=Date.parse(updatedAt);
-  if(!Number.isFinite(t))return {usdFuturesCalendar:null,usdCalendarDisputedDays:[]};
-  const first=futuresKstDay(t-93*FUTURE_DAY_MS),last=futuresKstDay(t+31*FUTURE_DAY_MS),days={};
-  const valid=day=>typeof day==="string"&&/^\d{4}-\d\d-\d\d$/.test(day)&&day>=first&&day<=last&&
+function futuresCalendarDay(day){
+  return typeof day==="string"&&/^(?!0000)\d{4}-\d\d-\d\d$/.test(day)&&
     Number.isFinite(Date.parse(day))&&futuresUtcDay(Date.parse(day))===day;
+}
+function futuresCalendarTimestamp(value){
+  if(typeof value!=="string")return NaN;
+  const m=/^(\d{4}-\d\d-\d\d)T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+  return m&&futuresCalendarDay(m[1])?Date.parse(value):NaN;
+}
+// 일반 누락은 이전 달력을 보존한다. 분쟁은 같은 저장소의 검증된 새
+// 시세 파일이 해당 날짜를 명시해야 해소된다. 캐시를 합친 상태로는 새로 확인하지 않는다.
+function futuresCalendarSnapshot(incoming,previous,updatedAt,reported,latest,older,cachedOnly=false){
+  const t=futuresCalendarTimestamp(updatedAt),fresh=!cachedOnly&&Number.isFinite(t);
+  const first=fresh?futuresKstDay(t-93*FUTURE_DAY_MS):null,last=fresh?futuresKstDay(t+31*FUTURE_DAY_MS):null,days={};
+  const valid=day=>futuresCalendarDay(day)&&(!fresh||day>=first&&day<=last);
   const flags=map=>map&&typeof map==="object"&&!Array.isArray(map)?
     Object.entries(map).filter(([day,open])=>valid(day)&&typeof open==="boolean"):[];
   const dates=values=>Array.isArray(values)?values.filter(valid):[];
@@ -267,16 +274,23 @@ function futuresCalendarSnapshot(incoming,previous,updatedAt,reported,latest,old
     for(const [day,open] of flags(cache?.usdCalendarResolvedDays)){disputed.delete(day);resolved.set(day,open);}
     for(const day of dates(cache?.usdCalendarDisputedDays)){disputed.add(day);resolved.delete(day);}
   }
-  for(const [day,open] of flags(previous?.days))days[day]=open;
-  for(const [day,open] of resolved)days[day]=open;
-  for(const [day,open] of flags(incoming?.days)){
-    days[day]=open;
-    if(disputed.delete(day)||resolved.has(day))resolved.set(day,open);
+  // 잘못된 수집 시각의 응답은 달력을 공급하지 못하지만 기존 분쟁도 지우지 못한다.
+  if(fresh||cachedOnly){
+    for(const [day,open] of flags(previous?.days))days[day]=open;
+    for(const [day,open] of resolved)days[day]=open;
   }
-  for(const day of dates(reported)){disputed.add(day);resolved.delete(day);}
+  if(fresh){
+    for(const [day,open] of flags(incoming?.days)){
+      days[day]=open;
+      if(disputed.delete(day)||resolved.has(day))resolved.set(day,open);
+    }
+    for(const day of dates(reported)){disputed.add(day);resolved.delete(day);}
+  }
   for(const day of disputed)delete days[day];
-  return {usdFuturesCalendar:Object.keys(days).length?{days}:null,usdCalendarDisputedDays:[...disputed].sort(),
-    ...(resolved.size?{usdCalendarResolvedDays:Object.fromEntries([...resolved].sort())}:{})};
+  const kept=[...disputed,...resolved.keys()].sort().slice(-125),pending=kept.filter(day=>disputed.has(day));
+  const confirmed=kept.filter(day=>resolved.has(day)).map(day=>[day,resolved.get(day)]);
+  return {usdFuturesCalendar:Object.keys(days).length?{days}:null,usdCalendarDisputedDays:pending,
+    ...(confirmed.length?{usdCalendarResolvedDays:Object.fromEntries(confirmed)}:{})};
 }
 // 종가나 정산가 선택은 그대로 두고, 다른 경로가 확인한 분쟁 날짜만 공유한다.
 function futuresCalendarEvidence(selected,latest){
@@ -284,7 +298,7 @@ function futuresCalendarEvidence(selected,latest){
     !(selected.usdCalendarDisputedDays?.length||latest.usdCalendarDisputedDays?.length||
       latest.usdCalendarResolvedDays))return selected;
   const {usdCalendarResolvedDays:unused,...quote}=selected;
-  return {...quote,...futuresCalendarSnapshot(null,selected.usdFuturesCalendar,latest.updatedAt??selected.updatedAt,null,latest,selected)};
+  return {...quote,...futuresCalendarSnapshot(null,selected.usdFuturesCalendar,null,null,latest,selected,true)};
 }
 // 매월 첫 월요일(휴장이면 다음 거래일) 시행, 산출 적용은 직전 정규장 종료 15:45 KST.
 // 시세 파일에 없는 평일은 거래일로 가정한다. 달력을 쓰지 못할 때는 직전 금요일이다.
