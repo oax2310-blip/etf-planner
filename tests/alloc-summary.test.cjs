@@ -461,3 +461,14 @@ test('자산 화면에서 1% 미만 증거금률은 합산을 유지하며 같�
     assert.equal(spread.test(active.querySelector('span').textContent),shown,rate);
   }
 });
+
+test('분류 라벨은 앞에 보이는 분류가 있을 때만 18px 간격을 적용한다',()=>{
+  const css=read('css/assets.css').replace(/\/\*[\s\S]*?\*\//g,'');
+  const normalize=selector=>selector.trim().replace(/\s*([>~+])\s*/g,'$1');
+  const gaps=[...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .filter(([,selectors,declarations])=>selectors.includes('.alloc-class')
+      && selectors.includes('.class-label') && /(?:^|;)\s*margin-top\s*:\s*18px\s*(?:;|$)/.test(declarations))
+    .flatMap(([,selectors])=>selectors.split(',').map(normalize));
+  assert.deepEqual(gaps,['#allocItems>.alloc-class:not(.hidden)~.alloc-class:not(.hidden)>.class-label']);
+  assert.match(css,/\.class-label:first-of-type\s*\{\s*margin-top\s*:\s*0\s*;?\s*\}/);
+});
