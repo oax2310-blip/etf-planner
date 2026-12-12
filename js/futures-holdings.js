@@ -132,19 +132,20 @@ function futuresPnlCapture(before,next,now=Date.now(),prices=null){
   }
   return result;
 }
-// 파일은 현재 보유나 과거 평가를 확인한 증거가 아니다. 이 기기의 시작점은
-// 유지하고, 파일에서 가져온 원값·수동값에는 확정 표식을 붙이지 않는다.
+// 백업은 확정 근거가 아니지만, 유효한 분쟁은 기기 시계가 늦어도 확정을 막는다.
 function futuresPnlRestore(before,restored,now=Date.now()){
   const result={...restored},month=futuresPnlMonthNow(now);
-  const local=futuresPnlStartsOf(before);
-  const starts={...local};
-  const incoming=futuresPnlStartsOf(restored);
+  const starts={...futuresPnlStartsOf(before)},incoming=futuresPnlStartsOf(restored);
+  for(const [key,start] of Object.entries(incoming)){
+    if(futuresPnlDisputedStart(start)&&!futuresPnlDisputedStart(starts[key]))starts[key]=start;
+  }
+  // 신뢰를 무효화하는 표식도 병합과 같은 최근 3개월 범위에서 보관한다.
+  const kept=Object.keys(starts).sort().reverse();
+  for(const key of kept.slice(3))delete starts[key];
   for(const key of Object.keys(incoming).sort().reverse()){
-    if(key>month)continue;
+    if(Object.keys(starts).length>=3)break;
     const start=incoming[key];
-    if(Object.hasOwn(starts,key)){
-      if(!futuresPnlDisputedStart(start)||futuresPnlDisputedStart(starts[key]))continue;
-    }else if(Object.keys(starts).length>=3)continue;
+    if(key>month||Object.hasOwn(starts,key)||futuresPnlDisputedStart(start))continue;
     const copy={...start};
     delete copy.confirmed;
     starts[key]=copy;

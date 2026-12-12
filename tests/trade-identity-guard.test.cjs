@@ -8195,3 +8195,85 @@ test('601 R5 후속 저장은 전월 정상 확인이 있더라도 분쟁 월초
   pnl601R5AssertDisputed(readPair(h)[0].futures);
   assert.equal(pnl601Read(h),pnl601NoBasis);
 });
+
+async function pnl601R6Backup(){
+  const result=await pnl601Fork(true),{server,a,b,febA,offlineB}=result;
+  await febA();await pnl601Set(a,36000);
+  await offlineB(36000);await pnl601Choose(b,'keepLocal');
+  const stale=readPair(b)[0];
+  assert.equal(pnl601Read(b),63000);
+  await a.ctx.syncNow();
+  const isolated=server.record(recordsFiles[0]);
+  pnl601R5AssertDisputed(isolated.futures);
+  return {...result,stale,isolated};
+}
+
+test('601 R6 늦은 시계의 실제 JSON 복원도 다음 달 분쟁을 유지한다',async t=>{
+  for(const staleRemote of [false,true])await t.test(staleRemote?'옛 확정 원격 재병합':'정상 원격 재수신',async()=>{
+    const {server,a,b,stale,isolated}=await pnl601R6Backup();
+    const raw=isolated.futures.monthPnlStarts['2027-02'].raw;
+    const older={
+      '2026-12':{raw,at:'2026-12-02T00:00:00.000Z',confirmed:true},
+      '2027-01':{raw,at:'2027-01-04T00:00:00.000Z',confirmed:true}
+    };
+    const full=structuredClone(stale);
+    Object.assign(full.futures.monthPnlStarts,older);
+    b.ctx.oldDoc=full;
+    await runTrade(b,'state=oldDoc;save();');
+    assert.equal(Object.keys(readPair(b)[0].futures.monthPnlStarts).length,3);
+    pnlR1Clock(b,'2027-01-31T14:58:00.000Z');
+    await pnlR1Restore(b,isolated);
+    pnlR1Clock(b,pnlProofNow);
+    assert.equal(pnl601Read(b),pnl601NoBasis,'정상 시계로 돌아온 오프라인 기기는 63,000원을 표시하지 않음');
+    const starts=readPair(b)[0].futures.monthPnlStarts;
+    pnl601R5AssertDisputed({monthPnlStarts:starts});
+    for(const [month,start] of Object.entries(older))assert.deepEqual(starts[month],start);
+    if(staleRemote)server.change({[recordsFiles[0]]:stale});
+    await b.ctx.syncNow();await a.ctx.syncNow();
+    pnl601R5AssertDisputed(server.record(recordsFiles[0]).futures);
+    assert.deepEqual([pnl601Read(a),pnl601Read(b)],[pnl601NoBasis,pnl601NoBasis]);
+    await pnl601Set(b,37000);await b.ctx.syncNow();await a.ctx.syncNow();
+    assert.equal(server.record(recordsFiles[0]).futures.baselinePnl,37000);
+    const count=server.published.length;
+    for(let i=0;i<8;i++)await [b,a][i%2].ctx.syncNow();
+    assert.equal(server.published.length,count);
+    for(const h of [a,b])assert.equal(pnl601Read(h),pnl601NoBasis);
+  });
+});
+
+test('601 R6 새 기기와 꽉 찬 기기는 분쟁을 받아도 미래 일반 원값을 복원하지 않는다',async t=>{
+  for(const full of [false,true])await t.test(full?'기존 3개':'빈 기기',async()=>{
+    const {isolated,stale}=await pnl601R6Backup();
+    const h=makePlanHarness({realStorage:true});pnlR1Clock(h,'2027-01-31T14:58:00.000Z');
+    const raw=isolated.futures.monthPnlStarts['2027-02'].raw;
+    const older={
+      '2026-11':{raw,at:'2026-11-02T00:00:00.000Z'},
+      '2026-12':{raw,at:'2026-12-02T00:00:00.000Z',disputed:true},
+      '2027-01':{raw,at:'2027-01-04T00:00:00.000Z'}
+    };
+    if(full){
+      const doc=structuredClone(stale);doc.futures.monthPnlStarts=older;
+      await pnlR1Restore(h,doc);
+      assert.deepEqual(Object.keys(readPair(h)[0].futures.monthPnlStarts).sort(),Object.keys(older));
+    }
+    const importDoc=structuredClone(isolated);
+    importDoc.futures.monthPnlStarts['2027-03']={raw,at:'2027-03-02T00:00:00.000Z',confirmed:true};
+    importDoc.futures.monthPnlStarts['2027-04']={raw,at:'2027-04-02T00:00:00.000Z'};
+    await pnlR1Restore(h,importDoc);
+    const f=readPair(h)[0].futures;
+    pnl601R5AssertDisputed(f);
+    assert.deepEqual(Object.keys(f.monthPnlStarts).sort(),full?['2026-12','2027-01','2027-02']:['2027-02']);
+    assert.equal(f.monthPnlCheck,undefined,'백업의 현재 보유 확인은 신뢰하지 않음');
+    if(full)assert.deepEqual(f.monthPnlStarts['2026-12'],older['2026-12']);
+    await pnlR1Restore(h,stale);
+    pnl601R5AssertDisputed(readPair(h)[0].futures);
+    pnlR1Clock(h,pnlProofNow);
+    const baseServer=gitRecords([stale,null]);
+    const quote=pnlProofPrices(pnlProofFeb);quote.futures['202702'].close=1027;
+    connectRecords(h,baseServer,[stale,null]);pnlR1Prices(h,baseServer,()=>quote);
+    await h.ctx.syncNow();
+    assert.equal(pnl601Read(h),pnl601NoBasis);
+    pnl601R5AssertDisputed(baseServer.record(recordsFiles[0]).futures);
+    if(full)assert.deepEqual(baseServer.record(recordsFiles[0]).futures.monthPnlStarts['2026-12'],older['2026-12']);
+  });
+});
