@@ -632,6 +632,38 @@ test('평균선을 버리던 옛 캐시는 ETag 없이 다시 받고 새 캐시�
   assert.equal(store.prices.fx.ma['125개월선'],1320);assert.deepEqual(clone(store.doc),original);
 });
 
+test('월초 수집 시각만 없는 옛 자산 시세는 ETag 없이 다시 받고 새 캐시에서 ETag를 유지한다',async()=>{
+  const original=fake(),cacheKey='etf-planner-assets-prices',etag='"same"';
+  const updatedAt='2026-12-04T06:45:00Z',quote={updatedAt,stocks:{},
+    fx:{USDKRW:{close:1400,asOf:'2026-12-04',ma:{'125개월선':1320}}}};
+  const asks=[],fetcher=async(url,options)=>{
+    if(url.endsWith('/repos/example/private-data'))return json({private:true});
+    if(url.endsWith('/contents/etf-planner-assets.json'))return contents(original);
+    if(!url.endsWith('/contents/etf-planner-prices.json'))throw Error('unexpected request');
+    const sent=options.headers['If-None-Match'];
+    asks.push(sent);
+    return sent===etag?new Response(null,{status:304}):new Response(JSON.stringify(quote),{headers:{ETag:etag}});
+  };
+  const seed=setup(original,fetcher);
+  connect(seed.storage);
+  seed.store.acceptPrices(seed.store.config(),quote,etag);
+  await seed.store.sync();
+  assert.deepEqual(asks.splice(0),[etag],'나머지 캐시·ETag 조건은 이미 충족');
+  const legacy=JSON.parse(seed.storage.get(cacheKey));
+  assert.equal(legacy.futuresPnlCollectedAt,updatedAt);
+  delete legacy.futuresPnlCollectedAt;
+  seed.storage.set(cacheKey,JSON.stringify(legacy));
+  const {store}=setup(null,fetcher,seed.storage);
+  assert.equal(Object.hasOwn(store.prices,'futuresPnlCollectedAt'),false);
+  await store.sync();
+  assert.deepEqual(asks.splice(0),[undefined],'시각이 없는 캐시의 첫 요청에는 If-None-Match가 없다');
+  assert.equal(store.prices.futuresPnlCollectedAt,updatedAt);
+  assert.equal(JSON.parse(seed.storage.get(cacheKey)).futuresPnlCollectedAt,updatedAt);
+  await store.sync();
+  assert.deepEqual(asks,[etag],'수집 시각을 복원한 뒤 조건부 요청을 재사용');
+  assert.deepEqual(clone(store.doc),original);
+});
+
 test('달력 분쟁: 자산 단독 화면은 증거가 빠진 옛 캐시를 첫 요청부터 무조건부로 갱신한다',async t=>{
   for(const field of ['usdCalendarDisputedDays','usdCalendarEvidenceAt'])await t.test(field,async()=>{
     const original=fake(),cacheKey='etf-planner-assets-prices',etag='"asset-migration"',day='2026-12-31';
