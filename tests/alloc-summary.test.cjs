@@ -386,3 +386,16 @@ test('표에 없는 손익 사유는 원문을 안전하게 표시한다',()=>{
   assert.match(html,/<span class="group-profit">&lt;새 사유&gt;<\/span>/);
   assert.doesNotMatch(html,/<새 사유>/);
 });
+
+test('같은 월 번호의 다른 연도만 월물에 연도를 붙인다',()=>{
+  const positions=[
+    {month:'202612',contracts:2,settlementPrice:1380},
+    {month:'202701',contracts:1,settlementPrice:1400},
+    {month:'202712',contracts:3,settlementPrice:1410},
+    {month:'202803',contracts:1,settlementPrice:1420}
+  ];
+  const fixture={futures:monthlyFixture({...futureHoldings,positions}),prices:foreignPrices(),now:'2026-12-04T07:00:00Z'};
+  const html=page(stockAsset(),stockQuotes,'#alloc',fixture), card=futuresCard(html);
+  assert.match(card,/<small class="group-target">2026년 12월물 2 · 1월물 1 · 2027년 12월물 3 · 3월물 1 · 월물 밖 1계약 · 1,410원<\/small>/);
+  assert.match(card,/이번 달 <b/,'정상 손익과 함께 실제 카드에 표시');
+});
