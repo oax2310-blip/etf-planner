@@ -3596,6 +3596,70 @@ function holidayDisputeRead(run,source,manual=false){
 const holidayDisputePlanner='plannerEditPrices()';
 const holidayDisputeAssets='futuresMarginPriceSource(priceData,assetStore.futuresPriceCache,assetStore.priceRepo)';
 
+test('달력 분쟁: 자산만 받은 새 분쟁도 플래너 편집의 월초 기준과 예비 입력을 막는다',async()=>{
+  const {h,run,raw}=await sharedChartPrices();
+  const open=holidayDisputeFile(raw,{flag:true,official:false,stamp:'2026-12-30T14:44:00+09:00'});
+  holidayDisputeSend(h,'planner-open',open);
+  await run('readPrices(true)');
+  const before=holidayDisputeRead(run,holidayDisputePlanner);
+  assert.equal(before.day,holidayDisputeDay);
+  assert.deepEqual(before.manual,[holidayDisputeMonth],'분쟁 전에는 예비 정산가 입력 대상');
+  h.context.assetOnlyDispute=holidayDisputeFile(raw,{marked:true,official:false});
+  assert.equal(run(`assetStore.acceptPrices(assetStore.config(),assetOnlyDispute,'"asset-only-dispute"')`),true);
+  assert.equal(run('priceData.etag'),'"planner-open"','플래너 시세는 아직 14:44 개장 파일');
+  assert.equal(run('assetStore.futuresPriceCache.etag'),'"asset-only-dispute"','자산만 14:50 분쟁 파일 수락');
+  const cached=holidayDisputeRead(run,'priceData');
+  assert.equal(cached.day,holidayDisputeDay);
+  assert.deepEqual(cached.manual,[holidayDisputeMonth]);
+  const edit=holidayDisputeRead(run,holidayDisputePlanner);
+  assert.equal(edit.day,null,'플래너 편집은 자산 캐시의 최신 분쟁을 합친다');
+  assert.deepEqual(edit.manual,[],'다툼이 있는 거래일에는 예비 정산가를 입력하지 않는다');
+  assert.deepEqual(edit.proof,[holidayDisputeDay]);
+});
+
+test('달력 분쟁: 공유 조회는 플래너·자산 중 한쪽만 증거가 빠져도 첫 요청에 새 본문을 받는다',async t=>{
+  for(const [owner,cache,key] of [['플래너','priceData',plannerPricesKey],['자산','assetStore.prices',sharedPricesKey]])
+    for(const field of ['usdCalendarDisputedDays','usdCalendarEvidenceAt'])await t.test(owner+' / '+field,async()=>{
+      const {h,run,raw}=await sharedChartPrices();
+      const tag='shared-migration';
+      holidayDisputeSend(h,tag,holidayDisputeFile(raw,{flag:true,official:false,stamp:'2026-12-30T14:44:00+09:00'}));
+      await run('readPrices(true)');
+      // 정상 캐시가 304를 요청하는 경로를 먼저 확인해 나머지 ETag 조건은 모두 충족됐음을 보인다.
+      let first=h.server.priceAsks.length;
+      await run('assetStore.sync()');
+      assert.deepEqual(h.server.priceAsks.slice(first),[JSON.stringify(tag)]);
+      assert.equal(holidayDisputeRead(run,holidayDisputePlanner).day,holidayDisputeDay);
+      const profile=new Map(h.items),legacy=JSON.parse(profile.get(key));
+      delete legacy[field];
+      profile.set(key,JSON.stringify(legacy));
+      // 부팅 중 요청을 먼저 보내지 않도록 연결은 부팅 뒤 활성화한다. 두 캐시는 실제 스크립트가 기기 저장소에서 읽는다.
+      const token=profile.get(TOKEN_KEY);
+      profile.delete(TOKEN_KEY);
+      const peer=harness({connect:false,assetRecord:h.server.assetRecord,items:profile,server:h.server});
+      await peer.restored();
+      const peerRun=code=>vm.runInContext(code,peer.context);
+      peerRun('assetStore.start(readPlannerAssetPrices)');
+      profile.set(TOKEN_KEY,token);
+      peerRun('loadConfig()');
+      const other=cache==='priceData'?'assetStore.prices':'priceData';
+      assert.equal(peerRun(`Object.hasOwn(${cache},${JSON.stringify(field)})`),false);
+      assert.equal(peerRun(`Object.hasOwn(${other},${JSON.stringify(field)})`),true);
+      holidayDisputeSend(h,tag,holidayDisputeFile(raw,{marked:true,official:false}));
+      first=h.server.priceAsks.length;
+      await peerRun('assetStore.sync()');
+      assert.deepEqual(h.server.priceAsks.slice(first),[null],owner+' 쪽 증거가 없으면 첫 요청부터 무조건부');
+      for(const source of [holidayDisputePlanner,holidayDisputeAssets]){
+        const renewed=holidayDisputeRead(peerRun,source);
+        assert.equal(renewed.day,null);
+        assert.deepEqual(renewed.proof,[holidayDisputeDay]);
+        assert.deepEqual(renewed.manual,[]);
+      }
+      first=h.server.priceAsks.length;
+      await peerRun('assetStore.sync()');
+      assert.deepEqual(h.server.priceAsks.slice(first),[JSON.stringify(tag)],'증거를 받은 뒤에는 조건부 요청으로 복귀');
+    });
+});
+
 test('달력 분쟁: 실제 시세 조회에서 따뜻한·새 기기의 플래너와 자산은 공식·예비 입력을 모두 기다린다',async t=>{
   for(const warm of [true,false])for(const assetFirst of [true,false])await t.test(`${warm?'기존 달력':'새 기기'} / ${assetFirst?'자산':'플래너'} 먼저`,async()=>{
     const {h,run,raw}=await sharedChartPrices();
