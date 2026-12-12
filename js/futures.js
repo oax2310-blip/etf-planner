@@ -355,7 +355,7 @@ function futureTargetSelect(f,fe){
     ...(missing?[`<option value="${esc(line)}" selected>${esc(movingLineText(line))} 따라가기 · 시세 없음</option>`]:[])];
   return `<select id="ftargetLine" aria-label="목표 환율 기준"${lines.length||line?"":" disabled"}>${options.join("")}</select>`;
 }
-const futureMarginHint="증권사 적용 요율을 입력하세요. 비우면 자산 평가손익 합계에서 제외합니다.";
+const futureMarginHint="KRX 미국달러선물 위탁증거금률(스프레드 증거금률 아님)을 입력하세요. 비우면 자산 평가손익 합계에서 제외합니다.";
 function futureMarginSetting(f,prices){
   const record=f.marginRateRecord,valid=typeof externalData==="object"&&externalData.futureMarginRateValid(record);
   const warning=valid?futuresMarginWarning(record,prices?.usdFuturesCalendar):"",value=valid?record[0]:"";
