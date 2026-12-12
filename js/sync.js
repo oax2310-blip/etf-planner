@@ -308,10 +308,18 @@ function renderLocalSaveWarning(){
   $("plannerLocalSaveExport").onclick=()=>$("exportBtn").click();$("assetLocalSaveExport").onclick=()=>$("purchaseExport").click();
   box.hidden=!sync.localFailed&&!assetsFailed;
 }
+// 월초 확정은 시세 파일 수집 시각(실제 시각의 하한)을 근거로 쓴다. 자산 화면이 같은 저장소의
+// 시세 파일을 더 최근에 받았으면 그 수집 시각을 쓴다. 둘 다 같은 파일의 수집 시각이라 하한이다.
+function plannerPnlEvidence(){
+  const repo=plannerEditRepo(),planner=plannerEditPrices();
+  const assets=repo&&typeof assetStore!=="undefined"&&assetStore.prices?.repo===repo?assetStore.prices:null;
+  const at=p=>typeof futuresPnlProvenAt==="function"&&futuresPnlProvenAt(p)||-Infinity;
+  return at(assets)>at(planner)?assets:planner;
+}
 function preparePlannerInput(next,before){
   if(typeof futuresPnlCapture!=="function"||!next.futures)return next;
   const parsed=parsePlanner(before);
-  const futures=futuresPnlCapture(parsed?.futures,next.futures);
+  const futures=futuresPnlCapture(parsed?.futures,next.futures,Date.now(),plannerPnlEvidence());
   return futures===next.futures?next:{...next,futures};
 }
 function save(next,input){
@@ -489,7 +497,7 @@ async function fetchPlannerPrices(cfg,force,same,expected){
       (read=cfg.read=futuresPriceReadStamp(futuresPriceReadOf(priceData)),start());
     const assetCovered=!assets||assets.prices?.repo===cfg.repo&&assets.prices.etag===etag&&
       Array.isArray(assets.prices.usdCalendarDisputedDays)&&Object.hasOwn(assets.prices,"usdCalendarEvidenceAt");
-    const conditional=!force&&etag&&plannerPricesForRecords(cfg.repo)&&priceData.format===PRICE_FORMAT&&Object.hasOwn(priceData,"usdFuturesCalendar")&&Object.hasOwn(priceData,"usdFuturesSettlements")&&Array.isArray(priceData.usdCalendarDisputedDays)&&Object.hasOwn(priceData,"usdCalendarEvidenceAt")&&chartCovered()&&assetCovered&&(typeof splitAuto!=="object"||splitAuto.cached(plannerActionsCache,cfg.repo,etag)!==null);
+    const conditional=!force&&etag&&plannerPricesForRecords(cfg.repo)&&priceData.format===PRICE_FORMAT&&Object.hasOwn(priceData,"usdFuturesCalendar")&&Object.hasOwn(priceData,"usdFuturesSettlements")&&Object.hasOwn(priceData,"futuresPnlCollectedAt")&&Array.isArray(priceData.usdCalendarDisputedDays)&&Object.hasOwn(priceData,"usdCalendarEvidenceAt")&&chartCovered()&&assetCovered&&(typeof splitAuto!=="object"||splitAuto.cached(plannerActionsCache,cfg.repo,etag)!==null);
     const path=`/repos/${cfg.repo}/contents/${PRICE_FILE}`,headers={Accept:"application/vnd.github.raw+json"};
     let requestTag=conditional?etag:"";
     let response=await gh(path,{headers:requestTag?{...headers,"If-None-Match":requestTag}:headers},expected,dispatch);
@@ -553,6 +561,7 @@ function acceptPlannerPrices(cfg,doc,etag,chartDiskAtRequest=plannerChartDisk,re
     calendar=futuresCalendarSnapshot(doc.usdFuturesCalendar,sameCalendar?.usdFuturesCalendar,doc.updatedAt,doc.usdCalendarDisputedDays,
       assets?.latestPriceFile?.(cfg),sameCalendar),
     next={...(typeof goldEstimate==="object"?goldEstimate.attach(slim,doc):slim),...calendar,
+      futuresPnlCollectedAt:typeof futuresPnlProofStamp==="function"?futuresPnlProofStamp(doc.updatedAt):null,
       usdFuturesSettlements:typeof futuresPnlSettlements==="function"?futuresPnlSettlements(doc.usdFuturesSettlements):{},marginCalendarRepo:cfg.repo,futuresRead:applied,futuresPoll:observed,etag},plain=d=>JSON.stringify({...d,etag:"",futuresRead:undefined,futuresPoll:undefined}),changed=!priceData||plain(priceData)!==plain(next);
   const before=JSON.stringify(plannerCorporateActions());
   const tickers=plannerChartTickers(),charts=tickers.length?purchaseChartData.extract(doc,cfg.repo,etag,tickers):null;

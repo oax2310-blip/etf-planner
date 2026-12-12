@@ -360,7 +360,7 @@ async function readAssetPrices(cfg,{force=false,expected,notify=false}={}){
   let ticket,applied=false;
   try{
     const dispatch=start=>dispatchPriceRead(cfg,current,value=>{ticket=value;return start();});
-    const etag=!force&&prices?.repo===cfg.repo&&prices.format===A_PRICE_FORMAT&&Object.hasOwn(prices,"futures")&&Object.hasOwn(prices,"usdFuturesSettlements")&&Array.isArray(prices.usdCalendarDisputedDays)&&Object.hasOwn(prices,"usdCalendarEvidenceAt")&&prices.etag&&
+    const etag=!force&&prices?.repo===cfg.repo&&prices.format===A_PRICE_FORMAT&&Object.hasOwn(prices,"futures")&&Object.hasOwn(prices,"usdFuturesSettlements")&&Object.hasOwn(prices,"futuresPnlCollectedAt")&&Array.isArray(prices.usdCalendarDisputedDays)&&Object.hasOwn(prices,"usdCalendarEvidenceAt")&&prices.etag&&
       (typeof splitAuto!=="object"||splitAuto.cached(actionsCache,cfg.repo,prices.etag)!==null)?prices.etag:"";
     const r=await aGh(cfg,`/repos/${cfg.repo}/contents/${A_PRICE_FILE}`,{headers:{Accept:"application/vnd.github.raw+json",...(etag?{"If-None-Match":etag}:{})}},expected,dispatch);
     const d=r.status===304||r.status===404?null:r.ok?JSON.parse(await r.text()):null;
@@ -410,6 +410,7 @@ function acceptPrices(cfg,d,etag="",notify=true,read=priceReadStamp(cfg),confirm
     const fx=d.fx?.USDKRW;next={format:A_PRICE_FORMAT,repo:cfg.repo,...receipt,etag,updatedAt:String(d.updatedAt||""),stocks,fx:fx&&Number(fx.close)>0?{close:Number(fx.close),asOf:fx.asOf,ma:{"125개월선":plus(fx.ma?.["125개월선"])},...(fx.maAsOf?{maAsOf:fx.maAsOf}:{}),...(fx.maStale?{maStale:true}:{})}:null};}
   if(d){
     next.futures=futuresMarginPriceEntries(d);
+    next.futuresPnlCollectedAt=typeof futuresPnlProofStamp==="function"?futuresPnlProofStamp(d.updatedAt):null;
     next.usdFuturesSettlements=typeof futuresPnlSettlements==="function"?futuresPnlSettlements(d.usdFuturesSettlements):{};
     Object.assign(next,futuresCalendarSnapshot(d.usdFuturesCalendar,sameCalendar?.usdFuturesCalendar,d.updatedAt,d.usdCalendarDisputedDays,
       latestCalendar,sameCalendar));
