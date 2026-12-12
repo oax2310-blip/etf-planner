@@ -399,3 +399,24 @@ test('같은 월 번호의 다른 연도만 월물에 연도를 붙인다',()=>{
   assert.match(card,/<small class="group-target">2026년 12월물 2 · 1월물 1 · 2027년 12월물 3 · 3월물 1 · 월물 밖 1계약 · 1,410원<\/small>/);
   assert.match(card,/이번 달 <b/,'정상 손익과 함께 실제 카드에 표시');
 });
+
+test('달러선물 제목 높이·가운데 맞춤과 월물 단어 단위 줄바꿈은 해당 카드에만 적용한다',()=>{
+  const css=read('css/assets.css').replace(/\/\*[\s\S]*?\*\//g,'');
+  const rules=selector=>{
+    const blocks=[...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .filter(([,selectors])=>selectors.split(',').some(value=>value.trim()===selector))
+      .map(([, ,declarations])=>declarations);
+    assert.ok(blocks.length,`${selector} 규칙`);
+    return blocks.join(';');
+  };
+  const title=rules('.alloc-futures-card .title-row h3');
+  assert.match(title,/(?:^|;)\s*display\s*:\s*flex\s*(?:;|$)/);
+  assert.match(title,/(?:^|;)\s*align-items\s*:\s*center\s*(?:;|$)/);
+  assert.match(title,/(?:^|;)\s*min-height\s*:\s*44px\s*(?:;|$)/);
+  const holdings=rules('.alloc-futures-card .group-target');
+  assert.match(holdings,/(?:^|;)\s*word-break\s*:\s*keep-all\s*(?:;|$)/);
+  assert.doesNotMatch(holdings,/(?:^|;)\s*overflow-wrap\s*:\s*anywhere\b/);
+  const groupTitle=rules('.group-head h3');
+  assert.match(groupTitle,/(?:^|;)\s*overflow-wrap\s*:\s*anywhere\s*(?:;|$)/,'일반 그룹 제목은 기존 긴 이름 줄바꿈을 유지한다');
+  assert.doesNotMatch(groupTitle,/(?:^|;)\s*(?:display|align-items|min-height)\s*:/,'일반 그룹 제목은 접기 버튼의 배치를 유지한다');
+});
