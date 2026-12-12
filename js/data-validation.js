@@ -164,7 +164,8 @@ const externalData = (()=>{
         if(!futuresPnlMonth(month)||!object(start)||typeof start.at!=="string"||
            !Number.isFinite(Date.parse(start.at))||new Date(Date.parse(start.at)).toISOString()!==start.at||
            new Date(Date.parse(start.at)+9*36e5).toISOString().slice(0,7)!==month||
-           !futuresPnlRawValid(start.raw)||!(start.confirmed===undefined||start.confirmed===true))fail(path);
+           !futuresPnlRawValid(start.raw)||!(start.confirmed===undefined||start.confirmed===true)||
+           !(start.disputed===undefined||start.disputed===true&&start.confirmed===undefined))fail(path);
         if(start.settlements!==undefined){
           record(start.settlements,path);
           const contracts=new Set(start.raw.lots.map(l=>l.month));
