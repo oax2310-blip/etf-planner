@@ -158,8 +158,7 @@ function futuresPnlMerge(next,local,remote,base,preferLocal){
   const observations=[local,remote].map(f=>({check:futuresPnlCurrentCheck(f),starts:futuresPnlStartsOf(f)}));
   const matching=observations.filter(({check})=>check&&futuresPnlMatch(check.raw,raw));
   const rankMonth=matching.reduce((m,{check})=>check.month>m?check.month:m,nowMonth);
-  const starts={};
-  let contradicted,unproven=false;
+  const starts={},disputed=new Map();
   for(const month of months){
     if(Object.keys(starts).length>=3)break;
     const candidates=[b[month],r[month],l[month]].filter(Boolean);
@@ -175,14 +174,20 @@ function futuresPnlMerge(next,local,remote,base,preferLocal){
     // 공통 확정 원값은 보호한다. 원값이 같으면 이미 저장소에 있는 at을 유지하여
     // 각 기기가 자신의 공통 시각만 되살리는 반복 게시를 막는다.
     let first=futuresPnlVerifiedStart(b[month])?b[month]:earliest(pool);
-    if(month===rankMonth&&futuresPnlVerifiedStart(first)){
+    if(futuresPnlVerifiedStart(first)){
       const active=observations.filter(({check,starts:s})=>check?.month===month&&!check.blocked&&
         futuresPnlVerifiedStart(s[month]));
       const own=active.filter(({check})=>futuresPnlMatch(check.raw,raw)).map(o=>o.starts[month]);
       // 서로 다른 당월 편집의 시작점은 선택된 최종 보유를 확인한 쪽에만 붙인다.
       if(active.length>1&&!futuresPnlMatch(active[0].starts[month].raw,active[1].starts[month].raw)&&own.length===1)first=own[0];
-      unproven=own.length>1&&!futuresPnlMatch(own[0].raw,own[1].raw);
-      contradicted=matching.map(o=>o.check).find(c=>futuresPnlStartConflict(c,month,first));
+      const unproven=own.length>1&&!futuresPnlMatch(own[0].raw,own[1].raw);
+      // 지금 비교하는 두 기록이 이 월초를 뒷받침한다고 주장할 때만 계보를 대조한다.
+      // 다른 월의 확인 순위나 기기 시각은 과거에 보관한 기준을 바꾸는 근거가 아니다.
+      const claimed=active.length||observations.some(o=>futuresPnlVerifiedStart(o.starts[month])&&
+        o.check?.month<month&&futuresPnlMatch(o.check.raw,o.starts[month].raw)&&
+        futuresPnlMatch(o.starts[month].raw,first.raw));
+      const contradicted=claimed&&matching.map(o=>o.check).find(c=>futuresPnlStartConflict(c,month,first));
+      if(unproven||contradicted)disputed.set(month,{month,contradicted});
     }
     if(pool.includes(r[month])&&futuresPnlMatch(r[month].raw,first.raw))first=r[month];
     const same=x=>futuresPnlVerifiedStart(x)===futuresPnlVerifiedStart(first)&&futuresPnlMatch(x?.raw,first.raw);
@@ -196,7 +201,7 @@ function futuresPnlMerge(next,local,remote,base,preferLocal){
     }
     const {settlements:unused,...point}=first;
     // 다른 보유의 증거와 섞였으면 원값·예비값 사본만 남기고 확정 근거로 쓰지 않는다.
-    if(month===rankMonth&&(contradicted||unproven))delete point.confirmed;
+    if(disputed.has(month))delete point.confirmed;
     starts[month]={...point,...(Object.keys(settlements).length?{settlements}:{})};
   }
   const result={...next};
@@ -211,8 +216,11 @@ function futuresPnlMerge(next,local,remote,base,preferLocal){
     (check.month<rankMonth||futuresPnlVerifiedStart(s[rankMonth])&&futuresPnlMatch(s[rankMonth].raw,starts[rankMonth]?.raw));
   const ranked=matching.sort((a,b)=>Number(usable(b))-Number(usable(a))||
     b.check.month.localeCompare(a.check.month)||Number(!!a.check.blocked)-Number(!!b.check.blocked))[0];
-  const check=contradicted||(ranked&&(unproven||ranked.check.month===rankMonth&&!ranked.check.blocked&&
-    futuresPnlVerifiedStart(starts[rankMonth])&&!usable(ranked)?{month:rankMonth,raw,blocked:true}:ranked.check));
+  // 더 늦은 순위 월로 비교해도 분쟁이 난 달의 확인값은 다시 채택하지 않는다.
+  const dispute=disputed.get(rankMonth)||disputed.get(ranked?.check.month);
+  const check=dispute?.contradicted||(ranked&&(dispute||ranked.check.month===rankMonth&&!ranked.check.blocked&&
+    futuresPnlVerifiedStart(starts[rankMonth])&&!usable(ranked)?
+      {month:dispute?.month??rankMonth,raw,blocked:true}:ranked.check));
   if(check)result.monthPnlCheck=check;
   return result;
 }
