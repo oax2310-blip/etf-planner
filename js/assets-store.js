@@ -360,7 +360,7 @@ async function readAssetPrices(cfg,{force=false,expected,notify=false}={}){
   let ticket,applied=false;
   try{
     const dispatch=start=>dispatchPriceRead(cfg,current,value=>{ticket=value;return start();});
-    const etag=!force&&prices?.repo===cfg.repo&&prices.format===A_PRICE_FORMAT&&Object.hasOwn(prices,"futures")&&Object.hasOwn(prices,"usdFuturesSettlements")&&prices.etag&&
+    const etag=!force&&prices?.repo===cfg.repo&&prices.format===A_PRICE_FORMAT&&Object.hasOwn(prices,"futures")&&Object.hasOwn(prices,"usdFuturesSettlements")&&Array.isArray(prices.usdCalendarDisputedDays)&&prices.etag&&
       (typeof splitAuto!=="object"||splitAuto.cached(actionsCache,cfg.repo,prices.etag)!==null)?prices.etag:"";
     const r=await aGh(cfg,`/repos/${cfg.repo}/contents/${A_PRICE_FILE}`,{headers:{Accept:"application/vnd.github.raw+json",...(etag?{"If-None-Match":etag}:{})}},expected,dispatch);
     const d=r.status===304||r.status===404?null:r.ok?JSON.parse(await r.text()):null;
@@ -395,14 +395,24 @@ function acceptPrices(cfg,d,etag="",notify=true,read=priceReadStamp(cfg),confirm
     return JSON.stringify([selected?.futures,selected?.usdFuturesCalendar,selected?.usdFuturesSettlements]);
   };
   const prevFuture=futureView(prices);
+  const sameCalendar=prices?.repo===cfg.repo?prices:null,latestCalendar=latestPriceFile(cfg);
   let next={repo:cfg.repo,...receipt,futuresFileMissing:true};
+  if(!d){
+    // 확인된 삭제는 시세를 지우되, 어느 날짜의 기존 증거가 무효였는지는 유지한다.
+    const shared=confirmed.calendarProof;
+    const keepShared=shared&&(!latestCalendar||priceCacheOrder(shared,latestCalendar)>=0);
+    const source=keepShared?shared:latestCalendar,older=keepShared?latestCalendar:shared??sameCalendar;
+    const checked=source?.updatedAt??older?.updatedAt;
+    const {usdFuturesCalendar:unused,...proof}=futuresCalendarSnapshot(null,null,checked,null,source,older);
+    if(proof.usdCalendarDisputedDays.length||proof.usdCalendarResolvedDays)next={...next,updatedAt:checked,...proof};
+  }
   if(d){const stocks={};for(const [k,e] of Object.entries(d.stocks||{})){if(!e||typeof e!=="object")continue;stocks[k]=Number(e.close)>0?{kind:e.kind,asOf:e.asOf,close:Number(e.close),...(e.stale?{stale:true}:{})}:{error:true};}
     const fx=d.fx?.USDKRW;next={format:A_PRICE_FORMAT,repo:cfg.repo,...receipt,etag,updatedAt:String(d.updatedAt||""),stocks,fx:fx&&Number(fx.close)>0?{close:Number(fx.close),asOf:fx.asOf,ma:{"125개월선":plus(fx.ma?.["125개월선"])},...(fx.maAsOf?{maAsOf:fx.maAsOf}:{}),...(fx.maStale?{maStale:true}:{})}:null};}
   if(d){
     next.futures=futuresMarginPriceEntries(d);
     next.usdFuturesSettlements=typeof futuresPnlSettlements==="function"?futuresPnlSettlements(d.usdFuturesSettlements):{};
-    next.usdFuturesCalendar=futuresMarginCalendar(d.usdFuturesCalendar,
-      prices?.repo===cfg.repo?prices?.usdFuturesCalendar:null,next.updatedAt);
+    Object.assign(next,futuresCalendarSnapshot(d.usdFuturesCalendar,sameCalendar?.usdFuturesCalendar,next.updatedAt,d.usdCalendarDisputedDays,
+      latestCalendar,sameCalendar));
   }
   // 원본 상태를 검증해 자산 페이지 축약 시세에도 붙인다. 평가 종가는 바꾸지 않는다.
   if(d&&typeof goldEstimate==="object")next=goldEstimate.attachStatus(next,d);

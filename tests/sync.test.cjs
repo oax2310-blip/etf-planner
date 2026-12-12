@@ -112,7 +112,7 @@ function harness({local = empty(), remote = null, base = '', hadStoredState = tr
     }
   });
   if(allocation)context.assetStore={doc:{allocation},prices:JSON.parse(items.get('test-asset-etag')||'null'),acceptPrices(cfg,doc,etag){
-    this.prices=doc?{repo:cfg.repo,etag}:null;items.set('test-asset-etag',JSON.stringify(this.prices));
+    this.prices=doc?{repo:cfg.repo,etag,usdCalendarDisputedDays:doc.usdCalendarDisputedDays??[]}:null;items.set('test-asset-etag',JSON.stringify(this.prices));
   }};
   if(fetcher){const request=context.fetch;context.fetch=(url,options)=>fetcher(url,options,request);}
   if(includeHistory)for(const name of ['alert-history-store.js','alert-history.js'])vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../js',name),'utf8'),context);
@@ -3565,4 +3565,176 @@ test('자산 탭이 같은 ETag의 새 저장소 시세를 먼저 받아도 플�
   assert.equal(run('state.plans[0].startPrice'),1420);
   assert.equal(h.remoteData().plans[0].startPrice,1420);
   assert.equal(run('priceData?.marginCalendarRepo'),REPO);
+});
+
+const holidayDisputeDay='2026-12-31',holidayDisputeMonth='202701';
+function holidayDisputeFile(raw,{marked=false,flag,official=true,stamp='2026-12-30T14:50:00+09:00'}={}){
+  return {...raw,updatedAt:stamp,
+    futures:{[holidayDisputeMonth]:{kind:'달러선물',asOf:'2027-01-04',close:1120,ma:{}}},
+    usdFuturesCalendar:{days:{'2026-12-30':true,'2027-01-01':false,'2027-01-04':true,
+      ...(flag===undefined?{}:{[holidayDisputeDay]:flag})}},
+    usdFuturesSettlements:official?{[holidayDisputeDay]:{[holidayDisputeMonth]:1100}}:{},
+    ...(marked?{usdCalendarDisputedDays:[holidayDisputeDay,'2026-12-32',false,'2026-04-01',holidayDisputeDay]}:{})};
+}
+const holidayDisputeSend=(h,tag,doc)=>{h.server.prices={etag:JSON.stringify(tag),text:JSON.stringify(doc)};};
+function holidayDisputeRead(run,source,manual=false){
+  return JSON.parse(run(`(()=>{
+    const f={positions:[{month:"202701",contracts:1,settlementPrice:1000}],baselinePnl:33000,levels:[],
+      marginRateRecord:[5,"2027-01-04T01:00:00.000Z"]};
+    const raw=futuresPnlRaw(f);
+    f.monthPnlCheck={month:"2026-12",raw};
+    f.monthPnlStarts={"2027-01":{confirmed:true,raw,at:"2027-01-04T00:00:00.000Z",${manual?'settlements:{"202701":1095}':''}}};
+    const q=${source};
+    const now=Date.parse("2027-01-04T17:00:00+09:00");
+    return JSON.stringify({day:futuresPnlMonthSession("2027-01",q?.usdFuturesCalendar,-1),
+      prior:q?.usdFuturesCalendar?.days?.["2026-12-30"]??null,
+      proof:q?.usdCalendarDisputedDays??null,
+      start:futuresPnlAtStart(f,q,now),manual:futuresPnlManualMonths(f,q,now),
+      pnl:futuresMarginContribution(f,q,now)});
+  })()`));
+}
+const holidayDisputePlanner='plannerEditPrices()';
+const holidayDisputeAssets='futuresMarginPriceSource(priceData,assetStore.futuresPriceCache,assetStore.priceRepo)';
+
+test('달력 분쟁: 실제 시세 조회에서 따뜻한·새 기기의 플래너와 자산은 공식·예비 입력을 모두 기다린다',async t=>{
+  for(const warm of [true,false])for(const assetFirst of [true,false])await t.test(`${warm?'기존 달력':'새 기기'} / ${assetFirst?'자산':'플래너'} 먼저`,async()=>{
+    const {h,run,raw}=await sharedChartPrices();
+    const old=holidayDisputeFile(raw,{flag:true}),reported=holidayDisputeFile(raw,{marked:true});
+    if(warm){
+      holidayDisputeSend(h,'open',old);await run('readPrices(true)');
+      assert.equal(holidayDisputeRead(run,holidayDisputePlanner).day,holidayDisputeDay);
+    }
+    holidayDisputeSend(h,'dispute',reported);
+    await run(assetFirst?'assetStore.sync()':'readPrices(true)');
+    for(const source of [holidayDisputePlanner,holidayDisputeAssets]){
+      const read=holidayDisputeRead(run,source);
+      assert.equal(read.day,null);assert.equal(read.prior,true);
+      assert.deepEqual(read.proof,[holidayDisputeDay]);
+      assert.deepEqual(read.start,{reason:'월초 정산가 대기'});
+      assert.equal(read.pnl.reason,'월초 정산가 대기');
+      assert.deepEqual(read.manual,[]);
+      const stored=holidayDisputeRead(run,source,true);
+      assert.equal(stored.start.value,983000,'이미 입력한 명시적인 예비 정산값은 보존');
+    }
+    holidayDisputeSend(h,'partial',holidayDisputeFile(raw,{official:false}));
+    await run(assetFirst?'readPrices(true)':'assetStore.sync()');
+    for(const source of [holidayDisputePlanner,holidayDisputeAssets]){
+      const read=holidayDisputeRead(run,source);
+      assert.equal(read.day,null);assert.deepEqual(read.proof,[holidayDisputeDay]);assert.deepEqual(read.manual,[]);
+    }
+    holidayDisputeSend(h,'confirmed',holidayDisputeFile(raw,{flag:true,official:false}));
+    await run(assetFirst?'assetStore.sync()':'readPrices(true)');
+    for(const source of [holidayDisputePlanner,holidayDisputeAssets]){
+      const read=holidayDisputeRead(run,source);
+      assert.equal(read.day,holidayDisputeDay);assert.deepEqual(read.proof,[]);
+      // 플래너가 먼저 처리했든 자산이 먼저 처리했든 같은 달력에서만 수동 입력이 열린다.
+      assert.deepEqual(read.manual,[holidayDisputeMonth]);
+    }
+  });
+});
+
+test('달력 분쟁: 예전 ETag 캐시에 무조건부 조회하고 현재 캐시는 304·오류로 되돌아가지 않는다',async t=>{
+  for(const assetFirst of [true,false])await t.test(assetFirst?'자산':'플래너',async()=>{
+    const {h,run,raw}=await sharedChartPrices();
+    holidayDisputeSend(h,'same-etag',holidayDisputeFile(raw,{flag:true}));
+    await run('readPrices(true)');
+    run(`for (const cache of [priceData,assetStore.prices]) delete cache.usdCalendarDisputedDays;
+      for (const key of ["etf-planner-prices","etf-planner-assets-prices"]){
+        const c=JSON.parse(localStorage.getItem(key));delete c.usdCalendarDisputedDays;
+        localStorage.setItem(key,JSON.stringify(c));
+      }`);
+    const read=assetFirst?'assetStore.sync()':'readPrices()';
+    holidayDisputeSend(h,'same-etag',holidayDisputeFile(raw,{marked:true}));
+    const first=h.server.priceAsks.length;
+    await run(read);
+    assert.equal(h.server.priceAsks[first],null,'예전 ETag는 첫 시세 요청부터 새 본문을 받음');
+    assert.equal(holidayDisputeRead(run,holidayDisputeAssets).day,null);
+    await run(read);assert.equal(h.server.priceAsks.at(-1),'"same-etag"');
+    h.server.priceStatus=503;await run(read);
+    assert.equal(holidayDisputeRead(run,holidayDisputeAssets).day,null);
+  });
+});
+
+test('달력 분쟁: 먼저 요청한 옛 응답과 연결 전환 전 응답을 버린다',async t=>{
+  for(const changeRepo of [false,true])await t.test(changeRepo?'다른 연결':'교차 순서',async()=>{
+    let hold=false,release;
+    const {h,run,raw}=await sharedChartPrices(async(url,options,request)=>{
+      const response=await request(url,options);
+      if(hold&&new URL(url).pathname.endsWith('/contents/etf-planner-prices.json')){
+        hold=false;return new Promise(resolve=>{release=()=>resolve(response);});
+      }
+      return response;
+    });
+    holidayDisputeSend(h,'old',holidayDisputeFile(raw,{flag:true}));
+    hold=true;const pending=run('assetStore.sync()');await waitFor(()=>release);
+    if(changeRepo){h.items.set(REPO_KEY,'other/fixture');h.fire('storage',{key:REPO_KEY});}
+    holidayDisputeSend(h,'block',holidayDisputeFile(raw,{marked:true}));
+    await run('readPrices(true)');
+    release();await pending;
+    assert.equal(holidayDisputeRead(run,holidayDisputePlanner).day,null);
+    assert.equal(holidayDisputeRead(run,holidayDisputeAssets).day,null);
+    if(changeRepo){
+      holidayDisputeSend(h,'other',holidayDisputeFile(raw));
+      h.items.set(REPO_KEY,REPO);h.fire('storage',{key:REPO_KEY});
+      await run('readPrices(true)');
+      assert.deepEqual(holidayDisputeRead(run,holidayDisputePlanner).proof,[],'다른 저장소의 분쟁 표식은 가져오지 않음');
+    }
+  });
+});
+
+test('달력 분쟁: 확인된 404는 시세만 지우고 불완전한 복구로는 날짜를 되살리지 않는다',async t=>{
+  for(const asset404 of [true,false])await t.test(asset404?'자산 404':'플래너 404',async()=>{
+    const {h,run,raw}=await sharedChartPrices();
+    holidayDisputeSend(h,'open',holidayDisputeFile(raw,{flag:true}));
+    await run('readPrices(true)');
+    holidayDisputeSend(h,'dispute',holidayDisputeFile(raw,{marked:true}));
+    await run('readPrices(true)');
+    const deleteRead=asset404?'assetStore.sync()':'readPrices(true)';
+    h.server.priceStatus=404;await run(deleteRead);await run(deleteRead);
+    assert.equal(run('assetStore.futuresPriceCache.futuresFileMissing'),true);
+    assert.deepEqual(holidayDisputeRead(run,'assetStore.futuresPriceCache').proof,[holidayDisputeDay]);
+    if(!asset404)assert.equal(h.items.has('etf-planner-prices'),false);
+    h.server.priceStatus=0;
+    holidayDisputeSend(h,'partial',holidayDisputeFile(raw,{official:false}));
+    await run(asset404?'readPrices(true)':'assetStore.sync()');
+    assert.equal(holidayDisputeRead(run,holidayDisputeAssets).day,null);
+    assert.deepEqual(holidayDisputeRead(run,holidayDisputeAssets).manual,[]);
+    assert.deepEqual(holidayDisputeRead(run,holidayDisputeAssets).proof,[holidayDisputeDay]);
+    holidayDisputeSend(h,'resolved',holidayDisputeFile(raw,{flag:true,official:false}));
+    await run('readPrices(true)');
+    assert.deepEqual(holidayDisputeRead(run,holidayDisputeAssets).manual,[holidayDisputeMonth]);
+  });
+});
+
+test('달력 분쟁: 교차 캐시의 승계 플래그는 해소 증거가 아니고, 새 원문 플래그만 해소한다',async()=>{
+  const {h,run,raw}=await sharedChartPrices();
+  const stamp=minute=>`2026-12-30T14:${minute}:00+09:00`;
+  holidayDisputeSend(h,'open',holidayDisputeFile(raw,{flag:true,stamp:stamp(50)}));
+  await run('readPrices(true)');
+  const other=JSON.parse(h.items.get('etf-planner-prices'));
+  holidayDisputeSend(h,'dispute',holidayDisputeFile(raw,{marked:true,stamp:stamp(40)}));
+  await run('assetStore.sync()');
+  assert.equal(holidayDisputeRead(run,holidayDisputePlanner).day,null,'자산만 받은 새 증거가 플래너에도 적용');
+  assert.equal(holidayDisputeRead(run,holidayDisputeAssets).day,null,'나중 수집 시각의 선물 종가를 보여도 해당 날짜는 무효');
+  // 별도 탭이 앞서 저장한 합쳐진 달력에는 남은 참값이 있지만 이 날짜를 명시한 새 원문은 없다.
+  assert.equal(other.usdFuturesCalendar.days[holidayDisputeDay],true);
+  h.context.other=other;
+  assert.equal(holidayDisputeRead(run,'futuresMarginPriceSource(other,assetStore.futuresPriceCache,assetStore.priceRepo)').day,null,
+    '같은 저장소의 더 새 응답이 분쟁을 명시하면 이전 종가 캐시가 그 날짜를 되살리지 않음');
+  run(`other.futuresRead=futuresPriceReadStamp(assetStore.futuresPriceCache.futuresRead);
+    other.futuresPoll=other.futuresRead;
+    localStorage.setItem("etf-planner-prices",JSON.stringify(other));`);
+  const inherited=holidayDisputeRead(run,'futuresCalendarEvidence(assetStore.futuresPriceCache, other)');
+  assert.equal(inherited.day,null);
+  assert.deepEqual(inherited.proof,[holidayDisputeDay]);
+  holidayDisputeSend(h,'partial',holidayDisputeFile(raw,{official:false,stamp:stamp(41)}));
+  await run('assetStore.sync()');
+  assert.equal(holidayDisputeRead(run,holidayDisputePlanner).day,null);
+  holidayDisputeSend(h,'recovered',holidayDisputeFile(raw,{flag:false,official:false,stamp:stamp(42)}));
+  await run('assetStore.sync()');
+  assert.deepEqual(JSON.parse(run('JSON.stringify(assetStore.futuresPriceCache.usdCalendarResolvedDays)')),{[holidayDisputeDay]:false});
+  assert.equal(holidayDisputeRead(run,holidayDisputeAssets).day,'2026-12-30','응답이 그 날짜를 휴장으로 확정');
+  holidayDisputeSend(h,'recovered-partial',holidayDisputeFile(raw,{official:false,stamp:stamp(43)}));
+  await run('assetStore.sync()');
+  assert.equal(holidayDisputeRead(run,holidayDisputeAssets).day,'2026-12-30');
 });

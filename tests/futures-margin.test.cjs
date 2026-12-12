@@ -5,8 +5,9 @@ const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
 const code=['ma-ladder.js','data-validation.js','futures-holdings.js','assets-calc.js'].map(f=>fs.readFileSync(path.join(__dirname,'../js',f),'utf8')).join('\n;\n');
-const api=vm.runInNewContext(code+'\n;({futuresMarginWarning, futuresMarginCalendar, externalData, mergeThreeWay});');
-const {futuresMarginWarning:warn,futuresMarginCalendar:calendar,externalData,mergeThreeWay}=api;
+const api=vm.runInNewContext(code+'\n;({futuresMarginWarning, futuresCalendarSnapshot, externalData, mergeThreeWay});');
+const {futuresMarginWarning:warn,futuresCalendarSnapshot,externalData,mergeThreeWay}=api;
+const calendar=(...args)=>futuresCalendarSnapshot(...args).usdFuturesCalendar;
 const iso=value=>new Date(value).toISOString(), when=value=>Date.parse(value), margin=value=>[5,iso(value)];
 
 test('정기조정 경계는 KST 정규장 종료 시각: 직전·정각·직후와 확인 시각이 같은 날인 경우',()=>{
