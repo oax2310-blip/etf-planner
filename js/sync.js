@@ -492,7 +492,7 @@ async function fetchPlannerPrices(cfg,force,same,expected){
       assets.dispatchPriceRead(cfg,same,value=>{ticket=value;read=cfg.read=ticket.read;return start();}):
       (read=cfg.read=futuresPriceReadStamp(futuresPriceReadOf(priceData)),start());
     const assetCovered=!assets||assets.prices?.repo===cfg.repo&&assets.prices.etag===etag;
-    const conditional=!force&&etag&&plannerPricesForRecords(cfg.repo)&&priceData.format===PRICE_FORMAT&&Object.hasOwn(priceData,"usdFuturesCalendar")&&Object.hasOwn(priceData,"usdFuturesSettlements")&&chartCovered()&&assetCovered&&(typeof splitAuto!=="object"||splitAuto.cached(plannerActionsCache,cfg.repo,etag)!==null);
+    const conditional=!force&&etag&&plannerPricesForRecords(cfg.repo)&&priceData.format===PRICE_FORMAT&&Object.hasOwn(priceData,"usdFuturesCalendar")&&Object.hasOwn(priceData,"usdFuturesSettlements")&&Object.hasOwn(priceData,"futuresPnlCollectedAt")&&chartCovered()&&assetCovered&&(typeof splitAuto!=="object"||splitAuto.cached(plannerActionsCache,cfg.repo,etag)!==null);
     const path=`/repos/${cfg.repo}/contents/${PRICE_FILE}`,headers={Accept:"application/vnd.github.raw+json"};
     let requestTag=conditional?etag:"";
     let response=await gh(path,{headers:requestTag?{...headers,"If-None-Match":requestTag}:headers},expected,dispatch);
@@ -554,6 +554,7 @@ function acceptPlannerPrices(cfg,doc,etag,chartDiskAtRequest=plannerChartDisk,re
   const slim=slimPrices(doc),usdFuturesCalendar=futuresMarginCalendar(doc.usdFuturesCalendar,
     priceData?.marginCalendarRepo===cfg.repo?priceData?.usdFuturesCalendar:null,slim.updatedAt),
     next={...(typeof goldEstimate==="object"?goldEstimate.attach(slim,doc):slim),usdFuturesCalendar,
+      futuresPnlCollectedAt:typeof futuresPnlProofStamp==="function"?futuresPnlProofStamp(doc.updatedAt):null,
       usdFuturesSettlements:typeof futuresPnlSettlements==="function"?futuresPnlSettlements(doc.usdFuturesSettlements):{},marginCalendarRepo:cfg.repo,futuresRead:applied,futuresPoll:observed,etag},plain=d=>JSON.stringify({...d,etag:"",futuresRead:undefined,futuresPoll:undefined}),changed=!priceData||plain(priceData)!==plain(next);
   const before=JSON.stringify(plannerCorporateActions());
   const tickers=plannerChartTickers(),charts=tickers.length?purchaseChartData.extract(doc,cfg.repo,etag,tickers):null;

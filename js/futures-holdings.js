@@ -80,7 +80,7 @@ function futuresPnlCurrentCheck(f,raw=futuresPnlRaw(f)){
 const futuresPnlCheckUsable=(check,month)=>!!check&&check.month<=month&&!(check.month===month&&check.blocked);
 // 전월 확인 뒤 보유가 그대로면 그 보유가 당월 월초 보유다. 확정 월초의 원값이 전월 확인과 다르면 서로
 // 받지 못한 두 기기가 월 경계 앞뒤로 보유를 바꾼 것이라(충돌 창에서 원격 선택 등) 어느 쪽도 증거가 아니다.
-const futuresPnlStartConflict=(check,month,start)=>!!check&&check.month<month&&futuresPnlVerifiedStart(start)&&
+const futuresPnlStartConflict=(check,month,start)=>!!check&&check.month<month&&start&&
   !futuresPnlMatch(start.raw,check.raw);
 function futuresPnlBasisForCheck(raw,check,month,start){
   if(month<FUTURES_PNL_FIRST_MONTH||!futuresPnlCheckUsable(check,month)||futuresPnlStartConflict(check,month,start)||
@@ -90,7 +90,21 @@ function futuresPnlBasisForCheck(raw,check,month,start){
 }
 // 시세 파일 updatedAt은 수집기(GitHub 서버)가 수집할 때 쓴 시각이라 실제 시각의 하한이다.
 // 기기 시계는 앞서거나 늦을 수 있어 새 달이 시작됐다는 증거가 되지 못한다.
-const futuresPnlProvenAt=prices=>typeof prices?.updatedAt==="string"?Date.parse(prices.updatedAt):NaN;
+function futuresPnlTimestamp(value){
+  if(typeof value!=="string")return NaN;
+  const match=/^(?!0000)(\d{4}-\d\d-\d\d)T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+  if(!match)return NaN;
+  const day=Date.parse(match[1]+"T00:00:00Z");
+  return Number.isFinite(day)&&futuresUtcDay(day)===match[1]?Date.parse(value):NaN;
+}
+// 옛 시세 캐시는 원본의 배열 등을 문자열로 바꿨으므로 새로 확인할 때까진 증거가 아니다.
+const futuresPnlProofStamp=value=>Number.isFinite(futuresPnlTimestamp(value))?value:null;
+const futuresPnlProvenAt=prices=>{
+  if(!prices)return NaN;
+  const cached=prices.format!==undefined||Object.hasOwn(prices,"repo")||Object.hasOwn(prices,"marginCalendarRepo");
+  const stamp=cached?prices.futuresPnlCollectedAt:prices.updatedAt;
+  return stamp===prices.updatedAt?futuresPnlTimestamp(stamp):NaN;
+};
 const futuresPnlProvenMonth=prices=>{const at=futuresPnlProvenAt(prices);return Number.isFinite(at)?futuresPnlMonthNow(at):"";};
 // 변경된 원값만 확인 이력을 기록한다. 12월 시작점은 승인된 수동 이관만 인정한다.
 // 기록할 달은 기기 달과 수집 시각의 달 중 늦은 달이다. 전월 확인으로 새 달 월초를 열 때는 수집 시각이
@@ -141,7 +155,11 @@ function futuresPnlMerge(next,local,remote,base,preferLocal){
   const l=futuresPnlStartsOf(local),r=futuresPnlStartsOf(remote),b=futuresPnlStartsOf(base);
   const months=[...new Set([...Object.keys(l),...Object.keys(r),...Object.keys(b)])].sort().reverse();
   const nowMonth=futuresPnlMonthNow(Date.now()),raw=futuresPnlRaw(next);
+  const observations=[local,remote].map(f=>({check:futuresPnlCurrentCheck(f),starts:futuresPnlStartsOf(f)}));
+  const matching=observations.filter(({check})=>check&&futuresPnlMatch(check.raw,raw));
+  const rankMonth=matching.reduce((m,{check})=>check.month>m?check.month:m,nowMonth);
   const starts={};
+  let contradicted,unproven=false;
   for(const month of months){
     if(Object.keys(starts).length>=3)break;
     const candidates=[b[month],r[month],l[month]].filter(Boolean);
@@ -152,7 +170,21 @@ function futuresPnlMerge(next,local,remote,base,preferLocal){
       return view&&!view.start&&futuresPnlMatch(raw,view.basis);
     }))continue;
     const pool=confirmed.length?confirmed:candidates;
-    const first=futuresPnlVerifiedStart(b[month])?b[month]:pool.reduce((a,x)=>x.at<a.at?x:a);
+    const earliest=points=>points.reduce((a,x)=>x.at<a.at||
+      x.at===a.at&&JSON.stringify(x.raw)<JSON.stringify(a.raw)?x:a);
+    // 공통 확정 원값은 보호한다. 원값이 같으면 이미 저장소에 있는 at을 유지하여
+    // 각 기기가 자신의 공통 시각만 되살리는 반복 게시를 막는다.
+    let first=futuresPnlVerifiedStart(b[month])?b[month]:earliest(pool);
+    if(month===rankMonth&&futuresPnlVerifiedStart(first)){
+      const active=observations.filter(({check,starts:s})=>check?.month===month&&!check.blocked&&
+        futuresPnlVerifiedStart(s[month]));
+      const own=active.filter(({check})=>futuresPnlMatch(check.raw,raw)).map(o=>o.starts[month]);
+      // 서로 다른 당월 편집의 시작점은 선택된 최종 보유를 확인한 쪽에만 붙인다.
+      if(active.length>1&&!futuresPnlMatch(active[0].starts[month].raw,active[1].starts[month].raw)&&own.length===1)first=own[0];
+      unproven=own.length>1&&!futuresPnlMatch(own[0].raw,own[1].raw);
+      contradicted=matching.map(o=>o.check).find(c=>futuresPnlStartConflict(c,month,first));
+    }
+    if(pool.includes(r[month])&&futuresPnlMatch(r[month].raw,first.raw))first=r[month];
     const same=x=>futuresPnlVerifiedStart(x)===futuresPnlVerifiedStart(first)&&futuresPnlMatch(x?.raw,first.raw);
     const baseValues=same(b[month])?b[month].settlements||{}:{};
     const valuesL=same(l[month])?l[month].settlements||{}:baseValues;
@@ -163,21 +195,24 @@ function futuresPnlMerge(next,local,remote,base,preferLocal){
       if(value!==undefined)settlements[key]=value;
     }
     const {settlements:unused,...point}=first;
+    // 다른 보유의 증거와 섞였으면 원값·예비값 사본만 남기고 확정 근거로 쓰지 않는다.
+    if(month===rankMonth&&(contradicted||unproven))delete point.confirmed;
     starts[month]={...point,...(Object.keys(settlements).length?{settlements}:{})};
   }
   const result={...next};
   delete result.monthPnlStarts;delete result.monthPnlCheck;
   if(Object.keys(starts).length)result.monthPnlStarts=starts;
-  const checks=[remote,local].map(f=>futuresPnlCurrentCheck(f)).filter(c=>c&&futuresPnlMatch(c.raw,raw));
   // 선택된 보유·시작점으로 계산에 쓰이는 확인을 먼저 고른다. 같은 순위끼리만 최근 월을 우선한다.
   // 순위는 이 기기 달과 후보 중 가장 늦은 달 가운데 늦은 쪽에서 매긴다. 월 경계에서 기기 시계가
   // 엇갈려도 두 기기가 같은 확인을 골라 번갈아 게시하지 않는다. 앞선 시계의 차단은 그달에 쓸 수
   // 없어 같은 원값의 앞 달 확인에 밀리고, 홀로 남은 미래 확인은 기록에 남아도 그달 전에는
   // futuresPnlCheckUsable이 계산·확인 근거로 쓰지 않는다.
-  const rankMonth=checks.reduce((m,c)=>c.month>m?c.month:m,nowMonth);
-  const usable=c=>!!futuresPnlBasisForCheck(raw,c,rankMonth,starts[rankMonth]);
-  const check=checks.sort((a,b)=>Number(usable(b))-Number(usable(a))||
-    b.month.localeCompare(a.month)||Number(!!a.blocked)-Number(!!b.blocked))[0];
+  const usable=({check,starts:s})=>!!futuresPnlBasisForCheck(raw,check,rankMonth,starts[rankMonth])&&
+    (check.month<rankMonth||futuresPnlVerifiedStart(s[rankMonth])&&futuresPnlMatch(s[rankMonth].raw,starts[rankMonth]?.raw));
+  const ranked=matching.sort((a,b)=>Number(usable(b))-Number(usable(a))||
+    b.check.month.localeCompare(a.check.month)||Number(!!a.check.blocked)-Number(!!b.check.blocked))[0];
+  const check=contradicted||(ranked&&(unproven||ranked.check.month===rankMonth&&!ranked.check.blocked&&
+    futuresPnlVerifiedStart(starts[rankMonth])&&!usable(ranked)?{month:rankMonth,raw,blocked:true}:ranked.check));
   if(check)result.monthPnlCheck=check;
   return result;
 }
