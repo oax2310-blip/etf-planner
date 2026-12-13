@@ -497,7 +497,7 @@ function pickPurchase(plans=purchaseItems().filter(({it})=>it.buyPlan)){
 }
 // 분할매도와 같은 제목·시세·자산 배분 순서. 자산 배분 줄은 연결된 전체 계좌 합계 비중(아래 보유 목록 요약과 같은 값)이라 꼬리표·계좌 글자 없이 쓰고, 목표 도달·까지·초과 글자는 분할매도·재매수 줄(alloc-link.js line)과 같다. 계획 선택·화면 표시로 저장 필드를 만들지 않는다. 목표 출처 표시는 alloc-link.js 줄과 같다(옛 계획 목표만 '계획 목표').
 const TARGET_SCOPE={section:" (소분류)",plan:" (계획 목표)"};
-const MOBILE_TARGET_SCOPE={section:"소분류 목표",plan:"계획 목표"};
+const SUMMARY_TARGET_SCOPE={section:"소분류 목표",plan:"계획 목표"};
 const targetSum=list=>Math.round(list.reduce((n,v)=>n+v,0)*1e8)/1e8;
 // 목표를 누르면 같은 자리에서 곧바로 목표 [  ] % 인라인 입력칸과 1줄 안내가 열린다(추가·완료 버튼 없음).
 // 한 계좌에만 목표가 있으면 그 항목(holder)을 수정하고, 비어 있으면 계획 항목(it)에 저장한다. 이미 두 계좌 이상에 나뉜 기존 기록은 합계를 표시하며 수정·비우기 전에 확인 후 holder 한 곳에 합치고 나머지 target을 지운다. 소분류·옛 목표를 임의로 바꾸지 않는다.
@@ -533,12 +533,12 @@ function purchaseTargetInline(it,s,target,scope,weight=""){
   };
 }
 // 제목의 목표 줄·안내·경고 조각. 제목(매수대기)과 요약 카드(돌파·직접 입력)가 같은 값을 쓴다.
-function purchaseTargetParts({g,it},s,entry=quoteOf(it),mobileWeight=false){
+function purchaseTargetParts({g,it},s,entry=quoteOf(it),showSummaryWeight=false){
   const {pct,target,gap,scope}=purchaseAllocationSummary(doc.allocation,prices,it,it.buyPlan,s);
   const name=planTitleName(it,s),head=stockNames.titleParts(name); // 카드 이름이 있으면 계획 이름으로, 없으면 매수 반영 대상 종목 이름. 이름 끝 괄호는 제목 꼬리표로(규칙은 stock-names.js titleParts)
   const twin=linkedPlans(it,s).filter(r=>r.it!==it); // 새 계획 창이 막기 전에 만든 같은 종목의 중복 계획은 합치지 않고 알리기만 한다.
-  const weight=mobileWeight?`<span class="bp-weight">${fixed1.format(pct)}% / ${pc(target)}</span>`:"";
-  const weightScope=mobileWeight?MOBILE_TARGET_SCOPE[scope]:"";
+  const weight=showSummaryWeight?`<span class="bp-weight">${fixed1.format(pct)}% / ${pc(target)}</span>`:"";
+  const weightScope=showSummaryWeight?SUMMARY_TARGET_SCOPE[scope]:"";
   const {control,hint}=purchaseTargetInline(it,s,target,scope,weight);
   const gapText=target===null?"":gap===null?"":Math.abs(gap)<.5?" · 목표 도달":gap>0?` · 목표까지 ${man(gap)}`:` · 목표 초과 ${man(-gap)}`;
   const targetText=target!==null?` / ${control}${gapText}`:` · ${control}`;
@@ -568,8 +568,8 @@ function waitCard({g,it},s,notes){
 // 매수대기 계획은 제목·연결 보유·대기 카드를 그대로 쓴다. 여기 화면은 표시만 하며 저장 기록에 필드를 만들지 않는다.
 const bpSign=v=>v>0?"+":v<0?"−":"",bpRound1=v=>v===null?null:Math.sign(v)*Math.round(Math.abs(v)*10)/10||0; // 소수 첫째 자리로 보이는 값은 그 반올림 값으로 부호·색을 정한다(−0% 방지)
 const bpShort=t=>String(t||"").replace(/(\d+)(일|주|월)선$/,"$1$2"); // x축 글자: 25일선 → 25일(시선·직접 이름은 그대로)
-// 모바일 요약: 비중 환산 오차만 도달로 보고, 실제 초과는 로즈, 90%부터는 민트. 목표 0%는 보유가 있을 때만 트랙을 채운다.
-// 데스크톱의 0.5만원 도달 범위는 유지한다. 모바일에서 미달액이 소수 첫째 자리에서 0만원이 되면 0.1만원 미만으로 표시한다.
+// 요약 카드: 비중 환산 오차만 도달로 보고, 실제 초과는 로즈, 90%부터는 민트. 목표 0%는 보유가 있을 때만 트랙을 채운다.
+// 매수대기 제목 줄의 0.5만원 도달 범위는 유지한다. 요약 카드에서 미달액이 0만원으로 반올림되면 0.1만원 미만으로 표시한다.
 function purchaseWeightStatus({pct,target,gap}){
   if(gap===null)return {tone:"",progress:0,text:""};
   const excess=pct-target,atTarget=Math.abs(excess)<=1e-12*Math.max(Math.abs(pct),Math.abs(target));

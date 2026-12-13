@@ -2240,7 +2240,7 @@ test('분할매수 본문 밖 입력은 같은 data 속성이 있어도 계좌 �
 });
 
 
-test('모바일 요약의 비중 트랙과 배지는 같은 전체 계좌 비중을 읽고 목표 차이를 표시한다',()=>{
+test('요약 카드의 비중 트랙과 배지는 같은 전체 계좌 비중을 읽고 목표 차이를 표시한다',()=>{
   const r=setup();
   r.doc.allocation.total=1000;
   r.item.target=20;
@@ -2269,7 +2269,7 @@ test('모바일 요약의 비중 트랙과 배지는 같은 전체 계좌 비중
   assert.equal(r.inputs('[data-purchase-target]').length,1);
 });
 
-test('모바일 비중이 목표와 같은 금액이면 비중 환산 오차와 무관하게 민트·100%·목표 도달로 표시한다',()=>{
+test('요약 카드 비중이 목표와 같은 금액이면 비중 환산 오차와 무관하게 민트·100%·목표 도달로 표시한다',()=>{
   const r=setup({manual:true});
   r.doc.allocation.total=1000;
   for(const target of [7,14,28,29,55,56,57,58]){
@@ -2284,9 +2284,37 @@ test('모바일 비중이 목표와 같은 금액이면 비중 환산 오차와 
   }
 });
 
-test('모바일 목표 범위는 소분류·기존 계획만 표시하고 종목 목표와 목표 미입력에는 표시하지 않는다',()=>{
-  assert.equal(cssRule('css/purchases.css','.bp-weight-track,.bp-weight,.bp-weight-scope,.bp-gap').display,'none');
-  assert.equal(cssRule('css/purchases.css','.bp-weight-scope','@media(max-width:700px)').display,'block');
+test('비중 요약은 PC·폰 공통 그리드에서 보이고 기존 회차·목표 줄은 숨긴다',()=>{
+  const css='css/purchases.css';
+  const display=selector=>cssRule(css,selector).display;
+  for(const [selector,value] of [
+    ['.bp-overview','grid'],['.bp-weight-track','block'],['.bp-weight','inline-block'],
+    ['.bp-weight-scope','block'],['.bp-meta-line','flex'],['.bp-gap','block'],
+    ['.bp-overview :is(.bp-count,.bp-bar,.bp-gap-desktop,.target-display)','none'],
+    ['.bp-goal .purchase-target-inline:focus-within .bp-weight','none'],
+  ])assert.equal(display(selector),value,selector);
+  assert.equal(cssRule(css,'.bp-weight-track').height,'3px');
+  assert.match(cssRule(css,'.bp-weight-track.has-target::before').background,/^radial-gradient/);
+  assert.equal(cssRule(css,'.bp-weight-track::after').width,'var(--bp-weight-progress)');
+  assert.equal(cssRule(css,':root[data-theme=dark] .bp-sum')['--bp-weight-gap'],'#93c5fd');
+  assert.equal(cssRule(css,'.bp-dd','@media(min-width:701px)').display,'none');
+  assert.equal(cssRule(css,'.bp-goal .purchase-target-inline:hover .bp-weight',
+    '@media(min-width:701px) and (hover:hover) and (pointer:fine)')['text-decoration'],'underlinedashed');
+  const r=setup();
+  assert.match(r.html(),/class="purchase-fold-label">매수 완료/);
+});
+
+test('매수대기 제목의 공통 비중·목표 입력은 요약 카드 전용 숨김의 영향을 받지 않는다',()=>{
+  const r=setup({wait:'25선',ma:{'25선':9800}});
+  r.doc.allocation.total=1000;r.item.target=20;r.render();
+  const html=r.html();
+  assert.match(html,/class="alloc-link"[^>]*><span>현재 1% \/ <label class="purchase-target-inline"/);
+  assert.match(html,/class="target-display">목표 20%<\/span>/);
+  assert.doesNotMatch(html,/class="bp-(overview|weight|weight-track)\b/);
+  assert.equal(r.inputs('[data-purchase-target]').length,1);
+});
+
+test('요약 카드 목표 범위는 소분류·기존 계획만 표시하고 종목 목표와 목표 미입력에는 표시하지 않는다',()=>{
   for(const manual of [true,false]){
     const r=setup({manual});
     r.doc.allocation.total=1000;
@@ -2318,7 +2346,7 @@ test('모바일 목표 범위는 소분류·기존 계획만 표시하고 종목
   }
 });
 
-test('모바일 비중의 실제 소액 미달은 0만원 없이, 소액 초과는 초과로 표시한다',()=>{
+test('요약 카드 비중의 실제 소액 미달은 0만원 없이, 소액 초과는 초과로 표시한다',()=>{
   const r=setup({manual:true});
   r.doc.allocation.total=1000;
   r.item.target=20;
