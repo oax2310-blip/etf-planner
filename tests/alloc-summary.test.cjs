@@ -211,7 +211,63 @@ const stockAsset = extra => alloc({groups:[{id:'g',classId:'kr',items:[{id:'stoc
   cash:[{id:'cash',amount:2500000,currency:'KRW',name:'일반 현금'},{id:'fdeposit',amount:500000,currency:'KRW',name:'가상 예수금',minus:true}],...extra});
 const stockQuotes = {stocks:{'111111':{kind:'국내',asOf:'2026-12-04',close:11000}}};
 
-test('자산 손익의 원화 합계는 여러 월물·옛 매수 보유분, 위탁증거금 분모를 쓰고 총자산·현금은 불변',()=>{
+
+const displayedRate = card => card.match(/<span class="sr-only">총자산 대비<\/span><b class="[^"]*">([^<]+)<\/b>/)?.[1];
+
+test('보유 손익률의 기준 총자산은 직접 입력 우선, 없으면 시가 기준 투자와 현금의 합',()=>{
+  for(const [total,rate] of [[1000,'+0.1%'],[null,'+0.47%']]){
+    const html=page(stockAsset({total}),stockQuotes,'#alloc'),card=profitCard(html);
+    assert.equal(displayedRate(card),rate);
+    const basis='손익률은 기준 총자산 대비입니다.';
+    assert.ok(card.includes(basis));
+    assert.doesNotMatch(card,/투자 대비|매입금액 기준|<b[^>]*>\+10%/);
+    assert.ok(html.match(/<p class="footnote">.*<\/p>/)?.[0].includes(basis));
+    assert.doesNotMatch(html.replace(card,''),/총자산 대비<\/span><b/,'그룹·분류·종목에는 추가하지 않음');
+  }
+});
+
+test('보유 손익률에 달러 원화 환산을 적용하고 환율이 없으면 대기',()=>{
+  const data=alloc({groups:[{id:'u',classId:'us',items:[{id:'foreign',name:'합성 달러',ticker:'FAKEA',shares:2,averagePrice:100}]}]});
+  const q={stocks:{FAKEA:{kind:'해외',asOf:'2026-12-04',close:120}}};
+  const card=profitCard(page(data,{...q,fx:{close:1250}},'#alloc'));
+  assert.match(card,/\+50,000원/);
+  assert.match(card,/달러 손익은 현재 환율 1,250원으로 환산/);
+  assert.doesNotMatch(card,/달러 손익·매입금액/);
+  assert.equal(displayedRate(card),'+0.5%');
+  const pending=profitCard(page(data,q,'#alloc'));
+  assert.match(pending,/환율 대기/);
+  assert.equal(displayedRate(pending),'—');
+});
+
+test('보유 손익률의 0 이하·없는 기준과 계산 가능 종목 없음은 수익률을 추측하지 않는다',()=>{
+  let ctx;
+  for(const amount of [110000,120000]){
+    const card=profitCard(page(stockAsset({total:null,cash:[{amount,currency:'KRW',minus:true}]}),stockQuotes,'#alloc',{capture:h=>{ctx=h.ctx;}}));
+    assert.equal(displayedRate(card),'—');
+  }
+  const profit={eligible:1,count:1,currencies:new Map([['KRW',{currency:'KRW',profit:10000,cost:100000}]]),items:new Map()};
+  assert.equal(ctx.profitTotalA(profit,null,null,undefined).assetRate,null);
+  const empty=profitCard(page(stockAsset({groups:[]}),null,'#alloc'));
+  assert.match(empty,/평균매수가와 보유 수량을 입력/);
+  assert.equal(displayedRate(empty),undefined);
+  const flat=profitCard(page(stockAsset(),{stocks:{'111111':{kind:'국내',asOf:'2026-12-04',close:10000}}},'#alloc'));
+  assert.equal(displayedRate(flat),'0%','실제 손익이 0이면 0%');
+});
+
+test('합계 카드의 긴 수익률만 축약하고 원래 숫자와 부호를 보존한다',()=>{
+  const prices={stocks:{'111111':{kind:'국내',asOf:'2026-12-04',close:1}}};
+  const data=stockAsset({total:0.0001,groups:[{id:'g',classId:'kr',items:[{id:'i',name:'합성',ticker:'111111',shares:1,averagePrice:99999990001}]}]});
+  const card=profitCard(page(data,prices,'#alloc'));
+  assert.match(card,/−99,999,990,000원/);
+  assert.match(card,/title="−9,999,999,000,000%"><span class="sr-only">−9,999,999,000,000%<\/span><span aria-hidden="true">−9\.999999조%<\/span>/);
+  let ctx;
+  page(data,prices,'#alloc',{capture:h=>{ctx=h.ctx;}});
+  assert.match(ctx.profitTotalRateA(9.999999e120),/aria-hidden="true">≈\+1\.000e\+121%/);
+  assert.equal(ctx.profitTotalRateA(0),'<b class="">0%</b>');
+  assert.equal(ctx.profitTotalRateA(null),'<b class="">—</b>');
+});
+
+test('자산 손익은 여러 월물·옛 매수 보유분을 합산하되 위탁증거금은 총자산 분모에서 제외',()=>{
   const data=stockAsset(),before=page(data,stockQuotes,'#alloc');
   const withFutures=fixture=>page(data,stockQuotes,'#alloc',{futures:monthlyFixture(fixture),prices:foreignPrices()});
   const html=withFutures(futureHoldings),card=profitCard(html);
@@ -219,9 +275,11 @@ test('자산 손익의 원화 합계는 여러 월물·옛 매수 보유분, 위
   assert.match(card,/달러선물 포함/);
   assert.equal((card.match(/원화 합계/g)||[]).length,1);
   assert.match(card,/\+1,110,000원/,'근월물 동일 시세로 보유 3계약 + 옛 매수 1계약, 정산·편입·미체결분 제외');
-  assert.match(card,/\+38\.74%/,'(110만원+1만원) ÷ (55,300,000 × 5% + 100,000)');
+  assert.equal(displayedRate(card),'+11.1%','손익은 동일, 총자산 분모에서 증거금 제외');
+  const automatic=profitCard(page(stockAsset({total:null}),stockQuotes,'#alloc',{futures:monthlyFixture(futureHoldings),prices:foreignPrices()}));
+  assert.equal(displayedRate(automatic),'+52.61%','미입력 기준은 211만원, 증거금 미포함');
   assert.match(card,/계산 가능 2 \/ 보유 2개/);
-  assert.equal((card.match(/달러선물/g)||[]).length,1,'정상이면 카드 머리에서만 달러선물 포함 표시');
+  assert.equal((card.match(/달러선물 포함/g)||[]).length,1,'정상이면 카드 머리에서만 달러선물 포함 표시');
   assert.doesNotMatch(html,retiredCopy);
   assert.match(html,/달러선물 증거금은 비중·합계에 넣지 않고, 이번 달 손익만 보유 평가손익 합계에 더합니다\./);
   const row=futuresCard(html);
@@ -239,6 +297,7 @@ test('자산 손익의 원화 합계는 여러 월물·옛 매수 보유분, 위
   assert.equal(profitCard(withFutures({...futureHoldings,positions:[...futureHoldings.positions,placeholder]})),card);
   const missingCost=profitCard(withFutures({...futureHoldings,positions:[...futureHoldings.positions,{...placeholder,contracts:1}]}));
   assert.match(missingCost,excludedNote);
+  assert.equal(displayedRate(missingCost),'+0.1%');
   const cashEdit=stockAsset({cash:[{id:'fdeposit',amount:500000,currency:'KRW',name:'다른 이름',minus:false}]});
   assert.equal(profitCard(page(cashEdit,stockQuotes,'#alloc',{futures:monthlyFixture(futureHoldings),prices:foreignPrices()})),card);
   const strategy=page(data,stockQuotes,'#strategy',{futures:monthlyFixture(futureHoldings),prices:foreignPrices()});
@@ -253,22 +312,23 @@ test('증거금률 없음·형식 오류와 근월물 시세 누락은 선물 �
     const futures={...futureHoldings,marginRateRecord:record};
     const card=profitCard(page(stockAsset(),stockQuotes,'#alloc',{futures,prices:foreignPrices()}));
     assert.match(card,excludedNote);
-    assert.match(card,/\+10,000원.*\+10%/);
+    assert.match(card,/\+10,000원/);assert.equal(displayedRate(card),'+0.1%');
     assert.match(card,/계산 가능 1 \/ 보유 2개/);
   }
   for(const prices of [null,{futures:{'202701':foreignPrices().futures['202701']}},foreignPrices(0)]){
     const card=profitCard(page(stockAsset(),stockQuotes,'#alloc',{futures:futureHoldings,prices}));
     assert.match(card,excludedNote);
-    assert.match(card,/\+10,000원.*\+10%/);
+    assert.match(card,/\+10,000원/);assert.equal(displayedRate(card),'+0.1%');
   }
   const zeroHtml=page(stockAsset(),stockQuotes,'#alloc',{futures:{...futureHoldings,positions:[{month:'202612',contracts:0}],levels:[]},prices:foreignPrices()}),zero=profitCard(zeroHtml);
-  assert.match(zero,/계산 가능 1 \/ 보유 1개/);assert.doesNotMatch(zero,/달러선물/);assert.equal(futuresCard(zeroHtml),undefined);
+  assert.match(zero,/계산 가능 1 \/ 보유 1개/);assert.doesNotMatch(zero,/달러선물 포함|달러선물은 손익 계산 전/);assert.equal(futuresCard(zeroHtml),undefined);
 });
 
-test('선물만 보유해도 원화 합계와 위탁증거금을 넘는 손실률을 그대로 표시',()=>{
+test('선물만 보유하면 원화 합계와 선물 카드의 기존 손실률은 유지',()=>{
   const html=page(stockAsset({groups:[]}),null,'#alloc',{futures:monthlyFixture(futureHoldings),prices:foreignPrices(1200)}),card=profitCard(html);
   assert.match(futuresCard(html),/이번 달 <b class="profit-loss">−730만원<\/b><b class="profit-loss">−264\.01%/);
-  assert.match(card,/−7,300,000원/);assert.match(card,/−264\.01%/);
+  assert.match(card,/−7,300,000원/);
+  assert.equal(displayedRate(card),'—','계산 가능한 종목은 없으므로 기존 선물 합계만 유지');
   assert.match(card,/계산 가능 1 \/ 보유 1개/);
 });
 
@@ -291,7 +351,7 @@ test('갱신 실패 표식이 없어도 오래된 달러선물 시세는 기준�
     const prices=foreignPrices(),quote=prices.futures['202612'];
     quote.asOf=new Date(Date.parse('2026-12-11T10:00:00Z')-ago*864e5).toISOString().slice(0,10);
     const html=page(stockAsset(),stockQuotes,'#alloc',{futures:monthlyFixture(futureHoldings),prices}),card=profitCard(html),row=futuresCard(html);
-    assert.match(card,/\+1,110,000원.*\+38\.74%/);
+    assert.match(card,/\+1,110,000원/);assert.equal(displayedRate(card),'+11.1%');
     if(ago>3)assert.ok(row.includes(`지난 시세 ${md(quote.asOf)}`),`${ago}일 지난 기준일 안내`);
     else assert.doesNotMatch(row,/지난 시세/);
     assert.doesNotMatch(card,/지난 시세/);
@@ -319,7 +379,7 @@ test('다섯 가지 제외 이유는 종목 줄과 카드가 함께 보이며 �
     const html=page(stockAsset(),stockQuotes,'#alloc',{futures,prices}), card=profitCard(html), row=futuresCard(html);
     assert.match(card,excludedNote);
     assert.doesNotMatch(html,retiredCopy);
-    assert.match(card,/계산 가능 1 \/ 보유 2개/);assert.match(card,/\+10,000원.*\+10%/);
+    assert.match(card,/계산 가능 1 \/ 보유 2개/);assert.match(card,/\+10,000원/);assert.equal(displayedRate(card),'+0.1%');
     assert.ok(row.includes(`<span class="group-profit">${label}</span>`),label);
     assert.doesNotMatch(row,/이번 달 <b/);
     assert.ok(row.includes(`<b>${cost}</b> · 위탁증거금`),label);
@@ -397,7 +457,7 @@ test('확인되는 월물은 옛 매수 기록이 깨져도 남기되 손익과 
     assert.match(row,/<b>—<\/b> · 위탁증거금/);
     assert.doesNotMatch(row,/월물 밖|위탁증거금 [0-9]|이번 달 <b/);
     assert.match(card,excludedNote);
-    assert.match(card,/\+10,000원.*\+10%/);
+    assert.match(card,/\+10,000원/);assert.equal(displayedRate(card),'+0.1%');
     assert.match(card,/id="allocFuturesMarginCheck"[^>]*><br><span>증거금률 확인 필요/);
   }
   assert.equal(futuresCard(page(stockAsset(),stockQuotes,'#alloc',{futures:{...scoped,positions:[{month:'202612',contracts:0}]},prices:foreignPrices()})),undefined);
