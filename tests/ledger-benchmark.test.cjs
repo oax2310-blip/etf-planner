@@ -162,7 +162,7 @@ test('수집 자료는 형식·지수·통화를 확인해 종가만 남기고, 
 });
 
 // 연도별 요약 화면: 자산 현황 스크립트(assets.js·assets-ledger.js 등)를 가상 DOM으로 불러 월별 손익 탭만 그린다.
-function ledgerPage(data,now,ui=null,fetcher=null){
+function ledgerPage(data,now,ui=null,fetcher=null,tab="ledger"){
   class SystemDate extends Date{constructor(...args){super(...(args.length?args:[now]));}static now(){return now;}}
   const nodes=new Map(),storage=new Map();
   const node=id=>{if(!nodes.has(id))nodes.set(id,{dataset:{},hidden:false,innerHTML:'',textContent:'',classList:{toggle(){}},querySelector:sel=>node(`${id}:${sel}`),setAttribute(){},getAttribute(){}});return nodes.get(id);};
@@ -171,7 +171,7 @@ function ledgerPage(data,now,ui=null,fetcher=null){
   const store={doc:data,prices:null,status:{state:'off'},config:()=>null,recovery:()=>[],subscribe(){},start(){},saveSection(){throw Error('조회만으로 저장하면 안 된다');}};
   const ctx=vm.createContext({Date:SystemDate,document,assetStore:store,splitNotices:{initialize(){}},crypto:require('node:crypto').webcrypto,
     localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,String(v))},addEventListener(){},setInterval(){},setTimeout:fn=>{fn();return 1;},
-    location:{hash:'#ledger'},history:{replaceState(){}},scrollTo(){}});
+    location:{hash:'#'+tab},history:{replaceState(){}},scrollTo(){}});
   if(fetcher)ctx.fetch=fetcher;
   if(ui)storage.set('etf-planner-assets-ui',JSON.stringify({tab:'ledger',...ui}));
   vm.runInContext(['js/ma-ladder.js','js/data-validation.js','js/assets-calc.js','js/ledger-benchmark.js','js/money-input.js','js/assets.js','js/assets-ledger.js','js/assets-savings.js','js/assets-installments.js','js/assets-start.js'].map(read).join('\n;\n'),ctx);
@@ -1130,6 +1130,41 @@ test('금 월말은 페이지당 한 번 no-cache로 읽고 가짜 GLDM 자료�
   includes(cells[2],'금 누적');includes(cells[2],expected.toFixed(2)+'%');includes(cells[2],'차이 '+((1.01**9-1)*100-expected).toFixed(2)+'%p');
   assert.equal(requests.filter(r=>r.url==='data/gold-etf.json').length,1,'다시 그려도 요청을 반복하지 않는다');
   assert.equal(JSON.stringify(data),before,'자료 조회만으로 투자 기록을 바꾸지 않는다');assert.doesNotMatch(page.html,/LBMA/);
+});
+
+test('배분의 진행 중 요청과 공유하면서 월별 손익 첫 조회는 두 지수의 새 월말 자료를 따로 확인한다',async()=>{
+  const data={version:1,ledger:{savedAt:'',years:[yearOf(2026,Array(11).fill(1))]}};
+  const symbols={'data/sp500-tr.json':'^SP500TR','data/gold-etf.json':'GLDM'};
+  const requests=[], deliver=[];
+  const page=ledgerPage(data,new Date(2026,11,14).getTime(),{ledgerBench:'both'},(url,options)=>{
+    const first=!requests.includes(url);requests.push(url);assert.equal(options.cache,'no-cache');
+    const raw={schemaVersion:1,symbol:symbols[url],currency:'USD',
+      yearEnd:[{year:2025,date:'2025-12-31',close:85}],
+      monthEnd:[{ym:first?'2026-10':'2026-11',date:first?'2026-10-30':'2026-11-30',close:104}],
+      latest:{date:first?'2026-12-11':'2026-12-14',close:108}};
+    const response={ok:requests.length<=4,json:async()=>raw};
+    return first?new Promise(resolve=>deliver.push(()=>resolve(response))):Promise.resolve(response);
+  },'strategy');
+  const run=source=>vm.runInContext(source,page.ctx), drain=()=>new Promise(resolve=>setImmediate(resolve));
+  const gold='data/gold-etf.json', sp='data/sp500-tr.json';
+  run('ui.tab="alloc";refreshAllocBenchmarks();');
+  deliver[0]();await drain(); // S&P 500은 배분에서 끝났고 금은 아직 진행 중이다.
+  run('openTab("ledger");renderLedger();');
+  assert.deepEqual(requests,[sp,gold,sp],'완료한 쪽만 재요청하고 진행 중인 금 요청을 중복하지 않는다');
+  deliver[1]();await drain();
+  assert.deepEqual(requests,[sp,gold,sp,gold],'각 지수는 월별 손익에서 한 번씩 검증한다');
+  const current=benchmarkCells(benchmarkHtml(page.html),'benchmark-ytd-cells');
+  assert.equal(current.length,3);assert.doesNotMatch(current[1]+current[2],/반영 전/);
+  assert.equal(run("sp500Data.monthEnd['2026-11'].close"),104);
+  assert.equal(run("goldData.monthEnd['2026-11'].close"),104);
+  run('openTab("strategy");openTab("ledger");renderLedger();');
+  assert.equal(requests.length,4,'월별 확인 성공 캐시를 재사용한다');
+  await run('ui.tab="alloc";Promise.all([loadSp500(true),loadGold(true)]);');
+  assert.equal(requests.length,6,'배분에선 계속 재조회한다');
+  run('openTab("ledger");');
+  assert.equal(requests.length,6,'배분 오류가 월별 손익의 성공 상태를 무효화하지 않는다');
+  assert.doesNotMatch(page.html,/월말 자료 실패/);
+  assert.equal(JSON.parse(page.storage.get('etf-planner-assets-ui')).ledgerBench,'both');
 });
 
 test('다른 탭에서 도착한 금 자료는 다시 그리지 않고 금 자료 실패·잘못된 형식은 상수로 조용히 비교한다',async()=>{
