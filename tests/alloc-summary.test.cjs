@@ -231,6 +231,8 @@ test('보유 손익률에 달러 원화 환산을 적용하고 환율이 없으�
   const q={stocks:{FAKEA:{kind:'해외',asOf:'2026-12-04',close:120}}};
   const card=profitCard(page(data,{...q,fx:{close:1250}},'#alloc'));
   assert.match(card,/\+50,000원/);
+  assert.match(card,/달러 손익은 현재 환율 1,250원으로 환산/);
+  assert.doesNotMatch(card,/달러 손익·매입금액/);
   assert.equal(displayedRate(card),'+0.5%');
   const pending=profitCard(page(data,q,'#alloc'));
   assert.match(pending,/환율 대기/);
@@ -250,6 +252,19 @@ test('보유 손익률의 0 이하·없는 기준과 계산 가능 종목 없음
   assert.equal(displayedRate(empty),undefined);
   const flat=profitCard(page(stockAsset(),{stocks:{'111111':{kind:'국내',asOf:'2026-12-04',close:10000}}},'#alloc'));
   assert.equal(displayedRate(flat),'0%','실제 손익이 0이면 0%');
+});
+
+test('합계 카드의 긴 수익률만 축약하고 원래 숫자와 부호를 보존한다',()=>{
+  const prices={stocks:{'111111':{kind:'국내',asOf:'2026-12-04',close:1}}};
+  const data=stockAsset({total:0.0001,groups:[{id:'g',classId:'kr',items:[{id:'i',name:'합성',ticker:'111111',shares:1,averagePrice:99999990001}]}]});
+  const card=profitCard(page(data,prices,'#alloc'));
+  assert.match(card,/−99,999,990,000원/);
+  assert.match(card,/title="−9,999,999,000,000%"><span class="sr-only">−9,999,999,000,000%<\/span><span aria-hidden="true">−9\.999999조%<\/span>/);
+  let ctx;
+  page(data,prices,'#alloc',{capture:h=>{ctx=h.ctx;}});
+  assert.match(ctx.profitTotalRateA(9.999999e120),/aria-hidden="true">≈\+1\.000e\+121%/);
+  assert.equal(ctx.profitTotalRateA(0),'<b class="">0%</b>');
+  assert.equal(ctx.profitTotalRateA(null),'<b class="">—</b>');
 });
 
 test('자산 손익은 여러 월물·옛 매수 보유분을 합산하되 위탁증거금은 총자산 분모에서 제외',()=>{
