@@ -46,27 +46,43 @@ function openTab(tab){
 }
 function render(){ if(ui.tab==="alloc"||ui.tab==="strategy") renderAlloc(ui.tab); if(ui.tab==="ledger") renderLedger(); if(ui.tab==="savings") renderSavings(); if(ui.tab==="installments") renderInstallments(); }
 // 시세·동기화로 다시 그릴 때 입력 중인 칸이 있으면 미룬다(쓰던 값이 지워지지 않게)
-let redrawLater = false, allocTotalSaving = false, allocIndexPointer = null;
+let redrawLater = false, allocTotalSaving = false, allocIndexGesture = null;
+let canceledAllocIndexPointer=null;
+const isAssetEditor=element=>element&&/^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName)&&!element.closest("dialog");
 function redrawIdle(){
   if(allocTotalSaving)return; // the edit schedules its own redraw after focus moves
   const active=document.activeElement;
-  const editing=active&&/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)&&!active.closest("dialog");
-  if(editing||(ui.tab==="alloc"&&allocIndexPointer!==null)){ redrawLater=true; return; }
+  if(isAssetEditor(active)||(ui.tab==="alloc"&&allocIndexGesture)){ redrawLater=true; return; }
   redrawLater=false;
   const refocusIndex=ui.tab==="alloc"&&active?.matches?.("button.alloc-index-pill");
   render();
   if(refocusIndex)el("allocView").querySelector("button.alloc-index-pill")?.focus({preventScroll:true});
 }
 document.addEventListener("focusout",()=>setTimeout(()=>{ if(redrawLater) redrawIdle(); },0));
-// 기존 버튼을 통해 click/취소가 끝나기 전에 비동기 자료가 버튼을 교체하지 않게 한다.
-function releaseAllocIndexPointer(e){
-  if(allocIndexPointer===null||(e.type!=="blur"&&e.pointerId!==allocIndexPointer))return;
-  allocIndexPointer=null;
+// 네이티브 click이 끝날 때까지 같은 버튼을 유지한다. hit test는 터치의 암묵 캡처와 무관한 실제 해제 위치다.
+function releaseAllocIndexGesture(e){
+  const gesture=allocIndexGesture;
+  if(!gesture||gesture.ending)return;
+  if(e.type!=="blur"){
+    if(gesture.kind==="key"?e.type!=="keyup"||e.key!==" ":e.pointerId!==gesture.id)return;
+  }
+  gesture.ending=true;
+  gesture.canceled=e.type==="blur"||e.type==="pointercancel"||
+    (e.type==="pointerup"&&!gesture.button.contains(document.elementFromPoint(e.clientX,e.clientY)));
+  // 지연된 터치 click의 대상은 재렌더 뒤의 새 버튼일 수도 있어 포인터 ID로 취소를 기억한다.
+  if(gesture.kind==="pointer"&&gesture.canceled)canceledAllocIndexPointer=gesture.id;
+  // 터치 click은 pointerup 뒤 별도 태스크에서 오기도 한다. 클릭이 없을 때만 대기 상한을 쓴다.
+  setTimeout(()=>finishAllocIndexGesture(gesture),gesture.touch&&!gesture.canceled?400:0);
+}
+function finishAllocIndexGesture(gesture){
+  if(allocIndexGesture!==gesture)return;
+  allocIndexGesture=null;
   if(redrawLater)setTimeout(()=>{if(redrawLater)redrawIdle();},0);
 }
-document.addEventListener("pointerup",releaseAllocIndexPointer);
-document.addEventListener("pointercancel",releaseAllocIndexPointer);
-addEventListener("blur",releaseAllocIndexPointer);
+document.addEventListener("pointerup",releaseAllocIndexGesture,true);
+document.addEventListener("pointercancel",releaseAllocIndexGesture,true);
+document.addEventListener("keyup",releaseAllocIndexGesture,true);
+addEventListener("blur",releaseAllocIndexGesture);
 // 칸 공통: 바뀌면 set(값, 칸) → false가 아니면 저장 → 다시 그림
 const onChange = (sel, section, set) => all(sel).forEach(x=>x.onchange=()=>{ if(!x.validity.valid)return; if(set(x.value,x)!==false) saveSection(section); render(); });
 function emptyCard(title, text, button){ return `<div class="card empty assets-empty"><h2>${title}</h2><p>${text}</p>${button}</div>`; }
@@ -260,13 +276,14 @@ function allocIndexDisplay(index, gap){
   const name=index.key==="sp500"?"S&P 500":"금", value=gap?index.diff:index.monthly;
   const rounded=Math.abs(value)<.005?0:value, unit=gap?"%p":"%";
   const amount=Math.abs(rounded);
-  const digits=amount>=1e16?amount.toExponential(2):pct2(amount).slice(0,-1);
-  const text=`${rounded<0?"−":rounded>0?"+":""}${digits}${unit}`;
-  const label=gap?`내 수익률과 ${name} 차이 ${text}, 누르면 지수 수익률 표시`
-    :`${name} 이번 달 ${text}${index.diff===null?"":", 누르면 내 수익률과의 차이 표시"}`;
+  const full=`${rounded<0?"−":rounded>0?"+":""}${pct2(amount).slice(0,-1)}${unit}`;
+  // 아주 큰 값은 막대 자리를 모두 차지하지 않도록 축약하고, 정확한 소수 둘째 자리 값은 그대로 전한다.
+  const text=amount>=1e9?`${rounded<0?"−":"+"}${amount.toExponential(2)}${unit}`:full;
+  const label=gap?`내 수익률과 ${name} 차이 ${full}, 누르면 지수 수익률 표시`
+    :`${name} 이번 달 ${full}${index.diff===null?"":", 누르면 내 수익률과의 차이 표시"}`;
   // 62px 숫자 칸은 두 자리 %p까지만 자간을 좁힌다. 더 긴 값은 줄이지 않고 칸을 확보한다.
   const compact=gap&&text.length===8&&amount<100?" compact":"";
-  return {name,text,label,style:profitColorA(rounded)+compact};
+  return {name,text,label,full,style:profitColorA(rounded)+compact};
 }
 function allocIndexHtml(index, mine){
   const enabled=index.diff!==null, gap=enabled&&ui.allocIndexGap===true;
@@ -277,20 +294,32 @@ function allocIndexHtml(index, mine){
     .map(x=>`<span class="alloc-index-reserve ${x.style}" aria-hidden="true">${escA(x.text)}</span>`).join("");
   const pieces=bar.segments.map(({kind,left,width})=>`<i class="alloc-index-piece ${kind}" style="left:${left.toFixed(3)}%;width:${width.toFixed(3)}%"></i>`).join("");
   const zero=bar.zero===null?"":`<i class="alloc-index-zero" style="left:${bar.zero.toFixed(3)}%"></i>`;
-  return `<${tag} class="alloc-index-pill"${control}><span class="alloc-index-name">${escA(display.name)}</span><span class="alloc-index-track" aria-hidden="true">${pieces}${zero}</span><span class="alloc-index-numbers">${reserve}<b class="alloc-index-value ${display.style}">${escA(display.text)}</b></span></${tag}>`;
+  return `<${tag} class="alloc-index-pill"${control}><span class="alloc-index-name">${escA(display.name)}</span><span class="alloc-index-track" aria-hidden="true">${pieces}${zero}</span><span class="alloc-index-numbers">${reserve}<b class="alloc-index-value ${display.style}"${display.text===display.full?"":` title="${escA(display.full)}"`}>${escA(display.text)}</b></span></${tag}>`;
 }
 function bindAllocIndex(view,index){
   const button=index&&index.diff!==null?view.querySelector("button.alloc-index-pill"):null;
   if(!button)return;
-  // Keep the editor focused until a primary pointer click can both toggle and save.
-  // Let Tab move focus normally; the editor schedules its redraw after that focus change.
+  const activeEditor=()=>{
+    const active=document.activeElement;
+    return isAssetEditor(active)&&view.contains(active)?active:null;
+  };
   button.onpointerdown=e=>{
     if(e.button!==0||e.isPrimary===false)return;
-    allocIndexPointer=e.pointerId;
-    if(document.activeElement===el("allocTotal"))e.preventDefault();
+    canceledAllocIndexPointer=null;
+    allocIndexGesture={kind:"pointer",id:e.pointerId,button,touch:e.pointerType==="touch"};
+    // click이 먼저 실행되어야 이후 편집 저장이 이 버튼을 바꿔도 토글을 잃지 않는다.
+    if(activeEditor())e.preventDefault();
   };
-  button.onclick=()=>{
-    const editor=el("allocTotal");
+  button.onkeydown=e=>{
+    if(e.key===" "&&!e.repeat)allocIndexGesture={kind:"key",button};
+  };
+  button.onblur=()=>{
+    if(allocIndexGesture?.button===button&&allocIndexGesture.kind==="key")releaseAllocIndexGesture({type:"blur"});
+  };
+  button.onclick=e=>{
+    if(e?.detail>0&&canceledAllocIndexPointer!==null&&(e.pointerId==null||e.pointerId===canceledAllocIndexPointer))return;
+    const gesture=allocIndexGesture?.button===button?allocIndexGesture:null;
+    const editor=activeEditor();
     const gap=ui.allocIndexGap!==true;
     setUi({allocIndexGap:gap});
     const display=allocIndexDisplay(index,gap), value=button.querySelector(".alloc-index-value");
@@ -298,7 +327,10 @@ function bindAllocIndex(view,index){
     button.setAttribute("aria-label",display.label);
     value.textContent=display.text;
     value.className=`alloc-index-value ${display.style}`;
-    if(document.activeElement===editor)editor.blur();
+    if(value.setAttribute&&display.text!==display.full)value.setAttribute("title",display.full);
+    else value.removeAttribute?.("title");
+    if(gesture)finishAllocIndexGesture(gesture);
+    editor?.blur();
   };
 }
 function renderAlloc(tab="alloc"){

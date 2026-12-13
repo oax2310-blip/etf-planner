@@ -161,13 +161,18 @@ async function ledgerLoadBenchmark(request, url, clean, apply, retryImmediately)
   }
   if(ui.tab==="ledger"||ui.tab==="alloc")redrawIdle();
 }
+// 성공 응답이라도 이미 읽은 일별 종가가 없거나 뒤로 가면 오래된 자료다.
+// 같은 날의 정상 정정과 최신일 갱신은 받아 오고, 첫 옛 형식 응답의 월말 자료도 여전히 쓴다.
+function acceptBenchmarkData(previous,next){
+  return previous?.latest&&(!next.latest||next.latest.date<previous.latest.date)?previous:next;
+}
 // S&P 500 연말·월말 종가(공개 data/sp500-tr.json, 매월 자동 수집: scripts/collect-sp500.cjs). 실패하면 공표치만으로 비교한다.
 function loadSp500(retryImmediately=false){
-  return ledgerLoadBenchmark(ledgerSp500Request,"data/sp500-tr.json",cleanSp500Data,data=>{sp500Data=data;},retryImmediately);
+  return ledgerLoadBenchmark(ledgerSp500Request,"data/sp500-tr.json",cleanSp500Data,data=>{sp500Data=acceptBenchmarkData(sp500Data,data);},retryImmediately);
 }
 // GLDM도 실패하면 연말 상수만으로 비교하며, S&P 500의 요청 상태와 관계없이 받는다.
 function loadGold(retryImmediately=false){
-  return ledgerLoadBenchmark(ledgerGoldRequest,"data/gold-etf.json",cleanGoldData,data=>{goldData=data;},retryImmediately);
+  return ledgerLoadBenchmark(ledgerGoldRequest,"data/gold-etf.json",cleanGoldData,data=>{goldData=acceptBenchmarkData(goldData,data);},retryImmediately);
 }
 function refreshAllocBenchmarks(){loadSp500(true);loadGold(true);}
 document.addEventListener("visibilitychange",()=>{

@@ -657,3 +657,44 @@ test('지수 버튼을 누르는 중 도착한 응답은 포인터가 끝난 뒤
   documentListeners.pointercancel[0]({type:'pointercancel',pointerId:7});
   assert.match(card(),/12\/1~12\/14 종가/);
 });
+
+test('공개 자료의 옛 형식과 이전 일별 종가는 표시했던 최신 종가를 되돌리지 않는다',async()=>{
+  let h;page(alloc(),null,'#alloc',{now:'2026-12-14T00:00:00Z',capture:x=>{h=x;}});
+  const {ctx}=h;
+  const run=value=>vm.runInContext(value,ctx);
+  const raw=(symbol,latest)=>({schemaVersion:1,currency:'USD',symbol,latest,monthEnd:[{ym:'2026-11',date:'2026-11-30',close:100}]});
+  let latest={date:'2026-12-14',close:105};
+  ctx.fetch=async url=>({ok:true,json:async()=>raw(url.includes('gold')?'GLDM':'^SP500TR',latest)});
+  const refresh=()=>run('Promise.all([loadSp500(true),loadGold(true)])');
+  await refresh();
+  assert.equal(run('sp500Data.latest.close'),105);
+  for(const stale of [undefined,{date:'2026-12-11',close:103}]){
+    latest=stale;await refresh();assert.equal(run('sp500Data.latest.close'),105);assert.equal(run('goldData.latest.close'),105);
+  }
+  latest={date:'2026-12-14',close:106};await refresh();assert.equal(run('sp500Data.latest.close'),106);
+  latest={date:'2026-12-15',close:108};await refresh();assert.equal(run('goldData.latest.close'),108);
+});
+
+test('Space 대기 중 지수 응답은 버튼을 유지하고 영역 밖 터치의 뒤늦은 클릭은 누르지 않는다',()=>{
+  const asset=alloc({groups:[{id:'g',classId:'kr',name:'가상 그룹',items:[{id:'it',name:'가상 종목',ticker:'111111',shares:100,averagePrice:15000}]}]});
+  let h;page(asset,{stocks:{'111111':{kind:'국내',asOf:'2026-12-11',close:17800}}},'#alloc',{now:'2026-12-14T00:00:00Z',capture:x=>{h=x;}});
+  const {ctx,node,documentListeners,storage}=h;
+  const view=node('allocView'),button=node('keyed:index-button'),value=node('keyed:value');
+  view.querySelector=()=>button;button.querySelector=()=>value;button.contains=el=>el===button;
+  ctx.document.elementFromPoint=()=>null;
+  vm.runInContext(`sp500Data={latest:{date:"2026-12-11",close:105},yearEnd:{},monthEnd:{"2026-11":{close:100}}};
+    ledgerSp500Request.status="success";ledgerGoldRequest.failed=true;renderAlloc("alloc");`,ctx);
+  const saved=()=>JSON.parse(storage.get('etf-planner-assets-ui')).allocIndexGap;
+  button.onkeydown({key:' ',repeat:false});
+  vm.runInContext('sp500Data.latest={date:"2026-12-14",close:110};redrawIdle();',ctx);
+  assert.match(profitCard(view.innerHTML),/12\/1~12\/11 종가/);
+  button.onclick({detail:0});
+  assert.equal(saved(),true);
+  assert.match(profitCard(view.innerHTML),/12\/1~12\/14 종가/);
+  button.onpointerdown({button:0,isPrimary:true,pointerType:'touch',pointerId:7,preventDefault(){}});
+  documentListeners.pointerup[0]({type:'pointerup',pointerId:7,clientX:400,clientY:100});
+  button.onclick({detail:1});
+  assert.equal(saved(),true,'늦은 터치 클릭을 취소해도 화면 설정은 그대로');
+  button.onclick({detail:0});
+  assert.equal(saved(),false,'키보드·보조기기 클릭은 취소 대상이 아님');
+});
