@@ -1816,7 +1816,7 @@ test('전체 보유 평가손익은 달러·원화를 현재 환율로 합산하
   assert.match(h.row('other'),/손익 <b class="profit-loss">−\$1,000<\/b><b class="profit-loss">−10%<\/b>/);
   assert.match(h.row('krw-a'),/손익 <b class="profit-gain">\+600,000원/);
   const card=profitCard(h);
-  assert.match(card,/원화 합계<\/span><strong class="profit-loss">−600,000원<\/strong><b class="profit-loss">−4%<\/b>/);
+  assert.match(card,/원화 합계<\/span><strong class="profit-loss">−600,000원<\/strong>.*투자 대비<\/span><b class="profit-loss">−4%<\/b>/);
   assert.match(card,/현재 환율 1,200원으로 환산/);assert.match(card,/원화 합산 · 환차손익 제외/);assert.doesNotMatch(card,/달러 \(USD\)/);
   assert.equal(JSON.stringify(data),before);assert.deepEqual(h.writes,[]);assert.equal(h.storage.has('etf-planner-assets-v1'),false);
 });
@@ -2057,7 +2057,7 @@ test('전체 보유에 환율이 필요한데 없으면 일부 원화나 0원·0
     const {data,quotes}=groupProfitFixture(true);delete quotes.fx;delete data.allocation.cashFx;
     if(zero)quotes.stocks.AAA.close=100;
     const before=JSON.stringify(data),h=page(data,quotes),card=profitCard(h);
-    assert.match(card,/<strong class="">환율 대기<\/strong><b class="">—<\/b>/);assert.match(card,/전체 원화 합계와 손익률을 기다립니다/);
+    assert.match(card,/<strong class="">환율 대기<\/strong>.*투자 대비<\/span><b class="">—<\/b>.*총자산 대비<\/span><b class="">—<\/b>/);assert.match(card,/전체 원화 합계와 손익률을 기다립니다/);
     assert.doesNotMatch(card,/\+600,000원|원화 합계<\/span><strong[^>]*>0원/);assert.equal(JSON.stringify(data),before);assert.deepEqual(h.writes,[]);
   }
 });

@@ -73,17 +73,19 @@ function profitLineA(p){
 }
 // 화면의 전체 보유 손익만 원화로 합친다. 달러 매입금액과 손익에 같은 현재 환율(assetFx)을 적용해 환차손익은 제외한다.
 // 원화 평균가 코인은 이미 KRW이므로 다시 환산하지 않는다. 환율이 필요한 보유가 있으면 일부 원화만 전체 합계로 표시하지 않는다. 저장·공유 계산은 바꾸지 않는다.
-function profitTotalA(summary,fx,futures=null){
+// 기준 총자산(base)은 만원 단위다. 기존 원화 손익을 그대로 쓰되 계산 가능한 종목과 양수 분모가 있을 때만 계산한다.
+function profitTotalA(summary,fx,futures,base){
   const include=!!futures&&!futures.reason,eligible=summary.eligible+(include?1:0),count=summary.count+(futures?1:0);
   const missingFx=!plus(fx)&&(summary.currencies.has("USD")||[...summary.items.values()].some(p=>p.fx===null&&p.shares>0&&p.averagePrice>0));
-  if(missingFx)return {profit:null,cost:null,rate:null,missingFx:true,eligible,count};
+  if(missingFx)return {profit:null,cost:null,rate:null,assetRate:null,missingFx:true,eligible,count};
   let profit=0,cost=0;
   for(const row of summary.currencies.values()){
     const factor=row.currency==="USD"?fx:1;
     profit+=row.profit*factor;cost+=row.cost*factor;
   }
   if(include){profit+=futures.profit;cost+=futures.cost;}
-  return {profit:eligible?profit:null,cost,rate:cost>0?profit/cost*100:null,missingFx:false,eligible,count};
+  const assetRate=summary.eligible>0&&plus(base)?finite((profit/1e4)/base*100):null;
+  return {profit:eligible?profit:null,cost,rate:cost>0?profit/cost*100:null,assetRate,missingFx:false,eligible,count};
 }
 
 // ---------- 자산 배분 ----------
@@ -226,7 +228,9 @@ function renderAlloc(tab="alloc"){
   if(!strategy&&typeof futuresPnlMonthNow==="function")allocProfitMonth=futuresPnlMonthNow(now);
   const futureRecord=strategy?null:memberLink.readFutures?.(), futures=futureRecord?futuresMarginContribution(futureRecord,assetFutureMarginPrices(),now):null;
   const futureCard=allocFuturesCard(futures);
-  const hasKrwBtcAverage=[...profits.items.values()].some(p=>p.currentPriceKRW!==undefined),profitTotal=profitTotalA(profits,s.fx,futures);
+  const hasKrwBtcAverage=[...profits.items.values()].some(p=>p.currentPriceKRW!==undefined),profitTotal=profitTotalA(profits,s.fx,futures,s.base);
+  const profitRateBasis="투자 대비는 매입금액(달러선물은 위탁증거금), 총자산 대비는 기준 총자산으로 나눈 손익률입니다.";
+  const profitTotalRate=(label,rate)=>`<div><span>${label}</span><b class="${profitRateColorA(rate)}">${profitRateA(rate)}</b></div>`;
   const futureIncluded=futures&&!futures.reason;
   const futuresHint=futures?`${futures.reason?"<br>달러선물은 손익 계산 전이라 이번 합계에서 빠짐":""}
     <span id="allocFuturesMarginCheck"${futures.check?"":" hidden"}><br><span>${escA(futures.check||"")}</span></span>`:"";
@@ -414,7 +418,7 @@ function renderAlloc(tab="alloc"){
       <small class="alloc-total-hint" id="allocTotalHint">억·만원으로 입력 · 숫자만 넣으면 만원 · 비우면 종목 + 현금 합계 기준</small>
       ${regionBar}
       <p class="alloc-summary-note"><span>종목 + 현금 합계 ${man(s.grand)} · ${totalGap}</span><span>시세 반영 ${live} / ${count}개 · ${usd?`달러 $${nf2.format(usd)} · ${fxText}`:fxNote}</span></p></section>
-    ${strategy?"":`<section class="card alloc-profit" aria-label="보유 평가손익 합계"><div class="alloc-profit-head"><h2>보유 평가손익</h2><span>${futureIncluded?"원화 합산 · 달러선물 포함":hasKrwBtcAverage?"원화 합산 · 평균매수가 통화 기준":"원화 합산 · 환차손익 제외"}</span></div><div class="alloc-profit-totals">${profitTotal.eligible||profitTotal.missingFx?`<div><span>원화 합계</span><strong class="${profitColorA(profitTotal.profit)}">${profitTotal.missingFx?"환율 대기":profitMoneyA(profitTotal.profit,"KRW",true)}</strong><b class="${profitRateColorA(profitTotal.rate)}">${profitRateA(profitTotal.rate)}</b></div>`:'<p class="hint">종목별 평균매수가와 보유 수량을 입력하면 합산 손익을 확인할 수 있습니다.</p>'}</div><p class="hint">계산 가능 ${profitTotal.eligible} / 보유 ${profitTotal.count}개 · 평균매수가·수량·현재가가 있는 종목만 합산${profitTotal.missingFx?"<br>달러 보유를 환산할 환율이 없어 전체 원화 합계와 손익률을 기다립니다.":profits.currencies.has("USD")?`<br>달러 손익·매입금액은 현재 환율 ${nf2.format(s.fx)}원으로 환산${hasKrwBtcAverage?" · 달러 평균가 보유의 환차손익 제외":""}`:""}${hasKrwBtcAverage?"<br>원화 평균매수가 비트코인은 달러 시세 × 현재 환율로 계산":""}${futuresHint}</p></section>`}
+    ${strategy?"":`<section class="card alloc-profit" aria-label="보유 평가손익 합계"><div class="alloc-profit-head"><h2>보유 평가손익</h2><span>${futureIncluded?"원화 합산 · 달러선물 포함":hasKrwBtcAverage?"원화 합산 · 평균매수가 통화 기준":"원화 합산 · 환차손익 제외"}</span></div><div class="alloc-profit-totals">${profitTotal.eligible||profitTotal.missingFx?`<div class="alloc-profit-amount"><span>원화 합계</span><strong class="${profitColorA(profitTotal.profit)}">${profitTotal.missingFx?"환율 대기":profitMoneyA(profitTotal.profit,"KRW",true)}</strong></div><div class="alloc-profit-rates">${profitTotalRate("투자 대비",profitTotal.rate)}${profitTotalRate("총자산 대비",profitTotal.assetRate)}</div>`:'<p class="hint">종목별 평균매수가와 보유 수량을 입력하면 합산 손익을 확인할 수 있습니다.</p>'}</div><p class="hint">${profitRateBasis}<br>계산 가능 ${profitTotal.eligible} / 보유 ${profitTotal.count}개 · 평균매수가·수량·현재가가 있는 종목만 합산${profitTotal.missingFx?"<br>달러 보유를 환산할 환율이 없어 전체 원화 합계와 손익률을 기다립니다.":profits.currencies.has("USD")?`<br>달러 손익·매입금액은 현재 환율 ${nf2.format(s.fx)}원으로 환산${hasKrwBtcAverage?" · 달러 평균가 보유의 환차손익 제외":""}`:""}${hasKrwBtcAverage?"<br>원화 평균매수가 비트코인은 달러 시세 × 현재 환율로 계산":""}${futuresHint}</p></section>`}
     ${strategy?`<div class="section-heading"><h2>배분 개요</h2><span>지역별 합계와 목표 · 목표 합계 ${pc(s.regions.some(r=>r.target!==null)?s.regions.reduce((n,r)=>n+(r.target??0),0):null)}</span><button class="btn mini" type="button" id="addClass">＋ 분류</button></div>
     <div class="region-grid">${regionCards||`<div class="card empty">분류가 없습니다</div>`}</div>
     <p class="footnote">목표 비중은 자산 배분의 종목에서 수정하면 소분류·그룹·분류에 자동 합산됩니다. 모든 목표 비중은 기준 총자산 대비입니다. 하위 목표가 하나라도 있으면 그 합계를 쓰고, 전부 비어 있으면 직접 입력한 목표를 씁니다. 목표 없는 종목 ${a.groups.reduce((n,g)=>n+g.items.filter(it=>finite(it.target)===null).length,0)}개.</p>`:`<div class="section-heading"><h2>종목별</h2><span>그룹 ${a.groups.length}개 · 종목 ${count+(futures?1:0)}개</span><div class="alloc-actions"><button class="btn mini" type="button" id="clearAllocDone" title="검색 결과와 관계없이 모든 종목의 점검완료를 해제합니다."${reviewed?"":" disabled"}>점검완료 일괄해제</button><button class="btn mini" type="button" id="addGroup">＋ 그룹</button></div></div>
@@ -424,7 +428,7 @@ function renderAlloc(tab="alloc"){
     <div class="card empty assets-empty hidden" id="allocSearchEmpty"><h2>검색 결과가 없습니다</h2><p>종목명이나 코드를 확인하거나 검색어를 줄여보세요.</p></div>
     <div class="section-heading"><h2>현금</h2><span>${fxNote}</span><button class="btn mini" type="button" id="addCash">＋ 현금</button></div>
     <section class="card cash-card"><div class="cash-total">${foldButton("cash","allocCashBody","현금 상세",`<span>합계</span><b><span>${man(s.cash)}</span><small class="cash-pct" title="기준 총자산 대비 비중">(${cashPct})</small></b>`)}</div><div class="alloc-fold-body" id="allocCashBody"${allocOpenCards.has("cash")?"":" hidden"}>${cashRows||`<p class="group-empty">현금 항목 없음</p>`}</div></section>
-    <p class="footnote">금액은 만원 단위, 비중은 기준 총자산 대비입니다. 종목 이름을 눌러 목표를 수정하세요. 체크는 점검을 끝냈다는 직접 표시입니다. 달러선물 증거금은 비중·합계에 넣지 않고, 이번 달 손익만 보유 평가손익 합계에 더합니다.</p>`}
+    <p class="footnote">금액은 만원 단위, 비중은 기준 총자산 대비입니다. 종목 이름을 눌러 목표를 수정하세요. 체크는 점검을 끝냈다는 직접 표시입니다. 달러선물 증거금은 비중·합계에 넣지 않고, 이번 달 손익만 보유 평가손익 합계에 더합니다.<br>${profitRateBasis}</p>`}
     <section class="card panel memo assets-memo"><div class="memo-head"><h2>${strategy?'<label for="allocMemo">배분 메모</label>':foldButton("memo","allocMemoBody","배분 메모","<span>배분 메모</span>")}</h2></div><div class="alloc-fold-body" id="allocMemoBody"${strategy||allocOpenCards.has("memo")?"":" hidden"}><textarea id="allocMemo" aria-label="배분 메모" maxlength="4000">${escA(a.memo||"")}</textarea></div></section>`;
   view.querySelectorAll("[data-alloc-fold]").forEach(button=>{
     // 입력 저장으로 화면이 다시 그려져 클릭이 사라지지 않게, 접힘을 먼저 바꾼 뒤 포커스를 옮긴다.
