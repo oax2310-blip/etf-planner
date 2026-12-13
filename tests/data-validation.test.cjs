@@ -303,3 +303,17 @@ test('달러선물 보관·세대는 구조를 검증하되 정상 기록·옛 �
     assert.equal(JSON.stringify(copy),original);
   }
 });
+
+test('분할매수 확인 대기 표시는 두 회차 형식에서 선택 불리언만 허용한다',()=>{
+  for(const stages of [false,true]){
+    const fill={price:100,shares:2,execPending:true};
+    const buyPlan=stages?{stages:[{id:'s',done:true,...fill}]}:{buys:{end:fill}};
+    const data={allocation:{groups:[{items:[{buyPlan}]}]}};
+    const candidate=stages?buyPlan.stages[0]:fill;
+    for(const value of [true,false]){candidate.execPending=value;assert.equal(validate.assets(data),data);}
+    for(const value of ['true',1,{},[],null]){candidate.execPending=value;assert.throws(()=>validate.assets(data),/execPending/);}
+    delete candidate.execPending;
+    assert.equal(validate.assets(data),data);
+    assert.equal(Object.hasOwn(candidate,'execPending'),false);
+  }
+});

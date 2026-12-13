@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
-const {renderedRows,assertLastDone}=require('./helpers/last-done.cjs');
+const {renderedRows}=require('./helpers/last-done.cjs');
 const {cssRule}=require('./helpers/css-rule.cjs');
 const visibleText=html=>html.replace(/<[^>]*>/g,'');
 const averageNotice=/보유 포함 예상 평단|지난 평단 ·|예상 평단 ·|data-completed-average|bp-avg-dot estimated/;
@@ -97,10 +97,18 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
     node.attrs=Object.fromEntries([...tag.matchAll(/([\w-]+)(?:="([^"]*)")?/g)].map(([,key,value])=>[key,value??'']));node.dataset.money='';
   }
   const dialog=document.getElementById('purchaseDialog');dialog.showModal=()=>{dialog.open=true;};dialog.close=()=>{dialog.open=false;};
-  const listeners=new Set(),store={doc,prices,status:{state:'off'},saveSection(){},recovery:()=>[],start(){},subscribe:fn=>listeners.add(fn)};
+  const listeners=new Set(),store={doc,prices,status:{state:'off'},saveSection(){},saveAllocationTrade:change=>change(),recovery:()=>[],start(){},subscribe:fn=>listeners.add(fn)};
   let warningRenders=0;
-  const alerts=[],renameDialogs=[],ctx={document,assetStore:store,renderLocalSaveWarning:()=>warningRenders++,priceData:prices,PENCIL:'',id:()=>'',alert:text=>alerts.push(text),openNameDialog:(id,options)=>renameDialogs.push({id,...options}),priceText:(v,cur)=>`${cur==='USD'?'$':'₩'}${v}`,
+  const alerts=[],toasts=[],renameDialogs=[],ctx={document,assetStore:store,renderLocalSaveWarning:()=>warningRenders++,priceData:prices,PENCIL:'',id:()=>'',alert:text=>alerts.push(text),openNameDialog:(id,options)=>renameDialogs.push({id,...options}),priceText:(v,cur)=>`${cur==='USD'?'$':'₩'}${v}`,
     tradeAlertToggle:(on,attrs)=>`<label><input type="checkbox" ${attrs}${on?' checked':''}></label>`,esc:v=>String(v),$:document.getElementById.bind(document),$$:document.querySelectorAll.bind(document),setTimeout:()=>1,clearTimeout(){},matchMedia:()=>({matches:false}),state:{tab:'buys'}};
+  const appendToBody=document.body.append;
+  document.body.append=function(child){
+    if(child.className==='link-toast'){
+      let content=child.textContent;
+      Object.defineProperty(child,'textContent',{get:()=>content,set:value=>{content=value;toasts.push(value);}});
+    }
+    return appendToBody.call(this,child);
+  };
   const storage=new Map([['etf-planner-assets-v1',JSON.stringify(doc)]]);
   if(cachedPrices)storage.set('etf-planner-assets-prices',JSON.stringify(prices));
   if(dismissed)storage.set('etf-planner-purchase-note-dismissed',JSON.stringify(dismissed));
@@ -138,17 +146,18 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
   ctx.ResizeObserver=class{observe(){}disconnect(){}};
   const before=JSON.stringify(doc);api.purchasePlanner.render();assert.equal(JSON.stringify(doc),before,'화면을 여는 것만으로 기록을 바꾸지 않음');
   function change(selector,value){const node=document.querySelectorAll(selector)[0];assert.ok(node,selector);if(typeof value==='boolean')node.checked=value;else node.value=String(value);node.onchange();}
-  return {ctx,doc,item,prices,purchaseLines:()=>api.purchaseLineSelection(item.buyPlan,prices.stocks[ticker]),rebuyAssetBuyFill:api.rebuyAssetBuyFill,split:api.split,at:iso=>{clock=Date.parse(iso);},dispatch:type=>documentEvents.get(type)?.forEach(fn=>fn({type})),store:api.assetStore,link:api.allocLink,storage,htmlWrites:()=>htmlWrites,warningRenders:()=>warningRenders,change,alerts,names:renameDialogs,form:purchaseForm,edit:()=>document.querySelectorAll('[data-purchase-edit]')[0].onclick(),submit:()=>purchaseForm.onsubmit({preventDefault(){}}),rules:()=>api.purchaseAlertRules(doc,prices),sync:before=>api.syncPurchaseTargets(before,doc.allocation,prices),render:api.purchasePlanner.render,initialize:api.purchasePlanner.initialize,emit:(type='change')=>listeners.forEach(fn=>fn(type)),element:document.getElementById.bind(document),html:()=>document.getElementById('buysView').innerHTML,input:selector=>document.querySelectorAll(selector)[0],inputs:selector=>document.querySelectorAll(selector),type(node,value){node.value=value;inputListeners.forEach(fn=>fn({target:node}));node.oninput?.();},
+  return {ctx,doc,item,prices,purchaseLines:()=>api.purchaseLineSelection(item.buyPlan,prices.stocks[ticker]),rebuyAssetBuyFill:api.rebuyAssetBuyFill,split:api.split,at:iso=>{clock=Date.parse(iso);},dispatch:type=>documentEvents.get(type)?.forEach(fn=>fn({type})),store:api.assetStore,link:api.allocLink,storage,htmlWrites:()=>htmlWrites,warningRenders:()=>warningRenders,change,alerts,toasts,names:renameDialogs,form:purchaseForm,edit:()=>document.querySelectorAll('[data-purchase-edit]')[0].onclick(),submit:()=>purchaseForm.onsubmit({preventDefault(){}}),rules:()=>api.purchaseAlertRules(doc,prices),sync:before=>api.syncPurchaseTargets(before,doc.allocation,prices),render:api.purchasePlanner.render,initialize:api.purchasePlanner.initialize,emit:(type='change')=>listeners.forEach(fn=>fn(type)),element:document.getElementById.bind(document),html:()=>document.getElementById('buysView').innerHTML,input:selector=>document.querySelectorAll(selector)[0],inputs:selector=>document.querySelectorAll(selector),type(node,value){node.value=value;inputListeners.forEach(fn=>fn({target:node}));node.oninput?.();},
     chartPart:name=>chartParts.get(name),chartSource(raw){storage.set(chartData.key,JSON.stringify(chartData.extract(raw,chartRepo,'fake-etag',[item.ticker])));}};
 }
 
-for(const completed of [[],[2],[0,2]])test(`분할매수 완료 ${completed.length}회: 부분 체결과 마지막 완료 회차 표시를 유지하고 기록은 바꾸지 않는다`,()=>{
+for(const completed of [[],[2],[0,2]])test(`분할매수 완료 ${completed.length}회: 부분 체결과 옛 기록을 유지하면서 완료 줄을 전부 접는다`,()=>{
   const r=setup({manual:true,price:20000});
   r.item.buyPlan.stages=Array.from({length:5},(_,i)=>({id:`fake-${i}`,price:10000+i*100,shares:8,amount:8,date:`2026-01-0${i+1}`,
     ...(completed.includes(i)?{done:true,actual:8}:i===3?{shares:3,plannedShares:8,partial:true,actual:3}:{})}));
   const before=JSON.stringify(r.doc);r.render();
   const rows=renderedRows(r.html(),'purchaseTable','data-stage');
-  assert.equal(rows.length,5);assertLastDone(rows,completed.length?'2':null);
+  assert.equal(rows.length,5);assert.deepEqual(rows.filter(row=>row.classes.includes('done')).map(row=>row.key),completed.map(String));
+  assert.ok(rows.every(row=>!row.classes.includes('last-done')&&!row.classes.includes('exec-pending')));
   for(const row of rows.filter(row=>row.classes.includes('done')))assert.doesNotMatch(row.html,/<time\b|2026-01-/);
   assert.match(rows.find(row=>row.key==='4').html,/2026-01-05/,'미체결 회차의 예정일 유지');
   assert.ok(rows.find(x=>x.key==='3').classes.includes('partial'));
@@ -1422,7 +1431,8 @@ test('분할매수 5주@90 + 10주@100 → 체결가 110 수정 → 취소를 �
     const r=averageFixture({manual});r.buy();
     assert.equal(r.item.shares,15);nearAverage(r.item.averagePrice,1450/15);assert.equal(r.record().items[0].execPrice,100);
     assert.equal(Object.hasOwn(r.record().items[0],'avgFresh'),false);
-    const execution=JSON.stringify(r.execution()),holding=r.item.shares;
+    const expected={...r.execution()},holding=r.item.shares;assert.equal(expected.execPending,true);delete expected.execPending;
+    const execution=JSON.stringify(expected);
     r.change('[data-purchase-exec]',110);nearAverage(r.item.averagePrice,1550/15);assert.equal(r.record().items[0].execPrice,110);assert.equal(r.item.shares,holding);
     const withoutPrice={...r.execution()};delete withoutPrice.execPrice;assert.equal(JSON.stringify(withoutPrice),execution,'체결가만 바뀌고 회차 기준가·금액·수량은 유지');
     assert.equal(r.writes.at(-1).allocation.groups[0].items[0].averagePrice,r.item.averagePrice);
@@ -1572,7 +1582,8 @@ test('표식 없는 돌파 회차는 체결가만 숫자로 저장하고 기준�
     assert.equal(r.input('[data-purchase-exec]'),undefined,'미체결은 체결가 입력 없음');
     if(completed)r.change('[data-purchase-buy]',true);else r.change('[data-purchase-buy-shares]',7);
     r.item.averagePrice=8000;r.item.buyPlan.notify={stages:true};r.render();
-    const b=r.item.buyPlan.buys.end,before=JSON.stringify(r.doc),rules=JSON.stringify(r.rules()),sections=[];
+    const b=r.item.buyPlan.buys.end,before=JSON.parse(JSON.stringify(r.doc)),rules=JSON.stringify(r.rules()),sections=[];
+    delete before.allocation.groups[0].items[0].buyPlan.buys.end.execPending;
     r.store.saveSection=section=>{sections.push(section);r.storage.set('etf-planner-assets-v1',JSON.stringify(r.doc));};
     const input=r.input('[data-purchase-exec]');
     assert.equal(input.value,'10,000');assert.equal(input.attrs.type,'text');assert.equal(input.attrs.inputmode,'decimal');
@@ -1580,7 +1591,7 @@ test('표식 없는 돌파 회차는 체결가만 숫자로 저장하고 기준�
     assert.equal(b.execPrice,9876.54);assert.deepEqual(sections,['allocation']);
     assert.equal(JSON.parse(r.storage.get('etf-planner-assets-v1')).allocation.groups[0].items[0].buyPlan.buys.end.execPrice,9876.54);
     const withoutExec=JSON.parse(JSON.stringify(r.doc));delete withoutExec.allocation.groups[0].items[0].buyPlan.buys.end.execPrice;
-    assert.equal(JSON.stringify(withoutExec),before,'체결가 외 기록은 불변');
+    assert.deepEqual(withoutExec,before,'체결가와 확인 대기 외 기록은 불변');
     assert.equal(JSON.stringify(r.rules()),rules);assert.equal(b.price,10000);assert.equal(r.item.averagePrice,8000);
     assert.match(r.html(),/future-tap-price purchase-exec-price/);assert.match(r.html(),/aria-hidden="true">₩9876\.54<\/span>/,'한 줄 회차표의 체결가는 금액만');
     const saved=JSON.stringify(r.doc);r.render();r.render();assert.equal(JSON.stringify(r.doc),saved,'조회는 체결가를 만들거나 바꾸지 않음');
@@ -2701,7 +2712,8 @@ test('진행 대기·부분 체결·완료 화면의 회차표는 하단 버튼 
   r.change('[data-purchase-shares]',2);
   assert.match(r.html(),/purchase-row partial/);noDock();
   r.change('[data-purchase-shares]',4);
-  assert.match(r.html(),/purchase-row done last-done/);assert.match(r.html(),/모든 회차의 매수가 완료되었습니다/);noDock();
+  assert.match(r.html(),/purchase-row done exec-pending/);
+  r.input('[data-purchase-exec-confirm]').onclick();assert.match(r.html(),/모든 회차의 매수가 완료되었습니다/);noDock();
   r.element('addPurchase').onclick();assert.match(r.alerts.at(-1),/모든 종목에 분할매수 계획이 있습니다/);
   r.doc.allocation.groups[0].items.push({id:'n',name:'새 종목',ticker:'222222',shares:0});r.render();
   r.element('addPurchase').onclick();assert.equal(r.element('purchaseTitle').textContent,'새 분할매수 계획');
@@ -3689,43 +3701,39 @@ test('메모는 계좌 · 설정 펼침 안의 한 줄로 첫 줄만 보이고 [
   assert.equal(r.item.buyPlan.note,'바뀐 메모');assert.equal(writes,1);assert.match(r.html(),/<span class="bp-memo-text">메모: 바뀐 메모<\/span>/);assert.match(r.html(),/id="purchaseMemoEditor" hidden>/,'저장하면 닫힘');
   r.element('purchaseMemoEdit').onclick();r.element('purchaseMemo').value='  ';r.element('savePurchaseNote').onclick();assert.equal(Object.hasOwn(r.item.buyPlan,'note'),false,'비우면 필드를 지움');
 });
-test('분할매수 완료 회차를 접고 펼치는 버튼은 완료 회차가 2개 이상일 때만 활성화된다',()=>{
+test('분할매수 접기: 확인한 완료가 한 줄만 있어도 펼칠 수 있고 편집 대기는 접힘 밖에 남는다',()=>{
   const r=setup({manual:true});
-  const stages=r.item.buyPlan.stages,selector='[data-purchase-done]',fold=()=>r.input('[data-purchase-fold]');
-  stages.push({...stages[0],id:'s2'},{...stages[0],id:'s3'});r.render();
+  const fold=()=>r.input('[data-purchase-fold]');
   assert.equal(fold().disabled,true,'완료 0회');
-  r.change(selector,true);
-  assert.equal(fold().disabled,true,'완료 1회');
-  assert.equal(fold().getAttribute('aria-expanded'),'false');
-  fold().onclick();
-  assert.equal(fold().getAttribute('aria-expanded'),'false','직접 호출해도 빈 토글이 일어나지 않음');
-  r.change(`${selector}[data-stage="1"]`,true);
-  assert.equal(fold().disabled,false,'완료 2회, 미완료 1회');
-  assert.equal(fold().getAttribute('aria-expanded'),'false');
-  fold().querySelector=()=>({});fold().onclick();
-  assert.equal(fold().getAttribute('aria-expanded'),'true');
-  r.change(selector,false);
-  assert.equal(fold().disabled,true,'완료 취소 후 1회');
-  assert.equal(fold().getAttribute('aria-expanded'),'false');
-  r.change(selector,true);
-  assert.equal(fold().disabled,false,'다시 완료 2회');
-  assert.equal(fold().getAttribute('aria-expanded'),'false','다시 접힌 상태에서 시작');
-});
-test('분할매수 전 회차 완료: 접힌 본문에 완료 안내를 두고 펼침 상태는 화면에만 유지한다',()=>{
-  const r=setup({manual:true});
-  r.item.buyPlan.stages.push({...r.item.buyPlan.stages[0],id:'s2'});r.render();
   r.change('[data-purchase-done]',true);
-  r.change('[data-purchase-done][data-stage="1"]',true);
-  const before=JSON.stringify(r.doc),fold=r.input('[data-purchase-fold]');
-  assert.equal(fold.getAttribute('aria-expanded'),'false');
-  assert.match(r.html(),/class="purchase-table hide-completed/);
+  assert.equal(fold().disabled,true,'미확인 완료 1회');
+  assert.equal(r.item.buyPlan.stages[0].execPending,true);
+  assert.doesNotMatch(r.html(),/completed-fold-empty/,'미확인 줄이 보이는 동안 빈 본문 안내 없음');
+  r.input('[data-purchase-exec-confirm]').onclick();
+  assert.equal(Object.hasOwn(r.item.buyPlan.stages[0],'execPending'),false);
+  assert.equal(fold().disabled,false,'접혀 있는 완료 1회');
+  assert.equal(fold().getAttribute('aria-expanded'),'false');
   assert.match(r.html(),/<p class="completed-fold-empty">모든 회차의 매수가 완료되었습니다\.<\/p><\/div>/);
-  const css=fs.readFileSync(path.join(__dirname,'../css/app.css'),'utf8');
-  assert.match(css,/\.completed-fold-empty\{display:none/);
-  assert.match(css,/\.purchase-table\.hide-completed \.completed-fold-empty\{display:block\}/);
-  fold.querySelector=()=>({});fold.onclick();r.render();
-  assert.equal(r.input('[data-purchase-fold]').getAttribute('aria-expanded'),'true');
-  assert.doesNotMatch(r.html(),/class="purchase-table hide-completed/);
+  assert.match(r.html(),/<div class="status done">체결<\/div>/);
+  const before=JSON.stringify(r.doc);
+  fold().querySelector=()=>({});fold().onclick();r.render();
+  assert.equal(fold().getAttribute('aria-expanded'),'true');
+  assert.equal(JSON.stringify(r.doc),before,'펼침의 저장 없음');
+  r.change('[data-purchase-done]',false);
+  assert.equal(fold().disabled,true);
+  assert.equal(fold().getAttribute('aria-expanded'),'false');
+});
+
+test('분할매수 전 회차가 완료된 옛 기록: 접힌 본문에는 완료 안내만 있고 새 확인 기록을 만들지 않는다',()=>{
+  const r=setup({manual:true,seed(_doc,it){
+    it.buyPlan.stages=Array.from({length:36},(_,i)=>({id:`old-${i}`,done:true,price:10000,shares:1,actual:1}));
+  }});
+  const before=JSON.stringify(r.doc),fold=r.input('[data-purchase-fold]');
+  assert.equal(fold.disabled,false);
+  assert.match(r.html(),/class="purchase-table hide-completed/);
+  assert.match(r.html(),/<p class="completed-fold-empty">모든 회차의 매수가 완료되었습니다\.<\/p>/);
+  assert.equal(r.inputs('[data-purchase-exec-confirm]').length,0);
+  assert.match(r.html(),/매수 완료 <b>36 \/ 36회/);
   assert.equal(JSON.stringify(r.doc),before);
 });
 test('분할매수 예산 미입력: 진행률 대신 예산 입력 대기와 입력 안내를 표시한다',()=>{
@@ -3747,17 +3755,133 @@ test('분할매수 시세 대기: 회차 시세 대기를 표시하고 기준가
   assert.match(r.html(),/매수 완료 <b>0 \/ [1-9]\d*회/);
   assert.equal(r.input('[data-purchase-fold]').disabled,true,'완료 0회에는 비활성화');
 });
-test('완료 회차를 접어도 회차표의 마지막 완료 회차에서 체결가를 편집할 수 있다',()=>{
+test('돌파 완료 확인 대기는 연속 체결 모두 표시하고 체결가를 저장한 회차만 접는다',()=>{
   const r=setup({budget:100,end:null,names:['25일선','32일선'],price:20000,ma:{'25일선':10000,'32일선':16000}});
-  for(const x of r.inputs('[data-purchase-buy]')){const box=r.inputs('[data-purchase-buy]').find(y=>y.dataset.key===x.dataset.key);box.checked=true;box.onchange();}
-  assert.match(r.html(),/class="purchase-table hide-completed/);
-  const last=r.html().match(/<div class="purchase-row[^"]*\blast-done\b[^"]*">[\s\S]*?data-purchase-exec="a" data-key="([^"]+)"/);
-  assert.ok(last,'last-done 회차에 체결가 입력이 있음');
-  const css=fs.readFileSync(path.join(__dirname,'../css/purchases.css'),'utf8');
-  assert.match(css,/#purchaseTable\.hide-completed \.purchase-row\.done:not\(\.last-done\),/);
-  const x=r.inputs('[data-purchase-exec]').find(e=>e.dataset.key===last[1]);x.value='9000';x.onchange();
-  assert.equal(r.item.buyPlan.buys[last[1]].execPrice,9000);
-  assert.equal(r.input('[data-purchase-fold]').getAttribute('aria-expanded'),'false','직접 편집해도 접힌 상태 유지');
+  const keys=r.inputs('[data-purchase-buy]').map(x=>x.dataset.key);
+  for(const key of keys)r.change(`[data-purchase-buy][data-key="${key}"]`,true);
+  assert.ok(keys.length>1);
+  assert.equal(r.inputs('[data-purchase-exec-confirm]').length,keys.length);
+  assert.equal(r.input('[data-purchase-fold]').disabled,true);
+  for(const key of keys)assert.equal(r.item.buyPlan.buys[key].execPending,true);
+  const key=keys[0],x=r.inputs('[data-purchase-exec]').find(e=>e.dataset.key===key);
+  x.value='8640';x.onchange();
+  assert.equal(r.item.buyPlan.buys[key].execPrice,8640);
+  assert.equal(Object.hasOwn(r.item.buyPlan.buys[key],'execPending'),false);
+  assert.equal(r.inputs('[data-purchase-exec-confirm]').length,keys.length-1);
+  assert.match(r.toasts.at(-1),/^체결가 8,640원 반영/);
+  const css='css/purchases.css';
+  assert.equal(cssRule(css,'.purchase-table.hide-completed .purchase-row.done:not(.last-done)').display,'none','다른 회차표의 공통 접기');
+  assert.equal(cssRule(css,'#purchaseTable.hide-completed .purchase-row.done:not(.exec-pending),#purchaseTable .purchase-row.done>.purchase-alert').display,'none');
+  assert.equal(cssRule(css,'#purchaseTable.hide-completed .purchase-row.done.exec-pending').display,'grid','확인 대기는 공통 숨김을 덮어씀');
+  assert.equal(r.input('[data-purchase-fold]').getAttribute('aria-expanded'),'false');
+});
+
+for(const kind of ['default','empty'])test(`직접 입력 완료 확인 대기: ${kind}로 저장하면 체결가와 확인 표시를 함께 삭제한다`,()=>{
+  const r=setup({manual:true});
+  r.change('[data-purchase-shares]',1);
+  r.change('[data-purchase-exec]','8390');
+  assert.equal(r.item.buyPlan.stages[0].execPending,undefined,'부분 정정은 확인 대기를 만들지 않음');
+  r.change('[data-purchase-shares]',8);
+  assert.equal(r.item.buyPlan.stages[0].execPrice,8390);
+  assert.equal(r.item.buyPlan.stages[0].execPending,true,'앞서 수정해도 잔량 완료는 다시 확인');
+  r.change('[data-purchase-exec]',kind==='default'?'10000':'');
+  const stage=r.item.buyPlan.stages[0];
+  assert.equal(Object.hasOwn(stage,'execPrice'),false);
+  assert.equal(Object.hasOwn(stage,'execPending'),false);
+  assert.equal(r.inputs('[data-purchase-exec-confirm]').length,0);
+  assert.match(r.toasts.at(-1),/^체결가 10,000원 반영/);
+});
+
+test('가격 확인: 버튼과 값 변경 없는 Enter는 기존 체결가·완료점·계좌·원장 보존, Escape와 바깥 blur는 미확인 유지',()=>{
+  for(const how of ['button','Enter']){
+    const r=completionSetup({interactiveFocus:true});
+    fillCompletion(r,0,1);
+    r.change('[data-purchase-exec][data-stage="0"]','98');
+    fillCompletion(r,0,2);
+    const x=r.input('[data-purchase-exec][data-stage="0"]'),button=r.input('[data-purchase-exec-confirm]');
+    assert.ok(button.getAttribute('aria-label').includes('$98'));
+    const current=()=>JSON.parse(JSON.stringify(r.store.doc.allocation)),before=current(),s=before.groups[0].items[0].buyPlan.stages[0];
+    assert.ok(s.completionSnapshot);assert.equal(s.execPending,true);assert.equal(s.execPrice,98);
+    let starting=x.value,blurs=0;
+    const focus=()=>{r.ctx.document.activeElement=x;x.blur=()=>{
+      ++blurs;r.ctx.document.activeElement=r.ctx.document.body;
+      if(x.value!==starting)x.onchange();
+    };};
+    focus();x.blur();
+    assert.deepEqual(current(),before,'그대로 바깥 blur는 확정되지 않음');
+    focus();x.value='97';x.onkeydown({key:'Escape',preventDefault(){},stopPropagation(){}});
+    assert.equal(x.value,starting);assert.deepEqual(current(),before);
+    focus();
+    if(how==='Enter')x.onkeydown({key:'Enter',preventDefault(){}});
+    else button.onclick();
+    delete s.execPending;const after=current();
+    before.savedAt=after.savedAt;
+    assert.deepEqual(after,before);
+    assert.equal(blurs,3);assert.equal(r.inputs('[data-purchase-exec-confirm]').length,0);
+    assert.equal(r.input('[data-purchase-fold]').disabled,false);
+  }
+});
+
+test('편집한 같은 체결가 칸에서 가격 확인 버튼을 누르면 blur 한 번만 저장한다',()=>{
+  let writes=0;
+  const r=completionSetup({interactiveFocus:true,snapshotWrites:key=>{if(key===completionAssetKey)writes++;}});
+  fillCompletion(r,0,2);
+  writes=0;
+  const input=r.input('[data-purchase-exec]'),button=r.input('[data-purchase-exec-confirm]');
+  input.value='104.25';r.ctx.document.activeElement=input;
+  input.blur=()=>{r.ctx.document.activeElement=r.ctx.document.body;input.onchange();};
+  button.onclick();
+  assert.equal(writes,1);
+  assert.equal(snapshotStage(r.store.doc,0).execPrice,104.25);
+  assert.equal(Object.hasOwn(snapshotStage(r.store.doc,0),'execPending'),false);
+  assert.match(r.toasts.at(-1),/^체결가 \$104\.25 반영/);
+});
+
+test('실제 잠금 경로의 저장 실패나 원장 보호 거절 때는 확인 대기가 보존되고 성공 토스트가 없다',()=>{
+  let fail=false;
+  const r=completionSetup({snapshotWrites:key=>{if(fail&&key===completionAssetKey)throw Error('합성 저장 실패');}});
+  fillCompletion(r,0,2);const saved=r.storage.get(completionAssetKey);
+  fail=true;r.toasts.length=0;
+  r.change('[data-purchase-exec]','104.25');
+  assert.equal(r.storage.get(completionAssetKey),saved);
+  assert.equal(snapshotStage(r.store.doc,0).execPending,true);
+  assert.equal(snapshotStage(r.store.doc,0).execPrice,undefined);
+  assert.equal(r.inputs('[data-purchase-exec-confirm]').length,1);
+  assert.ok(!r.toasts.some(t=>/^체결가 .* 반영/.test(t)));
+  r.input('[data-purchase-exec-confirm]').onclick();
+  assert.equal(r.storage.get(completionAssetKey),saved);
+  assert.equal(snapshotStage(r.store.doc,0).execPending,true);
+  const rejected=setup({manual:true,price:100,manualShares:2,manualAmount:0.02});
+  const buy='buy:a:s',cut='cut:example:1',again='rebuy:example:25선:1';
+  const reflect=(key,sign,qty,price)=>rejected.link.check({key,ticker:rejected.item.ticker,targetId:rejected.item.id,
+      trade:{sign,qty,price,currency:'KRW'},commit:()=>key});
+  const at=(key,hour)=>rejected.doc.allocation.trades[key].at=`2026-12-04T${hour}:00:00Z`;
+  rejected.item.shares=0;delete rejected.item.averagePrice;rejected.render();
+  rejected.change('[data-purchase-shares]',2);at(buy,'09');
+  reflect(cut,-1,2,100);at(cut,'10');
+  rejected.item.shares=1;delete rejected.item.averagePrice;
+  reflect(again,1,1,80);at(again,'11');
+  rejected.render();const before=JSON.stringify(rejected.doc);
+  assert.equal(rejected.item.buyPlan.stages[0].execPending,true);
+  rejected.toasts.length=0;rejected.change('[data-purchase-exec]','75');
+  assert.equal(JSON.stringify(rejected.doc),before);
+  assert.equal(rejected.inputs('[data-purchase-exec-confirm]').length,1);
+  assert.ok(!rejected.toasts.some(t=>/^체결가 .* 반영/.test(t)));
+});
+
+test('완료 취소·일부 취소는 확인 대기를 지우고, 옛 완료의 수량 보충은 만들지 않는다',()=>{
+  for(const manual of [false,true]){
+    const r=setup({manual}),done=manual?'[data-purchase-done]':'[data-purchase-buy]',qty=manual?'[data-purchase-shares]':'[data-purchase-buy-shares]';
+    const fill=()=>manual?r.item.buyPlan.stages[0]:r.item.buyPlan.buys?.end;
+    r.change(done,true);assert.equal(fill().execPending,true);
+    r.change(qty,1);assert.equal(Object.hasOwn(fill(),'execPending'),false);
+    r.change(done,true);assert.equal(fill().execPending,true);
+    r.change(done,false);assert.equal(fill()?.execPending,undefined);
+  }
+  const r=setup({manual:true,seed(_doc,it){it.buyPlan.stages=[{id:'s',price:10000,done:true,actual:8}];}});
+  r.change('[data-purchase-shares]',8);
+  assert.equal(r.item.buyPlan.stages[0].shares,8);
+  assert.equal(Object.hasOwn(r.item.buyPlan.stages[0],'execPending'),false);
 });
 test('반영 계좌가 없어진 부분 체결 회차와 계획 수량을 모르는 회차는 체크박스로 전량 체결할 수 없다',()=>{
   const r=setup({budget:100,end:null,names:['25일선','32일선'],price:12500,ma:{'25일선':10000,'32일선':16000}}),{move}=linkedAccounts(r);move('b',-1);
@@ -3895,6 +4019,7 @@ test('계획을 삭제하면 계좌 펼침·순서 바꾸기·완료 회차 펼�
   const completeFirstTwo=r=>{
     const keys=r.inputs('[data-purchase-buy]').slice(0,2).map(x=>x.dataset.key);
     for(const key of keys)r.change(`[data-purchase-buy][data-key="${key}"]`,true);
+    r.input('[data-purchase-exec-confirm]').onclick();
     assert.equal(r.input('[data-purchase-fold]').disabled,false);
   };
   const arm=r=>{r.doc.allocation.groups[0].items.push({id:'b',name:'테스트 종목 (연금저축)',ticker:r.item.ticker,shares:3});r.render();
@@ -7754,7 +7879,7 @@ test('돌파 체결은 낮은 도달 회차부터 기록하고 완료·0주 취�
   assert.equal(r.item.shares,10);
 });
 
-test('돌파 표만 범위 밖 옛 체결을 맨 위에 모으고 현재 범위의 마지막 완료를 접어도 남긴다',()=>{
+test('돌파 표만 범위 밖 옛 체결을 맨 위에 모으고 접으면 옛 완료가 모두 숨겨진다',()=>{
   const outside='25선:0', inside='25일선:0', partial='25선:1';
   const r=orderLadderFixture({price:9500,seed(_doc,it){
     it.buyPlan.buys={
@@ -7769,7 +7894,7 @@ test('돌파 표만 범위 밖 옛 체결을 맨 위에 모으고 현재 범위�
   assert.deepEqual(Array.from(r.ctx.historyModel,row=>row.line.key),keys,'렌더 계산·곡선 입력은 가격순을 유지한다');
   const table=()=>renderedRows(r.html(),'purchaseTable','data-key');
   assert.deepEqual(table().map(row=>row.key),[partial,outside,...keys.filter(key=>key!==outside&&key!==partial)]);
-  assertLastDone(table(),inside);
+  assert.ok(table().every(row=>!row.classes.includes('last-done')&&!row.classes.includes('exec-pending')));
   assert.ok(table()[0].classes.includes('partial'),'범위 밖 부분 체결의 상태는 유지');
   assert.match(r.html(),/class="purchase-table hide-completed/);
   assert.equal(r.input('[data-purchase-fold]').disabled,false);
@@ -8032,4 +8157,39 @@ test('돌파 카드와 편집 창은 지난 회차 안내에 현재 범위를 �
   assert.match(r.html(),notice);
   r.edit();
   assert.match(r.element('lineResult').innerHTML,notice);
+});
+
+test('가격 확인 저장 잠금 대기 중 다른 화면이 바꾼 회차는 옛 버튼으로 확정하지 않는다',async()=>{
+  let held=false,release;const writes=[];
+  const r=asyncCompletionSetup({locks:{request(_name,_options,run){
+    return held?new Promise(resolve=>{release=()=>resolve(run({}));}):Promise.resolve().then(()=>run({}));
+  }},snapshotWrites:(key,value)=>{if(key===completionAssetKey)writes.push(JSON.parse(value));}});
+  const quantity=r.input('[data-purchase-shares][data-stage="0"]');
+  quantity.value='2';assert.equal(await quantity.onchange(),true);
+  assert.equal(snapshotStage(r.store.doc,0).execPending,true);
+  writes.length=0;held=true;
+  const saved=r.input('[data-purchase-exec-confirm]').onclick();
+  await flushedCompletion();assert.equal(typeof release,'function');
+  const latest=JSON.parse(r.storage.get(completionAssetKey));
+  snapshotStage(latest,0).execPrice=109; // 다른 기기의 새 기록으로 저장 후보를 교체
+  r.storage.set(completionAssetKey,JSON.stringify(latest));
+  held=false;release();
+  assert.equal(await saved,false);
+  assert.ok(writes.every(doc=>snapshotStage(doc,0).execPending===true&&snapshotStage(doc,0).execPrice===109),'기존 흡수 보존 외에 확인 쓰기는 없어야 함');
+  assert.equal(snapshotStage(r.store.doc,0).execPending,true);
+  assert.equal(snapshotStage(r.store.doc,0).execPrice,109);
+  assert.equal(r.inputs('[data-purchase-exec-confirm]').length,1);
+});
+
+test('비동기 체결가 blur 뒤 가격 확인 버튼은 사라진 동작을 다시 실행하지 않는다',async()=>{
+  let writes=0;
+  const r=asyncCompletionSetup({snapshotWrites:key=>{if(key===completionAssetKey)writes++;}});
+  const qty=r.input('[data-purchase-shares]');qty.value='2';assert.equal(await qty.onchange(),true);
+  writes=0;
+  const price=r.input('[data-purchase-exec]');price.focus();price.value='104.25';
+  price.blur=()=>{r.ctx.document.activeElement=r.ctx.document.body;price.onchange();};
+  await tapCompletionAction(r.input('[data-purchase-exec-confirm]'));
+  assert.equal(writes,1);
+  assert.equal(snapshotStage(r.store.doc,0).execPrice,104.25);
+  assert.equal(Object.hasOwn(snapshotStage(r.store.doc,0),'execPending'),false);
 });

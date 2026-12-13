@@ -955,7 +955,8 @@ function rescale(key,trade,saveSource=false,commit,previousQty,afterApply,atomic
 function reprice(key,trade,commit,atomic=false){
   return saveCompletedAllocation(atomic,()=>editTrade(allocOf(),[key],trade,{mode:"price",commit,saveSource:true,operation:draft=>{
     const average=matchBuyAverage(draft,key,buyAverageBefore(draft,key),trade);
-    return {show:average?()=>toast("자산 배분도 맞춤 · 평균매수가 맞춤"):null};
+    const price=plus(trade.execPrice),text=price===null?"미입력":trade.currency==="USD"?`$${moneyInputText(price)}`:`${moneyInputText(price)}원`;
+    return {show:()=>toast(`체결가 ${text} 반영${average?" · 평균매수가 맞춤":""}`)};
   }}));
 }
 // 분할매수 기록 회차의 수량을 고치거나 취소할 때: 바뀐 양만 지금 매수 1순위 계좌(targetId)에 더하거나 뺀다(이어 사기·되팔기 모두 1순위 기준).

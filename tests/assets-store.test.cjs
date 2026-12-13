@@ -1305,3 +1305,51 @@ test('응답 ETag가 다르거나 통신 실패라면 확인 순서는 그대로
     assert.deepEqual(priceFileCache(h.storage.get(futureCacheKey)),priceFileCache(before));
   }
 });
+
+test('분할매수 가격 확인 삭제는 실제 3방향 동기화에서 메모·원장·완료점과 양방향으로 공존한다',()=>{
+  const h=setup(),ctx=vm.createContext(h.context);
+  for(const manual of [false,true]){
+    const base=fake(),a=base.allocation,it=a.groups[0].items[0];
+    const at='2026-12-09T15:00:00Z',photo=[at,[['a','TEST','KRW',2,10000]]],
+      record={price:10000,execPrice:10000,shares:2,plannedShares:2,actual:2,execPending:true,completionSnapshot:photo};
+    Object.assign(it,{ticker:'TEST',shares:2,averagePrice:10000});
+    delete it.amount;
+    it.buyPlan=manual?{stages:[{id:'s',done:true,...record}]}:{buys:{end:record}};
+    const key=manual?'buy:a:s':'buy:a:end';
+    a.trades={[key]:{at,price:10000,qty:2,value:2,items:[{id:'a',shares:2,execPrice:10000}]}};
+    const item=doc=>doc.allocation.groups[0].items[0];
+    const fill=doc=>manual?item(doc).buyPlan.stages[0]:item(doc).buyPlan.buys.end;
+    const accepted=clone(base),other=clone(base);
+    delete fill(accepted).execPending;
+    item(other).buyPlan.note='별도 기기 메모';
+    const original=JSON.stringify([base,accepted,other]);
+    for(const [left,right] of [[accepted,other],[other,accepted]]){
+      Object.assign(ctx,{left,right,base});
+      for(const expr of ['mergeAssets(left,right,base)','purchaseHistory.merge(left,right,base)']){
+        const m=vm.runInContext(expr,ctx);assert.equal(m.conflicts,0);
+        assert.equal(Object.hasOwn(fill(m.doc),'execPending'),false);
+        assert.equal(fill(m.doc).execPrice,record.execPrice);
+        assert.deepEqual(clone(fill(m.doc).completionSnapshot),photo);
+        assert.deepEqual(clone(m.doc.allocation.trades),a.trades);
+        assert.equal(item(m.doc).buyPlan.note,'별도 기기 메모');
+      }
+    }
+    assert.equal(JSON.stringify([base,accepted,other]),original);
+  }
+});
+
+test('분할매수 가격 확인 백업 복원은 새 표시를 보존하고 옛 기록에 추가하지 않는다',()=>{
+  for(const pending of [true,false]){
+    const h=setup(fake()),incoming=fake(),item=incoming.allocation.groups[0].items[0];
+    item.buyPlan={stages:[{id:'s',done:true,price:10000,shares:2,...(pending?{execPending:true}:{})}],
+      buys:{end:{price:10000,shares:2,plannedShares:2,...(pending?{execPending:true}:{})}}};
+    const before=JSON.stringify(incoming);
+    h.store.restore(incoming);
+    for(const value of [h.store.doc,JSON.parse(h.storage.get(KEY))]){
+      const plan=value.allocation.groups[0].items[0].buyPlan;
+      assert.equal(Object.hasOwn(plan.stages[0],'execPending'),pending);
+      assert.equal(Object.hasOwn(plan.buys.end,'execPending'),pending);
+    }
+    assert.equal(JSON.stringify(incoming),before);
+  }
+});

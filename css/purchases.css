@@ -517,7 +517,13 @@
 #purchaseTable.btc.no-alert .purchase-row{
   grid-template-columns:minmax(var(--check-round),1fr) minmax(0,1.25fr) minmax(96px,.85fr) minmax(44px,.65fr);
 }
-#purchaseTable.hide-completed .purchase-row.done:not(.last-done),#purchaseTable .purchase-row.done>.purchase-alert{display:none}
+#purchaseTable.hide-completed .purchase-row.done:not(.exec-pending),#purchaseTable .purchase-row.done>.purchase-alert{display:none}
+#purchaseTable.hide-completed .purchase-row.done.exec-pending{display:grid}
+#purchaseTable .purchase-exec-confirm{
+  min-width:44px;min-height:44px;padding:0 1px;border:0;background:none;color:var(--accent);
+  font:inherit;font-size:11px;font-weight:700;white-space:nowrap;cursor:pointer;
+}
+#purchaseTable .purchase-exec-confirm:hover{text-decoration:underline}
 #purchaseTable .purchase-row>.check{min-width:0;gap:5px;font-size:12px}
 #purchaseTable .purchase-row>.check input{width:14px;height:14px}
 #purchaseTable .purchase-row.done>.check{position:relative;color:var(--planner-mint)}
@@ -576,7 +582,7 @@
 #purchaseTable:not(.btc) .purchase-row:has(.purchase-fill input:focus) .purchase-qty{visibility:hidden}
 #purchaseTable:not(.btc) .purchase-row>.status{align-self:baseline;font-size:12px;font-weight:700;white-space:nowrap}
 #purchaseTable:not(.btc) .purchase-row>.status:not(.done,.partial,.due){color:var(--text-2)}
-#purchaseTable:not(.btc) .status.done::after{content:"✓"}
+#purchaseTable:not(.btc) .purchase-row:not(.exec-pending) .status.done::after{content:"✓"}
 #purchaseTable .status .status-sr{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
 /* 할 일이 있는 회차(도달·부분 체결)만 노란 카드로 묶고, 연달아 오면 카드를 띄운다. 다음 대기 회차는 강조하지 않는다.
    비트코인 표는 기존대로(부분 체결 줄 강조 .purchase-row.partial, 다음 회차 파란 글자) 둔다. */
