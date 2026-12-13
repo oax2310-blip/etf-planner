@@ -34,20 +34,39 @@ function saveSection(section){assetStore.saveSection(section);}
 
 // ---------- 탭 ----------
 const TABS = ["strategy","alloc","ledger","savings","installments"];
-function openTab(tab){ if(!TABS.includes(tab)) tab="alloc"; setUi({tab}); all("nav.tabs .tab[data-tab]").forEach(b=>{ const active=b.dataset.tab===tab; b.classList.toggle("active",active); if(active)b.setAttribute("aria-current","page"); else b.removeAttribute("aria-current"); }); TABS.forEach(t=>el(t+"View").classList.toggle("hidden",t!==tab)); document.querySelector(".price-refresh").classList.toggle("hidden",tab==="installments"); render(); }
+function openTab(tab){
+  if(!TABS.includes(tab))tab="alloc";
+  const returningToAlloc=tab==="alloc"&&ui.tab!==tab&&Boolean(doc.allocation);
+  setUi({tab});
+  if(returningToAlloc&&typeof refreshAllocBenchmarks==="function")refreshAllocBenchmarks();
+  all("nav.tabs .tab[data-tab]").forEach(b=>{ const active=b.dataset.tab===tab; b.classList.toggle("active",active); if(active)b.setAttribute("aria-current","page"); else b.removeAttribute("aria-current"); });
+  TABS.forEach(t=>el(t+"View").classList.toggle("hidden",t!==tab));
+  document.querySelector(".price-refresh").classList.toggle("hidden",tab==="installments");
+  render();
+}
 function render(){ if(ui.tab==="alloc"||ui.tab==="strategy") renderAlloc(ui.tab); if(ui.tab==="ledger") renderLedger(); if(ui.tab==="savings") renderSavings(); if(ui.tab==="installments") renderInstallments(); }
 // 시세·동기화로 다시 그릴 때 입력 중인 칸이 있으면 미룬다(쓰던 값이 지워지지 않게)
-let redrawLater = false, allocTotalSaving = false;
+let redrawLater = false, allocTotalSaving = false, allocIndexPointer = null;
 function redrawIdle(){
   if(allocTotalSaving)return; // the edit schedules its own redraw after focus moves
   const active=document.activeElement;
-  if(active&&/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)&&!active.closest("dialog")){ redrawLater=true; return; }
+  const editing=active&&/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)&&!active.closest("dialog");
+  if(editing||(ui.tab==="alloc"&&allocIndexPointer!==null)){ redrawLater=true; return; }
   redrawLater=false;
   const refocusIndex=ui.tab==="alloc"&&active?.matches?.("button.alloc-index-pill");
   render();
   if(refocusIndex)el("allocView").querySelector("button.alloc-index-pill")?.focus({preventScroll:true});
 }
 document.addEventListener("focusout",()=>setTimeout(()=>{ if(redrawLater) redrawIdle(); },0));
+// 기존 버튼을 통해 click/취소가 끝나기 전에 비동기 자료가 버튼을 교체하지 않게 한다.
+function releaseAllocIndexPointer(e){
+  if(allocIndexPointer===null||(e.type!=="blur"&&e.pointerId!==allocIndexPointer))return;
+  allocIndexPointer=null;
+  if(redrawLater)setTimeout(()=>{if(redrawLater)redrawIdle();},0);
+}
+document.addEventListener("pointerup",releaseAllocIndexPointer);
+document.addEventListener("pointercancel",releaseAllocIndexPointer);
+addEventListener("blur",releaseAllocIndexPointer);
 // 칸 공통: 바뀌면 set(값, 칸) → false가 아니면 저장 → 다시 그림
 const onChange = (sel, section, set) => all(sel).forEach(x=>x.onchange=()=>{ if(!x.validity.valid)return; if(set(x.value,x)!==false) saveSection(section); render(); });
 function emptyCard(title, text, button){ return `<div class="card empty assets-empty"><h2>${title}</h2><p>${text}</p>${button}</div>`; }
@@ -266,7 +285,9 @@ function bindAllocIndex(view,index){
   // Keep the editor focused until a primary pointer click can both toggle and save.
   // Let Tab move focus normally; the editor schedules its redraw after that focus change.
   button.onpointerdown=e=>{
-    if(e.button===0&&document.activeElement===el("allocTotal"))e.preventDefault();
+    if(e.button!==0||e.isPrimary===false)return;
+    allocIndexPointer=e.pointerId;
+    if(document.activeElement===el("allocTotal"))e.preventDefault();
   };
   button.onclick=()=>{
     const editor=el("allocTotal");

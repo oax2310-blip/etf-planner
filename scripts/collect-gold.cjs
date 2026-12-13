@@ -91,9 +91,16 @@ async function fetchChart(start, now, fetcher=fetch){
 }
 // 같은 종가면 파일을 다시 쓰지 않는다(수집 시각만 바뀌는 커밋을 만들지 않음).
 function nextFile(previous, summary, fetchedAt){
-  // 일시적으로 늦거나 빠진 응답으로 최신 날짜를 되돌리지 않는다. 같은 날 종가 정정은 허용한다.
-  const oldLatest=cleanGoldData(previous)?.latest;
+  // 늦거나 빠진 응답으로 이미 확인한 날짜를 되돌리지 않는다. 날짜가 같은 종가 정정은 허용한다.
+  const old=cleanGoldData(previous), oldLatest=old?.latest;
   if(oldLatest&&(!summary.latest||summary.latest.date<oldLatest.date))throw Error('latest-date-regressed');
+  const earlier=(date,known)=>known&&date<known&&new Date(`${known}T00:00:00Z`).toJSON()?.slice(0,10)===known;
+  // 새 요약에 있는 기간만 대조해 정상적인 보관 범위 변경을 허용한다.
+  // 같은 기간에 이미 공개한 일별 종가도 연·월말이 그날보다 빠를 수 없다는 근거다.
+  for(const {year,date} of summary.yearEnd)
+    if(earlier(date,old?.yearEnd[year]?.date)||(oldLatest?.date.startsWith(`${year}-12-`)&&date<oldLatest.date))throw Error(`year-end-date-regressed-${year}`);
+  for(const {ym,date} of summary.monthEnd)
+    if(earlier(date,old?.monthEnd[ym]?.date)||(oldLatest?.date.startsWith(`${ym}-`)&&date<oldLatest.date))throw Error(`month-end-date-regressed-${ym}`);
   const body={...META,fetchedAt,verified:summary.verified,yearEnd:summary.yearEnd,monthEnd:summary.monthEnd,
     ...(summary.latest?{latest:summary.latest}:{})};
   const same=previous&&JSON.stringify({...previous,fetchedAt:undefined})===JSON.stringify({...body,fetchedAt:undefined});

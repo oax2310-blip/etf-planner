@@ -617,3 +617,43 @@ test('지수 숫자의 표시와 폭을 미리 잡는 텍스트는 같은 칸과
   assert.match(css,/\.alloc-index-numbers\s*\{[^}]*font-weight:700/);
   assert.match(css,/\.alloc-index-numbers>\*\s*\{[^}]*grid-area:1\/1;\s*font-weight:inherit/);
 });
+
+test('자산 배분 탭 복귀 요청은 60초를 기다리지 않고 반복 렌더 요청만 제한한다',async()=>{
+  let h;page(alloc(),null,'#alloc',{now:'2026-12-14T00:00:00Z',capture:x=>{h=x;}});
+  const {ctx}=h;
+  let date=null;
+  const requests=[];
+  ctx.fetch=async url=>{
+    requests.push(url);
+    return {ok:true,json:async()=>({schemaVersion:1,currency:'USD',symbol:url.includes('gold')?'GLDM':'^SP500TR',latest:date&&{date,close:100}})};
+  };
+  const code=s=>vm.runInContext(s,ctx), settle=()=>new Promise(resolve=>setImmediate(resolve));
+  await code('Promise.all([loadSp500(),loadGold()])');
+  assert.equal(requests.length,2);
+  assert.equal(code('sp500Data.latest'),null);
+  for(const current of ['2026-12-11','2026-12-14']){
+    const before=requests.length;date=current;
+    code('openTab("ledger");openTab("alloc");openTab("alloc");redrawIdle();');
+    await settle();
+    assert.equal(requests.length,before+2);
+    assert.equal(code('sp500Data.latest.date'),date);
+    assert.equal(code('goldData.latest.date'),date);
+  }
+});
+
+test('지수 버튼을 누르는 중 도착한 응답은 포인터가 끝난 뒤 화면에 반영한다',()=>{
+  const asset=alloc({groups:[{id:'g',classId:'kr',name:'가상 그룹',items:[{id:'it',name:'가상 종목',ticker:'111111',shares:100,averagePrice:15000}]}]});
+  let h;page(asset,{stocks:{'111111':{kind:'국내',asOf:'2026-12-11',close:17800}}},'#alloc',{now:'2026-12-14T00:00:00Z',capture:x=>{h=x;}});
+  const {ctx,node,documentListeners}=h;
+  const view=node('allocView'), button=node('index:test-press');
+  view.querySelector=selector=>selector==='button.alloc-index-pill'?button:null;
+  vm.runInContext(`sp500Data={latest:{date:"2026-12-11",close:105},yearEnd:{},monthEnd:{"2026-11":{close:100}}};
+    ledgerSp500Request.status="success";ledgerGoldRequest.failed=true;renderAlloc("alloc");`,ctx);
+  const card=()=>profitCard(view.innerHTML);
+  assert.match(card(),/12\/1~12\/11 종가/);
+  button.onpointerdown({button:0,isPrimary:true,pointerId:7,preventDefault(){}});
+  vm.runInContext('sp500Data.latest={date:"2026-12-14",close:110};redrawIdle();',ctx);
+  assert.match(card(),/12\/1~12\/11 종가/);
+  documentListeners.pointercancel[0]({type:'pointercancel',pointerId:7});
+  assert.match(card(),/12\/1~12\/14 종가/);
+});

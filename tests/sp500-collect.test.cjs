@@ -132,7 +132,7 @@ function publicFileFixture(){
   const ctx=vm.createContext({require:requireFixture,module:{exports:{}},__dirname:path.dirname(script),console:{log(){}},AbortSignal,Date,Intl,process:{argv:[]}});
   vm.runInContext(fs.readFileSync(script,'utf8'),ctx);
   return {run:(iso,payload)=>ctx.module.exports.main([],new Date(iso),async()=>({ok:true,json:async()=>payload})),
-    text:()=>files.get(OUT),count:()=>writes.length};
+    text:()=>files.get(OUT),count:()=>writes.length,seed:data=>files.set(OUT,JSON.stringify(data))};
 }
 function omitCloses(payload, omit){
   const r=payload.chart.result[0],q=r.indicators.quote[0];
@@ -204,4 +204,58 @@ test('지난해를 마감해도 검증 대상 월 공표치를 누락한 응답�
   const missing=omitCloses(structuredClone(last),d=>d.startsWith('2026-09-'));
   await assert.rejects(f.run('2027-01-01T22:40:00Z',missing),/incomplete-month-2026-09/);
   assert.equal(f.text(),old);assert.equal(f.count(),n);
+});
+
+
+function correctClose(payload, date){
+  const r=payload.chart.result[0], i=r.timestamp.findIndex(t=>new Date(t*1000).toISOString().startsWith(date));
+  r.indicators.quote[0].close[i]+=1;
+  return payload;
+}
+
+test('게시한 연말 날짜가 후퇴하면 새 1월 종가가 있어도 그대로 두고 같은 날 정정은 받는다',async()=>{
+  const f=publicFileFixture(), dec='2026-12-31',jan='2027-01-04',yearEnd=file=>file.yearEnd.find(p=>p.year===2026);
+  await f.run(`${dec}T22:40:00Z`,chart('2024-12-02',dec));
+  const legacy=JSON.parse(f.text());assert.equal(yearEnd(legacy).date,dec);delete legacy.latest;f.seed(legacy);
+  const old=f.text(),n=f.count();
+  const next=omitCloses(chart('2024-12-02',jan),d=>d==='2027-01-01');
+  const stale=omitCloses(structuredClone(next),d=>d===dec);
+  await assert.rejects(f.run(`${jan}T22:40:00Z`,stale),/year-end-date-regressed-2026/);
+  assert.equal(f.text(),old);assert.equal(f.count(),n);
+  await f.run(`${jan}T22:40:00Z`,correctClose(next,dec));
+  const first=JSON.parse(f.text());assert.equal(first.latest.date,jan);assert.deepEqual(first.monthEnd,[]);
+  assert.deepEqual(yearEnd(first),{year:2026,date:dec,close:yearEnd(legacy).close+1});
+  assert.equal(benchmarkDailyReturns(cleanSp500Data(first),'sp500').monthly,(first.latest.close/yearEnd(first).close-1)*100);
+});
+
+test('게시한 월말 날짜가 후퇴하면 새 11월 종가가 있어도 그대로 두고 같은 날 정정은 받는다',async()=>{
+  const f=publicFileFixture(),oct='2026-10-30',nov='2026-11-02',monthEnd=file=>file.monthEnd.find(p=>p.ym==='2026-10');
+  await f.run(`${oct}T22:40:00Z`,chart('2024-12-02',oct));
+  const legacy=JSON.parse(f.text());assert.equal(monthEnd(legacy).date,oct);delete legacy.latest;f.seed(legacy);
+  const old=f.text(),n=f.count(),next=chart('2024-12-02',nov);
+  const stale=omitCloses(structuredClone(next),d=>d===oct);
+  await assert.rejects(f.run(`${nov}T22:40:00Z`,stale),/month-end-date-regressed-2026-10/);
+  assert.equal(f.text(),old);assert.equal(f.count(),n);
+  await f.run(`${nov}T22:40:00Z`,correctClose(next,oct));
+  const first=JSON.parse(f.text());assert.equal(first.latest.date,nov);
+  assert.deepEqual(monthEnd(first),{ym:'2026-10',date:oct,close:monthEnd(legacy).close+1});
+  assert.equal(benchmarkDailyReturns(cleanSp500Data(first),'sp500').monthly,(first.latest.close/monthEnd(first).close-1)*100);
+});
+
+test('게시된 일별 종가가 증명한 같은 기간보다 이른 연·월말은 처음 확정할 때도 거부한다',async()=>{
+  for(const [last,next,limit,subject] of [
+    ['2026-12-31','2027-01-04','2026-12-30','year-end-date-regressed-2026'],
+    ['2026-10-30','2026-11-02','2026-10-29','month-end-date-regressed-2026-10']
+  ]){
+    const f=publicFileFixture();
+    const beforeClose=last.endsWith('12-31')?'21:59:59Z':'20:59:59Z';
+    await f.run(`${last}T${beforeClose}`,chart('2024-12-02',last));
+    const old=f.text(),n=f.count(),published=JSON.parse(old);
+    assert.equal(published.latest.date,limit);
+    if(last.endsWith('12-31'))assert.equal(published.yearEnd.some(p=>p.year===2026),false);
+    else assert.equal(published.monthEnd.some(p=>p.ym==='2026-10'),false);
+    const stale=omitCloses(chart('2024-12-02',next),d=>d===last||d===limit||d==='2027-01-01');
+    await assert.rejects(f.run(`${next}T22:40:00Z`,stale),new RegExp(subject));
+    assert.equal(f.text(),old);assert.equal(f.count(),n);
+  }
 });
