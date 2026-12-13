@@ -37,8 +37,16 @@ const TABS = ["strategy","alloc","ledger","savings","installments"];
 function openTab(tab){ if(!TABS.includes(tab)) tab="alloc"; setUi({tab}); all("nav.tabs .tab[data-tab]").forEach(b=>{ const active=b.dataset.tab===tab; b.classList.toggle("active",active); if(active)b.setAttribute("aria-current","page"); else b.removeAttribute("aria-current"); }); TABS.forEach(t=>el(t+"View").classList.toggle("hidden",t!==tab)); document.querySelector(".price-refresh").classList.toggle("hidden",tab==="installments"); render(); }
 function render(){ if(ui.tab==="alloc"||ui.tab==="strategy") renderAlloc(ui.tab); if(ui.tab==="ledger") renderLedger(); if(ui.tab==="savings") renderSavings(); if(ui.tab==="installments") renderInstallments(); }
 // 시세·동기화로 다시 그릴 때 입력 중인 칸이 있으면 미룬다(쓰던 값이 지워지지 않게)
-let redrawLater = false;
-function redrawIdle(){ const a=document.activeElement; if(a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)&&!a.closest("dialog")){ redrawLater=true; return; } redrawLater=false; render(); }
+let redrawLater = false, allocTotalSaving = false;
+function redrawIdle(){
+  if(allocTotalSaving)return; // the edit schedules its own redraw after focus moves
+  const active=document.activeElement;
+  if(active&&/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)&&!active.closest("dialog")){ redrawLater=true; return; }
+  redrawLater=false;
+  const refocusIndex=ui.tab==="alloc"&&active?.matches?.("button.alloc-index-pill");
+  render();
+  if(refocusIndex)el("allocView").querySelector("button.alloc-index-pill")?.focus({preventScroll:true});
+}
 document.addEventListener("focusout",()=>setTimeout(()=>{ if(redrawLater) redrawIdle(); },0));
 // 칸 공통: 바뀌면 set(값, 칸) → false가 아니면 저장 → 다시 그림
 const onChange = (sel, section, set) => all(sel).forEach(x=>x.onchange=()=>{ if(!x.validity.valid)return; if(set(x.value,x)!==false) saveSection(section); render(); });
@@ -255,7 +263,13 @@ function allocIndexHtml(index, mine){
 function bindAllocIndex(view,index){
   const button=index&&index.diff!==null?view.querySelector("button.alloc-index-pill"):null;
   if(!button)return;
+  // Keep the editor focused until a primary pointer click can both toggle and save.
+  // Let Tab move focus normally; the editor schedules its redraw after that focus change.
+  button.onpointerdown=e=>{
+    if(e.button===0&&document.activeElement===el("allocTotal"))e.preventDefault();
+  };
   button.onclick=()=>{
+    const editor=el("allocTotal");
     const gap=ui.allocIndexGap!==true;
     setUi({allocIndexGap:gap});
     const display=allocIndexDisplay(index,gap), value=button.querySelector(".alloc-index-value");
@@ -263,6 +277,7 @@ function bindAllocIndex(view,index){
     button.setAttribute("aria-label",display.label);
     value.textContent=display.text;
     value.className=`alloc-index-value ${display.style}`;
+    if(document.activeElement===editor)editor.blur();
   };
 }
 function renderAlloc(tab="alloc"){
@@ -279,7 +294,7 @@ function renderAlloc(tab="alloc"){
   const profitRateBasis="손익률은 기준 총자산 대비입니다.";
   const hasBenchmarkLoader=!strategy&&typeof loadSp500==="function"&&typeof loadGold==="function";
   if(hasBenchmarkLoader){loadSp500();loadGold();}
-  const index=hasBenchmarkLoader&&ledgerBenchmarksReady()&&profitTotal.eligible>0?allocBenchmarkComparison(sp500Data,goldData,profitTotal.assetRate):null;
+  const index=hasBenchmarkLoader&&ledgerBenchmarksReady()&&profitTotal.eligible>0?allocBenchmarkComparison(sp500Data,goldData,profitTotal.assetRate,allocProfitMonth):null;
   const indexHint=index?`<br>지수는 올해 누적이 더 높은 쪽의 이번 달 수익률 · ${Number(index.date.slice(5,7))}/1~${Number(index.date.slice(5,7))}/${Number(index.date.slice(8))} 종가${index.diff===null?"":"<br>지수 칸을 누르면 지수와의 차이(%p)로 바뀝니다"}`
     :profitTotal.eligible>0?"<br>지수 자료 반영 전":"";
   const futureIncluded=futures&&!futures.reason;
@@ -514,7 +529,22 @@ function renderAlloc(tab="alloc"){
   totalInput.oninput=()=>{totalInput.setCustomValidity("");totalInput.parentNode.dataset.value=totalInput.value||totalPlaceholder;};
   totalInput.onchange=()=>{const n=parseAllocationTotal(totalInput.value);
     if(Number.isNaN(n)){totalInput.setCustomValidity("0 이상의 금액을 억·만원 단위로 입력하세요. 숫자만 넣으면 만원입니다.");totalInput.reportValidity();return;}
-    const next=plus(n);if(next!==(doc.allocation.total??null)){doc.allocation.total=next;saveSection("allocation");}render();};
+    const next=plus(n);
+    if(next!==(doc.allocation.total??null)){
+      doc.allocation.total=next;
+      allocTotalSaving=!strategy;
+      try{saveSection("allocation");}finally{allocTotalSaving=false;}
+    }
+    if(strategy){render();return;}
+    setTimeout(()=>{
+      if(ui.tab!=="alloc")return;
+      const nextFocus=document.activeElement?.id;
+      // If still editing, typing must not be overwritten. Otherwise redraw after the native focus/click transition.
+      redrawIdle();
+      if(!redrawLater&&nextFocus&&document.activeElement?.id!==nextFocus)
+        document.getElementById(nextFocus)?.focus({preventScroll:true});
+    },0);
+  };
   totalInput.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();totalInput.blur();}if(e.key==="Escape"){e.preventDefault();render();}};
   onChange("#allocMemo","allocation",v=>{a.memo=v;});
   onChange("[data-done]","allocation",(v,x)=>{const it=findItem(x.dataset.done)?.it;if(!it)return false;if(x.checked)it.done=true;else delete it.done;});

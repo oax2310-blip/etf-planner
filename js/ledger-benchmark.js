@@ -161,10 +161,12 @@ function benchmarkDailyReturns(data, key){
   const rate=start=>{const value=start>0?(latest.close/start-1)*100:null;return Number.isFinite(value)?value:null;};
   return {monthly:rate(monthStart),ytd:rate(yearStart),date:latest.date};
 }
-// 연초 누적이 높은 지수(동점은 S&P 500)를 쓰되, 그쪽 월간 값이 없으면 다른 지수의 월간 값을 쓴다.
+// 화면의 손익 기준 월에 속하는 지수만 비교한다. 연초 누적이 높은 지수(동점은 S&P 500)를 쓰되,
+// 그쪽 월간 값이 없으면 같은 달의 다른 지수를 쓴다.
 // 내 값이 없으면 월간 값만 보여 준다. 차이는 반올림하기 전 내 수익률 − 지수 월간 수익률(%p)이다.
-function allocBenchmarkComparison(spData, goldData, mine){
-  const values={sp500:benchmarkDailyReturns(spData,"sp500"),gold:benchmarkDailyReturns(goldData,"gold")};
+function allocBenchmarkComparison(spData, goldData, mine, month){
+  const forMonth=(data,key)=>benchmarkDailyReturns(data?.latest?.date.slice(0,7)===month?data:null,key);
+  const values={sp500:forMonth(spData,"sp500"),gold:forMonth(goldData,"gold")};
   let key=periodBenchmark(values.sp500.ytd,values.gold.ytd,"sp500");
   if(values[key].monthly===null)key=key==="sp500"?"gold":"sp500";
   const {monthly,date}=values[key];

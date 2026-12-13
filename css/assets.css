@@ -119,7 +119,7 @@ button.alloc-index-pill:focus-visible{outline:2px solid var(--accent);outline-of
 .alloc-index-name{font-size:11.5px;font-weight:600;color:var(--text-2);white-space:nowrap}
 /* 둘 중 긴 숫자의 폭을 미리 잡아 전환해도 막대가 움직이지 않는다. */
 .alloc-index-numbers{display:grid;font-size:13px;font-weight:700;text-align:right;white-space:nowrap}
-.alloc-index-numbers>*{grid-area:1/1}
+.alloc-index-numbers>*{grid-area:1/1;font-weight:inherit}
 .alloc-index-reserve{visibility:hidden}
 .alloc-index-numbers>.compact{letter-spacing:-1.15px}
 .alloc-index-track{position:relative;height:5px;border-radius:4px;background:var(--index-track)}

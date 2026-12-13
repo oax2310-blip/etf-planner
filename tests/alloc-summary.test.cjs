@@ -38,9 +38,9 @@ function page(data, prices, hash = '#strategy', fixture = {}) {
     fixture.folds.forEach((open,i)=>node(`fold-${i}`).setAttribute('aria-expanded',open));
   }
   const beforePlanner=storage.get('etf-exit-planner-standalone-v1');
-  const document = {hidden: false, activeElement: null, getElementById: id => id==='allocGroupsEmpty'&&!node('allocView').innerHTML.includes('id="allocGroupsEmpty"')?null:node(id), querySelector: node, querySelectorAll: sel => fixture.folds&&sel==='[data-alloc-fold-all]'?[node('foldAll')]:[], addEventListener() {}};
+  const documentListeners={}, document = {hidden: false, activeElement: null, getElementById: id => id==='allocGroupsEmpty'&&!node('allocView').innerHTML.includes('id="allocGroupsEmpty"')?null:node(id), querySelector: node, querySelectorAll: sel => fixture.folds&&sel==='[data-alloc-fold-all]'?[node('foldAll')]:[], addEventListener(event,fn) {(documentListeners[event]??=[]).push(fn);}};
   const store = {doc: data, prices, status: {state: 'off'}, config: () => null, recovery: () => [], subscribe() {}, start() {}, saveSection() { throw Error('조회만으로 저장하면 안 된다'); }};
-  const DateForTest=fixture.futures?class extends Date {
+  const DateForTest=(fixture.futures||fixture.now)?class extends Date {
     static now(){return Date.parse(fixture.now||'2026-12-11T10:00:00Z');}
     constructor(...args){super(...(args.length?args:[DateForTest.now()]));}
   }:Date;
@@ -57,7 +57,7 @@ function page(data, prices, hash = '#strategy', fixture = {}) {
   for(const [key,value] of before)assert.equal(storage.get(key),value,'자산 조회는 플래너·시세 원본을 변경하지 않음');
   assert.equal(JSON.stringify(data),beforeDoc,'조회가 자산 문서를 수정하지 않음');
   assert.equal(storage.get('etf-exit-planner-standalone-v1'),beforePlanner);
-  if(fixture.capture)fixture.capture({node,ctx,store,storage,interval,listeners,calculations:()=>calculations});
+  if(fixture.capture)fixture.capture({node,ctx,store,storage,interval,listeners,documentListeners,calculations:()=>calculations});
   return node(hash.slice(1) + 'View').innerHTML;
 }
 // 요약 카드만: <section class="card alloc-summary"> … </section>
@@ -549,7 +549,7 @@ test('분류 라벨은 앞에 보이는 분류가 있을 때만 18px 간격을 �
 test('실제 자산 배분 렌더의 지수 칸은 자료 도착 후 나타나고 차이 토글은 로컬 UI만 저장한다',()=>{
   const asset=alloc({groups:[{id:'g',classId:'kr',name:'가상 그룹',items:[{id:'it',name:'가상 종목',ticker:'111111',shares:100,averagePrice:15000}]}]});
   const price={stocks:{'111111':{kind:'국내',asOf:'2026-12-11',close:17800}}};
-  let h;const initial=page(asset,price,'#alloc',{capture:x=>{h=x;}});
+  let h;const initial=page(asset,price,'#alloc',{now:'2026-12-14T00:00:00Z',capture:x=>{h=x;}});
   assert.match(profitCard(initial),/지수 자료 반영 전/);assert.doesNotMatch(profitCard(initial),/alloc-index-pill/);
   const view=h.node('allocView'),button=h.node('test:benchmark'),value=h.node('test:benchmark:value');
   view.querySelector=selector=>selector==='button.alloc-index-pill'&&view.innerHTML.includes('<button class="alloc-index-pill"')?button:null;
@@ -578,11 +578,42 @@ test('실제 자산 배분 렌더의 지수 칸은 자료 도착 후 나타나�
 test('환율 대기이면 실제 카드에서 지수 이름·값·트랙만 그리고 클릭을 제공하지 않는다',()=>{
   const asset=alloc({groups:[{id:'g',classId:'us',name:'가상 그룹',items:[{id:'it',name:'가상 달러 종목',ticker:'FAKEA',shares:10,averagePrice:10}]}]});
   const price={stocks:{FAKEA:{kind:'해외',asOf:'2026-12-11',close:13}}};
-  let h;page(asset,price,'#alloc',{capture:x=>{h=x;}});
+  let h;page(asset,price,'#alloc',{now:'2026-12-14T00:00:00Z',capture:x=>{h=x;}});
   vm.runInContext(`sp500Data={latest:{date:"2026-12-11",close:105},yearEnd:{},monthEnd:{"2026-11":{close:100}}};
     ledgerSp500Request.status="success";ledgerGoldRequest.failed=true;renderAlloc("alloc");`,h.ctx);
   const card=profitCard(h.node('allocView').innerHTML);
   assert.match(card,/환율 대기/);
   assert.match(card,/<div class="alloc-index-pill">[\s\S]*?\+5\.00%/);
   assert.doesNotMatch(card,/aria-pressed|alloc-index-piece|alloc-index-zero|지수 칸을 누르면/);
+});
+
+test('자산 배분 복귀에서 성공한 옛 지수 자료도 갱신하고, 월별 손익 복귀는 기존 성공 캐시를 재사용한다',async()=>{
+  let h;page(alloc(),null,'#alloc',{now:'2026-12-14T00:00:00Z',capture:x=>{h=x;}});
+  const {ctx,documentListeners}=h;
+  let date,requests=[];
+  ctx.fetch=async url=>{
+    requests.push(url);
+    const format={schemaVersion:1,currency:'USD',symbol:url.includes('gold')?'GLDM':'^SP500TR'};
+    return {ok:true,json:async()=>({...format,latest:date&&{date,close:100}})};
+  };
+  const depart=()=>{for(const handler of documentListeners.visibilitychange)handler();};
+  const settle=()=>new Promise(resolve=>setImmediate(resolve));
+  await vm.runInContext('Promise.all([loadSp500(),loadGold()])',ctx);
+  assert.equal(vm.runInContext('sp500Data.latest',ctx),null);
+  assert.equal(requests.length,2);
+  date='2026-12-11';depart();await settle();
+  assert.equal(vm.runInContext('sp500Data.latest.date',ctx),date);
+  assert.equal(requests.length,4);
+  date='2026-12-14';depart();await settle();
+  assert.equal(vm.runInContext('goldData.latest.date',ctx),date);
+  assert.equal(requests.length,6);
+  vm.runInContext('ui.tab="ledger"',ctx);
+  depart();await settle();
+  assert.equal(requests.length,6,'월별 손익에서 성공한 자료를 다시 요청하지 않음');
+});
+
+test('지수 숫자의 표시와 폭을 미리 잡는 텍스트는 같은 칸과 글자 굵기를 쓴다',()=>{
+  const css=read('css/assets.css');
+  assert.match(css,/\.alloc-index-numbers\s*\{[^}]*font-weight:700/);
+  assert.match(css,/\.alloc-index-numbers>\*\s*\{[^}]*grid-area:1\/1;\s*font-weight:inherit/);
 });

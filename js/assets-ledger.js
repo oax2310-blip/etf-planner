@@ -136,15 +136,17 @@ function renderLedger(){
 // 세 값은 소수 둘째 자리로 표시한다. 표시 선택은 화면 설정(ui.ledgerBench)이라 이 기기에만 기억하고 기록에 넣지 않는다.
 const nfFixed2 = new Intl.NumberFormat("ko-KR",{minimumFractionDigits:2,maximumFractionDigits:2});
 const pct2 = (v, unit="%") => v===null||v===undefined||!Number.isFinite(Number(v)) ? "—" : `${unit==="%p"&&v>0?"+":""}${nfFixed2.format(Number(v))}${unit}`;
-// 월말 자료 요청은 지수마다 따로 관리한다. 성공하면 재사용하고, 실패하면 마지막 시도 60초 뒤 렌더 또는 페이지 복귀 때 다시 받는다.
+// 자료 요청은 지수마다 따로 관리한다. 월별 손익은 성공한 자료를 재사용한다. 자산 배분은 같은 캐시를
+// 유지하며 렌더 시 60초 이상 지난 요청을, 페이지 복귀 시 이전 시도가 끝난 요청을 다시 받는다.
 // failed는 마지막 실패를 기억해 재시도 중에도 안내를 유지하며, 정상 자료를 받은 뒤에만 지운다. 기록·화면 설정에는 저장하지 않는다.
 let sp500Data=null, goldData=null;
 const ledgerSp500Request={status:"idle",lastAttempt:0,failed:false}, ledgerGoldRequest={status:"idle",lastAttempt:0,failed:false};
 // 두 지수의 첫 응답이 끝난 뒤 비교한다. 한쪽이 실패하면 반대쪽 자료를 쓸 수 있다.
-const ledgerBenchmarksReady=()=>[ledgerSp500Request,ledgerGoldRequest].every(r=>r.status==="success"||r.failed);
+const ledgerBenchmarksReady=()=>[ledgerSp500Request,ledgerGoldRequest].every(r=>r.status==="success"||r.failed||r.received);
 async function ledgerLoadBenchmark(request, url, clean, apply, retryImmediately){
-  if(request.status==="loading"||request.status==="success"||typeof fetch!=="function")return;
-  if(request.status==="failed"&&!retryImmediately&&Date.now()-request.lastAttempt<60000)return;
+  if(request.status==="loading"||typeof fetch!=="function")return;
+  if(request.status==="success"&&ui.tab!=="alloc")return;
+  if(request.status!=="idle"&&!retryImmediately&&Date.now()-request.lastAttempt<60000)return;
   request.status="loading";request.lastAttempt=Date.now();
   try{
     const options={cache:"no-cache"};
@@ -153,7 +155,7 @@ async function ledgerLoadBenchmark(request, url, clean, apply, retryImmediately)
     if(!response.ok)throw new Error("월말 자료 응답 오류");
     const data=clean(await response.json());
     if(!data)throw new Error("월말 자료 형식 오류");
-    apply(data);request.status="success";request.failed=false;
+    apply(data);request.status="success";request.failed=false;request.received=true;
   }catch{
     request.status="failed";request.failed=true;
   }
@@ -169,8 +171,8 @@ function loadGold(retryImmediately=false){
 }
 document.addEventListener("visibilitychange",()=>{
   if(document.hidden)return;
-  if(ledgerSp500Request.status==="failed")loadSp500(true);
-  if(ledgerGoldRequest.status==="failed")loadGold(true);
+  if(ledgerSp500Request.status==="failed"||(ui.tab==="alloc"&&ledgerSp500Request.received))loadSp500(true);
+  if(ledgerGoldRequest.status==="failed"||(ui.tab==="alloc"&&ledgerGoldRequest.received))loadGold(true);
 });
 // 외부 자료나 오류 원문은 안내에 넣지 않는다. 두 위치 모두 실패한 이름만 같은 고정 문구로 표시한다.
 function ledgerBenchmarkLoadHint(){

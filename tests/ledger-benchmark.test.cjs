@@ -1701,14 +1701,14 @@ test('연초 누적 우선·동점 S&P 500·한쪽만·월간 결측 대체와 �
   const sp=daily.cleanSp500Data(dailyRaw('^SP500TR',{date:'2027-12-10',close:111.1}));
   sp.monthEnd={'2027-11':{close:105}};
   const gold={...sp,latest:{date:'2027-12-09',close:121.2},monthEnd:{'2027-11':{close:121}}};
-  assert.equal(daily.allocBenchmarkComparison(sp,gold,3).key,'gold');
-  assert.equal(daily.allocBenchmarkComparison(sp,{...gold,latest:sp.latest},3).key,'sp500');
-  const selected=daily.allocBenchmarkComparison(sp,{...gold,monthEnd:{}},2.8);
+  assert.equal(daily.allocBenchmarkComparison(sp,gold,3,"2027-12").key,'gold');
+  assert.equal(daily.allocBenchmarkComparison(sp,{...gold,latest:sp.latest},3,"2027-12").key,'sp500');
+  const selected=daily.allocBenchmarkComparison(sp,{...gold,monthEnd:{}},2.8,"2027-12");
   assert.equal(selected.key,'sp500');assert.equal(selected.date,'2027-12-10');
   closeTo(selected.diff,2.8-(111.1/105-1)*100);
-  assert.ok(daily.allocBenchmarkComparison(sp,null,10).diff>0);
-  assert.equal(daily.allocBenchmarkComparison(null,gold,null).diff,null);
-  assert.equal(daily.allocBenchmarkComparison(null,null,0),null);
+  assert.ok(daily.allocBenchmarkComparison(sp,null,10,"2027-12").diff>0);
+  assert.equal(daily.allocBenchmarkComparison(null,gold,null,"2027-12").diff,null);
+  assert.equal(daily.allocBenchmarkComparison(null,null,0,"2027-12"),null);
 });
 test('지수 막대는 같은 부호·서로 다른 부호·동일·결측을 구분한다',()=>{
   const {allocBenchmarkSegments:bar}=daily;
@@ -1725,4 +1725,15 @@ test('지수 막대는 같은 부호·서로 다른 부호·동일·결측을 �
   assert.equal(bar(2,2).segments.length,1);
   assert.deepEqual(bar(0,0),{zero:null,segments:[]});
   assert.deepEqual(bar(null,4),{zero:null,segments:[]});
+});
+
+test('자산 월간 비교는 화면과 같은 달의 종가만 비교하고 다른 달은 계산에 쓰지 않는다',()=>{
+  const collect=(date,close,base)=>({latest:{date,close},yearEnd:{2025:{close:base},2026:{close}},monthEnd:{'2026-10':{close:90},'2026-11':{close:100}}});
+  const sp=collect('2026-12-11',105,100), staleGold=collect('2026-11-30',120,80);
+  assert.equal(daily.allocBenchmarkComparison(sp,staleGold,2.8,'2026-12').key,'sp500');
+  assert.equal(daily.allocBenchmarkComparison(null,staleGold,2.8,'2026-12'),null);
+  assert.equal(daily.allocBenchmarkComparison(sp,staleGold,2.8,'2027-01'),null);
+  const newGold=collect('2027-01-04',123,80);newGold.yearEnd[2026].close=120;
+  assert.equal(daily.allocBenchmarkComparison(sp,newGold,2.8,'2027-01').key,'gold');
+  assert.ok(Math.abs(daily.allocBenchmarkComparison(sp,newGold,2.8,'2027-01').monthly-2.5)<1e-9);
 });

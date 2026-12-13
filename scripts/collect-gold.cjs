@@ -2,7 +2,7 @@
 // 개인 기록·토큰·Secrets를 읽지 않는다. 사용: node scripts/collect-gold.cjs [--dry-run]
 const fs=require('node:fs');
 const path=require('node:path');
-const {GOLD_LBMA_YEAR_END,GOLD_ETF_YEAR_END}=require('../js/ledger-benchmark.js');
+const {GOLD_LBMA_YEAR_END,GOLD_ETF_YEAR_END,cleanGoldData}=require('../js/ledger-benchmark.js');
 const {CLOSE_HOUR,closedMonthCutoff}=require('./month-close.cjs');
 
 const OUT=path.join(__dirname,'../data/gold-etf.json');
@@ -43,14 +43,22 @@ const lastDay=(y,m)=>new Date(Date.UTC(y,m,0)).getUTCDate();
 // etfPct·lbmaPct = (그해 말 ÷ 전년 말 − 1) × 100, diff = etfPct − lbmaPct(%p). 반올림 전 차이가 ±5%p를 넘으면 official-mismatch로 기록하지 않는다.
 // LBMA와의 대조는 다른 종목·단위 오류를 막는 느슨한 교차 확인이다. 보수 0.10%와 마지막 런던 PM·뉴욕 종가의 서로 다른 연말 시점은 허용한다.
 // 교차 확인할 해의 종가가 빠져도 기록하지 않는다.
-function summarize(points, today){
+function summarize(points, today, latest){
   const thisYear=Number(today.slice(0,4)), thisMonth=today.slice(0,7), last=new Map();
   for(const p of points){last.set(p.date.slice(0,4),p);last.set(p.date.slice(0,7),p);}
   const complete=(p,y,m)=>p.date.startsWith(`${y}-${String(m).padStart(2,'0')}-`)&&Number(p.date.slice(8,10))>=lastDay(y,m)-4;
   const yearEnd=[], monthEnd=[];
+  const requireMonth=ym=>{
+    const p=last.get(ym), [year,month]=ym.split('-').map(Number);
+    if(!p||!complete(p,year,month))throw Error(`incomplete-month-${ym}`);
+    return {ym,...p};
+  };
+  // 수집 범위는 올해 1월보다 앞서 시작한다. 끝난 달이 통째로 빠져도 건너뛰지 않는다.
+  // 12월 마지막 거래 뒤 기준일이 1월로 넘어가도, latest가 12월인 동안은 11월 종가가 필요하다.
+  if(latest?.date.startsWith(`${thisYear-1}-12-`))monthEnd.push(requireMonth(`${thisYear-1}-11`));
+  for(let m=1;m<Number(thisMonth.slice(5));m++)monthEnd.push(requireMonth(`${thisYear}-${String(m).padStart(2,'0')}`));
   for(const [key,p] of last){
     if(key.length===4&&Number(key)>=2020&&Number(key)<thisYear){if(!complete(p,Number(key),12))throw Error(`incomplete-year-${key}`);yearEnd.push({year:Number(key),...p});}
-    if(key.length===7&&key.startsWith(`${thisYear}-`)&&key<thisMonth){if(!complete(p,thisYear,Number(key.slice(5))))throw Error(`incomplete-month-${key}`);monthEnd.push({ym:key,...p});}
   }
   yearEnd.sort((a,b)=>a.year-b.year);monthEnd.sort((a,b)=>a.ym.localeCompare(b.ym));
   if(!yearEnd.some(y=>y.year===thisYear-1))throw Error('missing-base');
@@ -83,6 +91,9 @@ async function fetchChart(start, now, fetcher=fetch){
 }
 // 같은 종가면 파일을 다시 쓰지 않는다(수집 시각만 바뀌는 커밋을 만들지 않음).
 function nextFile(previous, summary, fetchedAt){
+  // 일시적으로 늦거나 빠진 응답으로 최신 날짜를 되돌리지 않는다. 같은 날 종가 정정은 허용한다.
+  const oldLatest=cleanGoldData(previous)?.latest;
+  if(oldLatest&&(!summary.latest||summary.latest.date<oldLatest.date))throw Error('latest-date-regressed');
   const body={...META,fetchedAt,verified:summary.verified,yearEnd:summary.yearEnd,monthEnd:summary.monthEnd,
     ...(summary.latest?{latest:summary.latest}:{})};
   const same=previous&&JSON.stringify({...previous,fetchedAt:undefined})===JSON.stringify({...body,fetchedAt:undefined});
@@ -91,7 +102,8 @@ function nextFile(previous, summary, fetchedAt){
 async function main(argv=process.argv.slice(2), now=new Date(), fetcher=fetch){
   const dry=argv.includes('--dry-run');
   const {zone,points}=parseChart(await fetchChart(rangeStart(),now,fetcher));
-  const summary={...summarize(points,closedMonthCutoff(now,zone,points)),latest:latestTradingClose(points,now,zone)};
+  const latest=latestTradingClose(points,now,zone);
+  const summary={...summarize(points,closedMonthCutoff(now,zone,points),latest),latest};
   let previous=null;try{previous=JSON.parse(fs.readFileSync(OUT,'utf8'));}catch{}
   const file=nextFile(previous,summary,now.toISOString());
   console.log(JSON.stringify({dryRun:dry,changed:!!file,points:points.length,first:points[0]?.date,last:points[points.length-1]?.date,...summary},null,1));
