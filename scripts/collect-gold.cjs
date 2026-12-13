@@ -1,9 +1,9 @@
-// GLDM(SPDR Gold MiniShares, 보수 0.10%) 달러 종가에서 연말·월말 값만 data/gold-etf.json에 기록한다.
+// GLDM(SPDR Gold MiniShares, 보수 0.10%) 달러 종가에서 연말·월말 값과 최근 거래일 종가를 data/gold-etf.json에 기록한다.
 // 개인 기록·토큰·Secrets를 읽지 않는다. 사용: node scripts/collect-gold.cjs [--dry-run]
 const fs=require('node:fs');
 const path=require('node:path');
 const {GOLD_LBMA_YEAR_END,GOLD_ETF_YEAR_END}=require('../js/ledger-benchmark.js');
-const {closedMonthCutoff}=require('./month-close.cjs');
+const {CLOSE_HOUR,closedMonthCutoff}=require('./month-close.cjs');
 
 const OUT=path.join(__dirname,'../data/gold-etf.json');
 const SYMBOL='GLDM';
@@ -22,8 +22,17 @@ function parseChart(payload){
   const times=result.timestamp, closes=result.indicators?.quote?.[0]?.close;
   if(!Array.isArray(times)||!Array.isArray(closes)||times.length!==closes.length||!times.length)throw Error('invalid-response');
   const byDate=new Map();
-  times.forEach((t,i)=>{const v=closes[i];if(Number.isFinite(t)&&typeof v==='number'&&Number.isFinite(v)&&v>0)byDate.set(dateIn(t,zone),Math.round(v*100)/100);});
+  times.forEach((t,i)=>{const v=closes[i];if(!Number.isFinite(t)||typeof v!=='number'||!Number.isFinite(v)||v<=0)return;
+    const close=Math.round(v*100)/100;
+    if(Number.isFinite(close)&&close>0)byDate.set(dateIn(t,zone),close);});
   return {zone,points:[...byDate].sort(([a],[b])=>a.localeCompare(b)).map(([date,close])=>({date,close}))};
+}
+// 최근 일별 종가는 대조할 공표치가 없다(계열·통화·양수만 확인). Yahoo의 장중 당일 봉은
+// 종가가 아니므로 기존 월말 판정과 같은 장 마감 후 여유를 지난 뒤에만 당일 값을 쓴다.
+function latestTradingClose(points, now, zone){
+  const date=dateIn(now.getTime()/1000,zone);
+  const hour=Number(new Intl.DateTimeFormat('en-CA',{timeZone:zone,hour:'2-digit',hourCycle:'h23'}).format(now));
+  return points.findLast(p=>p.date<date||(p.date===date&&hour>=CLOSE_HOUR));
 }
 const lastDay=(y,m)=>new Date(Date.UTC(y,m,0)).getUTCDate();
 // today는 main이 month-close.cjs의 closedMonthCutoff로 정한 기준일이다(그달 거래가 모두 끝났으면 다음 달 1일).
@@ -74,14 +83,15 @@ async function fetchChart(start, now, fetcher=fetch){
 }
 // 같은 종가면 파일을 다시 쓰지 않는다(수집 시각만 바뀌는 커밋을 만들지 않음).
 function nextFile(previous, summary, fetchedAt){
-  const body={...META,verified:summary.verified,yearEnd:summary.yearEnd,monthEnd:summary.monthEnd};
+  const body={...META,fetchedAt,verified:summary.verified,yearEnd:summary.yearEnd,monthEnd:summary.monthEnd,
+    ...(summary.latest?{latest:summary.latest}:{})};
   const same=previous&&JSON.stringify({...previous,fetchedAt:undefined})===JSON.stringify({...body,fetchedAt:undefined});
-  return same?null:{...META,fetchedAt,verified:body.verified,yearEnd:body.yearEnd,monthEnd:body.monthEnd};
+  return same?null:body;
 }
 async function main(argv=process.argv.slice(2), now=new Date(), fetcher=fetch){
   const dry=argv.includes('--dry-run');
   const {zone,points}=parseChart(await fetchChart(rangeStart(),now,fetcher));
-  const summary=summarize(points,closedMonthCutoff(now,zone,points));
+  const summary={...summarize(points,closedMonthCutoff(now,zone,points)),latest:latestTradingClose(points,now,zone)};
   let previous=null;try{previous=JSON.parse(fs.readFileSync(OUT,'utf8'));}catch{}
   const file=nextFile(previous,summary,now.toISOString());
   console.log(JSON.stringify({dryRun:dry,changed:!!file,points:points.length,first:points[0]?.date,last:points[points.length-1]?.date,...summary},null,1));

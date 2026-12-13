@@ -133,7 +133,9 @@ test('HTTP·종목·검증 실패는 기존 자료를 보존하고 CLI는 exitCo
 });
 
 test('새 파일은 검증 후에만 교체하고 쓰기 실패·같은 값·dry-run에는 기존 파일을 유지한다',async()=>{
-  const file=nextFile(null,summarize(parseChart(chart()).points,'2026-10-16'),now.toISOString()),original=JSON.stringify(file),files=new Map([[OUT,original]]),writes=[];
+  const points=parseChart(chart()).points;
+  const file=nextFile(null,{...summarize(points,'2026-10-16'),latest:points.at(-1)},now.toISOString());
+  const original=JSON.stringify(file),files=new Map([[OUT,original]]),writes=[];
   let fail=false;
   const fakeFs={readFileSync:p=>files.get(p),writeFileSync:(p,text)=>{writes.push(p);files.set(p,text);if(fail)throw Error('disk-full');},
     renameSync:(from,to)=>{files.set(to,files.get(from));files.delete(from);},rmSync:p=>files.delete(p)};
@@ -155,4 +157,32 @@ test('10월 31일 토요일처럼 그달 거래가 끝났으면 다음 달을 �
   assert.deepEqual((await run('2026-10-31T22:50:00Z')).monthEnd.at(-1),{ym:'2026-10',date:'2026-10-30',close:round(GOLD_ETF_YEAR_END[2025]*1.1)},'뉴욕 10월 31일 토요일');
   assert.equal((await run('2026-10-30T22:50:00Z')).monthEnd.at(-1).ym,'2026-10','마지막 금요일 장 마감 뒤');
   assert.equal((await run('2026-10-30T19:00:00Z')).monthEnd.at(-1).ym,'2026-09','장중인 마지막 금요일은 기다린다');
+});
+
+
+test('검증된 최신 GLDM 종가만 교체하고 수집 시각만 바뀌거나 공표치 검증이 실패하면 건드리지 않는다',async()=>{
+  const files=new Map(),writes=[];
+  const fakeFs={readFileSync:p=>files.get(p),writeFileSync:(p,data)=>{writes.push(p);files.set(p,data);},
+    renameSync:(from,to)=>{files.set(to,files.get(from));files.delete(from);},rmSync:p=>files.delete(p)};
+  const fakeRequire=name=>name==='node:fs'?fakeFs:name==='node:path'?path:name==='./month-close.cjs'?require('../scripts/month-close.cjs'):require('../js/ledger-benchmark.js');
+  const ctx=vm.createContext({require:fakeRequire,module:{exports:{}},__dirname:path.dirname(SCRIPT),console:{log(){}},AbortSignal,Date,Intl,process:{argv:[]}});
+  vm.runInContext(fs.readFileSync(SCRIPT,'utf8'),ctx);
+  const run=(iso,payload)=>ctx.module.exports.main([],new Date(iso),async()=>({ok:true,json:async()=>payload}));
+  const updated=chart('2020-12-01','2026-10-16',p=>{
+    const c=p.chart.result[0].indicators.quote[0].close;c[c.length-1]=75.987;return p;
+  });
+  await run('2026-10-16T20:59:59Z',updated);
+  const first=JSON.parse(files.get(OUT));
+  assert.equal(first.schemaVersion,1);assert.deepEqual(first.latest,{date:'2026-10-15',close:round(GOLD_ETF_YEAR_END[2025]*1.1)});
+  await run('2026-10-16T21:00:00Z',updated);
+  const after=JSON.parse(files.get(OUT));
+  assert.deepEqual(after.latest,{date:'2026-10-16',close:75.99});
+  for(const k of ['monthEnd','yearEnd','verified'])assert.deepEqual(after[k],first[k]);
+  await run('2026-10-16T22:50:00Z',updated);assert.equal(writes.length,2);
+  const invalid=structuredClone(updated),bad=invalid.chart.result[0].indicators.quote[0].close;
+  for(let i=0;i<bad.length;i++)if(bad[i]===GOLD_ETF_YEAR_END[2025])bad[i]*=2;
+  bad[bad.length-1]=76;
+  const before=files.get(OUT);
+  await assert.rejects(run('2026-10-16T23:00:00Z',invalid),/official-mismatch-close-2025/);
+  assert.equal(writes.length,2);assert.equal(files.get(OUT),before);
 });

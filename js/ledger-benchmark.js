@@ -35,7 +35,12 @@ function cleanBenchmarkData(raw, symbol){
     if(point(p)&&Number.isInteger(p.year)&&p.date.startsWith(`${p.year}-12-`))yearEnd[p.year]={date:p.date,close:p.close};
   for(const p of Array.isArray(raw.monthEnd)?raw.monthEnd.slice(0,240):[])
     if(point(p)&&typeof p.ym==="string"&&/^\d{4}-(0[1-9]|1[0-2])$/.test(p.ym)&&p.date.startsWith(`${p.ym}-`))monthEnd[p.ym]={date:p.date,close:p.close};
-  return {yearEnd,monthEnd};
+  const last=raw.latest;
+  // 일별 선택 필드는 실제 달력 날짜만 받는다. 잘못된 값은 기존 연·월말 자료에는 영향을 주지 않는다.
+  const iso=point(last)?new Date(last.date+"T00:00:00Z"):null;
+  const latest=iso&&Number.isFinite(iso.getTime())&&iso.toISOString().slice(0,10)===last.date
+    ?{date:last.date,close:last.close}:null;
+  return {yearEnd,monthEnd,latest};
 }
 // data/sp500-tr.json의 기존 검증 진입점. 수집 자료가 없거나 틀리면 공표치만으로 비교한다.
 function cleanSp500Data(raw){ return cleanBenchmarkData(raw,"^SP500TR"); }
@@ -145,6 +150,47 @@ function periodBenchmark(spValue, goldValue, fallback="sp500"){
   if(Number.isFinite(spValue))return Number.isFinite(goldValue)&&goldValue>spValue?"gold":"sp500";
   return Number.isFinite(goldValue)?"gold":fallback;
 }
+// 최신 종가의 달을 기준으로 전월 말 대비 월간, 전년 말 대비 연초 누적을 구한다. 1월은 두 기준이 같고
+// 금의 전년 말은 공표 GLDM 값 우선이다. 정확한 기준이 없으면 다른 달로 보충하지 않는다.
+function benchmarkDailyReturns(data, key){
+  const latest=data?.latest;
+  if(!latest)return {monthly:null,ytd:null,date:null};
+  const [year,month]=latest.date.split("-").map(Number);
+  const yearStart=(key==="gold"?GOLD_ETF_YEAR_END[year-1]:undefined)??data.yearEnd[year-1]?.close;
+  const monthStart=month===1?yearStart:data.monthEnd[`${year}-${String(month-1).padStart(2,"0")}`]?.close;
+  const rate=start=>{const value=start>0?(latest.close/start-1)*100:null;return Number.isFinite(value)?value:null;};
+  return {monthly:rate(monthStart),ytd:rate(yearStart),date:latest.date};
+}
+// 연초 누적이 높은 지수(동점은 S&P 500)를 쓰되, 그쪽 월간 값이 없으면 다른 지수의 월간 값을 쓴다.
+// 내 값이 없으면 월간 값만 보여 준다. 차이는 반올림하기 전 내 수익률 − 지수 월간 수익률(%p)이다.
+function allocBenchmarkComparison(spData, goldData, mine){
+  const values={sp500:benchmarkDailyReturns(spData,"sp500"),gold:benchmarkDailyReturns(goldData,"gold")};
+  let key=periodBenchmark(values.sp500.ytd,values.gold.ytd,"sp500");
+  if(values[key].monthly===null)key=key==="sp500"?"gold":"sp500";
+  const {monthly,date}=values[key];
+  if(monthly===null)return null;
+  const diff=Number.isFinite(mine)?mine-monthly:null;
+  return {key,monthly,date,diff:Number.isFinite(diff)?diff:null};
+}
+// 막대: 0을 포함한 범위에 양·음 수익률을 놓고 겹치는 구간은 진하게, 차이는 빗금으로 그린다.
+// 부호가 다르면 내 값과 지수 값이 0의 반대편에 놓인다. 양쪽 0 또는 내 값 없음이면 트랙만 남긴다.
+function allocBenchmarkSegments(mine,index){
+  if(!Number.isFinite(mine)||!Number.isFinite(index)||(!mine&&!index))return {zero:null,segments:[]};
+  const scale=Math.max(Math.abs(mine),Math.abs(index)), a=mine/scale,b=index/scale;
+  const lo=Math.min(0,a,b),hi=Math.max(0,a,b),pos=v=>(lo<0?4:0)+(v-lo)/(hi-lo)*(lo<0?88:92);
+  const segments=[];
+  const add=(from,to,kind)=>{
+    if(from===to)return;
+    segments.push({kind,left:pos(Math.min(from,to)),width:pos(Math.max(from,to))-pos(Math.min(from,to))});
+  };
+  const gap=mine>index?"ahead":"behind";
+  if((mine<0&&index>0)||(mine>0&&index<0)){add(0,a,mine<0?"loss":"gain");add(0,b,gap);}
+  else{
+    const [near,far]=Math.abs(a)<=Math.abs(b)?[a,b]:[b,a];
+    add(0,near,mine<0?"loss":"gain");add(near,far,gap);
+  }
+  return {zero:lo<0?pos(0):null,segments};
+}
 // 월별 손익 맨 위 카드의 누적 그래프 자료(연도 하나). 기록은 읽기만 한다.
 // 실현손익·월별 선물옵션(m.futures)을 기록한 달마다 r_m = ((실현손익||0) + (선물옵션||0)) ÷ 그달 총자산, g(초기 1) *= 1+r_m으로 월 복리 누적한다.
 // rate = [{m, v:(g−1)×100}], won = 그 손익을 더한 누적(원). 총자산이 0 이하·빈 달(unrated), 0 이하인 인수 등 yearSummary.rate가 null인 기록은 rate도 null이다.
@@ -185,4 +231,4 @@ function ledgerChartData(year, today=new Date(), data=null, goldData=null){
     sp, spAt, diff:s.rate!==null&&spAt!==null?s.rate-spAt:null,
     gold, goldAt, goldDiff:s.rate!==null&&goldAt!==null?s.rate-goldAt:null};
 }
-if(typeof module!=="undefined"&&module.exports)module.exports={SP500_TR_RETURNS,SP500_TR_YTD,SP500_COMPARE_FROM,cleanSp500Data,GOLD_LBMA_YEAR_END,GOLD_ETF_YEAR_END,cleanGoldData,periodBenchmark};
+if(typeof module!=="undefined"&&module.exports)module.exports={SP500_TR_RETURNS,SP500_TR_YTD,SP500_COMPARE_FROM,cleanSp500Data,GOLD_LBMA_YEAR_END,GOLD_ETF_YEAR_END,cleanGoldData,periodBenchmark,benchmarkDailyReturns,allocBenchmarkComparison,allocBenchmarkSegments};

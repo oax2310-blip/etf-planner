@@ -545,3 +545,44 @@ test('분류 라벨은 앞에 보이는 분류가 있을 때만 18px 간격을 �
   assert.deepEqual(gaps,['#allocItems>.alloc-class:not(.hidden)~.alloc-class:not(.hidden)>.class-label']);
   assert.match(css,/\.class-label:first-of-type\s*\{\s*margin-top\s*:\s*0\s*;?\s*\}/);
 });
+
+test('실제 자산 배분 렌더의 지수 칸은 자료 도착 후 나타나고 차이 토글은 로컬 UI만 저장한다',()=>{
+  const asset=alloc({groups:[{id:'g',classId:'kr',name:'가상 그룹',items:[{id:'it',name:'가상 종목',ticker:'111111',shares:100,averagePrice:15000}]}]});
+  const price={stocks:{'111111':{kind:'국내',asOf:'2026-12-11',close:17800}}};
+  let h;const initial=page(asset,price,'#alloc',{capture:x=>{h=x;}});
+  assert.match(profitCard(initial),/지수 자료 반영 전/);assert.doesNotMatch(profitCard(initial),/alloc-index-pill/);
+  const view=h.node('allocView'),button=h.node('test:benchmark'),value=h.node('test:benchmark:value');
+  view.querySelector=selector=>selector==='button.alloc-index-pill'&&view.innerHTML.includes('<button class="alloc-index-pill"')?button:null;
+  button.querySelector=()=>value;
+  vm.runInContext(`sp500Data=cleanSp500Data({symbol:"^SP500TR",currency:"USD",schemaVersion:1,latest:{date:"2026-12-11",close:105},
+    yearEnd:[{year:2025,date:"2025-12-31",close:90}],monthEnd:[{ym:"2026-11",date:"2026-11-30",close:100}]});
+    ledgerSp500Request.status="success";ledgerGoldRequest.status="failed";ledgerGoldRequest.failed=true;renderAlloc("alloc");`,h.ctx);
+  const card=()=>profitCard(view.innerHTML);
+  assert.match(card(),/aria-pressed="false" aria-label="S&amp;P 500 이번 달 \+5.00%/);
+  assert.match(card(),/class="alloc-index-piece behind"/);
+  assert.match(card(),/12\/1~12\/11 종가/);
+  button.onclick();
+  assert.equal(value.textContent,'−2.20%p');assert.match(value.className,/profit-loss/);assert.equal(button.getAttribute('aria-pressed'),'true');
+  assert.equal(JSON.parse(h.storage.get('etf-planner-assets-ui')).allocIndexGap,true);
+  vm.runInContext('renderAlloc("alloc")',h.ctx);
+  assert.match(card(),/aria-pressed="true"[^>]+−2.20%p/);
+  button.onclick();assert.equal(value.textContent,'+5.00%');assert.equal(button.getAttribute('aria-pressed'),'false');
+  assert.equal(JSON.parse(h.storage.get('etf-planner-assets-ui')).allocIndexGap,false);
+  vm.runInContext('renderAlloc("strategy")',h.ctx);
+  assert.doesNotMatch(h.node('strategyView').innerHTML,/alloc-index-pill/);
+  asset.allocation.groups[0].items[0].shares=0;
+  vm.runInContext('renderAlloc("alloc")',h.ctx);
+  assert.doesNotMatch(card(),/alloc-index-pill/);
+});
+
+test('환율 대기이면 실제 카드에서 지수 이름·값·트랙만 그리고 클릭을 제공하지 않는다',()=>{
+  const asset=alloc({groups:[{id:'g',classId:'us',name:'가상 그룹',items:[{id:'it',name:'가상 달러 종목',ticker:'FAKEA',shares:10,averagePrice:10}]}]});
+  const price={stocks:{FAKEA:{kind:'해외',asOf:'2026-12-11',close:13}}};
+  let h;page(asset,price,'#alloc',{capture:x=>{h=x;}});
+  vm.runInContext(`sp500Data={latest:{date:"2026-12-11",close:105},yearEnd:{},monthEnd:{"2026-11":{close:100}}};
+    ledgerSp500Request.status="success";ledgerGoldRequest.failed=true;renderAlloc("alloc");`,h.ctx);
+  const card=profitCard(h.node('allocView').innerHTML);
+  assert.match(card,/환율 대기/);
+  assert.match(card,/<div class="alloc-index-pill">[\s\S]*?\+5\.00%/);
+  assert.doesNotMatch(card,/aria-pressed|alloc-index-piece|alloc-index-zero|지수 칸을 누르면/);
+});

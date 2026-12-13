@@ -1,4 +1,4 @@
-// S&P 500 Total Return(^SP500TR, S&P Dow Jones Indices 산출) 일별 종가에서 연말·월말 종가만 공개 자료 data/sp500-tr.json에 기록한다.
+// S&P 500 Total Return(^SP500TR, S&P Dow Jones Indices 산출) 일별 종가에서 연말·월말 종가와 최근 거래일 종가를 공개 자료 data/sp500-tr.json에 기록한다.
 // 월별 손익의 올해 누적 비교(js/ledger-benchmark.js)가 ‘기록한 달 말’까지 같은 기간으로 계산하도록 끝난 달의 마지막 종가만 남긴다.
 // 지수 확인: 수집 종가로 계산한 최근 확정 연도의 연간 수익률과 범위 안 월말 누적 수익률이 S&P DJI 공표치(SP500_TR_RETURNS·SP500_TR_YTD)와
 // ±0.02%p 안이어야 기록한다(가격지수·다른 계열·빠진 종가 차단). 하나라도 다르면 기존 자료를 그대로 둔다.
@@ -6,7 +6,7 @@
 const fs=require('node:fs');
 const path=require('node:path');
 const {SP500_TR_RETURNS,SP500_TR_YTD}=require('../js/ledger-benchmark.js');
-const {closedMonthCutoff}=require('./month-close.cjs');
+const {CLOSE_HOUR,closedMonthCutoff}=require('./month-close.cjs');
 
 const OUT=path.join(__dirname,'../data/sp500-tr.json');
 const SYMBOL='^SP500TR';
@@ -24,8 +24,17 @@ function parseChart(payload){
   const times=result.timestamp, closes=result.indicators?.quote?.[0]?.close;
   if(!Array.isArray(times)||!Array.isArray(closes)||times.length!==closes.length||!times.length)throw Error('invalid-response');
   const byDate=new Map();
-  times.forEach((t,i)=>{const v=closes[i];if(Number.isFinite(t)&&typeof v==='number'&&Number.isFinite(v)&&v>0)byDate.set(dateIn(t,zone),Math.round(v*100)/100);});
+  times.forEach((t,i)=>{const v=closes[i];if(!Number.isFinite(t)||typeof v!=='number'||!Number.isFinite(v)||v<=0)return;
+    const close=Math.round(v*100)/100;
+    if(Number.isFinite(close)&&close>0)byDate.set(dateIn(t,zone),close);});
   return {zone,points:[...byDate].sort(([a],[b])=>a.localeCompare(b)).map(([date,close])=>({date,close}))};
+}
+// 최근 일별 종가는 대조할 공표치가 없다(계열·통화·양수만 확인). Yahoo의 장중 당일 봉은
+// 종가가 아니므로 기존 월말 판정과 같은 장 마감 후 여유를 지난 뒤에만 당일 값을 쓴다.
+function latestTradingClose(points, now, zone){
+  const date=dateIn(now.getTime()/1000,zone);
+  const hour=Number(new Intl.DateTimeFormat('en-CA',{timeZone:zone,hour:'2-digit',hourCycle:'h23'}).format(now));
+  return points.findLast(p=>p.date<date||(p.date===date&&hour>=CLOSE_HOUR));
 }
 const lastDay=(y,m)=>new Date(Date.UTC(y,m,0)).getUTCDate();
 // today는 main이 month-close.cjs의 closedMonthCutoff로 정한 기준일이다(그달 거래가 모두 끝났으면 다음 달 1일).
@@ -73,14 +82,15 @@ async function fetchChart(start, now, fetcher=fetch){
 }
 // 같은 종가면 파일을 다시 쓰지 않는다(수집 시각만 바뀌는 커밋을 만들지 않음).
 function nextFile(previous, summary, fetchedAt){
-  const body={...META,verified:summary.verified,yearEnd:summary.yearEnd,monthEnd:summary.monthEnd};
+  const body={...META,fetchedAt,verified:summary.verified,yearEnd:summary.yearEnd,monthEnd:summary.monthEnd,
+    ...(summary.latest?{latest:summary.latest}:{})};
   const same=previous&&JSON.stringify({...previous,fetchedAt:undefined})===JSON.stringify({...body,fetchedAt:undefined});
-  return same?null:{...META,fetchedAt,verified:body.verified,yearEnd:body.yearEnd,monthEnd:body.monthEnd};
+  return same?null:body;
 }
 async function main(argv=process.argv.slice(2), now=new Date(), fetcher=fetch){
   const dry=argv.includes('--dry-run'), thisYear=Number(dateIn(now.getTime()/1000,'America/New_York').slice(0,4));
   const {zone,points}=parseChart(await fetchChart(rangeStart(thisYear),now,fetcher));
-  const summary=summarize(points,closedMonthCutoff(now,zone,points));
+  const summary={...summarize(points,closedMonthCutoff(now,zone,points)),latest:latestTradingClose(points,now,zone)};
   let previous=null;try{previous=JSON.parse(fs.readFileSync(OUT,'utf8'));}catch{}
   const file=nextFile(previous,summary,now.toISOString());
   console.log(JSON.stringify({dryRun:dry,changed:!!file,points:points.length,first:points[0]?.date,last:points[points.length-1]?.date,...summary},null,1));

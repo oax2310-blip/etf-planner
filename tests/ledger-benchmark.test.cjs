@@ -933,7 +933,7 @@ test('금 수집 자료는 형식·지수·통화를 확인하고 S&P 500과 같
   assert.deepEqual(Object.keys(data.yearEnd),['2025','2026','2027']);assert.deepEqual(Object.keys(data.monthEnd),['2026-08','2026-09']);
   assert.deepEqual(data.yearEnd[2025],{date:'2025-12-30',close:goldEnds[2025]});assert.deepEqual(data.monthEnd['2026-08'],{date:'2026-08-28',close:goldEnds[2025]*1.08});
   assert.deepEqual(raw,before,'검증은 원본을 바꾸지 않는다');assert.notEqual(data.yearEnd[2025],raw.yearEnd[0]);
-  assert.deepEqual(goldCalc.cleanGoldData({...goldCollected(),yearEnd:{},monthEnd:null}),{yearEnd:{},monthEnd:{}});
+  assert.deepEqual(goldCalc.cleanGoldData({...goldCollected(),yearEnd:{},monthEnd:null}),{yearEnd:{},monthEnd:{},latest:null});
 });
 
 test('금 수집 자료도 연말 200개·월말 240개까지만 읽는다',()=>{
@@ -1135,8 +1135,8 @@ test('금 월말은 페이지당 한 번 no-cache로 읽고 가짜 GLDM 자료�
 test('다른 탭에서 도착한 금 자료는 다시 그리지 않고 금 자료 실패·잘못된 형식은 상수로 조용히 비교한다',async()=>{
   const data={version:1,ledger:{savedAt:'',years:fixture()}},before=JSON.stringify(data),today=new Date(2026,9,16).getTime();let deliver;
   const off=ledgerPage(data,today,null,url=>url==='data/gold-etf.json'?new Promise(resolve=>{deliver=()=>resolve({ok:true,json:async()=>goldCollected()});}):Promise.resolve({ok:false}));
-  off.ctx.redrawCount=0;vm.runInContext('ui.tab="alloc";redrawIdle=()=>globalThis.redrawCount++;',off.ctx);
-  deliver();await new Promise(resolve=>setImmediate(resolve));assert.equal(off.ctx.redrawCount,0,'월별 손익 탭일 때만 redrawIdle');
+  off.ctx.redrawCount=0;vm.runInContext('ui.tab="strategy";redrawIdle=()=>globalThis.redrawCount++;',off.ctx);
+  deliver();await new Promise(resolve=>setImmediate(resolve));assert.equal(off.ctx.redrawCount,0,'투자구성 탭은 자료 도착으로 다시 그리지 않음');
   for(const mode of ['reject','http','invalid']){
     const requests=[],page=ledgerPage(data,today,null,url=>{
       requests.push(url);if(url!=='data/gold-etf.json')return Promise.resolve({ok:false});
@@ -1664,4 +1664,65 @@ test('월 입력: 원화에서 달러로 바꾼 행에 옛 환율 필드가 남�
     h.openMonth();typeLedgerField(entry('krw'),'');h.submit();
     assert.deepEqual(h.saves,['ledger']);assert.equal(y.months[0].pnl,13500,'재열기 뒤에도 통화 변경 전 환율이 되살아나지 않음');
   }
+});
+
+const daily=require('../js/ledger-benchmark.js');
+const dailyRaw=(symbol, latest, month=102, year=90)=>({schemaVersion:1,currency:'USD',symbol,latest,
+  yearEnd:[{year:2026,date:'2026-12-31',close:101},{year:2025,date:'2025-12-31',close:year}],
+  monthEnd:[{ym:'2026-11',date:'2026-11-30',close:month},{ym:'2026-10',date:'2026-10-30',close:75}]});
+const closeTo=(a,b)=>assert.ok(Math.abs(a-b)<1e-9,`${a} ≈ ${b}`);
+test('일별 종가는 달력 날짜·유한한 양수만 별도 사본에 남기고 옛 연·월말을 보존한다',()=>{
+  const good=dailyRaw('^SP500TR',{date:'2028-02-29',close:104,irrelevant:'제외'});
+  const clean=daily.cleanSp500Data(good);
+  assert.deepEqual(clean.latest,{date:'2028-02-29',close:104});assert.notEqual(clean.latest,good.latest);
+  for(const latest of [undefined,{date:'2026-02-29',close:99},{date:'2026-13-01',close:99},{date:'2026-1-01',close:99},
+    {date:'2026-12-01<x>',close:99},{date:'2026-12-01',close:'99'},{date:'2026-12-01',close:0},{date:'2026-12-01',close:Infinity}]){
+    const got=daily.cleanSp500Data({...good,latest});
+    assert.equal(got.latest,null);
+    assert.deepEqual(got.yearEnd,clean.yearEnd);assert.deepEqual(got.monthEnd,clean.monthEnd);
+  }
+});
+test('일별 종가의 전월 말·전년 말만 비교하고 1월 금은 GLDM 공표치를 우선한다',()=>{
+  const sp=daily.cleanSp500Data(dailyRaw('^SP500TR',{date:'2026-12-11',close:110},100));
+  const dec=daily.benchmarkDailyReturns(sp,'sp500');
+  closeTo(dec.monthly,10);closeTo(dec.ytd,(110/90-1)*100);
+  const noNov={...sp,monthEnd:{'2026-10':sp.monthEnd['2026-10']}};
+  assert.equal(daily.benchmarkDailyReturns(noNov,'sp500').monthly,null);
+  assert.equal(daily.benchmarkDailyReturns({...sp,latest:null},'sp500').monthly,null);
+  const jan=daily.cleanSp500Data(dailyRaw('^SP500TR',{date:'2027-01-07',close:111.1}));
+  for(const value of Object.values(daily.benchmarkDailyReturns(jan,'sp500')).slice(0,2))closeTo(value,10);
+  const gold=daily.cleanGoldData(dailyRaw('GLDM',{date:'2026-01-14',close:85.37*1.04},100,50));
+  const got=daily.benchmarkDailyReturns(gold,'gold');
+  closeTo(got.monthly,4);closeTo(got.ytd,4);
+  const goldNext={...gold,latest:{date:'2027-01-11',close:111.1}};
+  closeTo(daily.benchmarkDailyReturns(goldNext,'gold').monthly,10);
+});
+test('연초 누적 우선·동점 S&P 500·한쪽만·월간 결측 대체와 차이 부호',()=>{
+  const sp=daily.cleanSp500Data(dailyRaw('^SP500TR',{date:'2027-12-10',close:111.1}));
+  sp.monthEnd={'2027-11':{close:105}};
+  const gold={...sp,latest:{date:'2027-12-09',close:121.2},monthEnd:{'2027-11':{close:121}}};
+  assert.equal(daily.allocBenchmarkComparison(sp,gold,3).key,'gold');
+  assert.equal(daily.allocBenchmarkComparison(sp,{...gold,latest:sp.latest},3).key,'sp500');
+  const selected=daily.allocBenchmarkComparison(sp,{...gold,monthEnd:{}},2.8);
+  assert.equal(selected.key,'sp500');assert.equal(selected.date,'2027-12-10');
+  closeTo(selected.diff,2.8-(111.1/105-1)*100);
+  assert.ok(daily.allocBenchmarkComparison(sp,null,10).diff>0);
+  assert.equal(daily.allocBenchmarkComparison(null,gold,null).diff,null);
+  assert.equal(daily.allocBenchmarkComparison(null,null,0),null);
+});
+test('지수 막대는 같은 부호·서로 다른 부호·동일·결측을 구분한다',()=>{
+  const {allocBenchmarkSegments:bar}=daily;
+  assert.deepEqual(bar(3,5).segments.map(x=>x.kind),['gain','behind']);
+  assert.deepEqual(bar(5,3).segments.map(x=>x.kind),['gain','ahead']);
+  assert.deepEqual(bar(-4,-2).segments.map(x=>x.kind),['loss','behind']);
+  assert.deepEqual(bar(-2,-4).segments.map(x=>x.kind),['loss','ahead']);
+  for(const [mine,index] of [[2,-3],[-2,3]]){
+    const r=bar(mine,index),[a,b]=r.segments;
+    assert.equal(a.kind,mine>0?'gain':'loss');assert.equal(b.kind,mine>0?'ahead':'behind');
+    closeTo(mine>0?a.left:b.left,r.zero);
+    closeTo(mine<0?a.left+a.width:b.left+b.width,r.zero);
+  }
+  assert.equal(bar(2,2).segments.length,1);
+  assert.deepEqual(bar(0,0),{zero:null,segments:[]});
+  assert.deepEqual(bar(null,4),{zero:null,segments:[]});
 });

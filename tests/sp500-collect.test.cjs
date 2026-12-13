@@ -3,6 +3,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
+const vm=require('node:vm');
 const {parseChart,summarize,rangeStart,fetchChart,nextFile,main}=require('../scripts/collect-sp500.cjs');
 const {cleanSp500Data}=require('../js/ledger-benchmark.js');
 const OUT=path.join(__dirname,'../data/sp500-tr.json');
@@ -86,4 +87,38 @@ test('10월 31일 토요일처럼 그달 거래가 끝났으면 다음 달을 �
   assert.deepEqual((await run('2026-10-31T22:40:00Z')).monthEnd.at(-1),{ym:'2026-10',date:'2026-10-30',close:13500},'뉴욕 10월 31일 토요일');
   assert.equal((await run('2026-10-30T22:40:00Z')).monthEnd.at(-1).ym,'2026-10','마지막 금요일 장 마감 뒤');
   assert.equal((await run('2026-10-30T19:00:00Z')).monthEnd.at(-1).ym,'2026-09','장중인 마지막 금요일은 기다린다');
+});
+
+
+test('검증된 최신 종가만 기록하고 날짜·종가가 그대로면 main은 다시 쓰지 않는다',async()=>{
+  const script=path.join(__dirname,'../scripts/collect-sp500.cjs'),files=new Map(),writes=[];
+  const fakeFs={readFileSync:p=>files.get(p),writeFileSync:(p,data)=>{writes.push(p);files.set(p,data);}};
+  const fakeRequire=name=>name==='node:fs'?fakeFs:name==='node:path'?path:name==='./month-close.cjs'?require('../scripts/month-close.cjs'):require('../js/ledger-benchmark.js');
+  const ctx=vm.createContext({require:fakeRequire,module:{exports:{}},__dirname:path.dirname(script),console:{log(){}},AbortSignal,Date,Intl,process:{argv:[]}});
+  vm.runInContext(fs.readFileSync(script,'utf8'),ctx);
+  const run=(iso,points)=>ctx.module.exports.main([],new Date(iso),async()=>({ok:true,json:async()=>points}));
+  const updated=chart('2024-12-02','2026-10-16',p=>{
+    const c=p.chart.result[0].indicators.quote[0].close;c[c.length-1]=13501.235;return p;
+  });
+  const previous=nextFile(null,summarize(parseChart(chart()).points,'2026-10-16'),'2026-10-15T22:40:00Z');
+  files.set(OUT,JSON.stringify(previous));
+  await run('2026-10-16T20:59:59Z',updated);
+  const first=JSON.parse(files.get(OUT));
+  assert.equal(first.schemaVersion,1);assert.deepEqual(first.latest,{date:'2026-10-15',close:13500},'당일 장중 봉은 제외, 옛 파일에 latest만 추가');
+  assert.deepEqual(first.yearEnd,previous.yearEnd);assert.deepEqual(first.monthEnd,previous.monthEnd);
+  await run('2026-10-16T21:00:00Z',updated);
+  const second=JSON.parse(files.get(OUT));
+  assert.deepEqual(second.latest,{date:'2026-10-16',close:13501.24});
+  assert.deepEqual(second.yearEnd,first.yearEnd);assert.deepEqual(second.monthEnd,first.monthEnd);
+  await run('2026-10-16T22:40:00Z',updated);
+  assert.equal(writes.length,2,'동일 날짜·종가, 수집 시각만 바뀐 경우에는 쓰지 않는다');
+  const corrected=structuredClone(updated),closes=corrected.chart.result[0].indicators.quote[0].close;
+  closes[closes.length-1]=13502;await run('2026-10-16T23:00:00Z',corrected);
+  assert.equal(JSON.parse(files.get(OUT)).latest.close,13502,'같은 날짜 종가 정정도 기록');
+  const invalid=structuredClone(corrected), bad=invalid.chart.result[0].indicators.quote[0].close;
+  for(let i=0;i<bad.length;i++)if(bad[i]===13290.97)bad[i]=13200;
+  bad[bad.length-1]=13503;
+  const before=files.get(OUT);
+  await assert.rejects(run('2026-10-16T23:30:00Z',invalid),/official-mismatch-2026-09/);
+  assert.equal(writes.length,3);assert.equal(files.get(OUT),before,'월말 공표치 실패 때는 latest도 변경하지 않는다');
 });

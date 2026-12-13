@@ -140,6 +140,8 @@ const pct2 = (v, unit="%") => v===null||v===undefined||!Number.isFinite(Number(v
 // failed는 마지막 실패를 기억해 재시도 중에도 안내를 유지하며, 정상 자료를 받은 뒤에만 지운다. 기록·화면 설정에는 저장하지 않는다.
 let sp500Data=null, goldData=null;
 const ledgerSp500Request={status:"idle",lastAttempt:0,failed:false}, ledgerGoldRequest={status:"idle",lastAttempt:0,failed:false};
+// 두 지수의 첫 응답이 끝난 뒤 비교한다. 한쪽이 실패하면 반대쪽 자료를 쓸 수 있다.
+const ledgerBenchmarksReady=()=>[ledgerSp500Request,ledgerGoldRequest].every(r=>r.status==="success"||r.failed);
 async function ledgerLoadBenchmark(request, url, clean, apply, retryImmediately){
   if(request.status==="loading"||request.status==="success"||typeof fetch!=="function")return;
   if(request.status==="failed"&&!retryImmediately&&Date.now()-request.lastAttempt<60000)return;
@@ -155,7 +157,7 @@ async function ledgerLoadBenchmark(request, url, clean, apply, retryImmediately)
   }catch{
     request.status="failed";request.failed=true;
   }
-  if(ui.tab==="ledger")redrawIdle();
+  if(ui.tab==="ledger"||ui.tab==="alloc")redrawIdle();
 }
 // S&P 500 연말·월말 종가(공개 data/sp500-tr.json, 매월 자동 수집: scripts/collect-sp500.cjs). 실패하면 공표치만으로 비교한다.
 function loadSp500(retryImmediately=false){
