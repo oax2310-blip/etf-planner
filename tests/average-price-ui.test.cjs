@@ -1683,7 +1683,7 @@ test('비트코인 원화 선택은 즉시 라벨·환산 현재가·손익을 �
   assert.match(h.row('a'),/평균매수가 70,000,000원/);assert.match(h.row('a'),/손익 <b class="profit-gain">\+140,000원/);assert.match(h.row('a'),/0\.01 BTC/);assert.doesNotMatch(h.row('a'),/0\.01주/);
   assert.match(h.row('a'),/title="Coinbase 달러 시세 \$60,000 × 현재 환율 1,400원 = 84,000,000원 기준 · 국내 거래소 원화 시세와 차이가 날 수 있음"/);
   const card=h.html().split('<section class="card alloc-profit"')[1].split('</section>')[0];
-  assert.match(card,/원화 합계<\/span><strong class="profit-loss">−20,000원/);
+  assert.match(card,/원화 합계<\/span><div class="alloc-profit-values"><strong class="profit-loss">−20,000원/);
   assert.match(card,/원화 평균매수가 비트코인은 달러 시세 × 현재 환율로 계산/);
 });
 
@@ -1816,7 +1816,7 @@ test('전체 보유 평가손익은 달러·원화를 현재 환율로 합산하
   assert.match(h.row('other'),/손익 <b class="profit-loss">−\$1,000<\/b><b class="profit-loss">−10%<\/b>/);
   assert.match(h.row('krw-a'),/손익 <b class="profit-gain">\+600,000원/);
   const card=profitCard(h);
-  assert.match(card,/원화 합계<\/span><strong class="profit-loss">−600,000원<\/strong>.*투자 대비<\/span><b class="profit-loss">−4%<\/b>/);
+  assert.match(card,/원화 합계<\/span><div class="alloc-profit-values"><strong class="profit-loss">−600,000원<\/strong>.*총자산 대비<\/span><b class="profit-loss">−60%<\/b>/);
   assert.match(card,/현재 환율 1,200원으로 환산/);assert.match(card,/원화 합산 · 환차손익 제외/);assert.doesNotMatch(card,/달러 \(USD\)/);
   assert.equal(JSON.stringify(data),before);assert.deepEqual(h.writes,[]);assert.equal(h.storage.has('etf-planner-assets-v1'),false);
 });
@@ -2057,19 +2057,19 @@ test('전체 보유에 환율이 필요한데 없으면 일부 원화나 0원·0
     const {data,quotes}=groupProfitFixture(true);delete quotes.fx;delete data.allocation.cashFx;
     if(zero)quotes.stocks.AAA.close=100;
     const before=JSON.stringify(data),h=page(data,quotes),card=profitCard(h);
-    assert.match(card,/<strong class="">환율 대기<\/strong>.*투자 대비<\/span><b class="">—<\/b>.*총자산 대비<\/span><b class="">—<\/b>/);assert.match(card,/전체 원화 합계와 손익률을 기다립니다/);
-    assert.doesNotMatch(card,/\+600,000원|원화 합계<\/span><strong[^>]*>0원/);assert.equal(JSON.stringify(data),before);assert.deepEqual(h.writes,[]);
+    assert.match(card,/<strong class="">환율 대기<\/strong>.*총자산 대비<\/span><b class="">—<\/b>/);assert.match(card,/전체 원화 합계와 손익률을 기다립니다/);
+    assert.doesNotMatch(card,/\+600,000원|원화 합계<\/span><div class="alloc-profit-values"><strong[^>]*>0원/);assert.equal(JSON.stringify(data),before);assert.deepEqual(h.writes,[]);
   }
 });
 
 test('전체 원화 합산은 원화 평균가 코인을 다시 환산하지 않고 원화만 있거나 보유 0인 때도 구분한다',()=>{
   const {data,quotes}=btcFixture('KRW'),before=JSON.stringify(data),h=page(data,quotes);
   // 원화 코인 +140,000, 국내 +8,000, 달러 종목 −120 × 1,400 = −168,000.
-  assert.match(profitCard(h),/원화 합계<\/span><strong class="profit-loss">−20,000원/);assert.equal(JSON.stringify(data),before);
+  assert.match(profitCard(h),/원화 합계<\/span><div class="alloc-profit-values"><strong class="profit-loss">−20,000원/);assert.equal(JSON.stringify(data),before);
   const head=profitCard(h).split('class="alloc-profit-totals"')[0];assert.match(head,/원화 합산 · 평균매수가 통화 기준/);assert.doesNotMatch(head,/환차손익 제외/);assert.match(profitCard(h),/달러 평균가 보유의 환차손익 제외/);
   delete quotes.fx;delete data.allocation.cashFx;h.refresh(quotes);assert.match(profitCard(h),/환율 대기/);
   const krw=groupProfitFixture();krw.data.allocation.groups[0].items.pop();delete krw.quotes.fx;delete krw.data.allocation.cashFx;
-  const only=page(krw.data,krw.quotes);assert.match(profitCard(only),/\+600,000원/);assert.match(profitCard(only),/\+20%/);assert.doesNotMatch(profitCard(only),/환율 대기/);
+  const only=page(krw.data,krw.quotes);assert.match(profitCard(only),/\+600,000원/);assert.match(profitCard(only),/총자산 대비<\/span><b class="profit-gain">\+[^<]+%/);assert.doesNotMatch(profitCard(only),/환율 대기/);
   for(const it of krw.data.allocation.groups[0].items)it.shares=0;only.ctx.renderAlloc();assert.match(profitCard(only),/평균매수가와 보유 수량을 입력/);assert.doesNotMatch(profitCard(only),/원화 합계/);
 });
 

@@ -106,17 +106,16 @@
 .alloc-futures-card .group-target{min-width:0;word-break:keep-all;overflow-wrap:normal}
 .alloc-futures-card .icon-btn{text-decoration:none}
 .alloc-profit{margin:0 0 20px;padding:16px 20px}.alloc-profit-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px}.alloc-profit-head h2{margin:0;font-size:14px}.alloc-profit-head>span{font-size:11px;color:var(--text-3)}
-.alloc-profit-totals{display:flex;align-items:baseline;flex-wrap:wrap;gap:10px 24px;margin-top:12px;font-variant-numeric:tabular-nums}
-.alloc-profit-amount,.alloc-profit-rates>div{display:grid;min-width:0;gap:2px}
-.alloc-profit-amount>span,.alloc-profit-rates span{font-size:11px;color:var(--text-3)}
-.alloc-profit-amount strong{font-size:21px;letter-spacing:-.03em;overflow-wrap:anywhere}
-.alloc-profit-rates{display:flex;flex-wrap:wrap;gap:8px 18px;min-width:0}
-.alloc-profit-rates b{font-size:14px;overflow-wrap:anywhere}
+.alloc-profit-totals{display:flex;flex-direction:column;gap:2px;margin-top:12px;font-variant-numeric:tabular-nums}
+.alloc-profit-values{display:flex;align-items:baseline;gap:12px;min-width:0}
+.alloc-profit-label{font-size:11px;color:var(--text-3)}
+.alloc-profit-values strong{font-size:21px;letter-spacing:-.03em;overflow-wrap:anywhere}
+.alloc-profit-rate{min-width:0;font-size:16px;overflow-wrap:anywhere}
 .alloc-profit>.hint{margin:10px 0 0;font-size:11px}.alloc-profit-totals>.hint{margin:0}
 .average-price-label{color:var(--text-2);font-size:12.5px;font-weight:600}.average-price-inputs{display:flex;align-items:center;gap:8px}.average-price-inputs>input{min-width:0;min-height:44px}.average-price-inputs>select{width:auto;flex-shrink:0;min-height:44px}
 .item-profit-preview{padding:12px 14px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--surface-2)}.average-price-holding{display:flex;flex-wrap:wrap;gap:6px 20px;font-size:12px;color:var(--text-3)}.average-price-holding>span{display:flex;align-items:baseline;gap:8px}.average-price-holding b{color:var(--text);font-weight:500;text-align:right}
 .profit-result{display:flex;align-items:baseline;flex-wrap:wrap;gap:8px 20px;color:var(--text-3);font-size:12px;font-variant-numeric:tabular-nums}.average-price-preview{min-height:18px;margin-top:8px}.average-price-preview>.hint{margin:0}.average-price-total{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}.average-price-total>span{display:block;margin-bottom:8px;color:var(--text-3);font-size:11px}
-@media(max-width:700px){.alloc-profit{padding:14px 12px}.alloc-profit-amount strong{font-size:19px}}
+@media(max-width:700px){.alloc-profit{padding:14px 12px}.alloc-profit-values strong{font-size:19px}}
 /* 현금 */
 .cash-card{overflow:hidden}.cash-row{display:grid;grid-template-columns:90px minmax(0,1fr) auto minmax(80px,auto);gap:10px;align-items:center;width:100%;padding:10px 16px;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--text);text-align:left;font-variant-numeric:tabular-nums}.cash-row:hover{background:var(--surface-2)}
 .cash-place{font-size:12px;color:var(--text-3)}.cash-row strong{font-size:14px;font-weight:600;min-width:0;overflow-wrap:anywhere}.cash-amt{font-size:13px;color:var(--text-2)}.cash-row b{text-align:right}.cash-total{display:flex;justify-content:space-between;padding:12px 16px;background:var(--surface-2);font-weight:700;font-variant-numeric:tabular-nums}
