@@ -46,7 +46,8 @@ const externalData = (()=>{
   }
   function trade(v,path){
     numbers(v,["price","execPrice","executionPrice","priceOverride","shares","contracts","qty","plannedQty","plannedShares","plannedValue","value","amount","actual","plannedActual","targetPrice","settlementPrice"],path);
-    flags(v,["completed","done","notify","partial"],path);
+    flags(v,["completed","done","notify","partial","execPending"],path);
+    if(Object.hasOwn(v,"execPending")&&v.execPending===null)fail(`${path}.execPending`);
     child(v,"execution",path,(e,p)=>{
       numbers(e,["price","fx","sourceQty","sourcePrice","referencePrice","plannedQty","qty"],p);
       strings(e,["targetId","ticker","account","name","currency"],p);records(e.rows,`${p}.rows`,trade);
