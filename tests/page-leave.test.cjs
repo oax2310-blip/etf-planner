@@ -7,7 +7,7 @@ const source=fs.readFileSync(path.join(__dirname,'../js/page-leave.js'),'utf8');
 const css=fs.readFileSync(path.join(__dirname,'../css/page-leave.css'),'utf8');
 const turn=()=>new Promise(resolve=>setImmediate(resolve));
 const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};};
-function page({popover=true,popoverError,onAssign,storage=new Map(),blockedStore=false}={}){
+function page({popover=true,popoverError,onAssign,storage=new Map(),blockedStore=false,navigation={canGoForward:false}}={}){
   const listeners={},timers=new Map(),moves=[],errors=[];
   let now=0,id=0;const historyCalls=[],capture={};
   function element(tagName){
@@ -46,7 +46,7 @@ function page({popover=true,popoverError,onAssign,storage=new Map(),blockedStore
   const localStorage={getItem(k){if(blockedStore)throw Error('read denied');return storage.get(k)??null;},
     setItem(k,v){if(blockedStore)throw Error('write denied');storage.set(k,v);},
     removeItem(k){if(blockedStore)throw Error('write denied');storage.delete(k);}};
-  const context=vm.createContext({URL,location,document,history,localStorage,queueMicrotask,console:{error:error=>errors.push(error)},
+  const context=vm.createContext({URL,location,document,history,navigation,localStorage,queueMicrotask,console:{error:error=>errors.push(error)},
     addEventListener:(type,fn)=>listeners[type]=fn,
     setTimeout:(fn,ms)=>{if(ms===0)return setImmediate(fn);timers.set(++id,{fn,at:now+ms});return id;},clearTimeout:key=>timers.delete(key)});
   const leave=vm.runInContext(source+'\npageLeave',context);
@@ -508,7 +508,7 @@ test('같은 주소의 히스토리 표식을 한 번 추가하고 뒤로 시 �
   assert.equal(h.history.state.existing,44);assert.equal(h.historyCalls.length,2);
   h.show(false);assert.ok(g.notice());
   h.show(true);assert.equal(g.notice(),undefined);assert.equal(h.historyCalls.filter(([x])=>x==='back').length,1);
-  h.dispatch('popstate');assert.ok(g.notice()); // 모달이 여전히 열려 있고 새 판정에서 동기화도 진행 중
+  h.dispatch('popstate');assert.equal(g.notice(),undefined,'직접 요청한 정리 이동에서 안내를 다시 열지 않는다');
   h.history.state={existing:99,__etfSyncModalGuard:'unrelated'};syncing=false;h.leave.notifySyncState();
   assert.equal(h.historyCalls.filter(([x])=>x==='back').length,1,'정확한 표식이 아니면 뒤로 가지 않는다');
 });
@@ -545,7 +545,20 @@ test('앞선 모달의 늦은 popstate는 다시 열린 모달의 표식을 한 
   first.dlg.close();
   const next=guarded(h,'secondDialog');assert.equal(h.history.state.__etfSyncModalGuard,undefined);
   h.dispatch('popstate');const fresh=h.history.state.__etfSyncModalGuard;
-  assert.ok(fresh);assert.notEqual(fresh,old);assert.ok(next.notice());
+  assert.ok(fresh);assert.notEqual(fresh,old);assert.equal(next.notice().hidden,true);
   h.leave.notifySyncState();
   assert.equal(h.historyCalls.filter(([op])=>op==='push').length,2);
+});
+
+
+test('뒤로 돌아온 페이지에서 모달을 잠가도 원래 앞으로가기 항목은 자르지 않는다',()=>{
+  for(const navigation of [{canGoForward:true},null]){
+    const h=page({navigation});let active=true;h.leave.register({syncing:()=>active});
+    const g=guarded(h);
+    assert.deepEqual(h.historyCalls,[]);
+    assert.equal(h.click({target:g.button}).defaultPrevented,true);
+    h.dispatch('popstate');
+    active=false;h.leave.notifySyncState();
+    assert.deepEqual(h.historyCalls,[]);
+  }
 });

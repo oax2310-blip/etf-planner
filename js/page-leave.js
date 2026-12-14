@@ -144,11 +144,23 @@ const pageLeave = (()=>{
     for(const d of listed)if(!openOrder.includes(d))openOrder.unshift(d);
     return openOrder.at(-1);
   }
+  const dummyEntries=new Set();
   function armHistory(token){
     if(typeof history==="undefined"||retiring||location.href!==token.url)return;
-    if(history.state?.[modalHistoryKey]===token.id)return;
+    if(history.state?.[modalHistoryKey]===token.id)return true;
+    const nav=typeof navigation==="object"?navigation:null;
+    if(!nav||typeof nav.canGoForward!=="boolean")return false;
+    // pushState는 앞으로가기 항목을 삭제한다. 앱이 만든 더미만 뒤에 있는 경우에만 바꿀 수 있다.
+    if(nav.canGoForward){
+      const index=nav.currentEntry?.index,following=nav.entries?.().filter(entry=>entry.index>index);
+      if(!following?.length||following.some(entry=>!dummyEntries.has(entry.key)))return false;
+    }
     const state=history.state;
-    try{history.pushState({...state,[modalHistoryKey]:token.id},"",token.url);}catch{/* 히스토리를 못 써도 다른 닫기 보호는 그대로 둔다. */}
+    try{
+      history.pushState({...state,[modalHistoryKey]:token.id},"",token.url);
+      if(nav.currentEntry?.key)dummyEntries.add(nav.currentEntry.key);
+      return true;
+    }catch{return false;}
   }
   function releaseHistory(){
     const token=historyToken;historyToken=null;
@@ -191,7 +203,8 @@ const pageLeave = (()=>{
     const g={dialog,notice,message,attempts:0,expired:false,force:null,forceReady:false,forceTimer:null,delay:null};
     guard=g;
     if(expiredDialogs.has(dialog)){expire(g);return;}
-    historyToken={id:`${Date.now()}-${++historySeq}`,url:location.href};armHistory(historyToken);
+    historyToken={id:`${Date.now()}-${++historySeq}`,url:location.href};
+    if(!armHistory(historyToken)&&!retiring)historyToken=null;
     g.forceTimer=setTimeout(()=>{g.forceReady=true;if(!g.notice.hidden)showForce(g);},3000);
     g.delay=setTimeout(()=>expire(g),8000);
   }
@@ -241,13 +254,14 @@ const pageLeave = (()=>{
     }).observe(document.documentElement,{subtree:true,attributes:true,attributeFilter:["open"],childList:true});
   }
   addEventListener("popstate",()=>{
-    if(retiring)retiring=null;
+    const wasRetiring=!!retiring;
+    retiring=null;
     if(historyToken&&guard&&!guard.expired&&guard.dialog.open&&!offline&&syncing()){
-      if(location.href===historyToken.url){
-        armHistory(historyToken);
-        closeAttempt();
+      if(location.href===historyToken.url&&history.state?.[modalHistoryKey]!==historyToken.id){
+        if(!armHistory(historyToken))historyToken=null;
+        else if(!wasRetiring)closeAttempt();
       }
-    }else notifySyncState();
+    }else if(!wasRetiring)notifySyncState();
   });
   // 복원 시 이전 대기·닫기 보호를 무효로 한다. 취소된 이동의 예외도 복원 뒤 남기지 않는다.
   addEventListener("pageshow",event=>{if(event.persisted){waitId++;clearWaiting();assignEpoch++;internalAssign=false;clearGuard();expiredDialogs=new WeakSet();}});

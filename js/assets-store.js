@@ -163,7 +163,7 @@ function saveSavingsMilestoneNow(record){
 const aSync = {busy:false, again:false, timer:null, checked:"", state:"off", message:"", at:"", remote:null, choice:false};
 let assetLeaveRepo=assetConfig()?.repo||"";
 const assetPendingFallback=new Set();
-let assetSyncRunning=null; // 진행 중인 syncAssets의 완료를 페이지 이동에서 기다린다(기기에 저장하지 않음).
+let assetHideAttempt=null,assetSyncRunning=null; // 진행 중인 syncAssets의 완료를 페이지 이동에서 기다린다(기기에 저장하지 않음).
 let plannerPriceReader=null,assetPriceConnectionRevision=0;
 function assetConfig(){ try { const repo=(localStorage.getItem(A_REPO_KEY)||"").trim(), token=localStorage.getItem(A_TOKEN_KEY)||""; return token&&/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(repo)?{repo,token}:null; } catch { return null; } }
 // 플래너의 연결이 바뀌면 이전 저장소의 시세를 새 계획과 평가에 섞지 않는다.
@@ -666,6 +666,11 @@ async function flushAssets({keepalive=false}={}){
     if(assetHasPending(cfg))return flushPlanner({keepalive});
     return;
   }
+  if(keepalive&&assetHasPending(cfg)){
+    const stamp=JSON.stringify([cfg.repo,assetRaw(),plannerRaw()]);
+    if(assetHideAttempt===stamp)return assetSyncRunning;
+    assetHideAttempt=stamp;
+  }
   while(assetSyncRunning){await assetSyncRunning;if(aSync.state==="error"||aSync.choice)return;}
   if(assetHasPending(cfg))await syncAssets(false,{skipPrices:true,keepalive});
 }
@@ -725,6 +730,7 @@ function start(readPlannerPrices=null){
   setInterval(()=>{if(!document.hidden&&!aSync.busy&&assetConfig())syncAssets();},45000);
   document.addEventListener("visibilitychange",()=>{
     if(document.hidden)return flushAssets({keepalive:true});
+    assetHideAttempt=null;
     if(assetConfig()&&assetOnline()&&!aSync.choice)return syncAssets();
   });
   addEventListener("pagehide",()=>flushAssets({keepalive:true}));
@@ -741,7 +747,7 @@ function start(readPlannerPrices=null){
       emit("change");refreshConfig();
     }
   });
-  addEventListener("pageshow",e=>{if(e.persisted){absorbLocal();reloadPriceCache();if(assetHasPending(assetConfig()))return flushAssets();}});
+  addEventListener("pageshow",e=>{if(e.persisted){assetHideAttempt=null;absorbLocal();reloadPriceCache();if(assetHasPending(assetConfig()))return flushAssets();}});
   absorbLocal();
   const quotes=visiblePrices();
   if(doc.allocation&&quotes&&fillBases(doc.allocation,quotes))saveSection("allocation");
@@ -749,7 +755,7 @@ function start(readPlannerPrices=null){
 }
 return {get doc(){return doc;},get localSaveFailed(){return localSaveFailed;},get prices(){return visiblePrices();},get futuresPriceCache(){return prices;},get priceRepo(){return priceRepo();},get corporateActions(){return corporateActions();},get priceMessage(){return priceMessage;},get missingPriceMessage(){return missingPriceMessage();},get priceRefreshing(){return priceRefreshBusy;},get status(){return {...aSync};},
   get notice(){return notice();},leavePending:assetLeavePending,config:assetConfig,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,dispatchPriceRead,finishPriceRead,discardPriceRead,priceReadUnclear,priceReadStamp,withPriceCache,latestPriceRequest,latestPriceFile,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
-  stageTrade,acceptTrade,tradeStamp:()=>JSON.stringify([lastRaw,doc]),saveAllocationTrade,afterAllocationSave,tradeCurrent:()=>lastRaw===assetRaw(),tradeSaveFailed:()=>setLocalSaveFailed(true),
+  stageTrade,acceptTrade,tradeStamp:()=>JSON.stringify([lastRaw,doc]),leaveSnapshot:assetRaw,saveAllocationTrade,afterAllocationSave,tradeCurrent:()=>lastRaw===assetRaw(),tradeSaveFailed:()=>setLocalSaveFailed(true),
   recordsStatus:setAssetSync,acceptRecords,keepMerged,
   recovery:()=>readJson(A_RECOVERY_KEY,[]),subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);}};
 })();

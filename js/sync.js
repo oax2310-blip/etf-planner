@@ -946,9 +946,16 @@ async function syncNow(beforePriceCollection=false,options){
 // 충돌 대기·저장소 확인 전·기준 SHA 없음·바뀐 것 없음이면 올리지 않는다. 진행 중인 동기화가 있으면 끝난 뒤 다시 판단한다(두 이벤트가 와도 PUT 한 번).
 // 올렸는데 페이지가 닫혀 응답을 못 받으면 다음 동기화가 저장소=이 기기 기록으로 보고 기준만 맞춘다. 올렸으면 true.
 function plannerLeavePending(){return !plannerTradeStorage?.pending()&&connected()&&!sync.blocked&&(sync.busy||dataSnapshot()!==sync.base);}
+let plannerHideAttempt=null;
 async function flushPlanner(options){
   clearPlannerTimer(); // 숨김과 pagehide가 연달아 와도 디바운스 요청을 남기지 않는다.
   if(connected()&&!sync.localFailed&&dataSnapshot()!==sync.base)markPlannerPending();
+  if(options?.keepalive&&connected()&&plannerOnline()&&!sync.blocked&&!sync.localFailed){
+    const stamp=JSON.stringify([sync.repo,dataSnapshot(),localStorage.getItem(STORAGE_KEY),
+      typeof assetStore==="object"?assetStore.leaveSnapshot?.():null]);
+    if(plannerHideAttempt===stamp)return sync.running;
+    plannerHideAttempt=stamp;
+  }
   if(sync.running)return sync.running;
   if(plannerTradeStorage?.pending()||!connected()||!plannerOnline()||sync.blocked||sync.localFailed)return false;
   if(typeof recordsSync==="object"){
@@ -1034,6 +1041,7 @@ $("disconnectRepo").onclick=()=>{clearTimeout(sync.timer);localStorage.removeIte
 setInterval(()=>{if(connected()&&!sync.blocked&&!document.hidden)syncNow();},45000);
 document.addEventListener("visibilitychange",()=>{
   if(document.hidden){flushPlanner({keepalive:true});return;}
+  plannerHideAttempt=null;
   if(absorbPlanner())redrawIdle();
   if(connected()&&!sync.blocked&&plannerOnline()&&!sync.running)syncNow();
 });
@@ -1054,7 +1062,7 @@ addEventListener("storage",e=>{
   // 두 설정 변경이 연달아 도착하면 읽은 값이 이미 처음과 같을 수 있다.
   else if(e.key===REPO_KEY||e.key===TOKEN_KEY||e.key===null)reloadPlannerPriceContext(true);
 });
-addEventListener("pageshow",e=>{if(e.persisted){if(absorbPlanner())redrawIdle();reloadPlannerPriceContext();resumePlanner();}});
+addEventListener("pageshow",e=>{if(e.persisted){plannerHideAttempt=null;if(absorbPlanner())redrawIdle();reloadPlannerPriceContext();resumePlanner();}});
 document.addEventListener("focusout",e=>{
   if(!typingIn(e.relatedTarget)){
     if(sync.waitTyping){sync.waitTyping=false;scheduleSync(300);}

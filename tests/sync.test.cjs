@@ -3909,6 +3909,7 @@ test('플래너 종료 이벤트는 실제 대기 표식을 유지하고 온라�
   fail=true;hidePage(h);h.fire('pagehide');
   assert.equal(vm.runInContext('sync.timer',h.context),null);
   await syncIdle(h);assert.deepEqual(opts,[true]);
+  h.fire('pagehide');await syncIdle(h);assert.deepEqual(opts,[true],'실패 응답 뒤 종료 신호가 같은 기록을 다시 보내지 않는다');
   assert.equal(queued(),true);assert.deepEqual(unload(),[false,undefined]);
   assert.equal(JSON.parse(h.items.get('test-state')).plans[0].note,'방금 쓴 가상 메모');
   fail=false;h.context.document.hidden=false;h.fire('online');await syncIdle(h);

@@ -778,3 +778,50 @@ test('시나리오 오프라인 종료는 기기 저장만 하며 연결 복구 
   h.context.navigator.onLine=true;h.windowEvent('online');await h.settle();
   assert.equal(h.queued(),false);assert.equal(server.data().current.values.robotM,120);
 });
+
+test('가정 조회 응답보다 먼저 다른 탭이 저장한 최신 로컬 값은 게시·복원까지 유지된다',async()=>{
+  const saved=(robotM,savedAt)=>({values:{robotM},presets:{},savedAt});
+  const old=saved(100,'2026-01-01T00:00:00.000Z'), remote=saved(105,'2026-01-02T00:00:00.000Z');
+  const server=githubServer({remote:{version:1,current:remote,scenarios:[],deleted:{}}}),request=server.fetch;
+  let release;
+  server.fetch=async(url,options)=>{
+    const response=await request(url,options);
+    if(!release&&new URL(url).pathname===FILE&&options?.method!=='PUT')await new Promise(resolve=>release=resolve);
+    return response;
+  };
+  const storage=connectedStorage({[CURRENT]:old}),a=page({server,storage});
+  for(let i=0;i<100&&!release;i++)await new Promise(resolve=>setImmediate(resolve));assert.ok(release);
+  const b=page({storage});b.adjust('robotM',125);b.flush();
+  assert.equal(a.stored(CURRENT).values.robotM,125);assert.ok(a.queued());
+  release();await a.ready();
+  assert.equal(a.stored(CURRENT).values.robotM,125);
+  assert.equal(a.el('robotM').value,'125');
+  assert.equal(server.data().current.values.robotM,125);
+  assert.equal(a.queued(),false);
+  assert.equal(page({storage}).el('robotM').value,'125');
+});
+
+test('전송 도중 최신 가정을 저장하고 숨겼다 복귀하면 완료 전에 후속 전송을 예약한다',async()=>{
+  const server=githubServer(),request=server.fetch;let release;
+  server.fetch=async(url,options)=>{
+    if(options?.method==='PUT'&&!release)await new Promise(resolve=>release=resolve);
+    return request(url,options);
+  };
+  const h=page({server,storage:connectedStorage()});await h.ready();
+  h.adjust('robotM',110);h.flush();
+  const sending=vm.runInContext('syncScenarios()',h.context);
+  for(let i=0;i<100&&!release;i++)await new Promise(resolve=>setImmediate(resolve));assert.ok(release);
+  h.adjust('robotM',125);
+  h.context.document.hidden=true;h.fire('visibilitychange');
+  h.context.document.hidden=false;h.fire('visibilitychange');
+  release();await sending;
+  assert.equal(server.data().current.values.robotM,110);
+  assert.equal(h.stored(CURRENT).values.robotM,125);
+  assert.equal(h.queued(),true);assert.equal(h.pendingSync(),true);
+  assert.doesNotMatch(h.el('scenarioSyncStatus').textContent,/완료/);
+  for(const [id,t] of [...h.timers]){h.timers.delete(id);t.fn();}
+  await h.settle();
+  assert.equal(server.puts.length,2);
+  assert.equal(server.data().current.values.robotM,125);
+  assert.equal(h.queued(),false);assert.match(h.el('scenarioSyncStatus').textContent,/완료/);
+});

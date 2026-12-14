@@ -850,7 +850,7 @@ test('storage 알림을 놓친 페이지의 자산 동기화도 다른 페이지
 });
 
 function assetLeaveHarness({base=true,remote=fake()}={}){
-  const server={doc:clone(remote),version:1,prices:0,puts:[],hold:null,fail:false,onPut:null,keepalives:[]};
+  const server={doc:clone(remote),version:1,prices:0,puts:[],hold:null,fail:false,onPut:null,keepalives:[],failPut:false};
   const h=setup(fake(),async(url,options={})=>{
     if(url.endsWith('/repos/example/private-data'))return json({private:true});
     if(url.endsWith('/contents/etf-planner-prices.json')){server.prices++;return new Response(null,{status:404});}
@@ -860,6 +860,7 @@ function assetLeaveHarness({base=true,remote=fake()}={}){
     if(options.method==='PUT'){
       const body=JSON.parse(options.body);server.puts.push(body);server.keepalives.push(options.keepalive);
       if(server.onPut){const hook=server.onPut;server.onPut=null;hook();}
+      if(server.failPut)return json({message:"synthetic failure"},503);
       if(body.sha!==`sha-${server.version}`)return json({message:'conflict'},409);
       server.doc=JSON.parse(Buffer.from(body.content,'base64').toString());server.version++;
       return json({content:{sha:`sha-${server.version}`}});
@@ -1384,4 +1385,16 @@ test('오프라인에 남긴 자산 수정은 온라인 복귀 시 전송하고 
   h.store.doc.allocation.groups[0].items[0].target=43;h.store.saveSection('allocation');
   h.storage.delete('etf-planner-github-token');await h.store.refreshConfig();
   assert.equal(handler.dirty(),false);assert.equal(handler.syncing(),false);assert.equal(server.puts.length,1);
+});
+
+
+test('숨김 자산 전송이 503으로 끝나도 같은 변경을 pagehide에 재전송하지 않는다',async()=>{
+  const {h,server}=assetLeaveHarness();h.store.start();await waitFor(()=>h.store.status.state==='done');
+  h.store.doc.allocation.groups[0].items[0].target=49;h.store.saveSection('allocation');
+  server.failPut=true;h.context.document.hidden=true;
+  await h.lifecycle('visibilitychange');
+  assert.equal(server.puts.length,1);assert.equal(h.store.status.state,'error');
+  await h.lifecycle('pagehide');assert.equal(server.puts.length,1);
+  server.failPut=false;await h.lifecycle('online');
+  assert.equal(server.puts.length,2);assert.equal(server.doc.allocation.groups[0].items[0].target,49);
 });
