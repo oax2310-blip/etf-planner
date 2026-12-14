@@ -8855,3 +8855,45 @@ test('저축 최단 기록은 다른 탭의 정상 삭제 계좌 분할을 보�
     }
   }
 });
+
+test('누락을 설명할 생존 계좌가 없는 통합 매도의 가짜 분할 적용 범위를 거부한다',async t=>{
+  for(const liveOfSameRound of [false,true])await t.test(liveOfSameRound?'다른 종목의 생존 계좌':'두 계좌 모두 삭제',async()=>{
+    const h=makePlanHarness({realStorage:true,plans:[
+      makeSellPlan('stable','111111'),makeSellPlan('other','069500'),
+    ],alloc:testAllocation([
+      testAsset('a','111111',24),testAsset('b','111111',40),testAsset('c','069500',20),
+      ...(liveOfSameRound?[{...testAsset('d','111111',0),tradeTicker:'777777'}]:[]),
+    ])});
+    h.ctx.recordPlanGroupFill(h.ctx.state.plans[0],0,new Map([['a',12],['b',3]]));
+    const base=readPair(h);
+    base[1].allocation.groups[0].items=base[1].allocation.groups[0].items.filter(r=>!['a','b'].includes(r.id));
+    base[1].allocation.trades[saleKey].at=splitAt;
+    const runner=splitRunner();
+    const result=applySplitSeq(runner,base,[[1,2,{},'069500'],[1,2,{}]],true,'unrelated');
+    const apply=result[0].splitLog[0];
+    assert.equal(apply.planner,true);assert.equal(apply.assets,true);
+    assert.ok(!apply.plannerTrades.includes(saleKey)&&!apply.assetsTrades.includes(saleKey));
+    assert.ok(result[0].splitLog[1].plannerTrades.includes(saleKey));
+    const prove=vm.runInContext(`(b,c)=>{
+      const pair=([planner,assets])=>({planner,assets});
+      return linkedRecords.detachedSaleTransition(pair(b),pair(c),pair(b)).check(0,'sell:stable:0','a',false,true);
+    }`,runner.ctx);
+    const loadSplit=ctx=>vm.runInContext(loadFile('split-adjust.js'),ctx);
+    async function syncBoth(pair, expected){
+      const local=plain(pair);
+      local[1].savings={savedAt:'2026-11-24T00:00:00Z',actual:[{ym:'2026-11',amount:100}]};
+      const planner=await syncTradePair(pair,base,h=>loadSplit(h.ctx));
+      const assets=await syncAssetOnly(local,pair,base,loadSplit);
+      assert.equal(planner.server.published.length,expected,planner.h.nodes.syncStatus.textContent);
+      assert.equal(assets.server.published.length,expected,assets.status.message);
+    }
+    assert.equal(prove(base,result),'split');
+    await syncBoth(result,1);
+    for(const docs of [['plannerTrades'],['assetsTrades'],['plannerTrades','assetsTrades']]){
+      const bad=plain(result);
+      for(const doc of docs)bad[0].splitLog[0][doc].push(saleKey);
+      assert.equal(prove(base,bad),null,docs.join('/'));
+      await syncBoth(bad,0);
+    }
+  });
+});

@@ -1322,6 +1322,37 @@ const linkedRecords=(()=>{
         ids.add(step.id);
       }
       const grouped=first.value[1].execution?.group===true;
+      const current=grouped?target(side.planner,key):null, currentExecution=current?.value[1]?.execution;
+      const liveIds=new Set((side.assets?.allocation?.groups||[]).flatMap(group=>(group.items||[]).map(item=>item.id)));
+      const eligibleIds=new Set((grouped?(first.value[1].execution.rows||[]):[]).map(row=>row.targetId).filter(id=>liveIds.has(id)));
+      const laterReceipt=trades(side)[key];
+      const previews=new Map();
+      function explainsLiveEdit(pair,step,document){
+        if(!eligibleIds.size||currentExecution?.group!==true)return false;
+        if(!previews.has(step.id)){
+          const allocation={...side.assets?.allocation,trades:laterReceipt?{[key]:laterReceipt}:{}};
+          previews.set(step.id,splitPreview({plans:[current.owner],splitLog:latest},{allocation},step));
+        }
+        const rows=document==="planner"?(currentExecution.rows||[]):(laterReceipt?.items||[]);
+        const oldRows=document==="planner"?target(pair.planner,key)?.value[1]?.execution?.rows||[]:trades(pair)[key]?.items||[];
+        const field=document==="planner"?"targetId":"id", rowField=document==="planner"?"rows":"items";
+        const changes=previews.get(step.id).items.filter(item=>item.document===document).flatMap(item=>
+          item.trades.filter(trade=>trade.key===key).flatMap(trade=>trade.changes));
+        const edited=row=>{
+          const id=row?.[field];
+          if(!eligibleIds.has(id)||rows.filter(other=>other[field]===id).length!==1)return false;
+          const prior=oldRows.filter(other=>other[field]===id);
+          return prior.length<2&&!same(prior[0],row);
+        };
+        if(changes.some(({path})=>path.at(-3)===rowField&&edited(rows[path.at(-2)])))return true;
+        // 옛 반영에는 삭제 계좌 행과 회차 qty가 둘 다 없을 수 있다. 생존 행 정정으로 총계가 처음
+        // 생긴 뒤에는 그 회차의 미반영 원본도 총계 분할에 들어가지만, 원장 행을 복구하지 않는다.
+        const priorReceipt=trades(pair)[key];
+        return document==="assets"&&!(priorReceipt?.qty>0)&&rows.some(edited)&&
+          changes.some(({path})=>path.length===4&&path.at(-1)==="qty")&&
+          (currentExecution.rows||[]).some(row=>row.qty>0&&linkTicker(row.ticker)===linkTicker(step.ticker)&&
+            !liveIds.has(row.targetId)&&!rows.some(item=>item.id===row.targetId)&&!oldRows.some(item=>item.id===row.targetId));
+      }
       const initial={planner:{plans:[first.owner],splitLog:previous},assets:{allocation:{...base.assets?.allocation,trades:old?{[key]:old}:{}}}};
       let budget=512;
       const choices=(enabled,keys,step)=>!enabled||step.dismissed||Date.parse(step.appliedAt)<recordedAt?[false]:
@@ -1343,10 +1374,12 @@ const linkedRecords=(()=>{
             shown??=splitPreview(pair.planner,pair.assets,step);
             const skip=Object.fromEntries(shown.items.flatMap(item=>item.trades.filter(t=>t.key!==key).map(t=>[t.key,false])));
             const applied=applySplit(pair.planner,pair.assets,shown,{groups:{plans:p,allocation:false,trades:a},trades:skip});
-            // 통합 매도 이력은 문서별 회차 전체의 범위다. 양쪽 모두 기준에 없던 현행 계좌의 정정분만 바뀔 수 있다.
-            // 미선택 쪽은 변경을 허용하지 않고 삭제 계좌의 두 기록은 실제 재생값으로 마지막에 대조한다.
-            const matchesScope=(selected,changed)=>selected===changed||(grouped&&selected&&!changed);
-            if(!matchesScope(p,applied.plannerTrades.includes(key))||!matchesScope(a,applied.assetsTrades.includes(key)))continue;
+            // 회차 전체를 선택했어도 기준 재생에는 없는 생존 계좌의 변경이 실제 미리보기에 있어야 예외를 인정한다.
+            // 미선택 쪽 쓰기와 삭제 계좌 투영은 별도 제한이며, 이 근거의 값은 기준 재생에 섞지 않는다.
+            const matchesScope=(selected,changed,document)=>selected===changed||
+              (selected&&!changed&&explainsLiveEdit(pair,step,document));
+            if(!matchesScope(p,applied.plannerTrades.includes(key),"planner")||
+              !matchesScope(a,applied.assetsTrades.includes(key),"assets"))continue;
             if(next({planner:withLog(applied.plannerData),assets:applied.assetsDoc}))return true;
           }catch{/* 실제 적용이 성립한 경로만 남긴다. */}
         }
