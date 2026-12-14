@@ -1088,17 +1088,21 @@ function mergeHoldings(m, section, local, remote, base, linkedChoices, newer, sp
       for(const key of new Set(maps.flatMap(map=>[...map.keys()]))){
         const [localRow,remoteRow,baseRow,mergedRow]=maps.map(map=>JSON.stringify(map.get(key)??null));
         if(localRow===baseRow&&remoteRow===baseRow&&mergedRow===baseRow)continue;
-        const [l,r,b,m]=allocations.map(a=>a.trades?.[key]);
-        const sameRecord=x=>JSON.stringify(x)===JSON.stringify(b);
-        const cancelled=baseRow!=="null"&&!m&&(!l||localRow===baseRow&&sameRecord(l))&&(!r||remoteRow===baseRow&&sameRecord(r))&&(!l||!r);
-        if(cancelled)continue;
-        const changedL=localRow!==baseRow, changedR=remoteRow!==baseRow;
-        // 분할이 서로 달라 선택의 근거가 없거나, 병합이 새로운 행을 합성했다면 보류한다.
-        const explained=!!splitProof&&baseRow!=="null"&&localRow!=="null"&&remoteRow!=="null"&&
-          (!changedL||splitProof(0,key,id))&&(!changedR||splitProof(1,key,id))&&
-          (mergedRow===localRow||mergedRow===remoteRow)&&
-          (!changedL||!changedR||localRow===remoteRow||linkedChoices?.has(key));
-        if(!explained)throw ambiguous();
+        const [left,right,original,merged]=allocations.map(a=>a.trades?.[key]);
+        if(baseRow==="null")throw ambiguous();
+        const transition=(row,record,side)=>row===baseRow?"kept":
+          row==="null"?(!record?"cancelled":null):splitProof?.(side,key,id)?"split":null;
+        const l=transition(localRow,left,0), r=transition(remoteRow,right,1);
+        // 어느 기록을 남길지는 양쪽 모두 기준에서 유효하게 바뀌었다는 확인 뒤에만 판단한다.
+        if(!l||!r)throw ambiguous();
+        if(linkedChoices?.has(key)){
+          if(![left,right].some(record=>exactTrade(record)===exactTrade(merged)))throw ambiguous();
+          continue;
+        }
+        if(localRow===remoteRow?mergedRow!==localRow:
+          l==="kept"?mergedRow!==remoteRow:r==="kept"?mergedRow!==localRow:true)throw ambiguous();
+        // 회차가 정정되거나 분할된 쪽과 취소가 충돌하면 명시 선택 없이 한쪽을 지우지 않는다.
+        if(!merged&&[left,right].some(record=>record&&exactTrade(record)!==exactTrade(original)))throw ambiguous();
       }
     }
   }

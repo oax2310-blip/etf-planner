@@ -1294,18 +1294,19 @@ const linkedRecords=(()=>{
     const cached=[new Map(),new Map()], sides=[local,remote];
     function replay(key,side,id,after){
       const old=trades(base)[key], next=trades(side)[key], first=old&&target(base?.planner,key);
-      if(!key.startsWith("sell:")||!next||!first?.value[1]?.execution||old.at!==next.at||
+      const recordedAt=Date.parse(old?.at);
+      if(!key.startsWith("sell:")||!next||!first?.value[1]||old.at!==next.at||!Number.isFinite(recordedAt)||
         typeof splitPreview!=="function"||typeof applySplit!=="function")return false;
       const previous=base.planner.splitLog||[], latest=side?.planner?.splitLog||[];
       if(latest.length<=previous.length||!previous.every((step,i)=>same(step,latest[i])))return false;
       const log=latest.slice(previous.length), ids=new Set(previous.map(step=>step.id));
       for(const step of log){
-        if(!step?.id||ids.has(step.id))return false;
+        if(!step?.id||ids.has(step.id)||!Number.isFinite(Date.parse(step.appliedAt)))return false;
         ids.add(step.id);
       }
       const initial={planner:{plans:[first.owner],splitLog:previous},assets:{allocation:{...base.assets.allocation,trades:{[key]:old}}}};
       let budget=512;
-      const choices=(enabled,keys,step)=>!enabled||step.dismissed||Date.parse(step.appliedAt)<Date.parse(old.at)?[false]:
+      const choices=(enabled,keys,step)=>!enabled||step.dismissed||Date.parse(step.appliedAt)<recordedAt?[false]:
         Array.isArray(keys)?[keys.includes(key)]:[true,false];
       function visit(pair,index){
         if(index===log.length)return same(projection(pair,key,id),after);
@@ -1334,11 +1335,14 @@ const linkedRecords=(()=>{
     }
 
     function projection(pair,key,id){
-      const record=trades(pair)[key], fill=record&&target(pair?.planner,key)?.value[1]?.execution;
-      const original=fill?.group?fill.rows?.filter(row=>row.targetId===id):fill?.targetId===id?[fill]:[];
+      const record=trades(pair)[key], source=record&&target(pair?.planner,key);
+      const fill=source?.value[1], execution=fill?.execution;
       const rows=record?.items?.filter(row=>row.id===id);
-      if(rows?.length!==1||original?.length!==1)return null;
-      return [record.at??null,rows[0],original[0]];
+      if(!fill||rows?.length!==1)return null;
+      // 직접 매도의 옛 체결에는 execution 행이 없다. 같은 회차의 원본 체결 전체를 대조한다.
+      if(!execution)return [record.at??null,record,[source.ticker,source.value]];
+      const originals=execution.group?execution.rows?.filter(row=>row.targetId===id):execution.targetId===id?[execution]:[];
+      return originals?.length===1?[record.at??null,rows[0],originals[0]]:null;
     }
     return (side,key,id)=>{
       const source=sides[side], before=projection(base,key,id), after=projection(source,key,id);
