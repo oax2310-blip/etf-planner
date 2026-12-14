@@ -721,11 +721,10 @@ async function testPhonePush(){
       renotify:true,
       data:{url:new URL("./",document.baseURI).href}
     };
-    const icon=new URL("icons/push-192.png",document.baseURI).href;
     let usedIcon=true;
     await waitPushStage(
       Promise.resolve()
-        .then(()=>registration.showNotification("매매 플래너 테스트 알림",{...options,icon}))
+        .then(()=>registration.showNotification("매매 플래너 테스트 알림",{...options,icon:PUSH_NOTIFICATION_ICON_DATA_URL}))
         .catch(()=>{usedIcon=false;return registration.showNotification("매매 플래너 테스트 알림",options);})
     );
     const delivered=await probeTestNotifications(registration,false);
