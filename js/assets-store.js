@@ -155,7 +155,7 @@ function saveSavingsMilestone(record){
 function saveSavingsMilestoneNow(record){
   const n=ymNum(record?.ym), latest=cleanAssets(readJson(A_KEY,null)), best=earlierSavingsRecord(doc.savings?.milestoneRecord,latest?.savings?.milestoneRecord);
   if(n===null||(best&&n>=ymNum(best.ym)))return false;
-  const result=mergeWithPurchaseHistory(doc,latest,lastLocal),merged=result.doc;if(!merged.savings)return false;
+  const result=mergeLocalAssets(doc,latest), merged=result?.doc;if(!merged?.savings)return false;
   const age=finite(record.age), next={...merged,savings:{...merged.savings,milestoneRecord:{ym:record.ym,...(age!==null?{age}:{})},savedAt:new Date().toISOString()}};
   if(!writeLocal(next)){setAssetSync("error","최단 기록을 이 기기에 저장하지 못했습니다. 브라우저 저장 공간을 확인해 주세요.");return false;}
   keepMerged(result);scheduleAssetSync(1500);emit("change");return true;

@@ -1343,11 +1343,10 @@ const linkedRecords=(()=>{
             shown??=splitPreview(pair.planner,pair.assets,step);
             const skip=Object.fromEntries(shown.items.flatMap(item=>item.trades.filter(t=>t.key!==key).map(t=>[t.key,false])));
             const applied=applySplit(pair.planner,pair.assets,shown,{groups:{plans:p,allocation:false,trades:a},trades:skip});
-            if(applied.plannerTrades.includes(key)!==p)continue;
-            const assetChanged=applied.assetsTrades.includes(key);
-            // 통합 매도 이력은 회차 전체의 범위다. 기준에 없던 현행 계좌의 정정분만 바뀔 수도 있다.
-            // 선택하지 않은 원장에는 쓰지 않고, 삭제 계좌 행은 마지막에 실제 재생한 값과 대조한다.
-            if(assetChanged!==a&&!(grouped&&a&&!assetChanged))continue;
+            // 통합 매도 이력은 문서별 회차 전체의 범위다. 양쪽 모두 기준에 없던 현행 계좌의 정정분만 바뀔 수 있다.
+            // 미선택 쪽은 변경을 허용하지 않고 삭제 계좌의 두 기록은 실제 재생값으로 마지막에 대조한다.
+            const matchesScope=(selected,changed)=>selected===changed||(grouped&&selected&&!changed);
+            if(!matchesScope(p,applied.plannerTrades.includes(key))||!matchesScope(a,applied.assetsTrades.includes(key)))continue;
             if(next({planner:withLog(applied.plannerData),assets:applied.assetsDoc}))return true;
           }catch{/* 실제 적용이 성립한 경로만 남긴다. */}
         }
