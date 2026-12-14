@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
-const {parseChart,summarize,rangeStart,fetchChart,nextFile,main}=require('../scripts/collect-sp500.cjs');
+const {parseChart,summarize,rangeStart,fetchChart,nextFile}=require('../scripts/collect-sp500.cjs');
 const {cleanSp500Data,benchmarkDailyReturns}=require('../js/ledger-benchmark.js');
 const OUT=path.join(__dirname,'../data/sp500-tr.json');
 
@@ -73,17 +73,16 @@ test('종가가 같으면 파일을 다시 쓰지 않고, 만든 자료는 화�
   assert.ok(nextFile(file,{...s,monthEnd:s.monthEnd.slice(0,8)},'2026-10-17T22:40:00.000Z'));
   const clean=cleanSp500Data(JSON.parse(JSON.stringify(file)));
   assert.deepEqual(Object.keys(clean.yearEnd),['2024','2025']);assert.equal(clean.monthEnd['2026-09'].close,13290.97);
-  // 시험 실행은 기록 파일을 만들거나 바꾸지 않는다.
-  const before=fs.existsSync(OUT)?fs.readFileSync(OUT,'utf8'):null,log=console.log;let printed='';console.log=x=>{printed+=x;};
-  try{await main(['--dry-run'],new Date('2026-10-16T22:40:00Z'),async()=>({ok:true,json:async()=>chart()}));}finally{console.log=log;}
-  assert.equal(fs.existsSync(OUT)?fs.readFileSync(OUT,'utf8'):null,before);
-  assert.match(printed,/"dryRun": true/);assert.match(printed,/"period": "2026-09"/);
+  // 실제 공개 JSON과 분리된 이전 자료를 읽되, 시험 실행은 쓰지 않는다.
+  const f=publicFileFixture();f.seed(file);const before=f.text();
+  const log=await f.dryRun('2026-10-16T22:40:00Z',chart());
+  assert.equal(f.count(),0);assert.equal(f.text(),before);
+  assert.equal(log.dryRun,true);assert.ok(log.verified.some(v=>v.period==='2026-09'));
 });
 
-test('10월 31일 토요일처럼 그달 거래가 끝났으면 다음 달을 기다리지 않고 그달 말 종가를 남긴다',async t=>{
-  const run=async iso=>{let printed='';const m=t.mock.method(console,'log',x=>{printed+=x;});
-    try{await main(['--dry-run'],new Date(iso),async()=>({ok:true,json:async()=>chart('2024-12-02','2026-10-30')}));}finally{m.mock.restore();}
-    return JSON.parse(printed);};
+test('10월 31일 토요일처럼 그달 거래가 끝났으면 다음 달을 기다리지 않고 그달 말 종가를 남긴다',async()=>{
+  const f=publicFileFixture();
+  const run=iso=>f.dryRun(iso,chart('2024-12-02','2026-10-30'));
   assert.deepEqual((await run('2026-10-31T22:40:00Z')).monthEnd.at(-1),{ym:'2026-10',date:'2026-10-30',close:13500},'뉴욕 10월 31일 토요일');
   assert.equal((await run('2026-10-30T22:40:00Z')).monthEnd.at(-1).ym,'2026-10','마지막 금요일 장 마감 뒤');
   assert.equal((await run('2026-10-30T19:00:00Z')).monthEnd.at(-1).ym,'2026-09','장중인 마지막 금요일은 기다린다');
@@ -129,9 +128,11 @@ function publicFileFixture(){
   const script=path.join(__dirname,'../scripts/collect-sp500.cjs'),files=new Map(),writes=[];
   const fileSystem={readFileSync:p=>files.get(p),writeFileSync:(p,data)=>{writes.push(p);files.set(p,data);}};
   const requireFixture=name=>name==='node:fs'?fileSystem:name==='node:path'?path:name==='./month-close.cjs'?require('../scripts/month-close.cjs'):require('../js/ledger-benchmark.js');
-  const ctx=vm.createContext({require:requireFixture,module:{exports:{}},__dirname:path.dirname(script),console:{log(){}},AbortSignal,Date,Intl,process:{argv:[]}});
+  let printed="";
+  const ctx=vm.createContext({require:requireFixture,module:{exports:{}},__dirname:path.dirname(script),console:{log(value){printed=value;}},AbortSignal,Date,Intl,process:{argv:[]}});
   vm.runInContext(fs.readFileSync(script,'utf8'),ctx);
-  return {run:(iso,payload)=>ctx.module.exports.main([],new Date(iso),async()=>({ok:true,json:async()=>payload})),
+  const run=(iso,payload,argv=[])=>ctx.module.exports.main(argv,new Date(iso),async()=>({ok:true,json:async()=>payload}));
+  return {run, async dryRun(iso,payload){await run(iso,payload,["--dry-run"]);return JSON.parse(printed);},
     text:()=>files.get(OUT),count:()=>writes.length,seed:data=>files.set(OUT,JSON.stringify(data))};
 }
 function omitCloses(payload, omit){
