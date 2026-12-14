@@ -1287,6 +1287,67 @@ const linkedRecords=(()=>{
       started=performance.now();
     }
   }
+  // 삭제 계좌의 원장 변경은 기준 스냅샷에서 같은 출처의 실제 분할을 재생해 증명한다.
+  // 이력은 적용 후보만 알려 준다. 기록에 적힌 수량이나 출처를 근거로 계산하지 않는다.
+  function detachedSplitProof(base,local,remote){
+    const same=(a,b)=>JSON.stringify(a??null)===JSON.stringify(b??null);
+    const cached=[new Map(),new Map()], sides=[local,remote];
+    function replay(key,side,id,after){
+      const old=trades(base)[key], next=trades(side)[key], first=old&&target(base?.planner,key);
+      if(!key.startsWith("sell:")||!next||!first?.value[1]?.execution||old.at!==next.at||
+        typeof splitPreview!=="function"||typeof applySplit!=="function")return false;
+      const previous=base.planner.splitLog||[], latest=side?.planner?.splitLog||[];
+      if(latest.length<=previous.length||!previous.every((step,i)=>same(step,latest[i])))return false;
+      const log=latest.slice(previous.length), ids=new Set(previous.map(step=>step.id));
+      for(const step of log){
+        if(!step?.id||ids.has(step.id))return false;
+        ids.add(step.id);
+      }
+      const initial={planner:{plans:[first.owner],splitLog:previous},assets:{allocation:{...base.assets.allocation,trades:{[key]:old}}}};
+      let budget=512;
+      const choices=(enabled,keys,step)=>!enabled||step.dismissed||Date.parse(step.appliedAt)<Date.parse(old.at)?[false]:
+        Array.isArray(keys)?[keys.includes(key)]:[true,false];
+      function visit(pair,index){
+        if(index===log.length)return same(projection(pair,key,id),after);
+        if(--budget<0)return false; // 이력이 불완전하면 제한 안에서 확인된 경로만 인정한다.
+        const step=log[index], next=pair=>visit(pair,index+1);
+        const planner=choices(step.planner,step.plannerTrades,step), assets=choices(step.assets,step.assetsTrades,step);
+        let shown;
+        for(const p of planner)for(const a of assets){
+          const logStep={...step,plannerTrades:p?[key]:[],assetsTrades:a?[key]:[]};
+          const withLog=doc=>({...doc,splitLog:[...pair.planner.splitLog,logStep]});
+          if(!p&&!a){
+            if(next({...pair,planner:withLog(pair.planner)}))return true;
+            continue;
+          }
+          try{
+            shown??=splitPreview(pair.planner,pair.assets,step);
+            const skip=Object.fromEntries(shown.items.flatMap(item=>item.trades.filter(t=>t.key!==key).map(t=>[t.key,false])));
+            const applied=applySplit(pair.planner,pair.assets,shown,{groups:{plans:p,allocation:false,trades:a},trades:skip});
+            if(applied.plannerTrades.includes(key)!==p||applied.assetsTrades.includes(key)!==a)continue;
+            if(next({planner:withLog(applied.plannerData),assets:applied.assetsDoc}))return true;
+          }catch{/* 실제 적용이 성립한 경로만 남긴다. */}
+        }
+        return false;
+      }
+      return visit(initial,0);
+    }
+
+    function projection(pair,key,id){
+      const record=trades(pair)[key], fill=record&&target(pair?.planner,key)?.value[1]?.execution;
+      const original=fill?.group?fill.rows?.filter(row=>row.targetId===id):fill?.targetId===id?[fill]:[];
+      const rows=record?.items?.filter(row=>row.id===id);
+      if(rows?.length!==1||original?.length!==1)return null;
+      return [record.at??null,rows[0],original[0]];
+    }
+    return (side,key,id)=>{
+      const source=sides[side], before=projection(base,key,id), after=projection(source,key,id);
+      if(!before||!after||!same(before[0],after[0]))return false;
+      const cache=cached[side], entry=JSON.stringify([key,id]);
+      if(!cache.has(entry))cache.set(entry,replay(key,source,id,after));
+      return cache.get(entry);
+    };
+  }
   function overlap(local,remote,base){
     const units=keys(local,remote,base).map(key=>{
       const [l,r,b]=[local,remote,base].map(pair=>{
@@ -1327,5 +1388,5 @@ const linkedRecords=(()=>{
         return choices;
       }};
   }
-  return {overlap,assertPaired,assertPairedForSync,tradeEditInAssets,groupEditInAssets,splitEditedAmounts};
+  return {overlap,assertPaired,assertPairedForSync,tradeEditInAssets,groupEditInAssets,splitEditedAmounts,detachedSplitProof};
 })();

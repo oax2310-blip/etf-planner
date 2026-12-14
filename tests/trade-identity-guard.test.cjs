@@ -4036,6 +4036,92 @@ function savedSplitSaleGroup(){
   return pair;
 }
 
+test('삭제 계좌는 같은 회차의 분할을 실제 재생한 경우에만 두 화면에서 동기화한다',async()=>{
+  const runner=splitRunner(),base=savedSplitSaleGroup();
+  base[1].allocation.groups[0].items=base[1].allocation.groups[0].items.filter(row=>row.id!=='a');
+  const setup=h=>vm.runInContext(loadFile('split-adjust.js'),h.ctx);
+  const assetSetup=ctx=>{
+    vm.runInContext(loadFile('split-adjust.js'),ctx);
+    vm.runInContext(loadFile('purchase-history.js'),ctx);
+  };
+  const ctx=runner.ctx;
+  const merge=vm.runInContext('(b,l,r,m)=>{const pair=([planner,assets])=>({planner,assets});return mergeAssets(l[1],r[1],b[1],m,linkedRecords.detachedSplitProof(pair(b),pair(l),pair(r))).doc}',ctx);
+  const variants=[
+    ['split',[[1,2,{}]],true],['reverse',[[2,1,{}]],true],
+    ['cumulative',[[1,2,{}],[2,3,{}]],true],['partial',[[1,2,splitAOnly]],true],['legacy',[[1,2,{}]],false],
+  ];
+  for(const [label,steps,scoped] of variants){
+    const pair=applySplitSeq(runner,base,steps,scoped,label), next=pair[1].allocation.trades[saleKey];
+    assert.notDeepEqual(next.items[0],base[1].allocation.trades[saleKey].items[0],label);
+    ctx.checkPair=pair;
+    assert.doesNotThrow(()=>vm.runInContext('externalData.assets(checkPair[1]);linkedRecords.assertPaired({planner:checkPair[0],assets:checkPair[1]})',ctx));
+    for(const choices of [undefined,new Map(),new Map([[saleKey,next]])])for(const remote of [pair,base]){
+      const result=merge(base,pair,remote,choices);
+      assert.deepEqual(plain(result.allocation.trades[saleKey]),next,label);
+    }
+    const assets=plain(pair);
+    assets[1].savings={savedAt:'2026-11-13T00:00:00Z',actual:[{ym:'2026-11',amount:100}]};
+    const assetsOnly=await syncAssetOnly(assets,pair,base,assetSetup);
+    assert.equal(assetsOnly.server.published.length,1,label);
+    assert.equal(assetsOnly.status.state,'done');
+    const coupled=await syncTradePair(pair,base,setup);
+    assert.equal(coupled.server.published.length,1,label);
+    const changed=plain(pair);
+    changed[1].allocation.trades[saleKey].items[0].shares--;
+    const moved=plain(pair);
+    moved[1].allocation.trades['sell:stable:1']=moved[1].allocation.trades[saleKey];delete moved[1].allocation.trades[saleKey];
+    for(const malformed of [changed,moved]){
+      for(const choice of [undefined,new Map(),new Map([[saleKey,malformed[1].allocation.trades[saleKey]]])]){
+        assert.throws(()=>merge(base,malformed,malformed,choice),/보유량을 함께 맞출 수 없어/,label);
+      }
+    }
+  }
+  // 같은 회차의 서로 다른 분할은 선택 없이 조합하지 않는다.
+  const left=applySplitSeq(runner,base,[[1,2,{}]],true,'lhs');
+  const right=applySplitSeq(runner,base,[[1,3,{}]],true,'rhs');
+  assert.throws(()=>merge(base,left,right),/보유량을 함께 맞출 수 없어/);
+  assert.deepEqual(plain(merge(base,left,right,new Map([[saleKey,left[1].allocation.trades[saleKey]]])).allocation.trades[saleKey]),
+    left[1].allocation.trades[saleKey]);
+});
+
+test('삭제 계좌 분할의 saveSection은 검증된 쌍만 쓰고 두 번째 쓰기가 실패하면 원복한다',()=>{
+  const base=savedSplitSaleGroup();
+  base[1].allocation.groups[0].items.shift();
+  const transformed=applySplitSeq(splitRunner(),base,[[1,2,{}]],true,'local-detached');
+  for(const mode of ['valid','no-proof','wrong-row','asset-write','planner-write']){
+    const h=openSplitPair(base),before=diskPair(h), [p,a]=plain(transformed);
+    vm.runInContext(loadFile('split-adjust.js'),h.ctx);
+    if(mode==='wrong-row')a.allocation.trades[saleKey].items[0].shares--;
+    const fail=failTradeWrite(h,k=>k===(mode==='asset-write'?assetTradeKey:mode==='planner-write'?plannerTradeKey:'never'));
+    h.ctx.testSplit=[p,a];
+    h.ctx.useProof=mode!=='no-proof';
+    const saved=runTrade(h,`saveLinkedTrade(()=>assetStore.saveSection('allocation',testSplit[1].allocation,
+      useProof?{before:state,after:testSplit[0]}:undefined)===true&&save(testSplit[0])===true)`);
+    fail();
+    assert.equal(saved,mode==='valid',mode);
+    if(saved){
+      const [planner,assets]=readPair(h);
+      assert.deepEqual(planner.splitLog,p.splitLog);
+      assert.deepEqual(assets.allocation.trades,a.allocation.trades);
+      assert.deepEqual(assets.allocation.groups,a.allocation.groups);
+    }else assert.deepEqual(diskPair(h),before,mode);
+  }
+});
+
+test('다른 탭의 삭제 계좌 분할 쌍도 실제 적용 결과만 받아들인다',()=>{
+  const base=savedSplitSaleGroup();
+  base[1].allocation.groups[0].items.shift();
+  const result=applySplitSeq(splitRunner(),base,[[1,2,{}],[2,3,{}]],true,'from-tab');
+  for(const tampered of [false,true]){
+    const h=makePlanHarness({realStorage:true,storage:makeStorage({[plannerTradeKey]:JSON.stringify(base[0]),[assetTradeKey]:JSON.stringify(base[1])})}), [p,a]=plain(result);
+    for(const file of ['linked-records.js','split-adjust.js'])vm.runInContext(loadFile(file),h.ctx);
+    if(tampered)a.allocation.trades[saleKey].items[0].shares--;
+    h.storage.setItem(plannerTradeKey,JSON.stringify(p));h.storage.setItem(assetTradeKey,JSON.stringify(a));
+    assert.equal(h.assetStore.absorbLocal(),!tampered);
+    assert.deepEqual(plain(h.assetStore.doc.allocation.trades),tampered?base[1].allocation.trades:a.allocation.trades);
+  }
+});
+
 test('5차 qty가 없는 옛 통합 매도도 추가 자산 분할과 재정정에서 계좌별 양을 유지한다',async()=>{
   const runner=splitRunner(),base=savedSplitSaleGroup();
   const split=applySplitSeq(runner,base,[[1,2,splitPOnly],[1,3,splitPOnly]],true,'p');

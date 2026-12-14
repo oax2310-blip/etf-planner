@@ -1,6 +1,6 @@
 // 자산 현황·플래너 분할매수의 공유 기록·시세·동기화. 구역 병합은 assets-calc.js mergeAssets, 공통 작업 규칙은 AGENTS.md.
 const assetStore = (()=>{
-const A_KEY="etf-planner-assets-v1", A_BASE_KEY="etf-planner-assets-sync-base:", A_RECOVERY_KEY="etf-planner-assets-recovery";
+const A_KEY="etf-planner-assets-v1", A_PLANNER_KEY="etf-exit-planner-standalone-v1", A_BASE_KEY="etf-planner-assets-sync-base:", A_RECOVERY_KEY="etf-planner-assets-recovery";
 const A_PRICE_KEY="etf-planner-assets-prices", P_PRICE_KEY="etf-planner-prices", A_FILE="etf-planner-assets.json", A_PRICE_FILE="etf-planner-prices.json";
 const A_NOTICE_KEY="etf-planner-assets-merge-notice"; // 겹친 칸을 나중 값으로 정리한 칸 수 {count, at}. 이 기기에만 두고 안내에서 '확인'하면 지운다
 const A_PRICE_FORMAT=2; // 125개월 평균선을 버리던 옛 시세 캐시는 ETag 없이 한 번 다시 받는다.
@@ -9,7 +9,8 @@ const linkedStorage=typeof tradeStorage==="object"?tradeStorage:null;
 const assetRaw=()=>{try{return linkedStorage?linkedStorage.read(A_KEY):localStorage.getItem(A_KEY);}catch{return null;}};
 const parseJson=(raw,d)=>{try{return JSON.parse(raw||"null")??d;}catch{return d;}};
 const readJson=(k,d)=>{try{return parseJson(k===A_KEY?assetRaw():localStorage.getItem(k),d);}catch{return d;}};
-let lastRaw=assetRaw();
+const plannerRaw=()=>{try{return linkedStorage?linkedStorage.read(A_PLANNER_KEY):localStorage.getItem(A_PLANNER_KEY);}catch{return null;}};
+let lastRaw=assetRaw(), lastPlannerRaw=plannerRaw();
 const writeJson=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));return true;}catch{return false;}};
 let doc=cleanAssets(parseJson(lastRaw,null))||{version:1}, prices=readPriceCache(), priceMessage="", priceRefreshBusy=false, started=false;
 if(prices&&typeof goldEstimate==="object")prices=goldEstimate.attachStatus(prices,prices);
@@ -27,7 +28,7 @@ function writeBase(repo,value){
   else memoryBases.delete(repo);
 }
 function acceptLocal(next,raw){
-  doc=next;lastRaw=raw;
+  doc=next;lastRaw=raw;lastPlannerRaw=plannerRaw();
   lastLocal=JSON.parse(JSON.stringify(doc));
   for(const [repo,base] of memoryBases)if(writeJson(A_BASE_KEY+repo,base))memoryBases.delete(repo);
   setLocalSaveFailed(memoryBases.size>0);
@@ -98,8 +99,12 @@ function acceptTrade(draft){
   keepMerged(draft.merged);scheduleAssetSync(1500);emit("change");
 }
 const mergeWithPurchaseHistory=(...args)=>typeof purchaseHistory==="object"?purchaseHistory.merge(...args):mergeAssets(...args);
-function mergeLocalAssets(mine,other){
-  try{return mergeWithPurchaseHistory(mine,other,lastLocal);}
+function mergeLocalAssets(mine,other,split,otherPlanner=plannerRaw()){
+  const prepared=tradeDraft?.name===A_KEY&&split, before=prepared?split.before:parseJson(lastPlannerRaw,null);
+  const proof=typeof linkedRecords==="object"?linkedRecords.detachedSplitProof?.(
+    {planner:before,assets:lastLocal},{planner:prepared?split.after:before,assets:mine},
+    {planner:parseJson(otherPlanner,null),assets:other}):null;
+  try{return mergeWithPurchaseHistory(mine,other,lastLocal,undefined,proof);}
   catch(error){setLocalSaveFailed(true);setAssetSync("error",error.message);return null;}
 }
 function saveSection(...args){
@@ -109,7 +114,7 @@ function saveSection(...args){
     return saveSectionNow(...args);
   });
 }
-function saveSectionNow(section,replacement){
+function saveSectionNow(section,replacement,split){
   // 기록 보정의 구역 교체는 저장 성공 전까지 doc을 바꾸지 않는다. 일반 입력·저장 실패 시 메모리 유지 동작은 보존한다.
   // 교체한 매수 예산은 복원·동기화처럼 다시 계산하지 않는다. false이면 호출부는 이전 구역을 그대로 사용할 수 있다.
   const replacing=arguments.length>1,next=replacing?{...doc,[section]:JSON.parse(JSON.stringify(replacement))}:doc;
@@ -128,7 +133,7 @@ function saveSectionNow(section,replacement){
     if(changed&&!replacing&&!tradeDraft)doc=JSON.parse(JSON.stringify(lastLocal));
     return false;
   };
-  const merged=mergeLocalAssets(next,latest);
+  const merged=mergeLocalAssets(next,latest,split);
   if(!merged)return failCompletion(requestedCompletion);
   const candidate=JSON.parse(JSON.stringify(merged.doc));
   if(tradeDraft){
@@ -539,7 +544,8 @@ async function syncAssetRecords(cfg,skipPrices){
     }
     aSync.remote={repo:cfg.repo,doc:A};
     if(!base&&A&&differing(local,A).length){aSync.choice=true;setAssetSync("choose");return null;}
-    result=mergeWithPurchaseHistory(local,A,base);
+    result=mergeWithPurchaseHistory(local,A,base,undefined,linkedRecords.detachedSplitProof?.(
+      {planner:plannerBase,assets:base},{planner:localPlanner,assets:local},{planner:remote.planner,assets:A}));
     if(!skipPrices&&result.doc.allocation&&fillBases(result.doc.allocation,visiblePrices())){
       result.doc.allocation.savedAt=new Date().toISOString();
     }
@@ -646,15 +652,15 @@ function absorbLocal(){
     linkedStorage.run(()=>{if(linkedStorage.recover())absorbLocal();});
     return false;
   }
-  const raw=assetRaw(),incoming=cleanAssets(parseJson(raw,null));
+  const raw=assetRaw(),peerPlanner=plannerRaw(),incoming=cleanAssets(parseJson(raw,null));
   if(!incoming||JSON.stringify(incoming)===JSON.stringify(lastLocal)){lastRaw=raw;return false;}
-  const merged=mergeLocalAssets(doc,incoming);
+  const merged=mergeLocalAssets(doc,incoming,null,peerPlanner);
   if(!merged)return false;
   keepMerged(merged);doc=JSON.parse(JSON.stringify(merged.doc));
   if(JSON.stringify(doc)!==JSON.stringify(incoming)){
     if(!linkedStorage)writeLocal();
     else{
-      lastRaw=raw;lastLocal=incoming;
+      lastRaw=raw;lastLocal=incoming;lastPlannerRaw=peerPlanner;
       withAssetStorage(()=>{
         if(!linkedStorage.recover()){setLocalSaveFailed(true);return false;}
         // 잠금을 기다리는 동안 다른 탭이 새 자료를 썼으면 그 변경도 합친다.
@@ -662,7 +668,7 @@ function absorbLocal(){
         return writeLocal();
       });
     }
-  }else{lastRaw=raw;lastLocal=JSON.parse(JSON.stringify(doc));}
+  }else{lastRaw=raw;lastLocal=JSON.parse(JSON.stringify(doc));lastPlannerRaw=peerPlanner;}
   emit("change");return true;
 }
 // UI와 독립적이며 start()를 부를 때만 주기적 동기화를 시작한다.
