@@ -1082,14 +1082,31 @@ document.addEventListener("visibilitychange",()=>{
 addEventListener("pagehide",()=>{flushPlanner({keepalive:true});});
 addEventListener("online",()=>{if(absorbPlanner())redrawIdle();resumePlanner();});
 function plannerMemoryOnly(){
-  if(!sync.localFailed)return false;
-  const durable=parsePlanner(sync.stored);
-  return dataSnapshot()!==(durable?snapshotOf(durable):initialSnapshot);
+  const durable=parsePlanner(sync.stored)||parsePlanner(initialSnapshot);
+  // 달러선물 메모는 입력 시 메모리에 먼저 반영하고, 저장 버튼은 별도로 누른다.
+  if((state.futures?.note??"")!==(durable?.futures?.note??""))return true;
+  return sync.localFailed&&dataSnapshot()!==(durable?snapshotOf(durable):initialSnapshot);
+}
+function plannerUnpersisted(){
+  if(plannerMemoryOnly())return true;
+  // 분할매도·재매수·매수대기의 메모는 저장 전 입력칸에만 있다.
+  const field=id=>document.getElementById?.(id);
+  const plan=field("planNote"), rebuy=field("rNote"), purchase=field("purchaseMemo");
+  if(plan&&plan.value!==plan.defaultValue)return true;
+  if(rebuy&&rebuy.value!==(typeof rebuyPick==="function"?rebuyPick()?.note??"":rebuy.defaultValue))return true;
+  if(purchase&&!field("purchaseMemoEditor")&&purchase.value!==purchase.defaultValue)return true;
+  // 인라인 매수 메모는 다시 그릴 때도 초안을 사용하므로 textarea의 기본값만으로는 구별할 수 없다.
+  if(typeof purchaseMemoDrafts==="undefined"||typeof uniqueItem!=="function")return false;
+  for(const [id,draft] of purchaseMemoDrafts){
+    const item=uniqueItem(id)?.it;
+    if(item&&draft!==(item.buyPlan?.note??""))return true;
+  }
+  return false;
 }
 if(typeof pageLeave==="object")pageLeave.register({
   pending:()=>!sync.failed&&plannerLeavePending(),flush:flushPlanner,
-  dirty:()=>plannerMemoryOnly()||plannerOnline()&&!sync.failed&&!sync.localFailed&&plannerLeavePending(),
-  unpersisted:plannerMemoryOnly,
+  dirty:()=>plannerUnpersisted()||plannerOnline()&&!sync.failed&&!sync.localFailed&&plannerLeavePending(),
+  unpersisted:plannerUnpersisted,
   syncing:()=>plannerOnline()&&!sync.failed&&!sync.localFailed&&!sync.blocked&&
     (tradeWaiting>0||connected()&&!!(sync.busy||sync.running)),
 });

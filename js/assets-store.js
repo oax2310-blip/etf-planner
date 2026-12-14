@@ -706,9 +706,40 @@ async function flushAssets({keepalive=false}={}){
   while(assetSyncRunning){await assetSyncRunning;if(aSync.state==="error"||aSync.choice)return;}
   if(assetHasPending(cfg))await syncAssets(false,{skipPrices:true,keepalive});
 }
-const assetMemoryOnly=()=>localSaveFailed&&JSON.stringify(doc)!==JSON.stringify(lastLocal);
-if(typeof pageLeave==="object")pageLeave.register({pending:assetLeavePending,dirty:()=>assetMemoryOnly()||assetLeavePending(),
-  unpersisted:assetMemoryOnly,syncing:assetLeaveSyncing,flush:flushAssets});
+function installmentInputDraft(){
+  const fields=document.querySelectorAll?.("#installment-settings-panel[open] input[data-installment]:not(:disabled)")||[];
+  const settings=doc.installments||(typeof INSTALLMENT_EXAMPLE==="object"?INSTALLMENT_EXAMPLE:null);
+  for(const input of fields){
+    if(input.type==="checkbox")continue; // 체크박스는 변경 이벤트와 함께 확정된다.
+    const {installment:key,method}=input.dataset;
+    const source=method?settings?.methods?.[method]:settings;
+    const fallback=key==="months"?INSTALLMENT_TERMS.find(term=>term.id===method)?.months:
+      key==="discountRate"||key==="discountCap"?0:"";
+    const saved=settings?(source?.[key]??fallback):input.defaultValue;
+    const value=input.value.trim(), original=String(saved??"");
+    if(input.validity?.badInput)return true;
+    if(key==="startYm"){if(value!==original)return true;continue;}
+    if(value===original)continue;
+    // 금액 표시(쉼표 등)만 다르거나 편집을 되돌렸으면 저장할 내용이 없다.
+    const amount=moneyInputNumber(value);
+    if(amount!==moneyInputNumber(original)||amount===null&&value)return true;
+  }
+  return false;
+}
+function assetMemoryOnly(){
+  if(!localSaveFailed)return false;
+  // 할부 입력을 원래 값으로 되돌리면 실패한 쓰기의 savedAt만 새로울 수 있다.
+  const content=value=>{
+    const {installments,...other}=value;
+    if(!installments)return value;
+    const {savedAt,...fields}=installments;
+    return {...other,installments:fields};
+  };
+  return JSON.stringify(content(doc))!==JSON.stringify(content(lastLocal));
+}
+const assetUnpersisted=()=>installmentInputDraft()||assetMemoryOnly();
+if(typeof pageLeave==="object")pageLeave.register({pending:assetLeavePending,dirty:()=>assetUnpersisted()||assetLeavePending(),
+  unpersisted:assetUnpersisted,syncing:assetLeaveSyncing,flush:flushAssets});
 function scheduleAssetSync(delay,mark=true){
   const cfg=assetConfig();if(!cfg)return;
   if(mark&&!localSaveFailed)assetMarkPending(cfg.repo);

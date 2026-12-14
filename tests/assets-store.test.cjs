@@ -1441,3 +1441,32 @@ test('기기에 쓰지 못한 자산 값은 이탈에서 보호하고 대체값 
   assert.equal(h.store.saveSection('allocation',candidate),false);
   assert.equal(h.store.doc.allocation.groups[0].items[0].target,77);assert.equal(handler.unpersisted(),false);
 });
+
+test('할부 설정 입력은 change 전에도 보호하고 확정·원복한 값은 다시 묻지 않는다',()=>{
+  const h=setup({...fake(),installments:{price:3500000,returnRate:3}}),handler=h.leave[0];
+  vm.runInContext(fs.readFileSync(path.join(root,'js/money-input.js'),'utf8').split('document.addEventListener')[0],vm.createContext(h.context));
+  const input={dataset:{installment:'price'},value:'3,500,000',validity:{badInput:false},defaultValue:'3,500,000'};
+  let opened=true;
+  h.context.document.querySelectorAll=selector=>{
+    assert.equal(selector,'#installment-settings-panel[open] input[data-installment]:not(:disabled)');
+    return opened?[input]:[];
+  };
+  assert.equal(handler.dirty(),false);
+  input.value='4700000';assert.equal(handler.dirty(),true);assert.equal(handler.unpersisted(),true);
+  input.value='3500000';assert.equal(handler.dirty(),false,'쉼표 차이는 편집이 아니다');
+  input.value='4,700,000';h.store.doc.installments.price=4700000;
+  assert.equal(h.store.saveSection('installments'),true);
+  assert.equal(handler.dirty(),false,'열린 창에서 defaultValue가 예전 값이어도 현재 기준이 맞으면 해제한다');
+  input.value='5000000';opened=false;assert.equal(handler.dirty(),false,'이미 닫힌 편집창은 이탈을 막지 않는다');
+});
+
+test('기기 쓰기 실패 후 할부 값을 원복하면 저장 시각 차이만으로 경고하지 않는다',()=>{
+  const initial={...fake(),installments:{price:3500000,returnRate:3,savedAt:'2026-12-01T00:00:00.000Z'}};
+  const h=setup(initial),handler=h.leave[0];
+  h.context.localStorage.setItem=()=>{throw Error('synthetic quota');};
+  h.store.doc.installments.price=4700000;assert.equal(h.store.saveSection('installments'),false);
+  assert.equal(handler.dirty(),true);
+  h.store.doc.installments.price=3500000;assert.equal(h.store.saveSection('installments'),false);
+  assert.notEqual(h.store.doc.installments.savedAt,initial.installments.savedAt);
+  assert.equal(handler.dirty(),false);assert.equal(handler.unpersisted(),false);
+});

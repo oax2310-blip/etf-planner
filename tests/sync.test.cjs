@@ -3973,3 +3973,36 @@ test('기기에 쓰지 못한 달러선물 메모는 브라우저 이탈 확인�
   h.context.localStorage.setItem=put;vm.runInContext('save()',h.context);
   const cleared={preventDefault(){this.blocked=true;}};h.fire('beforeunload',cleared);assert.equal(cleared.blocked,undefined);
 });
+
+test('달러선물 메모는 저장 호출 전에도 이탈을 막고 입력 원복이나 저장 뒤에는 푼다',async()=>{
+  const local=leaveLocal();local.futures.note='기기에 있는 가상 메모';
+  const h=harness({local,connect:false,realLeave:true});await h.restored();
+  const warned=()=>{const event={preventDefault(){this.blocked=true;}};h.fire('beforeunload',event);return event.blocked===true;};
+  const draft=note=>{h.context.draft=note;vm.runInContext('state.futures.note=draft',h.context);}; // fNote.oninput의 실제 상태 전이
+  assert.equal(warned(),false);
+  draft('저장 전 가상 메모');assert.equal(warned(),true);
+  assert.equal(vm.runInContext('plannerMemoryOnly()',h.context),true,'내부 이동에도 같은 보호를 전달한다');
+  assert.equal(vm.runInContext('sync.localFailed',h.context),false);
+  draft(local.futures.note);assert.equal(warned(),false);
+  draft('저장할 가상 메모');await vm.runInContext('save()',h.context);assert.equal(warned(),false);
+  assert.equal(h.server.requests,0);
+});
+
+test('분할매도·재매수·분할매수의 별도 메모 초안은 포커스나 재렌더 여부와 무관하게 보호한다',()=>{
+  const h=harness({connect:false}),guard=h.leave[0];
+  const fields=new Map();h.context.document.getElementById=id=>fields.get(id);
+  h.context.rebuyPick=()=>({note:'이미 확정한 메모'});
+  h.context.uniqueItem=id=>id==='fake'?{it:{buyPlan:{note:'기기 기준 메모'}}}:null;
+  h.context.purchaseMemoDrafts=new Map();
+  assert.equal(guard.unpersisted(),false);
+  fields.set('planNote',{defaultValue:'',value:'매도 초안'});assert.equal(guard.unpersisted(),true);
+  fields.delete('planNote');
+  fields.set('rNote',{defaultValue:'예전 기본값',value:'이미 확정한 메모'});assert.equal(guard.unpersisted(),false);
+  fields.get('rNote').value='재매수 초안';assert.equal(guard.unpersisted(),true);
+  fields.delete('rNote');
+  fields.set('purchaseMemo',{defaultValue:'',value:'매수대기 초안'});assert.equal(guard.unpersisted(),true);
+  fields.set('purchaseMemoEditor',{});fields.get('purchaseMemo').defaultValue='렌더에 남은 초안';
+  fields.get('purchaseMemo').value='렌더에 남은 초안';h.context.purchaseMemoDrafts.set('fake','렌더에 남은 초안');
+  assert.equal(guard.unpersisted(),true);
+  h.context.purchaseMemoDrafts.set('fake','기기 기준 메모');assert.equal(guard.unpersisted(),false);
+});
