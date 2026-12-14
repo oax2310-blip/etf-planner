@@ -1609,11 +1609,11 @@ test('13차 이전 화면이 취소 원본 한 키만 덮어쓰면 반영 기록
   assert.match(reopened.nodes.syncStatus.textContent,/취소된 체결의 계좌 반영.*보류/);
 });
 
-async function syncTradePair(pair,base,setup){
+async function syncTradePair(pair,base,setup,remotePair=base){
   const h=makeStorageSale(true,makeStorage({
     [plannerTradeKey]:JSON.stringify(pair[0]),[assetTradeKey]:JSON.stringify(pair[1]),
   }));
-  const server=gitRecords(base);
+  const server=gitRecords(remotePair);
   connectRecords(h,server,base);
   setup?.(h);
   await h.ctx.syncNow();
@@ -1897,6 +1897,40 @@ async function syncAssetOnly(localPair,remotePair,basePair,setup,skipPrices=true
   clearTimeout(timer);
   return {server,status:{state,message}};
 }
+
+test('두 화면 동기화는 삭제 계좌의 양쪽 동일 원장 변경을 보류하고 정상 전체 취소를 보존한다',async()=>{
+  const base=readPair(makeStorageSale()), [planner,assets]=base, otherKey='sell:stable:1';
+  const p=planner.plans[0];
+  p.fills[1]=plain(p.fills[0]);p.checked[1]=true;
+  assets.allocation.trades[otherKey]=plain(assets.allocation.trades[saleKey]);
+  assets.allocation.groups[0].items=[];
+  const bad=plain(base), trades=bad[1].allocation.trades;
+  trades[saleKey].items[0].shares--;
+  trades[otherKey].items[0].shares++;
+  const coupled=await syncTradePair(bad,base,undefined,bad);
+  assert.equal(coupled.server.published.length,0);
+  assert.match(coupled.h.nodes.syncStatus.textContent,/보유량을 함께 맞출 수 없어/);
+  const local=plain(bad);
+  local[1].savings={savedAt:'2026-11-13T00:00:00Z',actual:[{ym:'2026-11',amount:100}]};
+  const only=await syncAssetOnly(local,bad,base);
+  assert.equal(only.server.published.length,0);
+  assert.equal(only.status.state,'error');
+  assert.match(only.status.message,/보유량을 함께 맞출 수 없어/);
+  assert.deepEqual(only.server.record(recordsFiles[1]),bad[1]);
+
+  const cancelled=plain(base);
+  delete cancelled[0].plans[0].fills[0];cancelled[0].plans[0].checked[0]=false;
+  delete cancelled[1].allocation.trades[saleKey];
+  const withSavings=plain(cancelled);
+  withSavings[1].savings=local[1].savings;
+  const allowed=await syncAssetOnly(withSavings,cancelled,base);
+  assert.equal(allowed.status.state,'done');
+  assert.equal(allowed.server.published.length,1);
+  const saved=allowed.server.record(recordsFiles[1]);
+  assert.equal(saved.allocation.trades[saleKey],undefined);
+  assert.deepEqual(saved.allocation.trades[otherKey],assets.allocation.trades[otherKey]);
+  assert.deepEqual(saved.allocation.groups[0].items,[]);
+});
 
 test('15차 assets.html(syncAssetRecords) 진입점도 원격 불일치 쌍을 보류하고 정상 누적 분할은 게시한다',async()=>{
   const baseH=makeStorageSale(),[bp,ba]=readPair(baseH);

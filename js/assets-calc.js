@@ -1051,13 +1051,13 @@ function mergeHoldings(m, section, local, remote, base, linkedChoices, newer){
   const overlaps=m.conflicts.slice();
   const holdingConflict=(p,id,field)=>p.length===5&&p[0]==="groups"&&p[2]==="items"&&p[3]===id&&p[4]===field;
   const missing=new Map([...linked].filter(([id])=>!M.has(id)));
-  // 양쪽에서 고친 매도 키는 단측 반영 선택에 없을 수 있다. 삭제된 동일 계좌의 원장을 새로 합치지 않는다.
+  // 반영 선택과 무관하게 지난 동기화 이후 바뀐 매도 원장을 대조한다. 두 기기가 같은 변경을 가져와도 출처별 검증은 생략하지 않는다.
   const [leftTrades,rightTrades,baseTrades]=allocations.map(a=>a.trades||{});
   const exactTrade=r=>JSON.stringify(r??null);
-  for(const key of new Set([...Object.keys(leftTrades),...Object.keys(rightTrades)])){
+  for(const key of new Set([...Object.keys(leftTrades),...Object.keys(rightTrades),...Object.keys(baseTrades)])){
     if(!key.startsWith("sell:"))continue;
     const [l,r,b]=[leftTrades[key],rightTrades[key],baseTrades[key]].map(exactTrade);
-    if(l===r||l===b||r===b)continue;
+    if(l===b&&r===b)continue;
     for(const row of [...entries(leftTrades[key]),...entries(rightTrades[key]),...entries(baseTrades[key])]){
       const id=row?.id;
       if(typeof id==="string"&&!L.has(id)&&!R.has(id)&&!B.has(id)&&!M.has(id)&&!missing.has(id))missing.set(id,new Set());
@@ -1065,7 +1065,7 @@ function mergeHoldings(m, section, local, remote, base, linkedChoices, newer){
   }
   if(missing.size){
     // 이미 네 기록에서 모두 빠진 계좌의 원장은 보유량을 계산할 근거가 아니다.
-    // 같은 출처의 행·발송 시각이 그대로이거나, 회차 키 전체를 취소한 경우만 허용한다.
+    // 같은 출처의 행·반영 시각이 그대로이거나, 회차 키 전체를 취소한 경우만 허용한다.
     // 합계가 같아도 다른 회차로 수량을 옮기거나 새 행을 만들면 허용하지 않는다.
     const absentIds=new Set([...missing].filter(([id])=>!L.has(id)&&!R.has(id)&&!B.has(id)).map(([id])=>id));
     const histories=allocations.map(a=>{

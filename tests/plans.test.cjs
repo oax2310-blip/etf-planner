@@ -1336,6 +1336,44 @@ test('삭제 계좌의 과거 원장은 같은 행만 병합하며 전체 회차
   }
 });
 
+test('삭제 계좌의 양쪽 동일 변경도 이전 원장과 출처별로 대조한다',()=>{
+  const r=detachedGroupSale({stageCount:2});
+  const copy=x=>JSON.parse(JSON.stringify(x)), otherKey='sell:sale:1';
+  r.deleteAccount();
+  const planner=copy(r.ctx.state),base={version:1,allocation:copy(r.alloc)};
+  const trades=base.allocation.trades;
+  trades[otherKey]=copy(trades[r.key]);
+  planner.plans[0].fills[1]=copy(planner.plans[0].fills[0]);
+  const validate=vm.runInContext('(assets,planner)=>{externalData.assets(assets);linkedRecords.assertPaired({assets,planner});}',r.ctx);
+  const merge=vm.runInContext('(l,r,b,c)=>purchaseHistory.merge(l,r,b,c).doc',r.ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../js/purchase-history.js'),'utf8'),r.ctx);
+  const alter=d=>{const next=copy(base);next.allocation.trades[r.key].items[0].shares+=d;next.allocation.trades[otherKey].items[0].shares-=d;return next;};
+  const total=doc=>Object.values(doc.allocation.trades).flatMap(t=>t.items).reduce((n,row)=>n+(row.shares||0),0);
+  const changed=alter(1),different=alter(-1);
+  assert.equal(total(changed),total(base));
+  assert.doesNotThrow(()=>validate(changed,planner),'형식과 체결 총량 검증만으로는 출처별 반영량이 확인되지 않는다');
+  const selected=vm.runInContext('(doc,keys)=>new Map(keys.map(k=>[k,doc.allocation.trades?.[k]]))',r.ctx);
+  const snapshots=[base,changed,different].map(JSON.stringify);
+  for(const picks of [undefined,selected(changed,[r.key,otherKey]),selected(changed,[])])for(const [left,right] of [[changed,base],[base,changed],[changed,copy(changed)],[changed,different]]){
+    assert.throws(()=>merge(left,right,base,picks),/보유량을 함께 맞출 수 없어/);
+  }
+  assert.deepEqual([base,changed,different].map(JSON.stringify),snapshots,'거부한 기록을 건드리지 않는다');
+  const live=copy(base);
+  live.allocation.groups[1].items[0].shares--;
+  live.allocation.trades[r.key].qty++;
+  live.allocation.trades[r.key].items.push({id:r.pension.id,shares:-1});
+  const cancelled=copy(live);delete cancelled.allocation.trades[r.key];cancelled.allocation.groups[1].items[0].shares++;
+  for(const doc of [base,live,cancelled]){
+    const basis=doc===cancelled?live:base;
+    for(const picks of [undefined,selected(doc,[r.key]),selected(doc,[])]){
+      const result=merge(doc,copy(doc),basis,picks);
+      assert.deepEqual(copy(result.allocation.trades),doc.allocation.trades);
+      assert.equal(result.allocation.groups[0].items.length,0);
+      assert.equal(result.allocation.groups[1].items[0].shares,doc.allocation.groups[1].items[0].shares);
+    }
+  }
+});
+
 test('매도 보유 목록은 실제 ETF 평가액과 전체 자산 비중을 표시하며 계획 환율·우선순위·체결로 보유 기록을 덮어쓰지 않는다',()=>{
   const r=groupSale({a:10,b:5,native:2,stages:3});r.pension.tradeTicker='222222';r.alloc.total=100;
   r.prices.fx.close=1200;r.ctx.priceData.stocks.AAA.close=50;r.prices.stocks.AAA={kind:'해외',close:50,asOf:'2026-10-08'};
