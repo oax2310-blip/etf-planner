@@ -218,10 +218,11 @@ test('보유 손익률의 기준 총자산은 직접 입력 우선, 없으면 �
   for(const [total,rate] of [[1000,'+0.1%'],[null,'+0.47%']]){
     const html=page(stockAsset({total}),stockQuotes,'#alloc'),card=profitCard(html);
     assert.equal(displayedRate(card),rate);
+    // 계산 기준 설명 문구는 카드와 하단 안내 어디에도 표시하지 않는다(사용자 결정).
     const basis='손익률은 기준 총자산 대비입니다.';
-    assert.ok(card.includes(basis));
+    assert.ok(!card.includes(basis));
     assert.doesNotMatch(card,/투자 대비|매입금액 기준|<b[^>]*>\+10%/);
-    assert.ok(html.match(/<p class="footnote">.*<\/p>/)?.[0].includes(basis));
+    assert.ok(!html.includes(basis));
     assert.doesNotMatch(html.replace(card,''),/총자산 대비<\/span><b/,'그룹·분류·종목에는 추가하지 않음');
   }
 });
@@ -231,7 +232,7 @@ test('보유 손익률에 달러 원화 환산을 적용하고 환율이 없으�
   const q={stocks:{FAKEA:{kind:'해외',asOf:'2026-12-04',close:120}}};
   const card=profitCard(page(data,{...q,fx:{close:1250}},'#alloc'));
   assert.match(card,/\+50,000원/);
-  assert.match(card,/달러 손익은 현재 환율 1,250원으로 환산/);
+  assert.doesNotMatch(card,/현재 환율|환차손익 제외<\/p>|계산 가능/,'설명 문구 없음');
   assert.doesNotMatch(card,/달러 손익·매입금액/);
   assert.equal(displayedRate(card),'+0.5%');
   const pending=profitCard(page(data,q,'#alloc'));
@@ -278,7 +279,7 @@ test('자산 손익은 여러 월물·옛 매수 보유분을 합산하되 위�
   assert.equal(displayedRate(card),'+11.1%','손익은 동일, 총자산 분모에서 증거금 제외');
   const automatic=profitCard(page(stockAsset({total:null}),stockQuotes,'#alloc',{futures:monthlyFixture(futureHoldings),prices:foreignPrices()}));
   assert.equal(displayedRate(automatic),'+52.61%','미입력 기준은 211만원, 증거금 미포함');
-  assert.match(card,/계산 가능 2 \/ 보유 2개/);
+  assert.doesNotMatch(card,/계산 가능/);
   assert.equal((card.match(/달러선물 포함/g)||[]).length,1,'정상이면 카드 머리에서만 달러선물 포함 표시');
   assert.doesNotMatch(html,retiredCopy);
   assert.match(html,/달러선물 증거금은 비중·합계에 넣지 않고, 이번 달 손익만 보유 평가손익 합계에 더합니다\./);
@@ -313,7 +314,7 @@ test('증거금률 없음·형식 오류와 근월물 시세 누락은 선물 �
     const card=profitCard(page(stockAsset(),stockQuotes,'#alloc',{futures,prices:foreignPrices()}));
     assert.match(card,excludedNote);
     assert.match(card,/\+10,000원/);assert.equal(displayedRate(card),'+0.1%');
-    assert.match(card,/계산 가능 1 \/ 보유 2개/);
+    assert.doesNotMatch(card,/계산 가능/);
   }
   for(const prices of [null,{futures:{'202701':foreignPrices().futures['202701']}},foreignPrices(0)]){
     const card=profitCard(page(stockAsset(),stockQuotes,'#alloc',{futures:futureHoldings,prices}));
@@ -321,7 +322,7 @@ test('증거금률 없음·형식 오류와 근월물 시세 누락은 선물 �
     assert.match(card,/\+10,000원/);assert.equal(displayedRate(card),'+0.1%');
   }
   const zeroHtml=page(stockAsset(),stockQuotes,'#alloc',{futures:{...futureHoldings,positions:[{month:'202612',contracts:0}],levels:[]},prices:foreignPrices()}),zero=profitCard(zeroHtml);
-  assert.match(zero,/계산 가능 1 \/ 보유 1개/);assert.doesNotMatch(zero,/달러선물 포함|달러선물은 손익 계산 전/);assert.equal(futuresCard(zeroHtml),undefined);
+  assert.doesNotMatch(zero,/계산 가능/);assert.doesNotMatch(zero,/달러선물 포함|달러선물은 손익 계산 전/);assert.equal(futuresCard(zeroHtml),undefined);
 });
 
 test('선물만 보유하면 원화 합계와 선물 카드의 기존 손실률은 유지',()=>{
@@ -329,7 +330,7 @@ test('선물만 보유하면 원화 합계와 선물 카드의 기존 손실률�
   assert.match(futuresCard(html),/이번 달 <b class="profit-loss">−730만원<\/b><b class="profit-loss">−264\.01%/);
   assert.match(card,/−7,300,000원/);
   assert.equal(displayedRate(card),'—','계산 가능한 종목은 없으므로 기존 선물 합계만 유지');
-  assert.match(card,/계산 가능 1 \/ 보유 1개/);
+  assert.doesNotMatch(card,/계산 가능/);
 });
 
 test('자산만 새로 받은 시세도 같은 근월물 규칙으로 사용하고, 없는 근월물을 옛 시세로 채우지 않는다',()=>{
@@ -379,7 +380,7 @@ test('다섯 가지 제외 이유는 종목 줄과 카드가 함께 보이며 �
     const html=page(stockAsset(),stockQuotes,'#alloc',{futures,prices}), card=profitCard(html), row=futuresCard(html);
     assert.match(card,excludedNote);
     assert.doesNotMatch(html,retiredCopy);
-    assert.match(card,/계산 가능 1 \/ 보유 2개/);assert.match(card,/\+10,000원/);assert.equal(displayedRate(card),'+0.1%');
+    assert.doesNotMatch(card,/계산 가능/);assert.match(card,/\+10,000원/);assert.equal(displayedRate(card),'+0.1%');
     assert.ok(row.includes(`<span class="group-profit">${label}</span>`),label);
     assert.doesNotMatch(row,/이번 달 <b/);
     assert.ok(row.includes(`<b>${cost}</b> · 위탁증거금`),label);
@@ -458,7 +459,7 @@ test('확인되는 월물은 옛 매수 기록이 깨져도 남기되 손익과 
     assert.doesNotMatch(row,/월물 밖|위탁증거금 [0-9]|이번 달 <b/);
     assert.match(card,excludedNote);
     assert.match(card,/\+10,000원/);assert.equal(displayedRate(card),'+0.1%');
-    assert.match(card,/id="allocFuturesMarginCheck"[^>]*><br><span>증거금률 확인 필요/);
+    assert.match(card,/id="allocFuturesMarginCheck"[^>]*><span>증거금률 확인 필요/);
   }
   assert.equal(futuresCard(page(stockAsset(),stockQuotes,'#alloc',{futures:{...scoped,positions:[{month:'202612',contracts:0}]},prices:foreignPrices()})),undefined);
 });
@@ -523,7 +524,7 @@ test('자산 화면에서 1% 미만 증거금률은 합산을 유지하며 같�
     const entered='2026-12-11T08:00:00.000Z';
     const futures=monthlyFixture({...futureHoldings,marginRateRecord:[rate,entered]});
     const html=page(stockAsset(),stockQuotes,'#alloc',{futures,prices:foreignPrices(),capture:v=>h=v});
-    const card=profitCard(html), hint=card.match(/<span id="allocFuturesMarginCheck"[^>]*><br><span>[^<]*/)[0];
+    const card=profitCard(html), hint=card.match(/<span id="allocFuturesMarginCheck"[^>]*><span>[^<]*/)[0];
     assert.equal(spread.test(hint),shown,rate);
     assert.equal(hint.includes(' hidden'),!shown,rate);
     assert.match(card,/달러선물 포함/);
@@ -560,11 +561,11 @@ test('실제 자산 배분 렌더의 지수 칸은 자료 도착 후 나타나�
   const card=()=>profitCard(view.innerHTML);
   assert.match(card(),/aria-pressed="false" aria-label="S&amp;P 500 수익률 비교" aria-describedby="allocIndexValue"/);
   assert.match(card(),/id="allocIndexValue"[^>]+>S&amp;P 500 이번 달 수익률 \+5.00%/);
-  assert.match(card(),/S&amp;P 500 이번 달 수익률 · 12\/1~12\/11 종가/);
+  assert.doesNotMatch(card(),/종가|지수 칸을 누르면|<p class="hint/,'지수 설명 문구 없음');
   assert.doesNotMatch(card(),/올해 누적이 더 높은/);
   button.setAttribute("aria-label","S&P 500 수익률 비교");
   assert.match(card(),/class="alloc-index-piece behind"/);
-  assert.match(card(),/12\/1~12\/11 종가/);
+  assert.match(card(),/alloc-index-reserve[^>]*>\+5\.00%</);
   button.onclick();
   assert.equal(h.node('allocIndexValue').textContent,'내 수익률과 S&P 500 차이 −2.20%p, 누르면 지수 수익률 표시');
   assert.equal(button.getAttribute('aria-label'),'S&P 500 수익률 비교');
@@ -657,12 +658,13 @@ test('지수 버튼을 누르는 중 도착한 응답은 포인터가 끝난 뒤
   vm.runInContext(`sp500Data={latest:{date:"2026-12-11",close:105},yearEnd:{},monthEnd:{"2026-11":{close:100}}};
     ledgerSp500Request.status="success";ledgerGoldRequest.failed=true;renderAlloc("alloc");`,ctx);
   const card=()=>profitCard(view.innerHTML);
-  assert.match(card(),/12\/1~12\/11 종가/);
+  const shown=value=>new RegExp(`alloc-index-reserve[^>]*>\\${value}<`);
+  assert.match(card(),shown('+5.00%'));
   button.onpointerdown({button:0,isPrimary:true,pointerId:7,preventDefault(){}});
   vm.runInContext('sp500Data.latest={date:"2026-12-14",close:110};redrawIdle();',ctx);
-  assert.match(card(),/12\/1~12\/11 종가/);
+  assert.match(card(),shown('+5.00%'));
   documentListeners.pointercancel[0]({type:'pointercancel',pointerId:7});
-  assert.match(card(),/12\/1~12\/14 종가/);
+  assert.match(card(),shown('+10.00%'));
 });
 
 test('공개 자료의 옛 형식과 이전 일별 종가는 표시했던 최신 종가를 되돌리지 않는다',async()=>{
@@ -694,10 +696,11 @@ test('Space 대기 중 지수 응답은 버튼을 유지하고 영역 밖 터치
   const saved=()=>JSON.parse(storage.get('etf-planner-assets-ui')).allocIndexGap;
   button.onkeydown({key:' ',repeat:false});
   vm.runInContext('sp500Data.latest={date:"2026-12-14",close:110};redrawIdle();',ctx);
-  assert.match(profitCard(view.innerHTML),/12\/1~12\/11 종가/);
+  const shown=value=>new RegExp(`alloc-index-reserve[^>]*>\\${value}<`);
+  assert.match(profitCard(view.innerHTML),shown('+5.00%'));
   button.onclick({detail:0});
   assert.equal(saved(),true);
-  assert.match(profitCard(view.innerHTML),/12\/1~12\/14 종가/);
+  assert.match(profitCard(view.innerHTML),shown('+10.00%'));
   button.onpointerdown({button:0,isPrimary:true,pointerType:'touch',pointerId:7,preventDefault(){}});
   documentListeners.pointerup[0]({type:'pointerup',pointerId:7,clientX:400,clientY:100});
   button.onclick({detail:1});
