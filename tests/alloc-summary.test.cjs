@@ -558,14 +558,21 @@ test('실제 자산 배분 렌더의 지수 칸은 자료 도착 후 나타나�
     yearEnd:[{year:2025,date:"2025-12-31",close:90}],monthEnd:[{ym:"2026-11",date:"2026-11-30",close:100}]});
     ledgerSp500Request.status="success";ledgerGoldRequest.status="failed";ledgerGoldRequest.failed=true;renderAlloc("alloc");`,h.ctx);
   const card=()=>profitCard(view.innerHTML);
-  assert.match(card(),/aria-pressed="false" aria-label="S&amp;P 500 이번 달 \+5.00%/);
+  assert.match(card(),/aria-pressed="false" aria-label="S&amp;P 500 수익률 비교" aria-describedby="allocIndexValue"/);
+  assert.match(card(),/id="allocIndexValue"[^>]+>S&amp;P 500 이번 달 수익률 \+5.00%/);
+  assert.match(card(),/S&amp;P 500 이번 달 수익률 · 12\/1~12\/11 종가/);
+  assert.doesNotMatch(card(),/올해 누적이 더 높은/);
+  button.setAttribute("aria-label","S&P 500 수익률 비교");
   assert.match(card(),/class="alloc-index-piece behind"/);
   assert.match(card(),/12\/1~12\/11 종가/);
   button.onclick();
+  assert.equal(h.node('allocIndexValue').textContent,'내 수익률과 S&P 500 차이 −2.20%p, 누르면 지수 수익률 표시');
+  assert.equal(button.getAttribute('aria-label'),'S&P 500 수익률 비교');
   assert.equal(value.textContent,'−2.20%p');assert.match(value.className,/profit-loss/);assert.equal(button.getAttribute('aria-pressed'),'true');
   assert.equal(JSON.parse(h.storage.get('etf-planner-assets-ui')).allocIndexGap,true);
   vm.runInContext('renderAlloc("alloc")',h.ctx);
-  assert.match(card(),/aria-pressed="true"[^>]+−2.20%p/);
+  assert.match(card(),/aria-pressed="true" aria-label="S&amp;P 500 수익률 비교"/);
+  assert.match(card(),/id="allocIndexValue"[^>]+>내 수익률과 S&amp;P 500 차이 −2\.20%p/);
   button.onclick();assert.equal(value.textContent,'+5.00%');assert.equal(button.getAttribute('aria-pressed'),'false');
   assert.equal(JSON.parse(h.storage.get('etf-planner-assets-ui')).allocIndexGap,false);
   vm.runInContext('renderAlloc("strategy")',h.ctx);
@@ -697,4 +704,28 @@ test('Space 대기 중 지수 응답은 버튼을 유지하고 영역 밖 터치
   assert.equal(saved(),true,'늦은 터치 클릭을 취소해도 화면 설정은 그대로');
   button.onclick({detail:0});
   assert.equal(saved(),false,'키보드·보조기기 클릭은 취소 대상이 아님');
+});
+
+test('기준 총자산 Escape는 두 탭에서 change 저장을 막고 다음 Enter 저장은 허용한다',()=>{
+  for(const tab of ['alloc','strategy']){
+    for(const initial of [1000,null]){
+      let h;const asset=alloc({total:initial});page(asset,null,'#'+tab,{capture:x=>{h=x;}});
+      let saves=0, prevented=0;
+      h.store.saveSection=section=>{assert.equal(section,'allocation');saves++;};
+      const input=h.node('allocTotal');
+      input.parentNode={dataset:{}};
+      input.setCustomValidity=msg=>{input.error=msg;};
+      input.blur=()=>input.onchange();
+      input.value='1430';input.oninput();
+      input.onkeydown({key:'Escape',isComposing:true,preventDefault:()=>prevented++});
+      assert.equal(input.value,'1430');assert.equal(prevented,0);
+      input.onkeydown({key:'Escape',preventDefault:()=>prevented++});
+      assert.equal(asset.allocation.total,initial);
+      assert.equal(input.value,initial===null?'':'1,000만원');
+      assert.equal(input.parentNode.dataset.value,initial===null?'700만원':'1,000만원');
+      assert.equal(input.error,'');assert.equal(saves,0);assert.equal(prevented,1);
+      input.value='1500';input.onkeydown({key:'Enter',preventDefault:()=>prevented++});
+      assert.equal(asset.allocation.total,1500);assert.equal(saves,1);assert.equal(prevented,2);
+    }
+  }
 });

@@ -1772,3 +1772,16 @@ test('자산 월간 비교는 화면과 같은 달의 종가만 비교하고 다
   assert.equal(daily.allocBenchmarkComparison(sp,newGold,2.8,'2027-01').key,'gold');
   assert.ok(Math.abs(daily.allocBenchmarkComparison(sp,newGold,2.8,'2027-01').monthly-2.5)<1e-9);
 });
+
+test('실제로 연초 누적을 비교한 선두만 선두로 안내한다',()=>{
+  const sp={latest:{close:105,date:'2027-12-11'},yearEnd:{2026:{close:100}},monthEnd:{'2027-11':{close:100}}};
+  const gold={...sp,latest:{close:110,date:'2027-12-12'}};
+  const comp=(a,b)=>daily.allocBenchmarkComparison(a,b,3,'2027-12');
+  assert.equal(comp(sp,gold).higherYtd,true);
+  assert.equal(comp(sp,gold).key,'gold');
+  assert.equal(comp(sp,null).higherYtd,false);
+  assert.equal(comp(sp,sp).higherYtd,false,'동점은 S&P 500을 선택하지만 더 높지는 않음');
+  assert.equal(comp(sp,{...gold,yearEnd:{}}).higherYtd,false,'월간이 둘 다 있어도 한쪽 연초 누적을 모르면 비교 불가');
+  const fallback=comp(sp,{...gold,monthEnd:{}});
+  assert.equal(fallback.key,'sp500');assert.equal(fallback.higherYtd,false);
+});
