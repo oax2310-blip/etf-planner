@@ -34,7 +34,7 @@ test('당시 조건·소수 가격·기준값·발생 시각을 저장하고 최
   const items=plain(h.ctx.state.alertHistory.items);assert.deepEqual(items.map(item=>item.id),['later','earlier']);
   assert.equal(items[1].occurredAt,'2026-10-14T01:02:10.000Z');assert.equal(items[1].observedAt,'2026-10-14T01:02:03.000Z');
   assert.equal(items[1].price,101.2345);assert.equal(items[1].ma,100.1234);assert.equal(items[1].name,'예제 ETF');
-  assert.match(h.ctx.alertHistoryCondition(items[1]),/기준값 \$100.1234 이상에 도달/);
+  assert.match(h.ctx.alertHistoryCondition(items[1]).text,/ · \$100\.1234 이상에 도달/);
   assert.deepEqual(plain(h.ctx.state.plans),[{id:'original',ticker:'OTHER'}]);
   const reopened=load(JSON.parse(h.storage.get('test-state')));assert.deepEqual(plain(reopened.ctx.state.alertHistory),plain(h.ctx.state.alertHistory));
 });
@@ -58,9 +58,11 @@ test('읽음·개별/전체 삭제는 재수신·기기 병합·백업 왕복 �
 });
 test('상세 조건은 이상·이하·미만·허용범위·상하 통과를 구분한다',()=>{
   const h=load();
-  for(const [condition,text] of [['up','이상에 도달'],['down','이하에 도달'],['below','미만으로 이탈']])assert.match(h.ctx.alertHistoryCondition(h.ctx.store.record(event('one',{condition}))),new RegExp(text));
-  const near=h.ctx.store.record(event('near',{condition:undefined,trigger:'near',tolerancePct:.5}));assert.match(h.ctx.alertHistoryCondition(near),/±0.5% 범위에 진입/);
-  const cross=h.ctx.store.record(event('cross',{condition:undefined,trigger:'cross',direction:'down'}));assert.match(h.ctx.alertHistoryCondition(cross),/위에서 아래로 통과/);
+  for(const [condition,text] of [['up','이상에 도달'],['down','이하에 도달'],['below','미만으로 이탈']])assert.match(h.ctx.alertHistoryCondition(h.ctx.store.record(event('one',{condition}))).text,new RegExp(text));
+  const grouped=h.ctx.store.record(event('group',{currency:'KRW',ma:98610.9,body:'분할매수 · 2개 회차 · 현재 98,650원'}));
+  assert.match(h.ctx.alertHistoryCondition(grouped).text,/ · 98,610원 이상에 도달 · 2개 회차$/);
+  const near=h.ctx.store.record(event('near',{condition:undefined,trigger:'near',tolerancePct:.5}));assert.match(h.ctx.alertHistoryCondition(near).text,/±0.5% 범위에 진입/);
+  const cross=h.ctx.store.record(event('cross',{condition:undefined,trigger:'cross',direction:'down'}));assert.match(h.ctx.alertHistoryCondition(cross).text,/기준선 \$100\.1234을 위에서 아래로 통과/);
   const cut=h.ctx.store.record(event('cut',{line:'재매수 신저점 이탈',condition:'below'}));assert.equal(cut.type,'손절');
 });
 test('임의 발생시간·허위 과거·토큰·구독·HTML을 저장하거나 실행하지 않는다',()=>{
@@ -98,7 +100,10 @@ test('묶음의 재알림 회차가 바뀌면 최근 회차·가격을 표시하
   const card=h.ctx.alertHistoryCard(item),main=card.slice(0,card.indexOf('<details'));
   assert.match(main,/최근 재알림 · 분할매수 150일선 1차/);assert.doesNotMatch(main,/25주선/);
   assert.match(card,/<details[^>]*>[\s\S]*처음 기록된 알림[\s\S]*25주선 1차/);
-  assert.match(card,/재알림 당시 가격 <strong>\$110<\/strong>.*기준값 <strong>\$105<\/strong>/s);
+  assert.match(main,/알림가 <strong>\$110<\/strong>/);assert.match(main,/기준값 대비 \+4\.76%/);
+  const firstView=card.slice(card.indexOf('<details'));
+  assert.match(firstView,/알림가 <strong>\$101\.2345<\/strong>/);assert.match(firstView,/기준값 대비 \+1\.11%/);
+  assert.doesNotMatch(card,/재알림 당시 가격|당시 가격|마지막 발송/);
   const reopened=load(JSON.parse(h.storage.get('test-state')));
   assert.deepEqual(plain(reopened.ctx.state.alertHistory),plain(h.ctx.state.alertHistory));
 });
@@ -176,7 +181,7 @@ test('같은 매매 회차 알림이 세 번 와도 항목 하나에 재알림 �
   for(const field of ['alertKey','tradeReminder','firstOccurredAt'])assert.equal(items[0][field],undefined);
   assert.deepEqual(plain(h.ctx.state.alertHistory.deletedIds),[]);
   const card=h.ctx.alertHistoryCard(items[0]);
-  assert.match(card,/재알림 2회/);assert.match(card,/마지막 발송/);assert.match(card,/data-open-history="a{64}"/);
+  assert.match(card,/재알림 2회/);assert.match(card,/최근 발송/);assert.match(card,/data-open-history="a{64}"/);
   const reopened=load(JSON.parse(h.storage.get('test-state')));assert.deepEqual(plain(reopened.ctx.state.alertHistory),plain(h.ctx.state.alertHistory));
 });
 test('여러 기기·수신함·발송 이력의 재알림은 순서와 중복에 관계없이 같은 한 항목이 된다',()=>{
@@ -248,14 +253,50 @@ test('잘못된 재알림 필드는 합치지 않고 일반 알림으로만 저�
   h.ctx.acceptAlertHistory([event(FIRST),event('newer',{occurredAt:'2026-10-15T00:00:00Z'}),followUp('r'.repeat(64),1,'2026-10-16T00:45:00Z')]);
   assert.deepEqual(plain(h.ctx.state.alertHistory.items.map(item=>item.id)),[FIRST,'newer']);
 });
-test('달러선물 알림의 당시 가격·기준값은 달러선물 화면처럼 소수 첫째 자리까지, 다른 알림은 넷째 자리까지 보인다',()=>{
+test('원화는 절삭하고, 달러선물과 USD는 기존 정밀도를 유지한다',()=>{
   const h=load();vm.runInContext(source('stock-names.js'),h.ctx);
   const future=event('future',{ticker:'202612',ruleId:'trade:future:0:2',line:'달러선물 25일선 2차',name:'',price:1371.6666666666667,ma:1371.6666666666667,currency:'KRW',condition:'below'});
-  h.ctx.acceptAlertHistory([future,event('etf')]);
+  const won=event('won',{price:98650.1,ma:98610.9,currency:'KRW'});
+  h.ctx.acceptAlertHistory([future,event('etf'),won]);
   const items=plain(h.ctx.state.alertHistory.items),card=id=>h.ctx.alertHistoryCard(items.find(item=>item.id===id));
-  assert.match(card('future'),/당시 가격 <strong>1,371\.7원<\/strong>.*기준값 <strong>1,371\.7원<\/strong>/s);assert.match(card('future'),/기준값 1,371\.7원 미만으로 이탈/);
-  assert.match(card('etf'),/기준값 <strong>\$100\.1234<\/strong>/);
+  assert.match(card('future'),/알림가 <strong>1,371\.7원<\/strong>/);
+  assert.match(card('future'),/1,371\.7원 미만으로 이탈/);
+  assert.match(card('etf'),/알림가 <strong>\$101\.2345<\/strong>/);
+  assert.match(card('etf'),/\$100\.1234 이상에 도달/);
+  assert.match(card('won'),/ · 98,610원 이상에 도달/);
+  assert.match(card('won'),/알림가 <strong>98,650원<\/strong>/);
+  assert.doesNotMatch(card('won'),/98,611원|현재가가 기준값/);
+  assert.equal(h.ctx.alertHistoryPrice(-98610.9,won),'-98,610원');
   assert.equal(items.find(item=>item.id==='future').ma,1371.6666666666667,'저장된 가격은 그대로');
+  assert.equal(items.find(item=>item.id==='won').ma,98610.9);
+});
+test('기준 대비 비율은 원래 값으로 계산하고 반올림한 부호와 0.00%를 표시한다',()=>{
+  const h=load();
+  for(const [price,ma,want] of [[98650,98610.1438,'+0.04%'],[998.767,1000,'−0.12%'],[1000,1000,'0.00%'],[999.99,1000,'0.00%'],[1000.9,1000.01,'+0.09%']]){
+    const item=h.ctx.store.record(event('ratio',{price,ma,currency:'KRW'})),before=plain(item),card=h.ctx.alertHistoryCard(item);
+    assert.ok(card.includes('기준값 대비 '+want),want);
+    assert.deepEqual(plain(item),before);
+  }
+});
+test('금액이 없거나 기준값이 0 이하면 비율을 생략한다',()=>{
+  const h=load(),base=h.ctx.store.record(event('ratio',{price:98650,ma:98610,currency:'KRW'}));
+  for(const extra of [{price:undefined},{ma:undefined},{ma:0},{ma:-1},{ma:'98610'},{price:'98650'},{price:Infinity}]){
+    const sample={...base,...extra},card=h.ctx.alertHistoryCard(sample);
+    assert.doesNotMatch(card,/alert-history-relative|기준값 대비|NaN|Infinity/);
+    assert.match(card,Number.isFinite(sample.price)?/알림가 <strong>98,650원<\/strong>/:/알림가 <strong>확인 불가<\/strong>/);
+  }
+});
+test('교차·근접은 조건 금액을 유지하고 조건이 없는 옛 기록은 가격 줄에 기준값을 남긴다',()=>{
+  const h=load(),legacy=h.ctx.store.record(event('legacy',{trigger:undefined,condition:undefined,price:98650,ma:98610.9,currency:'KRW',body:'이전 알림'}));
+  const show=x=>h.ctx.alertHistoryCard(x);
+  assert.match(show(legacy),/이전 알림[\s\S]*기준값 98,610원 \(\+0\.04%\)/);
+  assert.match(show({...legacy,price:undefined}),/알림가 <strong>확인 불가<\/strong>[\s\S]*기준값 98,610원/);
+  assert.doesNotMatch(show({...legacy,price:undefined}),/\(\+0\.04%\)/);
+  const cross={...legacy,trigger:'cross',direction:'up'};
+  assert.match(show(cross),/기준선 98,610원을 아래에서 위로 통과[\s\S]*기준값 대비 \+0\.04%/);
+  assert.match(show({...cross,ma:undefined}),/기준선을 아래에서 위로 통과/);
+  assert.doesNotMatch(show({...cross,ma:undefined}),/기준값 대비|기준선 확인 불가/);
+  assert.match(show({...legacy,trigger:'near',tolerancePct:.5}),/기준선 98,610원의 ±0.5% 범위에 진입/);
 });
 // 읽지 않음 판단(alert-history.js의 const 함수)은 vm 전역 속성이 아니라 이름으로 꺼낸다.
 const unreadOf=h=>vm.runInContext('alertHistoryUnread',h.ctx);

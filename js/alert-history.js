@@ -145,19 +145,29 @@ function alignAlertHistorySnapshots(local,remote,base,store=true){
   renderAlertHistory();
   return {local:apply(docs[0]),remote:apply(docs[1]),base:apply(docs[2])};
 }
-// 달러선물 알림은 달러선물 화면(futures.js fmtPrice)과 같게 소수 첫째 자리, 나머지는 넷째 자리까지 보인다. 저장된 가격은 그대로 둔다.
+// 화면 표시만: 원화는 1원 미만을 버리고, 달러선물은 기존 소수 첫째 자리, USD 등은 기존 넷째 자리까지 쓴다.
 function alertHistoryPrice(value,item){
-  if(typeof value!=="number")return "확인 불가";
+  if(!Number.isFinite(value))return "확인 불가";
   const future=typeof stockNames==="object"&&stockNames.alertKind(item).menu==="달러선물",currency=item?.currency;
-  const number=value.toLocaleString("ko-KR",{maximumFractionDigits:future?1:4});return currency==="USD"?`$${number}`:currency==="KRW"?`${number}원`:number;
+  const amount=currency==="KRW"&&!future?Math.trunc(value):value;
+  const number=amount.toLocaleString("ko-KR",{maximumFractionDigits:future?1:4});return currency==="USD"?`$${number}`:currency==="KRW"?`${number}원`:number;
 }
 function alertHistoryCondition(item){
-  const target=alertHistoryPrice(item.ma,item);
-  const count=alertHistoryStore.reachCount(item);
-  if(item.condition)return `${item.line} · 현재가가 기준값 ${target} ${item.condition==="up"?"이상에 도달":item.condition==="below"?"미만으로 이탈":"이하에 도달"}${count?` · ${count}개 회차`:""}`;
-  if(item.trigger==="near"&&typeof item.tolerancePct==="number")return `${item.line} · 기준선 ${target}의 ±${item.tolerancePct}% 범위에 진입`;
-  if(item.trigger==="cross")return `${item.line} · 기준선을 ${item.direction==="up"?"아래에서 위로":item.direction==="down"?"위에서 아래로":"위·아래로"} 통과`;
-  return item.body||`${item.line||"기준선"} 알림 · 상세 조건을 발송 내용에서 확인할 수 없습니다.`;
+  const hasTarget=Number.isFinite(item.ma),target=alertHistoryPrice(item.ma,item),count=alertHistoryStore.reachCount(item);
+  if(item.condition)return {text:`${item.line} · ${target} ${item.condition==="up"?"이상에 도달":item.condition==="below"?"미만으로 이탈":"이하에 도달"}${count?` · ${count}개 회차`:""}`,hasTarget};
+  if(item.trigger==="near"&&typeof item.tolerancePct==="number")return {text:`${item.line} · 기준선 ${target}의 ±${item.tolerancePct}% 범위에 진입`,hasTarget};
+  if(item.trigger==="cross")return {text:`${item.line} · 기준선${hasTarget?` ${target}`:""}을 ${item.direction==="up"?"아래에서 위로":item.direction==="down"?"위에서 아래로":"위·아래로"} 통과`,hasTarget};
+  // 옛 body는 서술형이라 기준값이 들어 있다고 가정하지 않는다.
+  return {text:item.body||`${item.line||"기준선"} 알림 · 상세 조건을 발송 내용에서 확인할 수 없습니다.`,hasTarget:false};
+}
+function alertHistoryPriceLine(item,condition){
+  const {price,ma}=item;
+  // 비율에는 절삭·반올림하기 전의 저장값을 사용한다. 표시가 0.00%인 경우 부호를 붙이지 않는다.
+  const rate=Number.isFinite(price)&&Number.isFinite(ma)&&ma>0?(price-ma)/ma*100:NaN;
+  const percent=Number.isFinite(rate)?`${rate.toLocaleString("ko-KR",{minimumFractionDigits:2,maximumFractionDigits:2,signDisplay:"exceptZero"}).replace(/^-/,"−")}%`:"";
+  const showTarget=!condition.hasTarget&&Number.isFinite(ma);
+  const suffix=showTarget?`기준값 ${alertHistoryPrice(ma,item)}${percent?` (${percent})`:""}`:percent?`기준값 대비 ${percent}`:"";
+  return `<span class="alert-history-prices"><span class="alert-history-amount">알림가 <strong>${esc(alertHistoryPrice(price,item))}</strong></span>${suffix?` <span class="alert-history-relative"><span aria-hidden="true">·</span> ${esc(suffix)}</span>`:""}</span>`;
 }
 function alertHistoryTime(value){return new Date(value).toLocaleString("ko-KR",{year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false});}
 // 표시 이름·종류는 화면에서만 정한다(stock-names.js). 저장된 name·type은 받은 그대로 두고, 이름이 코드뿐이면 이 기기의 계획·자산 이름을 보인다.
@@ -169,15 +179,16 @@ const alertHistoryView=(item,names)=>typeof stockNames==="object"?{name:stockNam
 const alertHistoryDisplay=item=>item.latestAlert&&!(Date.parse(item.latestAlert.occurredAt)<Date.parse(item.lastSentAt))?item.latestAlert:item;
 function alertHistoryCard(item,names=null){
   const read=!alertHistoryUnread(item),count=Number.isInteger(item.reminderCount)&&item.reminderCount>0?item.reminderCount:0,shown=alertHistoryDisplay(item),recent=shown!==item,{name,type}=alertHistoryView(shown,names);
-  const original=recent?`<details class="alert-history-original"><summary>처음 기록된 알림</summary><span class="alert-history-condition">${esc(alertHistoryText(alertHistoryCondition(item)))}</span><span class="alert-history-prices"><span>당시 가격 <strong>${esc(alertHistoryPrice(item.price,item))}</strong></span><span>기준값 <strong>${esc(alertHistoryPrice(item.ma,item))}</strong></span></span></details>`:"";
+  const condition=alertHistoryCondition(shown),firstCondition=recent?alertHistoryCondition(item):null;
+  const original=recent?`<details class="alert-history-original"><summary>처음 기록된 알림</summary><span class="alert-history-condition">${esc(alertHistoryText(firstCondition.text))}</span>${alertHistoryPriceLine(item,firstCondition)}</details>`:"";
   return `<article class="alert-history-card${read?" is-read":""}">
     <button type="button" class="alert-history-open" data-open-history="${esc(item.id)}" aria-label="${esc(type)} ${esc(name)} ${esc(alertHistoryText(shown.line))} 알림${count?` 재알림 ${count}회`:""} ${read?"읽음":"읽지 않음"}, 종목으로 이동">
       <span class="alert-history-meta"><span class="alert-history-type">${esc(type)}</span>${item.krOpenReminder?'<span class="alert-history-reminder">한국장 재알림</span>':""}${count?`<span class="alert-history-reminder">재알림 ${count}회</span>`:""}<span class="alert-history-read">${read?"읽음":"읽지 않음"}</span><time datetime="${esc(shown.occurredAt)}">${esc(alertHistoryTime(shown.occurredAt))}</time></span>
       <span class="alert-history-name">${esc(name)}${name!==shown.ticker?`<small>${esc(shown.ticker)}</small>`:""}<span aria-hidden="true">↗</span></span>
-      <span class="alert-history-condition">${recent?"최근 재알림 · ":""}${esc(alertHistoryText(alertHistoryCondition(shown)))}</span>
+      <span class="alert-history-condition">${recent?"최근 재알림 · ":""}${esc(alertHistoryText(condition.text))}</span>
       ${item.krOpenReminder&&item.observedAt?`<span class="alert-history-note">미국 신호 ${esc(alertHistoryTime(item.observedAt))}${item.asOf?` · 시세 기준일 ${esc(item.asOf)}`:""}</span>`:""}
-      ${count&&item.lastSentAt?`<span class="alert-history-note">최초 알림 ${esc(alertHistoryTime(item.firstOccurredAt||item.occurredAt))} · 마지막 발송 ${esc(alertHistoryTime(item.lastSentAt))}</span>`:""}
-    </button><div class="alert-history-bottom"><span class="alert-history-prices"><span>${recent?"재알림 당시 가격":"당시 가격"} <strong>${esc(alertHistoryPrice(shown.price,shown))}</strong></span><span>기준값 <strong>${esc(alertHistoryPrice(shown.ma,shown))}</strong></span></span><div class="alert-history-actions">${read?"":`<button class="text-link" type="button" data-read-history="${esc(item.id)}">읽음 표시</button>`}<button class="text-link danger" type="button" data-delete-history="${esc(item.id)}" aria-label="${esc(name)} 알림 삭제">삭제</button></div></div>${original}
+      ${count&&item.lastSentAt?`<span class="alert-history-note">최초 알림 ${esc(alertHistoryTime(item.firstOccurredAt||item.occurredAt))} · 최근 발송 ${esc(alertHistoryTime(item.lastSentAt))}</span>`:""}
+    </button><div class="alert-history-bottom">${alertHistoryPriceLine(shown,condition)}<div class="alert-history-actions">${read?"":`<button class="text-link" type="button" data-read-history="${esc(item.id)}">읽음 표시</button>`}<button class="text-link danger" type="button" data-delete-history="${esc(item.id)}" aria-label="${esc(name)} 알림 삭제">삭제</button></div></div>${original}
   </article>`;
 }
 // 재알림 푸시는 최초 알림 ID(alertKey)로 온다. 최초 항목을 지운 뒤 새로 만든 회차 항목은 alertKey로 찾는다.
