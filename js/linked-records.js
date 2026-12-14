@@ -1321,6 +1321,7 @@ const linkedRecords=(()=>{
         if(!step?.id||ids.has(step.id)||!Number.isFinite(Date.parse(step.appliedAt)))return false;
         ids.add(step.id);
       }
+      const grouped=first.value[1].execution?.group===true;
       const initial={planner:{plans:[first.owner],splitLog:previous},assets:{allocation:{...base.assets?.allocation,trades:old?{[key]:old}:{}}}};
       let budget=512;
       const choices=(enabled,keys,step)=>!enabled||step.dismissed||Date.parse(step.appliedAt)<recordedAt?[false]:
@@ -1342,7 +1343,11 @@ const linkedRecords=(()=>{
             shown??=splitPreview(pair.planner,pair.assets,step);
             const skip=Object.fromEntries(shown.items.flatMap(item=>item.trades.filter(t=>t.key!==key).map(t=>[t.key,false])));
             const applied=applySplit(pair.planner,pair.assets,shown,{groups:{plans:p,allocation:false,trades:a},trades:skip});
-            if(applied.plannerTrades.includes(key)!==p||applied.assetsTrades.includes(key)!==a)continue;
+            if(applied.plannerTrades.includes(key)!==p)continue;
+            const assetChanged=applied.assetsTrades.includes(key);
+            // 통합 매도 이력은 회차 전체의 범위다. 기준에 없던 현행 계좌의 정정분만 바뀔 수도 있다.
+            // 선택하지 않은 원장에는 쓰지 않고, 삭제 계좌 행은 마지막에 실제 재생한 값과 대조한다.
+            if(assetChanged!==a&&!(grouped&&a&&!assetChanged))continue;
             if(next({planner:withLog(applied.plannerData),assets:applied.assetsDoc}))return true;
           }catch{/* 실제 적용이 성립한 경로만 남긴다. */}
         }
