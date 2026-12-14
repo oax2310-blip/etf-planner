@@ -576,7 +576,8 @@ async function syncAssets(beforePriceCollection=false,{skipPrices=false,keepaliv
   const cfg=assetConfig();
   if(!cfg){ clearTimeout(aSync.timer); aSync.timer=null; aSync.choice=false; if(assetDisconnected()){assetClearPending(assetLeaveRepo||priceRepo());assetLeaveRepo="";} setAssetSync("off"); return; }
   assetLeaveRepo=cfg.repo;
-  if(typeof syncPlannerRecords==="function"&&typeof recordsSync==="object")return syncPlannerRecords(beforePriceCollection,skipPrices);
+  if(!assetOnline()){clearTimeout(aSync.timer);aSync.timer=null;setAssetSync("error","네트워크 연결을 확인해 주세요.");return;}
+  if(typeof syncPlannerRecords==="function"&&typeof recordsSync==="object")return syncPlannerRecords(beforePriceCollection,skipPrices,keepalive?{keepalive:true}:undefined);
   if(aSync.busy||(!keepalive&&priceRefreshBusy&&beforePriceCollection!==true)){ aSync.again=true; return; }
   let finish;assetSyncRunning=new Promise(resolve=>finish=resolve);
   aSync.busy=true; aSync.again=false; clearTimeout(aSync.timer); aSync.timer=null; setAssetSync("busy");
