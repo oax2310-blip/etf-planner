@@ -163,7 +163,7 @@ function saveSavingsMilestoneNow(record){
 const aSync = {busy:false, again:false, timer:null, checked:"", state:"off", message:"", at:"", remote:null, choice:false};
 let assetLeaveRepo=assetConfig()?.repo||"";
 const assetPendingFallback=new Set();
-let assetHideAttempt=null,assetSyncRunning=null; // 진행 중인 syncAssets의 완료를 페이지 이동에서 기다린다(기기에 저장하지 않음).
+let assetHideAttempt=null,assetSyncRunning=null,assetResumeRunning=null,assetResumeVisible=false; // 진행 중인 syncAssets의 완료를 페이지 이동에서 기다린다(기기에 저장하지 않음).
 let plannerPriceReader=null,assetPriceConnectionRevision=0;
 function assetConfig(){ try { const repo=(localStorage.getItem(A_REPO_KEY)||"").trim(), token=localStorage.getItem(A_TOKEN_KEY)||""; return token&&/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(repo)?{repo,token}:null; } catch { return null; } }
 // 플래너의 연결이 바뀌면 이전 저장소의 시세를 새 계획과 평가에 섞지 않는다.
@@ -549,7 +549,10 @@ async function syncAssetRecords(cfg,skipPrices,keepalive){
       throw Error("플래너 화면에서 체결과 자산 기록을 함께 동기화해 주세요.");
     }
     aSync.remote={repo:cfg.repo,doc:A};
-    if(!base&&A&&differing(local,A).length){aSync.choice=true;setAssetSync("choose");return null;}
+    if(!base&&A&&differing(local,A).length){
+      if(keepalive){setAssetSync("pending");return null;}
+      aSync.choice=true;setAssetSync("choose");return null;
+    }
     result=mergeWithPurchaseHistory(local,A,base,undefined,linkedRecords.detachedSaleTransition?.(
       {planner:plannerBase,assets:base},{planner:localPlanner,assets:local},{planner:remote.planner,assets:A}));
     if(!skipPrices&&result.doc.allocation&&fillBases(result.doc.allocation,visiblePrices())){
@@ -604,6 +607,7 @@ async function syncAssets(beforePriceCollection=false,{skipPrices=false,keepaliv
         absorbLocal(); // storage 알림을 놓친 페이지도 다른 탭 체결을 합친 뒤 비교한다
         const base=cleanAssets(memoryBases.get(cfg.repo)||readJson(A_BASE_KEY+cfg.repo,null));
         if(!base&&remote.doc&&differing(doc,remote.doc).length){
+          if(keepalive){setAssetSync("pending");return "choose";}
           aSync.choice=true;if(redraw)emit("change");setAssetSync("choose");return "choose";
         }
         aSync.choice=false;
@@ -658,11 +662,31 @@ const assetHasPending=cfg=>!!cfg&&(typeof pageLeave==="object"&&typeof pageLeave
 const assetLeaveReady=()=>!!assetConfig()&&assetOnline()&&!linkedStorage?.pending()&&!localSaveFailed&&!aSync.choice&&aSync.state!=="error";
 const assetLeavePending=()=>assetLeaveReady()&&(assetHasPending(assetConfig())||!!(aSync.busy||aSync.timer||aSync.state==="pending"));
 const assetLeaveSyncing=()=>assetLeaveReady()&&!!(aSync.busy||assetSyncRunning);
+const assetUsesPlanner=()=>typeof syncPlannerRecords==="function"&&typeof recordsSync==="object";
+const assetResumePending=()=>!linkedStorage?.pending()&&!localSaveFailed&&!aSync.choice&&assetHasPending(assetConfig());
+function resumeAssets(){
+  // 두 화면이 함께 있을 땐 모든 재개 신호를 하나의 원자 게시 소유자가 맡는다.
+  if(assetUsesPlanner()&&typeof resumePlanner==="function")return resumePlanner();
+  if(assetResumeRunning){
+    if(!document.hidden)assetResumeVisible=true;
+    return assetResumeRunning;
+  }
+  assetResumeRunning=(async()=>{
+    if(assetSyncRunning)await assetSyncRunning;
+    if(!assetOnline()||!assetResumePending())return;
+    if(assetSyncRunning)return assetSyncRunning;
+    const background=document.hidden;
+    await syncAssets(false,{skipPrices:true,keepalive:background});
+    if(background&&assetResumeVisible&&!document.hidden&&assetOnline()&&assetResumePending())
+      return syncAssets(false,{skipPrices:true});
+  })().finally(()=>{assetResumeRunning=null;assetResumeVisible=false;});
+  return assetResumeRunning;
+}
 async function flushAssets({keepalive=false}={}){
   clearTimeout(aSync.timer);aSync.timer=null;
   const cfg=assetConfig();
   if(!cfg||!assetOnline()||linkedStorage?.pending()||aSync.choice)return;
-  if(typeof flushPlanner==="function"&&typeof syncPlannerRecords==="function"&&typeof recordsSync==="object"){
+  if(typeof flushPlanner==="function"&&assetUsesPlanner()){
     if(assetHasPending(cfg))return flushPlanner({keepalive});
     return;
   }
@@ -731,11 +755,11 @@ function start(readPlannerPrices=null){
   document.addEventListener("visibilitychange",()=>{
     if(document.hidden)return flushAssets({keepalive:true});
     assetHideAttempt=null;
-    if(assetConfig()&&assetOnline()&&!aSync.choice)return syncAssets();
+    if(assetConfig()&&assetOnline()&&!aSync.choice)return assetResumePending()?resumeAssets():syncAssets();
   });
   addEventListener("pagehide",()=>flushAssets({keepalive:true}));
   addEventListener("offline",assetNotifyLeave);
-  addEventListener("online",()=>{assetNotifyLeave();if(assetHasPending(assetConfig()))return flushAssets();});
+  addEventListener("online",()=>{assetNotifyLeave();if(assetResumePending())return resumeAssets();});
   // 다른 페이지의 저장은 storage 알림으로 받고, 떠나 있는 동안 알림을 받지 못했을 수 있는 뒤로 가기 복원(pageshow persisted) 때 한 번 더 합친다(absorbLocal).
   addEventListener("storage",e=>{
     if(e.storageArea&&e.storageArea!==localStorage)return;
@@ -747,14 +771,14 @@ function start(readPlannerPrices=null){
       emit("change");refreshConfig();
     }
   });
-  addEventListener("pageshow",e=>{if(e.persisted){assetHideAttempt=null;absorbLocal();reloadPriceCache();if(assetHasPending(assetConfig()))return flushAssets();}});
+  addEventListener("pageshow",e=>{if(e.persisted){assetHideAttempt=null;absorbLocal();reloadPriceCache();if(assetResumePending())return resumeAssets();}});
   absorbLocal();
   const quotes=visiblePrices();
   if(doc.allocation&&quotes&&fillBases(doc.allocation,quotes))saveSection("allocation");
   if(assetOnline())syncAssets();
 }
 return {get doc(){return doc;},get localSaveFailed(){return localSaveFailed;},get prices(){return visiblePrices();},get futuresPriceCache(){return prices;},get priceRepo(){return priceRepo();},get corporateActions(){return corporateActions();},get priceMessage(){return priceMessage;},get missingPriceMessage(){return missingPriceMessage();},get priceRefreshing(){return priceRefreshBusy;},get status(){return {...aSync};},
-  get notice(){return notice();},leavePending:assetLeavePending,config:assetConfig,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,dispatchPriceRead,finishPriceRead,discardPriceRead,priceReadUnclear,priceReadStamp,withPriceCache,latestPriceRequest,latestPriceFile,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
+  get notice(){return notice();},leavePending:assetLeavePending,resumePending:assetResumePending,config:assetConfig,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,dispatchPriceRead,finishPriceRead,discardPriceRead,priceReadUnclear,priceReadStamp,withPriceCache,latestPriceRequest,latestPriceFile,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
   stageTrade,acceptTrade,tradeStamp:()=>JSON.stringify([lastRaw,doc]),leaveSnapshot:assetRaw,saveAllocationTrade,afterAllocationSave,tradeCurrent:()=>lastRaw===assetRaw(),tradeSaveFailed:()=>setLocalSaveFailed(true),
   recordsStatus:setAssetSync,acceptRecords,keepMerged,
   recovery:()=>readJson(A_RECOVERY_KEY,[]),subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);}};

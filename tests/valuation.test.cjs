@@ -368,7 +368,7 @@ test('저장 기록이 깨졌거나 저장소를 쓸 수 없어도 기본값으�
 
   const blocked = page({brokenStorage: true});
   blocked.adjust('robotM', 120); blocked.flush();
-  assert.equal(blocked.el('saveState').textContent, '저장 안 됨');
+  assert.equal(blocked.el('saveState').textContent, '이 기기에 저장 안 됨');
   assert.match(blocked.el('currentSummary').textContent, /저장할 수 없습니다/);
 });
 
@@ -868,6 +868,7 @@ test('로컬·원격 저장 실패를 따로 표시하고 둘 다 실패한 입�
     assert.equal(server.data().current.values.robotM,remote?95:120);
     const status=h.el('scenarioSyncStatus').textContent;
     if(device)assert.doesNotMatch(status,/이 기기에는 저장됨/);
+    if(device&&!remote)assert.match(h.el('saveState').textContent,/원격 동기화 완료.*이 기기에 저장 안 됨/);
     if(device&&remote){assert.match(status,/이 기기에 저장 안 됨/);assert.equal(h.leave[0].dirty(),true);}
     else assert.equal(h.leave[0].dirty(),false);
   });

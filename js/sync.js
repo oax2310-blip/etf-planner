@@ -84,14 +84,25 @@ function hasPlannerPending(){
   return connected()&&typeof pageLeave==="object"&&!!pageLeave.hasPending?.("planner",sync.repo);
 }
 function clearPlannerTimer(){clearTimeout(sync.timer);sync.timer=null;}
-async function resumePlanner(){
-  if(sync.running)await sync.running;
-  if(!hasPlannerPending()||sync.blocked||!plannerOnline())return;
-  if(sync.running)return sync.running;
-  if(!document.hidden)return syncNow();
-  // 온라인 복구는 종료 신호와 다르다. 충돌 창과 시세 조회를 열지 않는 백그라운드 경로만 재시도한다.
-  plannerHideAttempt=null;
-  return flushPlanner({keepalive:true});
+let plannerResumeRunning=null,plannerResumeVisible=false;
+const plannerCanResume=()=>plannerOnline()&&!sync.blocked&&
+  (hasPlannerPending()||typeof assetStore==="object"&&assetStore.resumePending?.());
+function resumePlanner(){
+  if(plannerResumeRunning){
+    if(!document.hidden)plannerResumeVisible=true;
+    return plannerResumeRunning;
+  }
+  plannerResumeRunning=(async()=>{
+    if(sync.running)await sync.running;
+    if(!plannerCanResume())return;
+    if(sync.running)return sync.running;
+    if(!document.hidden)return syncNow();
+    // 연결 복구는 종료 재전송과 분리하되, 숨은 탭에서는 충돌 창과 시세 조회를 열지 않는다.
+    plannerHideAttempt=null;
+    await flushPlanner({keepalive:true});
+    if(plannerResumeVisible&&!document.hidden&&plannerCanResume())return syncNow();
+  })().finally(()=>{plannerResumeRunning=null;plannerResumeVisible=false;});
+  return plannerResumeRunning;
 }
 // 빈 기기만 처음 연결 때 자동 수신. rebuy·alerts가 있으면 비어 있지 않다.
 // 옛 futures.rolls·targetProfit·actions도 이 판정에 보존한다(화면·계산에 다시 넣지 않음).
@@ -1048,7 +1059,10 @@ document.addEventListener("visibilitychange",()=>{
   if(document.hidden){flushPlanner({keepalive:true});return;}
   plannerHideAttempt=null;
   if(absorbPlanner())redrawIdle();
-  if(connected()&&!sync.blocked&&plannerOnline()&&!sync.running)syncNow();
+  if(connected()&&!sync.blocked&&plannerOnline()){
+    if(hasPlannerPending()||assetStore.resumePending?.())return resumePlanner();
+    if(!sync.running)return syncNow();
+  }
 });
 addEventListener("pagehide",()=>{flushPlanner({keepalive:true});});
 addEventListener("online",()=>{if(absorbPlanner())redrawIdle();resumePlanner();});

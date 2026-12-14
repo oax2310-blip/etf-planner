@@ -146,7 +146,7 @@ const pageLeave = (()=>{
   }
   function guardButton(g,label,force){
     const button=document.createElement("button");
-    button.type="button";button.className="btn page-leave-modal-close";button.textContent=label;
+    button.type="button";button.className=(g.dialog.id==="savesDialog"?"btn-line":"btn")+" page-leave-modal-close";button.textContent=label;
     button.addEventListener("click",()=>{
       if(guard!==g)return;
       if(!force&&!g.expired)return;

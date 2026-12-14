@@ -469,7 +469,8 @@ function adoptAssumptions(saved){
 function showAssumptionState(){
   const values=validValues(currentAssumptions.values),count=changedCount(values);
   const sync={pending:" · 동기화 대기",busy:" · 동기화 중",typing:" · 입력 후 동기화",done:" · 동기화됨",error:" · 동기화 오류",doneLocalError:" · 동기화됨"}[scenarioSync.state]||(count?" · 자동 저장됨":"");
-  el("saveState").textContent=!assumptionStorageOk?"저장 안 됨":(count?"조정 "+count+"개":"기본값")+sync;
+  const localFailure=scenarioSync.state==="doneLocalError"?"원격 동기화 완료 · 이 기기에 저장 안 됨":"이 기기에 저장 안 됨";
+  el("saveState").textContent=!assumptionStorageOk?localFailure:(count?"조정 "+count+"개":"기본값")+sync;
   el("currentSummary").textContent=(assumptionStorageOk?"":"이 브라우저에 저장할 수 없습니다 · ")+describeAssumptions(values);
 }
 // 같은 밀리초 내 두 사용자 입력도 먼저 보낸 응답에 덮이지 않게 순서를 보존한다.

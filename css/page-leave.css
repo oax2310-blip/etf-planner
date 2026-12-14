@@ -10,3 +10,4 @@
 .page-leave-toast[hidden]{display:none}
 .page-leave-toast p{margin:0;min-width:0;flex:1 1 180px;font-size:12px;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
 .page-leave-modal-close{flex:none;min-height:34px}
+#savesDialog .page-leave-modal-close{min-height:44px}

@@ -253,7 +253,7 @@ function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null,
   topTabs.offsetTop = 0;
   topBar.querySelector = sel => sel === '.tabs' ? topTabs : null;
 
-  const windowListeners = new Map();
+  const windowListeners = new Map(), documentListeners = new Map();
   let seq = 0;
   const ctx = vm.createContext({
     console, Math, Date, JSON, Number, String, Boolean, Array, Object, Map, Set, RegExp, Error, Promise,
@@ -287,7 +287,7 @@ function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null,
         if (sel === '[data-tranche-exec]') return rebuyPrices;
         return [];
       },
-      addEventListener() {},
+      addEventListener(type,fn){if(!documentListeners.has(type))documentListeners.set(type,[]);documentListeners.get(type).push(fn);},
     },
     window: null,
     addEventListener(type, fn) { if (!windowListeners.has(type)) windowListeners.set(type, []); windowListeners.get(type).push(fn); },
@@ -342,6 +342,7 @@ function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null,
   return {
     ctx, nodes, storage, alerts, confirms, assetStore, assetSaves,
     fire: (type, event) => (windowListeners.get(type) || []).forEach(fn=>fn(event)),
+    fireDocument: (type,event) => (documentListeners.get(type)||[]).forEach(fn=>fn(event)),
     rebuyPrice: () => rebuyPrices[0],
     applyRemote: obj => ctx.applyRemote(JSON.stringify({plans: [], futures: vm.runInContext('defaultFutures()', ctx), ...obj})),
     planButtons: () => planButtons,
@@ -9109,4 +9110,66 @@ test('가려진 화면의 충돌은 대기열을 보존하고 돌아와 기존 �
   assert.equal(server.published.length,1);
   assert.equal(server.record(recordsFiles[0]).plans[0].note,'이 기기의 가상 메모');
   assert.equal(runTrade(h,'pageLeave.hasPending("planner",sync.repo)'),false);
+});
+
+test('공유 동기화도 자산만 대기 중이면 503보다 먼저 온 온라인 신호로 실제 ref 게시 한 번을 재개한다',async()=>{
+  const h=makeStorageSale(),base=readPair(h),server=gitRecords(base);
+  connectRecords(h,server,base);vm.runInContext(loadFile('page-leave.js'),h.ctx);
+  runTrade(h,'assetStore.start()');await runTrade(h,'sync.running');
+  const key='pageLeave.hasPending("assets",sync.repo)';server.published.length=0;server.requests.length=0;
+  await runTrade(h,'(assetStore.doc.allocation.groups[0].items[0].target=55,assetStore.saveSection("allocation"))');
+  assert.equal(runTrade(h,key),true);
+  assert.equal(runTrade(h,'pageLeave.hasPending("planner",sync.repo)'),false);
+  let release;
+  server.beforeRef=async()=>{server.beforeRef=null;await new Promise(resolve=>release=resolve);return new Response('{}',{status:503});};
+  h.ctx.document.hidden=true;h.fire('pagehide',{});await eventually(()=>!!release);
+  h.fire('online',{});h.fire('online',{});release();
+  await runTrade(h,'sync.running');for(let i=0;i<12;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(server.requests.filter(r=>r.method==='PATCH').length,2);
+  assert.equal(server.published.length,1);assert.equal(runTrade(h,key),false);
+});
+
+test('가려진 공유 탭의 자산만 재연결은 충돌 창 없이 보이는 화면의 선택으로 넘긴다',async()=>{
+  let h=makeStorageSale();const base=readPair(h);
+  const changed=plain(base[1]);changed.allocation.groups[0].items[0].target=77;
+  const server=gitRecords([base[0],changed]);
+  connectRecords(h,server,null);
+  h.storage.setItem('etf-planner-sync-base:'+recordsRepo,JSON.stringify(base[0]));
+  runTrade(h,'loadConfig()');
+  vm.runInContext(loadFile('page-leave.js'),h.ctx);
+  h.ctx.document.hidden=true;h.ctx.navigator.onLine=false;
+  runTrade(h,'assetStore.start()');
+  h.ctx.navigator.onLine=true;runTrade(h,'pageLeave.markPending("assets",sync.repo)');
+  server.requests.length=0;h.fire('online',{});
+  for(let i=0;i<12;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(h.nodes.conflictDialog.open,false);
+  assert.equal(server.requests.some(r=>r.path.startsWith('/contents/')),false);
+  assert.equal(server.published.length,0);
+  assert.equal(runTrade(h,'pageLeave.hasPending("assets",sync.repo)'),true);
+  h.ctx.document.hidden=false;const work=h.ctx.syncNow();await eventually(()=>h.nodes.conflictDialog.open);
+  h.nodes.keepLocal.dispatch('click');await work;assert.equal(server.published.length,1);
+});
+
+test('자산 재연결 조회가 끝나기 전에 플래너 탭이 보이면 숨은 충돌을 이어서 선택할 수 있다',async()=>{
+  const h=makeStorageSale(),base=readPair(h);
+  const other=plain(base[1]);other.allocation.groups[0].items[0].target=81;
+  const server=gitRecords([base[0],other]);connectRecords(h,server,null);
+  h.storage.setItem('etf-planner-sync-base:'+recordsRepo,JSON.stringify(base[0]));
+  runTrade(h,'loadConfig()');
+  vm.runInContext(loadFile('page-leave.js'),h.ctx);
+  h.ctx.document.hidden=true;h.ctx.navigator.onLine=false;runTrade(h,'assetStore.start()');h.ctx.navigator.onLine=true;
+  runTrade(h,'pageLeave.markPending("assets",sync.repo)');
+  const read=server.fetch;let release;
+  h.ctx.fetch=async(url,options)=>{
+    if(!release&&url.includes('/git/ref/heads/main'))await new Promise(resolve=>release=resolve);
+    return read(url,options);
+  };
+  h.fire('online',{});await eventually(()=>!!release);
+  assert.equal(h.nodes.conflictDialog.open,false);
+  h.ctx.document.hidden=false;h.fireDocument('visibilitychange',{});
+  release();await eventually(()=>h.nodes.conflictDialog.open);
+  const pending=runTrade(h,'plannerResumeRunning');
+  h.nodes.keepLocal.dispatch('click');await pending;
+  assert.equal(server.published.length,1);
+  assert.equal(runTrade(h,'pageLeave.hasPending("assets",sync.repo)'),false);
 });

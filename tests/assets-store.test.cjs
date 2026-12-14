@@ -850,7 +850,7 @@ test('storage 알림을 놓친 페이지의 자산 동기화도 다른 페이지
 });
 
 function assetLeaveHarness({base=true,remote=fake()}={}){
-  const server={doc:clone(remote),version:1,prices:0,puts:[],hold:null,fail:false,onPut:null,keepalives:[],failPut:false};
+  const server={doc:clone(remote),version:1,prices:0,puts:[],hold:null,fail:false,onPut:null,keepalives:[],failPut:false,holdPut:null};
   const h=setup(fake(),async(url,options={})=>{
     if(url.endsWith('/repos/example/private-data'))return json({private:true});
     if(url.endsWith('/contents/etf-planner-prices.json')){server.prices++;return new Response(null,{status:404});}
@@ -860,6 +860,7 @@ function assetLeaveHarness({base=true,remote=fake()}={}){
     if(options.method==='PUT'){
       const body=JSON.parse(options.body);server.puts.push(body);server.keepalives.push(options.keepalive);
       if(server.onPut){const hook=server.onPut;server.onPut=null;hook();}
+      if(server.holdPut){const hold=server.holdPut;server.holdPut=null;if(await hold())return json({message:'synthetic failure'},503);}
       if(server.failPut)return json({message:"synthetic failure"},503);
       if(body.sha!==`sha-${server.version}`)return json({message:'conflict'},409);
       server.doc=JSON.parse(Buffer.from(body.content,'base64').toString());server.version++;
@@ -1397,4 +1398,18 @@ test('숨김 자산 전송이 503으로 끝나도 같은 변경을 pagehide에 �
   await h.lifecycle('pagehide');assert.equal(server.puts.length,1);
   server.failPut=false;await h.lifecycle('online');
   assert.equal(server.puts.length,2);assert.equal(server.doc.allocation.groups[0].items[0].target,49);
+});
+
+test('자산 화면은 503 응답 전에 온 온라인 복구를 기록하고 요청 종료 뒤 한 번 재전송한다',async()=>{
+  const {h,server,handler}=assetLeaveHarness();h.store.start();await waitFor(()=>h.store.status.state==='done');
+  let release;
+  server.holdPut=()=>new Promise(resolve=>release=resolve);
+  h.store.doc.allocation.groups[0].items[0].target=53;h.store.saveSection('allocation');
+  h.context.document.hidden=true;
+  const hidden=h.lifecycle('visibilitychange');await waitFor(()=>!!release);
+  const closing=h.lifecycle('pagehide'),online1=h.lifecycle('online'),online2=h.lifecycle('online');
+  assert.equal(server.puts.length,1);
+  release(true);await Promise.all([hidden,closing,online1,online2]);
+  assert.equal(server.puts.length,2);assert.deepEqual(server.keepalives,[true,true]);
+  assert.equal(server.doc.allocation.groups[0].items[0].target,53);assert.equal(handler.pending(),false);
 });

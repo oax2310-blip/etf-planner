@@ -572,3 +572,12 @@ test('Navigation API에 보이지 않는 다른 출처의 앞으로가기까지 
   assert.equal(g.dlg.open,true);
   h.dispatch('popstate');assert.deepEqual(h.historyCalls,[]);
 });
+
+test('시나리오 강제 닫기와 지금 닫기는 그 창의 보조 버튼 모양을 사용한다',async()=>{
+  const h=page();h.leave.register({syncing:()=>true});const g=guarded(h,'savesDialog');
+  h.click({target:g.button});h.click({target:g.button});
+  assert.match(g.notice().children[1].className,/\bbtn-line\b/);
+  await h.advance(8000);
+  assert.equal(g.notice().children[1].textContent,'지금 닫기');
+  assert.match(g.notice().children[1].className,/\bbtn-line\b/);
+});
