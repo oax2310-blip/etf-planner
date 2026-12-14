@@ -4,11 +4,10 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
-const {parseChart,summarize,rangeStart,fetchChart,nextFile,main}=require('../scripts/collect-gold.cjs');
+const {parseChart,summarize,rangeStart,fetchChart,nextFile}=require('../scripts/collect-gold.cjs');
 const {GOLD_LBMA_YEAR_END,GOLD_ETF_YEAR_END,cleanGoldData,benchmarkDailyReturns}=require('../js/ledger-benchmark.js');
 const SCRIPT=path.join(__dirname,'../scripts/collect-gold.cjs'),OUT=path.join(__dirname,'../data/gold-etf.json');
 const round=v=>Math.round(v*100)/100,pct=(a,b)=>(a/b-1)*100;
-const existing=()=>fs.existsSync(OUT)?fs.readFileSync(OUT,'utf8'):null;
 const now=new Date('2026-10-16T22:50:00Z');
 const level=date=>Number(date.slice(0,4))<=2025?(GOLD_ETF_YEAR_END[date.slice(0,4)]??30):GOLD_ETF_YEAR_END[2025]*(1+Number(date.slice(5,7))/100);
 function chart(from='2020-12-01',to='2026-10-15',edit=x=>x){
@@ -115,21 +114,23 @@ test('생성 파일은 정해진 키·GLDM 계열의 요약만 담고 cleanGoldD
   assert.ok(!('chart' in file)&&!('points' in file)&&!('timestamp' in file),'일별 원자료 전체를 저장하지 않는다');
 });
 
-test('dry-run은 파일을 바꾸지 않고 실제 응답 대신 가짜 자료로 verified만 출력한다',async t=>{
-  const before=existing();let printed='';t.mock.method(console,'log',x=>{printed+=x;});
-  await main(['--dry-run'],now,async()=>({ok:true,json:async()=>chart()}));
-  assert.equal(existing(),before);const log=JSON.parse(printed);assert.equal(log.dryRun,true);assert.equal(log.verified.length,5);
-  assert.deepEqual(log.verified,summarize(parseChart(chart()).points,'2026-10-16').verified);assert.equal(log.monthEnd.at(-1).ym,'2026-09');
+test('dry-run은 파일을 바꾸지 않고 실제 응답 대신 가짜 자료로 verified만 출력한다',async()=>{
+  const f=publicFileFixture(),payload=chart(),summary=summarize(parseChart(payload).points,'2026-10-16');
+  f.seed(nextFile(null,summary,now.toISOString()));const before=f.text();
+  const log=await f.dryRun(now.toISOString(),payload);
+  assert.equal(f.count(),0);assert.equal(f.text(),before);assert.equal(log.dryRun,true);assert.equal(log.verified.length,5);
+  assert.deepEqual(log.verified,summary.verified);assert.equal(log.monthEnd.at(-1).ym,'2026-09');
 });
 
 test('HTTP·종목·검증 실패는 기존 자료를 보존하고 CLI는 exitCode 1로 끝난다',async()=>{
-  const before=existing();await assert.rejects(main([],now,async()=>({ok:false,status:403})),/http-403/);
-  await assert.rejects(main([],now,async()=>({ok:true,json:async()=>chart(undefined,undefined,p=>{p.chart.result[0].meta.symbol='GLD';return p;})})),/unexpected-series/);
-  await assert.rejects(main([],now,async()=>({ok:true,json:async()=>chart(undefined,undefined,p=>{const r=p.chart.result[0];r.indicators.quote[0].close=r.indicators.quote[0].close.map(v=>v===GOLD_ETF_YEAR_END[2025]?v*2:v);return p;})})),/official-mismatch-close-2025/);
-  const mod={exports:{}},proc={argv:[]};let error='';const fakeRequire=name=>name==='node:fs'?fs:name==='node:path'?path:name==='./month-close.cjs'?require('../scripts/month-close.cjs'):require('../js/ledger-benchmark.js');fakeRequire.main=mod;
+  const f=publicFileFixture(),iso=now.toISOString();
+  await f.run(iso,chart());const before=f.text(),writes=f.count();
+  await assert.rejects(f.run(iso,chart(undefined,undefined,p=>{p.chart.result[0].meta.symbol='GLD';return p;})),/unexpected-series/);
+  await assert.rejects(f.run(iso,chart(undefined,undefined,p=>{const r=p.chart.result[0];r.indicators.quote[0].close=r.indicators.quote[0].close.map(v=>v===GOLD_ETF_YEAR_END[2025]?v*2:v);return p;})),/official-mismatch-close-2025/);
+  const mod={exports:{}},proc={argv:[]};let error='';const fakeRequire=name=>name==='node:fs'?new Proxy({}, {get(){assert.fail('HTTP 오류 전에 파일 접근 금지');}}):name==='node:path'?path:name==='./month-close.cjs'?require('../scripts/month-close.cjs'):require('../js/ledger-benchmark.js');fakeRequire.main=mod;
   const context=vm.createContext({require:fakeRequire,module:mod,__dirname:path.dirname(SCRIPT),process:proc,AbortSignal,Date,Intl,
     fetch:async()=>({ok:false,status:403}),console:{error:x=>{error+=x;}}});
-  await vm.runInContext(fs.readFileSync(SCRIPT,'utf8'),context);assert.equal(proc.exitCode,1);assert.match(error,/http-403.*기존 자료는 그대로 둡니다/);assert.equal(existing(),before);
+  await vm.runInContext(fs.readFileSync(SCRIPT,'utf8'),context);assert.equal(proc.exitCode,1);assert.match(error,/http-403.*기존 자료는 그대로 둡니다/);assert.equal(f.text(),before);assert.equal(f.count(),writes);
 });
 
 test('새 파일은 검증 후에만 교체하고 쓰기 실패·같은 값·dry-run에는 기존 파일을 유지한다',async()=>{
@@ -150,10 +151,9 @@ test('새 파일은 검증 후에만 교체하고 쓰기 실패·같은 값·dry
   assert.equal(JSON.parse(files.get(OUT)).monthEnd.at(-1).close,round(GOLD_ETF_YEAR_END[2025]*1.09+1));assert.ok(cleanGoldData(JSON.parse(files.get(OUT))));
 });
 
-test('10월 31일 토요일처럼 그달 거래가 끝났으면 다음 달을 기다리지 않고 그달 말 종가를 남긴다',async t=>{
-  const run=async iso=>{let printed='';const m=t.mock.method(console,'log',x=>{printed+=x;});
-    try{await main(['--dry-run'],new Date(iso),async()=>({ok:true,json:async()=>chart('2020-12-01','2026-10-30')}));}finally{m.mock.restore();}
-    return JSON.parse(printed);};
+test('10월 31일 토요일처럼 그달 거래가 끝났으면 다음 달을 기다리지 않고 그달 말 종가를 남긴다',async()=>{
+  const f=publicFileFixture();
+  const run=iso=>f.dryRun(iso,chart('2020-12-01','2026-10-30'));
   assert.deepEqual((await run('2026-10-31T22:50:00Z')).monthEnd.at(-1),{ym:'2026-10',date:'2026-10-30',close:round(GOLD_ETF_YEAR_END[2025]*1.1)},'뉴욕 10월 31일 토요일');
   assert.equal((await run('2026-10-30T22:50:00Z')).monthEnd.at(-1).ym,'2026-10','마지막 금요일 장 마감 뒤');
   assert.equal((await run('2026-10-30T19:00:00Z')).monthEnd.at(-1).ym,'2026-09','장중인 마지막 금요일은 기다린다');
@@ -194,9 +194,11 @@ function publicFileFixture(){
   const fileSystem={readFileSync:p=>files.get(p),writeFileSync:(p,data)=>{writes.push(p);files.set(p,data);},
     renameSync:(from,to)=>{files.set(to,files.get(from));files.delete(from);},rmSync:p=>files.delete(p)};
   const requireFixture=name=>name==='node:fs'?fileSystem:name==='node:path'?path:name==='./month-close.cjs'?require('../scripts/month-close.cjs'):require('../js/ledger-benchmark.js');
-  const ctx=vm.createContext({require:requireFixture,module:{exports:{}},__dirname:path.dirname(script),console:{log(){}},AbortSignal,Date,Intl,process:{argv:[]}});
+  let printed="";
+  const ctx=vm.createContext({require:requireFixture,module:{exports:{}},__dirname:path.dirname(script),console:{log(value){printed=value;}},AbortSignal,Date,Intl,process:{argv:[]}});
   vm.runInContext(fs.readFileSync(script,'utf8'),ctx);
-  return {run:(iso,payload)=>ctx.module.exports.main([],new Date(iso),async()=>({ok:true,json:async()=>payload})),
+  const run=(iso,payload,argv=[])=>ctx.module.exports.main(argv,new Date(iso),async()=>({ok:true,json:async()=>payload}));
+  return {run, async dryRun(iso,payload){await run(iso,payload,["--dry-run"]);return JSON.parse(printed);},
     text:()=>files.get(OUT),count:()=>writes.length,seed:data=>files.set(OUT,JSON.stringify(data))};
 }
 function omitCloses(payload, omit){
