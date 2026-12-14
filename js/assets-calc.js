@@ -1051,7 +1051,11 @@ function mergeHoldings(m, section, local, remote, base, linkedChoices, newer, de
   const overlaps=m.conflicts.slice();
   const holdingConflict=(p,id,field)=>p.length===5&&p[0]==="groups"&&p[2]==="items"&&p[3]===id&&p[4]===field;
   const missing=new Map([...linked].filter(([id])=>!M.has(id)));
-  // 원장이 그대로여도 원본만 바뀌었을 수 있으므로 짝 비교가 가능하면 모든 삭제 계좌 매도 원장을 대조한다.
+  // 네 자산에 더 이상 없는 계좌는 현재 보유 계산에 쓰지 않는다. 회차 검증 대상은 원본과 원장 쪽 출처를 모두 포함한다.
+  const absent=id=>!L.has(id)&&!R.has(id)&&!B.has(id)&&!M.has(id);
+  const addMissing=id=>{if(typeof id==="string"&&absent(id)&&!missing.has(id))missing.set(id,new Set());};
+  const origins=detachedTransition?.origins;
+  for(const id of origins?.keys()||[])addMissing(id);
   const [leftTrades,rightTrades,baseTrades]=allocations.map(a=>a.trades||{});
   const exactTrade=r=>JSON.stringify(r??null);
   for(const key of new Set([...Object.keys(leftTrades),...Object.keys(rightTrades),...Object.keys(baseTrades)])){
@@ -1059,8 +1063,7 @@ function mergeHoldings(m, section, local, remote, base, linkedChoices, newer, de
     const [l,r,b]=[leftTrades[key],rightTrades[key],baseTrades[key]].map(exactTrade);
     if(!detachedTransition&&l===b&&r===b)continue;
     for(const row of [...entries(leftTrades[key]),...entries(rightTrades[key]),...entries(baseTrades[key])]){
-      const id=row?.id;
-      if(typeof id==="string"&&!L.has(id)&&!R.has(id)&&!B.has(id)&&!M.has(id)&&!missing.has(id))missing.set(id,new Set());
+      addMissing(row?.id);
     }
   }
   if(missing.size){
@@ -1085,14 +1088,14 @@ function mergeHoldings(m, section, local, remote, base, linkedChoices, newer, de
         continue;
       }
       const maps=histories.map(history=>history.get(id)||new Map());
-      for(const key of new Set(maps.flatMap(map=>[...map.keys()]))){
+      for(const key of new Set([...maps.flatMap(map=>[...map.keys()]),...(origins?.get(id)||[])])){
         const [localRow,remoteRow,baseRow,mergedRow]=maps.map(map=>JSON.stringify(map.get(key)??null));
-        const comparePair=key.startsWith("sell:")&&detachedTransition;
+        const comparePair=key.startsWith("sell:")&&detachedTransition?.check;
         const sameRows=localRow===baseRow&&remoteRow===baseRow&&mergedRow===baseRow;
         if(!comparePair&&sameRows)continue;
         const [left,right,original,merged]=allocations.map(a=>a.trades?.[key]);
-        if(baseRow==="null")throw ambiguous();
-        const transition=(row,record,side)=>comparePair?comparePair(side,key,id,row===baseRow):
+        if(!comparePair&&baseRow==="null")throw ambiguous();
+        const transition=(row,record,side)=>comparePair?comparePair(side,key,id,row===baseRow,baseRow!=="null"):
           row===baseRow?"kept":row==="null"&&!record?"cancelled":null;
         const l=transition(localRow,left,0), r=transition(remoteRow,right,1);
         // 어느 기록을 남길지는 양쪽 모두 기준에서 유효하게 바뀌었다는 확인 뒤에만 판단한다.

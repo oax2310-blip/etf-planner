@@ -1287,15 +1287,32 @@ const linkedRecords=(()=>{
       started=performance.now();
     }
   }
+  // 자산 원장이 없는 옛 체결도 회차·계좌의 출처다. 현재 보유에 없는지 판정은 기준과 양쪽 자산으로 한다.
+  function saleExecutionOrigins(...pairs){
+    const byId=new Map();
+    for(const pair of pairs)for(const plan of pair?.planner?.plans||[]){
+      if(typeof plan?.id!=="string"||!plan.id)continue;
+      for(const [slot,fill] of Object.entries(plan.fills||{})){
+        if(!/^\d+$/.test(slot)||!Number.isSafeInteger(Number(slot)))continue;
+        const execution=fill?.execution;
+        for(const row of execution?.group?(execution.rows||[]):execution?[execution]:[]){
+          if(typeof row?.targetId!=="string"||!row.targetId)continue;
+          if(!byId.has(row.targetId))byId.set(row.targetId,new Set());
+          byId.get(row.targetId).add(`sell:${plan.id}:${slot}`);
+        }
+      }
+    }
+    return byId;
+  }
   // 삭제 계좌의 원본·반영은 기기별 한 쌍이다. 달라진 쌍은 같은 출처의 실제 분할을 재생해 증명한다.
   // 이력은 적용 후보만 알려 준다. 기록에 적힌 수량이나 출처를 근거로 계산하지 않는다.
   function detachedSaleTransition(base,local,remote){
     const same=(a,b)=>JSON.stringify(a??null)===JSON.stringify(b??null);
     const cached=[new Map(),new Map()], sides=[local,remote];
     function replay(key,side,id,after){
-      const old=trades(base)[key], next=trades(side)[key], first=old&&target(base?.planner,key);
-      const recordedAt=Date.parse(old?.at);
-      if(!key.startsWith("sell:")||!next||!first?.value[1]||old.at!==next.at||!Number.isFinite(recordedAt)||
+      const old=trades(base)[key], first=target(base?.planner,key);
+      const recordedAt=old?Date.parse(old.at):-Infinity;
+      if(!key.startsWith("sell:")||!first?.value[1]||old&&!Number.isFinite(recordedAt)||
         typeof splitPreview!=="function"||typeof applySplit!=="function")return false;
       const previous=base.planner.splitLog||[], latest=side?.planner?.splitLog||[];
       if(latest.length<=previous.length||!previous.every((step,i)=>same(step,latest[i])))return false;
@@ -1304,7 +1321,7 @@ const linkedRecords=(()=>{
         if(!step?.id||ids.has(step.id)||!Number.isFinite(Date.parse(step.appliedAt)))return false;
         ids.add(step.id);
       }
-      const initial={planner:{plans:[first.owner],splitLog:previous},assets:{allocation:{...base.assets.allocation,trades:{[key]:old}}}};
+      const initial={planner:{plans:[first.owner],splitLog:previous},assets:{allocation:{...base.assets?.allocation,trades:old?{[key]:old}:{}}}};
       let budget=512;
       const choices=(enabled,keys,step)=>!enabled||step.dismissed||Date.parse(step.appliedAt)<recordedAt?[false]:
         Array.isArray(keys)?[keys.includes(key)]:[true,false];
@@ -1339,21 +1356,23 @@ const linkedRecords=(()=>{
       if(!fill)return null;
       // 직접 매도는 계좌별 execution이 없는 옛 형식이므로 기준 ETF와 회차 체결을 함께 비교한다.
       if(!execution)return ["direct",source.ticker,source.value];
-      return execution.group?["group",execution.rows?.filter(row=>row.targetId===id)??[]]:
-        ["single",execution.targetId===id?execution:null];
+      const rows=execution.group?(execution.rows||[]).filter(row=>row.targetId===id):
+        execution.targetId===id?[execution]:[];
+      return rows.length?[execution.group?"group":"single",rows]:null;
     }
     function projection(pair,key,id){
       const record=trades(pair)[key], original=archivedSource(pair,key,id);
-      const rows=record?.items?.filter(row=>row.id===id);
-      if(!original||rows?.length!==1)return null;
-      return [record.at??null,original[0]==="direct"?record:rows[0],original];
+      const rows=(record?.items||[]).filter(row=>row.id===id);
+      if(rows.length>1||!original&&!rows.length)return null;
+      return [rows.length?record.at??null:null,original?.[0]==="direct"?record??null:rows[0]??null,original];
     }
-    return (side,key,id,sameReceipt)=>{
-      const current=sides[side];
-      const paired=!!base?.planner&&!!current?.planner;
+    const check=(side,key,id,sameReceipt,hadReceipt)=>{
+      const current=sides[side], paired=!!base?.planner&&!!current?.planner;
+      const beforeSource=archivedSource(base,key,id);
+      if(base?.planner&&!hadReceipt&&(!beforeSource||beforeSource[0]==="direct"))return null;
       const recorded=trades(current)[key];
-      if(!recorded)return !paired||!target(current.planner,key)?.value.some(Boolean)?"cancelled":null;
-      if(sameReceipt&&(!paired||same(archivedSource(base,key,id),archivedSource(current,key,id))))return "kept";
+      if(sameReceipt&&(!paired||same(beforeSource,archivedSource(current,key,id))))return "kept";
+      if(!recorded&&(!paired||!target(current.planner,key)?.value.some(Boolean)))return "cancelled";
       if(!paired)return null;
       const before=projection(base,key,id), after=projection(current,key,id);
       if(!before||!after||!same(before[0],after[0]))return null;
@@ -1361,9 +1380,15 @@ const linkedRecords=(()=>{
       if(!cache.has(entry))cache.set(entry,replay(key,current,id,after));
       return cache.get(entry)?"split":null;
     };
+    return {check,origins:saleExecutionOrigins(base,local,remote)};
   }
   function overlap(local,remote,base){
-    const units=keys(local,remote,base).map(key=>{
+    const unitsKeys=new Set(keys(local,remote,base)), pairs=[local,remote,base];
+    if(pairs.every(pair=>pair?.assets?.allocation)){
+      const present=new Set(pairs.flatMap(pair=>(pair.assets.allocation.groups||[]).flatMap(group=>(group.items||[]).map(item=>item.id))));
+      for(const [id,origins] of saleExecutionOrigins(...pairs))if(!present.has(id))for(const key of origins)unitsKeys.add(key);
+    }
+    const units=[...unitsKeys].map(key=>{
       const [l,r,b]=[local,remote,base].map(pair=>{
         const original=target(pair?.planner,key),record=trades(pair)[key];
         return {original,record,value:[original?.ticker??null,original?.value??null,record??null]};

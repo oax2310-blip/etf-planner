@@ -8564,3 +8564,89 @@ test('두 화면은 원장에 아무 변경이 없어도 양쪽에 같은 삭제
     assert.match(reject.status.message,/보유량을 함께 맞출 수 없어/);
   }
 });
+
+
+function historicalDetachedSale(receipt){
+  const base=savedSplitSaleGroup();
+  base[1].allocation.groups[0].items.shift();
+  const trades=base[1].allocation.trades;
+  if(receipt)trades[saleKey].items=trades[saleKey].items.filter(row=>row.id!=='a');
+  else delete trades[saleKey];
+  return base;
+}
+
+test('원본만 남은 삭제 계좌를 정정 대 취소의 두 선택과 양쪽 동기화에서 검증한다',async()=>{
+  const setup=ctx=>vm.runInContext(loadFile('split-adjust.js'),ctx);
+  for(const receipt of [true,false]){
+    const base=historicalDetachedSale(receipt), correct=openSplitPair(base), cancel=openSplitPair(base);
+    correct.ctx.recordPlanGroupFill(correct.ctx.state.plans[0],0,new Map([['b',5]]));
+    cancel.ctx.recordPlanQuantity(cancel.ctx.state.plans[0],0,0);
+    const corrected=readPair(correct), cancelled=readPair(cancel);
+    const row=pair=>pair[0].plans[0].fills[0].execution.rows.find(row=>row.targetId==='a');
+    assert.deepEqual(row(corrected),row(base));
+    assert.ok(!corrected[1].allocation.trades[saleKey].items.some(row=>row.id==='a'));
+    assert.ok(!cancelled[0].plans[0].fills?.[0]);assert.ok(!cancelled[1].allocation.trades?.[saleKey]);
+    const check=openSplitPair(base);
+    check.ctx.recordPlanGroupFill(check.ctx.state.plans[0],0,new Map(base[0].plans[0].fills[0].execution.rows.map(r=>[r.targetId,r.plannedQty])),true);
+    const checked=readPair(check);
+    assert.deepEqual(row(checked),row(base));
+    assert.ok(checked[1].allocation.trades[saleKey].items.some(row=>row.id==='b')&&!checked[1].allocation.trades[saleKey].items.some(row=>row.id==='a'));
+    const checkedSync=await syncTradePair(checked,base,h=>setup(h.ctx));
+    assert.equal(checkedSync.server.published.length,1,checkedSync.h.nodes.syncStatus.textContent);
+    const clear=await syncTradePair(cancelled,base,h=>setup(h.ctx));
+    assert.equal(clear.server.published.length,1,clear.h.nodes.syncStatus.textContent);
+    async function choice(L,R,side,allowed){
+      const h=makeStorageSale(true,makeStorage({[plannerTradeKey]:JSON.stringify(L[0]),[assetTradeKey]:JSON.stringify(L[1])}));
+      const server=gitRecords(R);
+      connectRecords(h,server,base);setup(h.ctx);
+      const wait=h.ctx.syncNow();
+      await eventually(()=>h.nodes.conflictDialog?.open);
+      h.nodes[side==='local'?'keepLocal':'keepRemote'].dispatch('click');
+      await wait;
+      if(allowed){
+        const expected=side==='local'?L:R;
+        assert.equal(h.assetStore.status.state,'done',h.nodes.syncStatus.textContent);
+        assert.deepEqual(readPair(h)[0].plans[0].fills,expected[0].plans[0].fills);
+        assert.deepEqual(server.record(recordsFiles[1]).allocation.trades?.[saleKey]?.items,expected[1].allocation.trades?.[saleKey]?.items);
+      }else{
+        assert.equal(server.published.length,0);
+        assert.match(h.nodes.syncStatus.textContent,/보유량을 함께 맞출 수 없어/);
+      }
+    }
+    for(const [L,R] of [[corrected,cancelled],[cancelled,corrected]])for(const side of ['local','remote'])await choice(L,R,side,true);
+    for(const field of ['ticker','qty','price']){
+      const bad=plain(corrected);row(bad)[field]=field==='ticker'?'111112':row(bad)[field]+1;
+      for(const [L,R] of [[bad,cancelled],[cancelled,bad]])for(const side of ['local','remote'])await choice(L,R,side,false);
+      const local=plain(bad);local[1].savings={savedAt:'2026-11-13T00:00:00Z',actual:[{ym:'2026-11',amount:100}]};
+      const planner=await syncTradePair(local,base,h=>setup(h.ctx),bad), assets=await syncAssetOnly(local,bad,base,setup);
+      assert.equal(planner.server.published.length,0);assert.equal(assets.server.published.length,0);
+      assert.match(planner.h.nodes.syncStatus.textContent,/보유량을 함께 맞출 수 없어/);
+      assert.match(assets.status.message,/보유량을 함께 맞출 수 없어/);
+    }
+  }
+});
+
+test('정상 분할로 바뀐 원본만 있는 삭제 계좌는 원장을 새로 만들지 않는다',async()=>{
+  const setup=ctx=>vm.runInContext(loadFile('split-adjust.js'),ctx);
+  for(const receipt of [true,false]){
+    const base=historicalDetachedSale(receipt);
+    for(const steps of [[[1,2,{}]],[[2,1,splitPOnly]],[[1,2,splitPOnly],[2,3,splitPOnly]],[[1,2,splitAOnly,'069500']]]){
+      const pair=applySplitSeq(splitRunner(),base,steps,true,'source-only');
+      if(!pair[0].splitLog?.length)continue;
+      assert.ok(!pair[1].allocation.trades?.[saleKey]?.items.some(row=>row.id==='a'));
+      const planner=await syncTradePair(pair,base,h=>setup(h.ctx));
+      assert.equal(planner.server.published.length,1,planner.h.nodes.syncStatus.textContent);
+      const local=plain(pair);local[1].savings={savedAt:'2026-11-13T00:00:00Z',actual:[{ym:'2026-11',amount:100}]};
+      const assets=await syncAssetOnly(local,pair,base,setup);
+      assert.equal(assets.server.published.length,1,assets.status.message);
+      if(!receipt){
+        assert.ok(!assets.server.record(recordsFiles[1]).allocation.trades?.[saleKey]);
+        if(pair[0].splitLog.some(step=>step.plannerTrades.includes(saleKey))){
+          const pending=await syncAssetOnly(pair,base,base,setup);
+          assert.equal(pending.server.published.length,0);
+          assert.match(pending.status.message,/플래너 화면에서 체결과 자산 기록을 함께 동기화/);
+        }
+      }
+    }
+  }
+});
