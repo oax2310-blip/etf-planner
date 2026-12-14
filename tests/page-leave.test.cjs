@@ -7,9 +7,9 @@ const source=fs.readFileSync(path.join(__dirname,'../js/page-leave.js'),'utf8');
 const css=fs.readFileSync(path.join(__dirname,'../css/page-leave.css'),'utf8');
 const turn=()=>new Promise(resolve=>setImmediate(resolve));
 const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};};
-function page({popover=true,popoverError,onAssign}={}){
+function page({popover=true,popoverError,onAssign,storage=new Map(),blockedStore=false}={}){
   const listeners={},timers=new Map(),moves=[],errors=[];
-  let now=0,id=0;
+  let now=0,id=0;const historyCalls=[],capture={};
   function element(tagName){
     const events=new Map();
     const node={tagName,children:[],attributes:{},className:'',textContent:'',style:{},
@@ -20,23 +20,40 @@ function page({popover=true,popoverError,onAssign}={}){
       emit(type,extra={}){const event={type,target:this,...extra};for(const fn of [...(events.get(type)||[])])fn(event);},
       append(...children){for(const child of children){child.parentElement=this;this.children.push(child);}},
       remove(){const parent=this.parentElement;if(parent)parent.children.splice(parent.children.indexOf(this),1);this.parentElement=null;},
-      closest(selector){if(selector==='dialog[open]'&&this.tagName==='dialog'&&Object.hasOwn(this.attributes,'open'))return this;return this.parentElement?.closest(selector)||null;},
+      matches(selector){return selector==='dialog'&&this.tagName==='dialog';},
+      closest(selector){
+        if(selector==='dialog[open]'&&this.tagName==='dialog'&&this.open)return this;
+        if(selector.includes('[data-close]')&&Object.hasOwn(this.attributes,'data-close'))return this;
+        return this.parentElement?.closest(selector)||null;
+      },
+      close(){this.removeAttribute('open');listeners.close?.({target:this});},
       focus(){document.activeElement=this;}};
     if(popover)node.showPopover=function(){assert.equal(this.getAttribute('popover'),'manual');if(popoverError)throw popoverError;this.popoverOpen=true;};
     return node;
   }
   const body=element('body'),initialFocus=element('input');
-  const document={body,activeElement:initialFocus,createElement:element,addEventListener:(type,fn)=>listeners[type]=fn};
+  const document={body,activeElement:initialFocus,createElement:element,
+    querySelectorAll:selector=>{
+      assert.equal(selector,'dialog[open]');
+      const visit=n=>[...(n.tagName==='dialog'&&n.open?[n]:[]),...n.children.flatMap(visit)];
+      return visit(body);
+    },
+    addEventListener:(type,fn,option)=>{listeners[type]=fn;capture[type]=option;}};
   // 이동이 취소되면 새 문서나 pageshow가 생기지 않는다. assign은 요청만 기록하고 이 문서를 유지한다.
   const location={href:'https://example.test/app/index.html',origin:'https://example.test',assign:href=>{onAssign?.();moves.push(href);}};
-  const context=vm.createContext({URL,location,document,console:{error:error=>errors.push(error)},
+  const history={state:{existing:42},pushState(state,blank,url){historyCalls.push(['push',url]);this.state=state;},
+    back(){historyCalls.push(['back']);this.state={existing:42};}};
+  const localStorage={getItem(k){if(blockedStore)throw Error('read denied');return storage.get(k)??null;},
+    setItem(k,v){if(blockedStore)throw Error('write denied');storage.set(k,v);},
+    removeItem(k){if(blockedStore)throw Error('write denied');storage.delete(k);}};
+  const context=vm.createContext({URL,location,document,history,localStorage,queueMicrotask,console:{error:error=>errors.push(error)},
     addEventListener:(type,fn)=>listeners[type]=fn,
-    setTimeout:(fn,ms)=>{timers.set(++id,{fn,at:now+ms});return id;},clearTimeout:key=>timers.delete(key)});
+    setTimeout:(fn,ms)=>{if(ms===0)return setImmediate(fn);timers.set(++id,{fn,at:now+ms});return id;},clearTimeout:key=>timers.delete(key)});
   const leave=vm.runInContext(source+'\npageLeave',context);
   function click({href='assets.html',attrs={},target,parent=body, ...options}={}){
     const attributes={href,...attrs},link={hasAttribute:key=>Object.hasOwn(attributes,key),getAttribute:key=>attributes[key]??null,
       closest:selector=>{assert.equal(selector,'dialog[open]');return parent.closest(selector);}};
-    const event={button:0,defaultPrevented:false,target:target||{closest:selector=>{assert.equal(selector,'a[href]');return link;}},
+    const event={button:0,defaultPrevented:false,target:target||{closest:selector=>selector==='a[href]'?link:null},
       preventDefault(){this.defaultPrevented=true;},...options};
     listeners.click(event);return event;
   }
@@ -46,7 +63,12 @@ function page({popover=true,popoverError,onAssign}={}){
     await turn();
   }
   const findWaiting=node=>node.className==='page-leave'?node:node.children.map(findWaiting).find(Boolean);
-  return {leave,click,moves,timers,advance,body,document,initialFocus,errors,waiting:()=>findWaiting(body),show:(persisted=true)=>listeners.pageshow({persisted})};
+  function dispatch(type,extra={}){
+    const ev={defaultPrevented:false,stopped:false,preventDefault(){this.defaultPrevented=true;},stopImmediatePropagation(){this.stopped=true;},...extra};
+    listeners[type]?.(ev);return ev;
+  }
+  return {leave,click,moves,timers,advance,body,document,initialFocus,errors,waiting:()=>findWaiting(body),
+    show:(persisted=true)=>listeners.pageshow({persisted}),history,historyCalls,location,capture,dispatch,storage};
 }
 
 test('대기 화면 스타일은 CSS에 있고 content·message·spinner 규칙과 대비 배경만 남긴다',()=>{
@@ -373,3 +395,157 @@ test('pageLeave.wait는 4초 경과·작업 오류·showPopover 예외에서도 
   });
 });
 
+
+test('앱 내부 링크 처리는 캡처 단계이며 브라우저 종료는 dirty·syncing일 때만 네이티브 알림을 요청한다',async()=>{
+  const h=page();let dirty=false,syncing=false,pending=true,flushed=0;
+  h.leave.register({dirty:()=>dirty,syncing:()=>syncing,pending:()=>pending,flush:()=>{flushed++;}});
+  assert.equal(h.capture.click,true);
+  assert.equal(h.dispatch('beforeunload').defaultPrevented,false,'단순 pending은 명시 dirty보다 우선하지 않는다');
+  for(const mode of ['dirty','syncing']){
+    dirty=mode==='dirty';syncing=mode==='syncing';
+    assert.equal(h.dispatch('beforeunload').defaultPrevented,true);
+  }
+  assert.equal(flushed,0,'beforeunload에서 네트워크나 저장은 시작하지 않는다');
+  h.click();await turn();assert.equal(flushed,1);
+  await turn();assert.equal(h.dispatch('beforeunload').defaultPrevented,true,'취소된 내부 이동 뒤 네이티브 보호를 복구한다');
+  const legacy=page();legacy.leave.register({pending:()=>true});
+  assert.equal(legacy.dispatch('beforeunload').defaultPrevented,true,'옛 pending 계약의 보수적 대체 동작');
+});
+
+test('내부 assign 동안만 beforeunload를 우회하며 복원 때 이전 예외를 지운다',async()=>{
+  const seen=[];const h=page({onAssign:()=>seen.push(h.dispatch('beforeunload').defaultPrevented)});
+  h.leave.register({dirty:()=>true,pending:()=>true,flush:()=>{}});
+  h.click();await turn();assert.deepEqual(seen,[false]);
+  h.show();assert.equal(h.dispatch('beforeunload').defaultPrevented,true);
+});
+
+test('기기 대기 표시는 저장소와 플래너·자산·시나리오를 분리하고 값 하나만 기록한다',()=>{
+  const shared=new Map(),a=page({storage:shared}),b=page({storage:shared});
+  a.leave.markPending('planner','Example/Repo');b.leave.markPending('assets','example/repo');b.leave.markPending('scenarios','example/other');
+  assert.equal(a.leave.hasPending('planner','example/repo'),true);
+  assert.equal(a.leave.hasPending('scenarios','example/repo'),false);
+  a.leave.clearPending('planner','example/repo');
+  assert.equal(b.leave.hasPending('planner','example/repo'),false);
+  assert.equal(b.leave.hasPending('assets','example/repo'),true);
+  assert.equal(b.leave.hasPending('scenarios','example/other'),true);
+  a.leave.markPending('planner','token-not-a-repo');a.leave.markPending('prices','example/repo');
+  assert.deepEqual(JSON.parse(shared.get('etf-planner-sync-queue-v1')),{'example/repo:assets':1,'example/other:scenarios':1});
+});
+
+test('저장소 접근 거부와 깨진 대기 표시는 조용히 처리한다',()=>{
+  const off=page({blockedStore:true});
+  off.leave.markPending('planner','a/b');assert.equal(off.leave.hasPending('planner','a/b'),true);
+  off.leave.clearPending('planner','a/b');assert.equal(off.leave.hasPending('planner','a/b'),false);
+  const corrupt=page({storage:new Map([['etf-planner-sync-queue-v1','not-json']])});
+  corrupt.leave.markPending('planner','a/b');assert.equal(corrupt.leave.hasPending('planner','a/b'),true);
+});
+
+function guarded(h,id='planDialog'){
+  const dlg=h.document.createElement('dialog'),button=h.document.createElement('button');
+  dlg.id=id;dlg.setAttribute('open','');button.setAttribute('data-close','');
+  dlg.append(button);h.body.append(dlg);h.dispatch('beforetoggle',{target:dlg,newState:'open'});h.leave.notifySyncState();
+  return {dlg,button,notice:()=>dlg.children.find(e=>e.className==='page-leave-toast')};
+}
+
+test('활성 동기화만 창의 일반 닫기·바깥·Escape·cancel을 캡처에서 막는다',()=>{
+  const h=page();let syncing=false;
+  h.leave.register({dirty:()=>true,syncing:()=>syncing,pending:()=>false});
+  const {dlg,button,notice}=guarded(h);
+  assert.equal(h.click({target:button}).defaultPrevented,false);
+  syncing=true;h.leave.notifySyncState();
+  assert.equal(h.capture.keydown,true);assert.equal(h.capture.cancel,true);
+  assert.equal(notice().children[0].getAttribute('role'),'status');
+  assert.equal(notice().children[0].getAttribute('aria-live'),'polite');
+  assert.equal(h.click({target:button}).defaultPrevented,true);
+  assert.equal(h.click({target:dlg}).defaultPrevented,true);
+  assert.equal(h.dispatch('keydown',{key:'Escape',isComposing:true}).defaultPrevented,false);
+  assert.equal(h.dispatch('keydown',{key:'Escape'}).defaultPrevented,true);
+  assert.equal(h.dispatch('cancel',{target:dlg}).defaultPrevented,true);
+  const save=h.document.createElement('button');dlg.append(save);
+  assert.equal(h.click({target:save}).defaultPrevented,false,'저장 제출은 막지 않는다');
+  assert.equal(h.dispatch('keydown',{key:'Enter'}).defaultPrevented,false);
+  syncing=false;h.leave.notifySyncState();assert.equal(notice(),undefined);
+  assert.equal(h.click({target:button}).defaultPrevented,false);
+});
+
+test('가장 위의 충돌·동기화·금 시세·알림 기록 창은 아래 창이 열려 있어도 닫을 수 있다',()=>{
+  for(const id of ['conflictDialog','syncDialog','goldEstimateDialog','alertHistoryDialog']){
+    const h=page();h.leave.register({syncing:()=>true});
+    const lower=guarded(h);assert.ok(lower.notice());
+    const upper=guarded(h,id);
+    assert.equal(upper.notice(),undefined);assert.equal(lower.notice(),undefined);
+    assert.equal(h.dispatch('keydown',{key:'Escape'}).defaultPrevented,false);
+    assert.equal(h.dispatch('cancel',{target:upper.dlg}).defaultPrevented,false);
+    assert.equal(h.click({target:upper.button}).defaultPrevented,false);
+  }
+});
+
+test('다른 입력을 건드리지 않고 3초 또는 반복 시도 뒤 강제 닫기, 8초 뒤 지금 닫기를 제공한다',async()=>{
+  for(const mode of ['3초','반복','8초']){
+    const h=page();h.leave.register({syncing:()=>true});
+    const {dlg,button,notice}=guarded(h);
+    assert.equal(h.document.activeElement,h.initialFocus);
+    if(mode==='3초'){h.click({target:button});await h.advance(2999);assert.equal(notice().children.length,1);await h.advance(1);}
+    if(mode==='반복'){h.click({target:button});h.click({target:button});}
+    if(mode==='8초'){
+      await h.advance(8000);
+      assert.equal(h.click({target:button}).defaultPrevented,false);
+      assert.match(notice().children[0].textContent,/다음 접속 시 다시 동기화/);
+    }
+    const action=notice().children[1];
+    assert.equal(action.textContent,mode==='8초'?'지금 닫기':'강제 닫기');
+    action.emit('click');assert.equal(dlg.open,false);assert.equal(notice(),undefined);
+    assert.equal(h.historyCalls.filter(([key])=>key==='back').length,1);
+  }
+});
+
+test('같은 주소의 히스토리 표식을 한 번 추가하고 뒤로 시 재설치, 완료·복원에서 정확한 표식만 정리한다',()=>{
+  const h=page();let syncing=true;h.leave.register({syncing:()=>syncing});
+  const g=guarded(h);const marker=h.history.state.__etfSyncModalGuard;
+  assert.ok(marker);assert.equal(h.history.state.existing,42);
+  h.leave.notifySyncState();assert.equal(h.historyCalls.length,1);
+  h.history.state={existing:44};h.dispatch('popstate');assert.equal(h.history.state.__etfSyncModalGuard,marker);
+  assert.equal(h.history.state.existing,44);assert.equal(h.historyCalls.length,2);
+  h.show(false);assert.ok(g.notice());
+  h.show(true);assert.equal(g.notice(),undefined);assert.equal(h.historyCalls.filter(([x])=>x==='back').length,1);
+  h.dispatch('popstate');assert.ok(g.notice()); // 모달이 여전히 열려 있고 새 판정에서 동기화도 진행 중
+  h.history.state={existing:99,__etfSyncModalGuard:'unrelated'};syncing=false;h.leave.notifySyncState();
+  assert.equal(h.historyCalls.filter(([x])=>x==='back').length,1,'정확한 표식이 아니면 뒤로 가지 않는다');
+});
+
+test('오프라인으로 전환하면 진행 표시가 남아도 모달 보호를 끝낸다',()=>{
+  const h=page();h.leave.register({syncing:()=>true});
+  const g=guarded(h);h.click({target:g.button});assert.ok(g.notice());
+  h.dispatch('offline');assert.equal(g.notice(),undefined);
+  assert.equal(h.click({target:g.button}).defaultPrevented,false);
+  assert.equal(h.dispatch('keydown',{key:'Escape'}).defaultPrevented,false);
+  h.dispatch('online');assert.equal(h.click({target:g.button}).defaultPrevented,true);
+});
+
+test('이미 제한 시간이 지난 창은 예외 창이 열렸다 닫혀도 다시 잠기지 않는다',async()=>{
+  const h=page();h.leave.register({syncing:()=>true});
+  const lower=guarded(h);await h.advance(8000);
+  assert.equal(h.click({target:lower.button}).defaultPrevented,false);
+  const upper=guarded(h,'syncDialog');assert.equal(upper.notice(),undefined);upper.dlg.close();
+  assert.equal(h.click({target:lower.button}).defaultPrevented,false);
+  assert.match(lower.notice().children[0].textContent,/지연/);
+});
+
+test('창 정리 때 주소가 바뀌었으면 같은 표식이 남아도 뒤로 이동하지 않는다',()=>{
+  const h=page();let syncing=true;h.leave.register({syncing:()=>syncing});
+  const g=guarded(h);
+  h.location.href+='?other=1#new';syncing=false;h.leave.notifySyncState();
+  assert.equal(g.notice(),undefined);
+  assert.equal(h.historyCalls.filter(([op])=>op==='back').length,0);
+});
+
+test('앞선 모달의 늦은 popstate는 다시 열린 모달의 표식을 한 번만 설치한다',()=>{
+  const h=page();h.leave.register({syncing:()=>true});
+  const first=guarded(h);const old=h.history.state.__etfSyncModalGuard;
+  first.dlg.close();
+  const next=guarded(h,'secondDialog');assert.equal(h.history.state.__etfSyncModalGuard,undefined);
+  h.dispatch('popstate');const fresh=h.history.state.__etfSyncModalGuard;
+  assert.ok(fresh);assert.notEqual(fresh,old);assert.ok(next.notice());
+  h.leave.notifySyncState();
+  assert.equal(h.historyCalls.filter(([op])=>op==='push').length,2);
+});

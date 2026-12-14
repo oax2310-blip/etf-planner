@@ -5,3 +5,8 @@
 .page-leave-spinner{display:block;width:32px;height:32px;margin:0;border:3px solid var(--line-strong);border-top-color:var(--accent);border-radius:50%;animation:page-leave-spin .8s linear infinite}
 @keyframes page-leave-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.page-leave-spinner{animation:none}}
+/* 동기화 중에도 입력·저장은 계속 가능하다. 닫기 안내는 그 창의 레이아웃 안에서 줄바꿈한다. */
+.page-leave-toast{position:sticky;bottom:0;z-index:2;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:10px 12px;margin:8px 12px 12px;border:1px solid var(--line-strong);border-radius:10px;background:var(--surface-2);color:var(--text);font:inherit}
+.page-leave-toast[hidden]{display:none}
+.page-leave-toast p{margin:0;min-width:0;flex:1 1 180px;font-size:12px;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+.page-leave-modal-close{flex:none;min-height:34px}

@@ -46,7 +46,7 @@ const b64 = text => Buffer.from(text, 'utf8').toString('base64').replace(/(.{60}
 
 // 가짜 GitHub API: 파일 sha가 다르면 409로 거절한다(실제 GitHub과 같은 동시 저장 보호).
 // 시세 파일(prices)은 있으면 ETag와 함께 돌려주고, 같은 ETag로 물으면 304. priceStatus를 주면 시세 파일 요청만 그 상태로 실패.
-function harness({local = empty(), remote = null, base = '', hadStoredState = true, stored = {}, connect = true, isPrivate = true, failStatus = 0, prices = null, priceStatus = 0, includeHistory = false, historyEvents = [], fetcher = null, timeout = AbortSignal.timeout, allocation = null, assetRecord = null, items: sharedItems = null, server: sharedServer = null} = {}) {
+function harness({local = empty(), remote = null, base = '', hadStoredState = true, stored = {}, connect = true, isPrivate = true, failStatus = 0, prices = null, priceStatus = 0, includeHistory = false, historyEvents = [], fetcher = null, timeout = AbortSignal.timeout, allocation = null, assetRecord = null, realLeave = false, items: sharedItems = null, server: sharedServer = null} = {}) {
   const items = sharedItems || new Map(Object.entries(stored)); // items·server를 넘기면 같은 브라우저의 다른 페이지처럼 기기 기록·저장소를 함께 쓴다
   if (connect) {
     items.set('etf-planner-data-repo', REPO);
@@ -66,7 +66,7 @@ function harness({local = empty(), remote = null, base = '', hadStoredState = tr
   const reply = (status, body, headers = {}) => ({ok: status >= 200 && status < 300, status, headers: {get: name => headers[name.toLowerCase()] ?? null}, async json() { return body; }, async text() { return typeof body === 'string' ? body : JSON.stringify(body); }});
   const context = vm.createContext({
     pageLeave:{register:handler=>leave.push(handler)},
-    state: structuredClone(local), STORAGE_KEY: 'test-state', hadStoredState,
+    navigator:{onLine:true}, state: structuredClone(local), STORAGE_KEY: 'test-state', hadStoredState,
     localStorage: {getItem: key => items.get(key) ?? null, setItem: (key, value) => items.set(key, String(value)), removeItem: key => items.delete(key)},
     $: element, $$:()=>[], esc:value=>String(value??""), document: {on: {}, addEventListener(type, fn) { (this.on[type] ??= []).push(fn); }, hidden: false, createElement: () => ({children: [], append(...c) { this.children.push(...c); }})},
     console:{error:error=>storageErrors.push(error)},Date, URLSearchParams, JSON, TextEncoder, TextDecoder, Uint8Array, String, btoa, atob, AbortController,AbortSignal:{timeout},crypto:require('node:crypto').webcrypto,
@@ -117,6 +117,7 @@ function harness({local = empty(), remote = null, base = '', hadStoredState = tr
   if(fetcher){const request=context.fetch;context.fetch=(url,options)=>fetcher(url,options,request);}
   if(includeHistory)for(const name of ['alert-history-store.js','alert-history.js'])vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../js',name),'utf8'),context);
   vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../js/split-auto.js'),'utf8'),context);
+  if(realLeave)vm.runInContext(fs.readFileSync(require("node:path").join(__dirname,"../js/page-leave.js"),"utf8"),context);
   vm.runInContext(source, context);
   vm.runInContext(pricesSource, context);
   vm.runInContext(fs.readFileSync(require('node:path').join(__dirname, '../js/assets-calc.js'), 'utf8'), context); // 충돌 자동 병합(mergeThreeWay)
@@ -3886,4 +3887,70 @@ test('달력 분쟁: 뒤늦게 새로 조회한 이전 수집본은 해소 근�
     for(const source of [holidayDisputePlanner,holidayDisputeAssets])
       assert.equal(holidayDisputeRead(run,source).day,holidayDisputeDay,'이미 해소된 날을 더 옛 분쟁이 닫지 않음');
   });
+});
+
+test('플래너 종료 이벤트는 실제 대기 표식을 유지하고 온라인에서 일반 병합으로 재시도한다',async()=>{
+  let fail=false;const opts=[];
+  const local=leaveLocal(),h=harness({local,remote:local,base:snap(local),realLeave:true,fetcher:async(url,options,request)=>{
+    if(options.method==='PUT'){
+      opts.push(options.keepalive);
+      if(fail)throw new TypeError('synthetic connection interrupted');
+    }
+    return request(url,options);
+  }});
+  await h.restored();
+  const queued=(repo=REPO)=>{h.context.checkRepoName=repo;return vm.runInContext('pageLeave.hasPending("planner",checkRepoName)',h.context);};
+  const unload=()=>{let blocked=false;const event={preventDefault(){blocked=true;}};h.fire('beforeunload',event);return [blocked,event.returnValue];};
+  assert.deepEqual(unload(),[false,undefined]);
+  editNote(h);
+  assert.equal(queued(),true);assert.equal(queued('another/fixture'),false);
+  assert.deepEqual(unload(),[true,'']);
+  assert.ok(vm.runInContext('sync.timer',h.context));
+  fail=true;hidePage(h);h.fire('pagehide');
+  assert.equal(vm.runInContext('sync.timer',h.context),null);
+  await syncIdle(h);assert.deepEqual(opts,[true]);
+  assert.equal(queued(),true);assert.deepEqual(unload(),[false,undefined]);
+  assert.equal(JSON.parse(h.items.get('test-state')).plans[0].note,'방금 쓴 가상 메모');
+  fail=false;h.context.document.hidden=false;h.fire('online');await syncIdle(h);
+  assert.deepEqual(opts,[true,undefined]);assert.equal(queued(),false);
+  assert.equal(h.remoteData().plans[0].note,'방금 쓴 가상 메모');
+  editNote(h,'다음 가상 수정');h.context.navigator.onLine=false;
+  hidePage(h);h.fire('pagehide');await syncIdle(h);
+  assert.equal(queued(),true);assert.deepEqual(unload(),[false,undefined]);
+  h.elements.get('disconnectRepo').click();assert.equal(queued(),false);
+  assert.deepEqual(opts,[true,undefined]);
+});
+
+test('플래너 이전 전송 성공이 그동안 저장된 최신 대기 표시를 지우지 않는다',async()=>{
+  const local=leaveLocal(),n=[];
+  let hold=false,release;
+  const h=harness({local,remote:local,base:snap(local),realLeave:true,fetcher:async(url,options,request)=>{
+    if(options.method==='PUT'){
+      n.push(options.keepalive);
+      if(hold){hold=false;await new Promise(resolve=>release=resolve);}
+    }
+    return request(url,options);
+  }});
+  await h.restored();editNote(h,'먼저 쓴 가상 메모');hold=true;
+  hidePage(h);
+  for(let i=0;i<100&&!release;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.ok(release);editNote(h,'나중 가상 메모');h.fire('pagehide');release();await syncIdle(h);
+  assert.equal(h.remoteData().plans[0].note,'먼저 쓴 가상 메모');
+  assert.equal(vm.runInContext('pageLeave.hasPending("planner",sync.repo)',h.context),true);
+  assert.deepEqual(n,[true]);
+  h.context.document.hidden=false;h.fire('pageshow',{persisted:true});await syncIdle(h);
+  assert.equal(h.remoteData().plans[0].note,'나중 가상 메모');
+  assert.equal(vm.runInContext('pageLeave.hasPending("planner",sync.repo)',h.context),false);
+});
+
+test('이전 스냅샷의 성공은 다른 탭이 이미 저장한 메모의 대기열을 지우지 않는다',async()=>{
+  const local=leaveLocal(),h=harness({local,remote:local,base:snap(local),realLeave:true});
+  await h.restored();editNote(h,'이 탭의 가상 메모');
+  const accepted=vm.runInContext('dataSnapshot()',h.context);
+  const peer=JSON.parse(h.items.get('test-state'));peer.plans[0].note='다른 탭의 최신 가상 메모';
+  h.items.set('test-state',JSON.stringify(peer));
+  h.context.accepted=accepted;
+  vm.runInContext('markSynced(accepted,"fake-published-sha")',h.context);
+  assert.equal(vm.runInContext('pageLeave.hasPending("planner",sync.repo)',h.context),true);
+  assert.equal(JSON.parse(h.items.get('test-state')).plans[0].note,peer.plans[0].note);
 });

@@ -17,9 +17,14 @@ function setup(initial,fetcher,shared){
   const collection={id:'',dispatches:[]},leave=[];
   storage.set('etf-planner-collection-request-token','fake-issues-token');
   storage.set('etf-planner-collection-data-repo','example/private-data');
-  const context={pageLeave:{register:handler=>leave.push(handler)},localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,String(v)),removeItem:k=>storage.delete(k)},
+  const pendingKey=(type,repo)=>'test-pending:'+type+':'+repo;
+  const context={pageLeave:{register:handler=>leave.push(handler),
+    markPending:(type,repo)=>storage.set(pendingKey(type,repo),'1'),
+    clearPending:(type,repo)=>storage.delete(pendingKey(type,repo)),
+    hasPending:(type,repo)=>storage.has(pendingKey(type,repo)),
+  },localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,String(v)),removeItem:k=>storage.delete(k)},
     TextEncoder,TextDecoder,btoa:s=>Buffer.from(s,'binary').toString('base64'),atob:s=>Buffer.from(s,'base64').toString('binary'),
-    AbortController,AbortSignal,crypto:require('node:crypto').webcrypto,setTimeout:(fn,ms)=>{if(ms===5000)queueMicrotask(fn);return 1;},clearTimeout(){},setInterval(){},document:{hidden:false,addEventListener(){}},addEventListener:(type,fn)=>listeners.set(type,fn),
+    AbortController,AbortSignal,crypto:require('node:crypto').webcrypto,setTimeout:(fn,ms)=>{if(ms===5000)queueMicrotask(fn);return 1;},clearTimeout(){},setInterval(){},navigator:{onLine:true},document:{hidden:false,addEventListener:(type,fn)=>listeners.set(type,fn)},addEventListener:(type,fn)=>listeners.set(type,fn),
     async fetch(url,options){
       if(url.endsWith('/issues/123'))return new Response(JSON.stringify({state:'open'}));
       if(url.endsWith('/issues')){const body=JSON.parse(options.body);collection.id=JSON.parse(body.body).request_id;collection.dispatches.push(body);return new Response(JSON.stringify({number:123}),{status:201});}
@@ -31,7 +36,7 @@ function setup(initial,fetcher,shared){
     }};
   const code=['js/repo-security.js','js/gold-estimate.js','js/ma-ladder.js','js/prices.js','js/futures-holdings.js','js/split-auto.js','js/data-validation.js','js/assets-calc.js','js/price-collection.js','js/split-adjust.js','js/purchase-history.js','js/assets-store.js'].map(f=>fs.readFileSync(path.join(root,f),'utf8')).join('\n');
   const store=vm.runInNewContext(`${code}\nassetStore`,context);
-  return {store,storage,context,collection,leave,event:(key=KEY)=>listeners.get('storage')?.({key}),pageshow:persisted=>listeners.get('pageshow')?.({persisted})};
+  return {store,storage,context,collection,leave,event:(key=KEY)=>listeners.get('storage')?.({key}),lifecycle:(type,event)=>listeners.get(type)?.(event),pageshow:persisted=>listeners.get('pageshow')?.({persisted})};
 }
 const clone=v=>JSON.parse(JSON.stringify(v));
 
@@ -845,7 +850,7 @@ test('storage 알림을 놓친 페이지의 자산 동기화도 다른 페이지
 });
 
 function assetLeaveHarness({base=true,remote=fake()}={}){
-  const server={doc:clone(remote),version:1,prices:0,puts:[],hold:null,fail:false,onPut:null};
+  const server={doc:clone(remote),version:1,prices:0,puts:[],hold:null,fail:false,onPut:null,keepalives:[]};
   const h=setup(fake(),async(url,options={})=>{
     if(url.endsWith('/repos/example/private-data'))return json({private:true});
     if(url.endsWith('/contents/etf-planner-prices.json')){server.prices++;return new Response(null,{status:404});}
@@ -853,7 +858,7 @@ function assetLeaveHarness({base=true,remote=fake()}={}){
     if(server.hold){const hold=server.hold;server.hold=null;await hold();}
     if(server.fail)return json({message:'synthetic failure'},500);
     if(options.method==='PUT'){
-      const body=JSON.parse(options.body);server.puts.push(body);
+      const body=JSON.parse(options.body);server.puts.push(body);server.keepalives.push(options.keepalive);
       if(server.onPut){const hook=server.onPut;server.onPut=null;hook();}
       if(body.sha!==`sha-${server.version}`)return json({message:'conflict'},409);
       server.doc=JSON.parse(Buffer.from(body.content,'base64').toString());server.version++;
@@ -894,12 +899,12 @@ test('공유 자산 이동 중 SHA가 달라지면 기존 재읽기·병합을 �
   assert.equal(server.doc.allocation.groups[0].items[0].target,20);assert.equal(server.doc.ledger.years[0].months[0].pnl,100);
 });
 
-test('공유 자산의 선택 대기·오류는 예약이 남아도 이동을 기다리지 않으며 flush도 재시도하지 않는다',async()=>{
+test('공유 자산의 선택 대기·오류는 미반영 상태를 보존하면서 진행 중 표시는 해제한다',async()=>{
   const different=fake();different.allocation.groups[0].items[0].target=30;
   const choice=assetLeaveHarness({base:false,remote:different});await choice.h.store.sync();
   choice.h.store.doc.allocation.groups[0].items[0].target=20;choice.h.store.saveSection('allocation');
   assert.equal(choice.h.store.status.choice,true);assert.ok(choice.h.store.status.timer);
-  assert.equal(choice.handler.pending(),false);await choice.handler.flush();assert.equal(choice.server.puts.length,0);
+  assert.equal(choice.handler.dirty(),false);assert.equal(choice.handler.syncing(),false);await choice.handler.flush();assert.equal(choice.server.puts.length,0);
   const failed=assetLeaveHarness();await failed.h.store.sync();
   let release;failed.server.fail=true;failed.server.hold=()=>new Promise(resolve=>release=resolve);
   const work=failed.h.store.sync();await waitFor(()=>release);
@@ -907,7 +912,7 @@ test('공유 자산의 선택 대기·오류는 예약이 남아도 이동을 �
   failed.h.store.doc.allocation.groups[0].items[0].target=20;failed.h.store.saveSection('allocation');
   assert.equal(finished,false);release();await work;await leaving;
   assert.equal(failed.h.store.status.state,'error');assert.ok(failed.h.store.status.timer);
-  assert.equal(failed.handler.pending(),false);assert.equal(failed.server.puts.length,0);
+  assert.equal(failed.handler.dirty(),false);assert.equal(failed.handler.syncing(),false);assert.equal(failed.server.puts.length,0);
 });
 
 test('완료 평단과 원장은 동기화 SHA 재시도·다시 읽기에서 함께 유지되며 정정으로 지운 점은 돌아오지 않는다',async()=>{
@@ -1352,4 +1357,31 @@ test('분할매수 가격 확인 백업 복원은 새 표시를 보존하고 옛
     }
     assert.equal(JSON.stringify(incoming),before);
   }
+});
+
+test('숨김과 pagehide가 겹쳐도 자산은 시세 없이 keepalive PUT 한 번으로 보낸다',async()=>{
+  const {h,server,handler}=assetLeaveHarness();h.store.start();await waitFor(()=>h.store.status.state==='done');
+  h.store.doc.allocation.groups[0].items[0].target=42;h.store.saveSection('allocation');
+  assert.equal(handler.pending(),true);assert.equal(handler.syncing(),false);
+  const count=server.prices;
+  h.context.document.hidden=true;
+  const first=h.lifecycle('visibilitychange'),second=h.lifecycle('pagehide');
+  assert.equal(h.store.status.timer,null);assert.equal(handler.syncing(),true);
+  await Promise.all([first,second]);
+  assert.deepEqual(server.keepalives,[true]);assert.equal(server.prices,count);
+  assert.equal(server.doc.allocation.groups[0].items[0].target,42);assert.equal(handler.pending(),false);
+});
+
+test('오프라인에 남긴 자산 수정은 온라인 복귀 시 전송하고 연결 해제 시 대기를 지운다',async()=>{
+  const {h,server,handler}=assetLeaveHarness();h.store.start();await waitFor(()=>h.store.status.state==='done');
+  h.store.doc.allocation.groups[0].items[0].target=41;h.store.saveSection('allocation');
+  h.context.navigator.onLine=false;h.lifecycle('offline');await h.lifecycle('pagehide');
+  assert.equal(handler.dirty(),false);assert.equal(handler.syncing(),false);assert.equal(server.puts.length,0);
+  const reloaded=setup(null,null,h.storage);
+  assert.equal(reloaded.leave[0].dirty(),true,'미반영 표시는 탭을 다시 열어도 남는다');
+  h.context.navigator.onLine=true;await h.lifecycle('online');
+  assert.equal(server.doc.allocation.groups[0].items[0].target,41);assert.equal(handler.dirty(),false);
+  h.store.doc.allocation.groups[0].items[0].target=43;h.store.saveSection('allocation');
+  h.storage.delete('etf-planner-github-token');await h.store.refreshConfig();
+  assert.equal(handler.dirty(),false);assert.equal(handler.syncing(),false);assert.equal(server.puts.length,1);
 });

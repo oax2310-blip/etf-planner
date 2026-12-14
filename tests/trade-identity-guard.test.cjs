@@ -9065,3 +9065,48 @@ test('나중에 바꾼 연결 ETF를 과거 체결 원장의 분할 적용 근�
   assert.equal((await syncTradePair(bad,base,h=>loadSplit(h.ctx))).server.published.length,0);
   assert.equal((await syncAssetOnly(mine,bad,base,loadSplit)).server.published.length,0);
 });
+
+test('플래너와 자산의 pagehide는 하나의 Git 기록 게시를 공유한다',async()=>{
+  const h=makeStorageSale(),base=readPair(h),server=gitRecords(base);
+  connectRecords(h,server,base);
+  vm.runInContext(loadFile('page-leave.js'),h.ctx);
+  const original=server.fetch,refs=[];
+  h.ctx.fetch=(url,options)=>{
+    if(options.method==='PATCH')refs.push(options.keepalive);
+    return original(url,options);
+  };
+  await h.ctx.syncNow();
+  refs.length=0;server.published.length=0;
+  h.ctx.recordPlanFill(h.ctx.state.plans[0],0,5);
+  assert.equal(runTrade(h,'pageLeave.hasPending("planner",sync.repo)&&pageLeave.hasPending("assets",sync.repo)'),true);
+  h.fire('pagehide',{});h.fire('pagehide',{});
+  await runTrade(h,'sync.running');
+  assert.deepEqual(refs,[true]);
+  assert.equal(server.published.length,1);
+  assert.deepEqual(recordsOutcome(server),[5,15,5]);
+  assert.equal(runTrade(h,'pageLeave.hasPending("planner",sync.repo)||pageLeave.hasPending("assets",sync.repo)'),false);
+});
+
+test('가려진 화면의 충돌은 대기열을 보존하고 돌아와 기존 선택으로 동기화한다',async()=>{
+  const h=makeStorageSale(),base=readPair(h),server=gitRecords(base);
+  connectRecords(h,server,base);
+  vm.runInContext(loadFile('page-leave.js'),h.ctx);
+  await h.ctx.syncNow();
+  server.published.length=0;
+  h.ctx.state.plans[0].note='이 기기의 가상 메모';
+  h.ctx.save();
+  const other=plain(server.record(recordsFiles[0]));other.plans[0].note='다른 기기의 가상 메모';
+  server.change({[recordsFiles[0]]:other});
+  h.fire('pagehide',{});
+  await runTrade(h,'sync.running');
+  assert.equal(server.published.length,0);
+  assert.equal(h.nodes.conflictDialog.open,false);
+  assert.equal(runTrade(h,'pageLeave.hasPending("planner",sync.repo)'),true);
+  const work=h.ctx.syncNow();
+  await eventually(()=>h.nodes.conflictDialog?.open);
+  h.nodes.keepLocal.dispatch('click');
+  await work;
+  assert.equal(server.published.length,1);
+  assert.equal(server.record(recordsFiles[0]).plans[0].note,'이 기기의 가상 메모');
+  assert.equal(runTrade(h,'pageLeave.hasPending("planner",sync.repo)'),false);
+});

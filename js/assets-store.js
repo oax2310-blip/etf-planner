@@ -161,6 +161,8 @@ function saveSavingsMilestoneNow(record){
   keepMerged(result);scheduleAssetSync(1500);emit("change");return true;
 }
 const aSync = {busy:false, again:false, timer:null, checked:"", state:"off", message:"", at:"", remote:null, choice:false};
+let assetLeaveRepo=assetConfig()?.repo||"";
+const assetPendingFallback=new Set();
 let assetSyncRunning=null; // 진행 중인 syncAssets의 완료를 페이지 이동에서 기다린다(기기에 저장하지 않음).
 let plannerPriceReader=null,assetPriceConnectionRevision=0;
 function assetConfig(){ try { const repo=(localStorage.getItem(A_REPO_KEY)||"").trim(), token=localStorage.getItem(A_TOKEN_KEY)||""; return token&&/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(repo)?{repo,token}:null; } catch { return null; } }
@@ -352,10 +354,10 @@ async function readAssetRemote(cfg,expected){
   if(!data) throw Error(`저장소의 ${A_FILE} 형식을 확인할 수 없어 자동으로 덮어쓰지 않았습니다.`);
   return (aSync.remote={repo:cfg.repo,sha:meta.sha,doc:data,etag:r.headers.get("ETag")||""});
 }
-async function writeAssetRemote(cfg, data, sha, expected){
+async function writeAssetRemote(cfg, data, sha, expected, keepalive=false){
   if(linkedStorage?.pending())throw Error(linkedStorage.message);
   const body={message:`자산 현황 동기화 ${new Date().toISOString()}`,content:toB64A(JSON.stringify(data,null,2)+"\n"),...(sha?{sha}:{})};
-  const r=await aGh(cfg,`/repos/${cfg.repo}/contents/${A_FILE}`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)},expected);
+  const r=await aGh(cfg,`/repos/${cfg.repo}/contents/${A_FILE}`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),...(keepalive?{keepalive:true}:{})},expected);
   if(r.status===409||r.status===422){ const e=Error("다른 기기가 먼저 저장했습니다."); e.stale=true; throw e; }
   if(!r.ok) throw Error(`기록 저장 실패 (${r.status})`);
   const res=await r.json(); aSync.remote={repo:cfg.repo,sha:res.content?.sha||"",doc:JSON.parse(JSON.stringify(data)),etag:""};
@@ -479,12 +481,12 @@ async function refreshPrices(){
       manualPriceLine(missingPriceMessage()||result.message||`시세 불러오기 완료${prices?.updatedAt?` · 최근 수집 ${new Date(prices.updatedAt).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}`:""}`);
     });
   }catch(error){manualPriceLine(`시세 확인 실패 · ${error.message}`);}
-  finally{if(!applied)await discardPriceRead(cfg,ticket);priceRefreshBusy=false;emit("prices");if(aSync.again)scheduleAssetSync(300);}
+  finally{if(!applied)await discardPriceRead(cfg,ticket);priceRefreshBusy=false;emit("prices");if(aSync.again)scheduleAssetSync(300,false);}
 }
 function setAssetSync(state, message=""){
   aSync.state=state; aSync.message=message;
   if(state==="done") aSync.at=new Date().toLocaleTimeString("ko-KR",{hour:"2-digit",minute:"2-digit"});
-  emit("status");
+  emit("status");assetNotifyLeave();
 }
 function keepLost(lost){
   if(!lost.length)return; const list=readJson(A_RECOVERY_KEY,[]);
@@ -525,9 +527,11 @@ function acceptRecords(cfg,next,raw,result){
   if(next){acceptLocal(next,raw);emit("change");}
   if(result)keepMerged(result);
   clearTimeout(aSync.timer);aSync.timer=null;
-  writeBase(cfg.repo,next||doc);aSync.choice=false;setAssetSync("done");
+  writeBase(cfg.repo,next||doc);aSync.choice=false;
+  if(sameConfig(cfg)&&assetBaseDurable(cfg.repo))assetClearPending(cfg.repo);
+  setAssetSync("done");
 }
-async function syncAssetRecords(cfg,skipPrices){
+async function syncAssetRecords(cfg,skipPrices,keepalive){
   cfg.current=currentAssetPriceConnection(cfg);
   const withLocal=()=>{
     checkAssetStorage();absorbLocal();
@@ -560,20 +564,24 @@ async function syncAssetRecords(cfg,skipPrices){
     if(next.assets&& !recordsSync.same(next.assets,doc)){
       const before=assetRaw(),after=JSON.stringify(next.assets),committed=linkedStorage.commit([{name:A_KEY,before,after}]);
       if(!committed){setLocalSaveFailed(true);throw Error(linkedStorage.message);}
+      if(next.assets)recordsSync.markBase(cfg,{assets:next.assets});
       acceptRecords(cfg,next.assets,committed[0],result);
-    }else acceptRecords(cfg,null,null,result);
-    if(next.assets)recordsSync.markBase(cfg,{assets:next.assets});
-  }));
+    }else{
+      if(next.assets)recordsSync.markBase(cfg,{assets:next.assets});
+      acceptRecords(cfg,null,null,result);
+    }
+  }),{keepalive});
 }
-async function syncAssets(beforePriceCollection=false,{skipPrices=false}={}){
+async function syncAssets(beforePriceCollection=false,{skipPrices=false,keepalive=false}={}){
   const cfg=assetConfig();
-  if(!cfg){ clearTimeout(aSync.timer); aSync.timer=null; aSync.choice=false; setAssetSync("off"); return; }
+  if(!cfg){ clearTimeout(aSync.timer); aSync.timer=null; aSync.choice=false; if(assetDisconnected()){assetClearPending(assetLeaveRepo||priceRepo());assetLeaveRepo="";} setAssetSync("off"); return; }
+  assetLeaveRepo=cfg.repo;
   if(typeof syncPlannerRecords==="function"&&typeof recordsSync==="object")return syncPlannerRecords(beforePriceCollection,skipPrices);
-  if(aSync.busy||(priceRefreshBusy&&beforePriceCollection!==true)){ aSync.again=true; return; }
+  if(aSync.busy||(!keepalive&&priceRefreshBusy&&beforePriceCollection!==true)){ aSync.again=true; return; }
   let finish;assetSyncRunning=new Promise(resolve=>finish=resolve);
   aSync.busy=true; aSync.again=false; clearTimeout(aSync.timer); aSync.timer=null; setAssetSync("busy");
   try{
-    if(typeof recordsSync==="object")return await syncAssetRecords(cfg,skipPrices);
+    if(typeof recordsSync==="object")return await syncAssetRecords(cfg,skipPrices,keepalive);
     const expected=linkedStorage?await withAssetStorage(()=>checkAssetStorage()):undefined;
     if(aSync.checked!==cfg.repo){
       const send=()=>repoSecurity.checkPrivateDataRepo(cfg,{
@@ -601,7 +609,7 @@ async function syncAssets(beforePriceCollection=false,{skipPrices=false}={}){
         const result=mergeWithPurchaseHistory(doc,remote.doc,base),merged=result.doc;
         keepMerged(result);
         if(JSON.stringify(merged)!==JSON.stringify(doc)){doc=JSON.parse(JSON.stringify(merged));writeLocal();redraw=true;}
-        const quotes=visiblePrices();
+        const quotes=skipPrices?null:visiblePrices();
         if(doc.allocation&&quotes&&fillBases(doc.allocation,quotes)){doc.allocation.savedAt=new Date().toISOString();writeLocal();redraw=true;}
         if(remote.doc?JSON.stringify(doc)===JSON.stringify(remote.doc):assetsBlank(doc)){writeBase(cfg.repo,doc);return "done";}
         return JSON.parse(JSON.stringify(doc));
@@ -611,7 +619,7 @@ async function syncAssets(beforePriceCollection=false,{skipPrices=false}={}){
       // PUT 중 입력으로 doc이 바뀌어도 실제 전송한 사본만 기준으로 남기고, 새 입력은 다음 동기화로 올린다.
       const sent=outcome;
       try{
-        await writeAssetRemote(cfg,sent,remote.sha,expected); writeBase(cfg.repo,sent);
+        await writeAssetRemote(cfg,sent,remote.sha,expected,keepalive); writeBase(cfg.repo,sent);
         if(JSON.stringify(doc)!==JSON.stringify(sent))aSync.again=true;
         break;
       }
@@ -620,17 +628,54 @@ async function syncAssets(beforePriceCollection=false,{skipPrices=false}={}){
     if(plannerPriceReader&&!skipPrices&&doc!==previousDoc)redraw=(await plannerPriceReader(cfg,previousDoc))||redraw;
     if(!sameConfig(cfg))return;
     if(redraw) emit("change");
-    setAssetSync(aSync.timer?"pending":"done");
+    if(!aSync.timer&&!aSync.again&&assetBaseDurable(cfg.repo))assetClearPending(cfg.repo);
+    setAssetSync(aSync.timer||aSync.again?"pending":"done");
   }catch(error){ if(error.stale)aSync.again=true;setAssetSync("error",error?.name==="TypeError"&&/fetch|network|load/i.test(error.message)?"네트워크 연결을 확인해 주세요.":error?.message||String(error)); }
-  finally{ assetSyncRunning=null;finish();aSync.busy=false; emit("status"); if(aSync.again) scheduleAssetSync(300); }
+  finally{ assetSyncRunning=null;finish();aSync.busy=false; emit("status"); assetNotifyLeave(); if(aSync.again) scheduleAssetSync(300,false); }
 }
-const assetLeavePending=()=>!linkedStorage?.pending()&&!aSync.choice&&aSync.state!=="error"&&!!(aSync.busy||aSync.timer||aSync.state==="pending");
-async function flushAssets(){
-  while(assetSyncRunning)await assetSyncRunning;
-  if(assetLeavePending())await syncAssets(false,{skipPrices:true});
+function assetNotifyLeave(){
+  if(typeof pageLeave==="object")pageLeave.notifySyncState?.();
 }
-if(typeof pageLeave==="object")pageLeave.register({pending:assetLeavePending,flush:flushAssets});
-function scheduleAssetSync(delay){ if(!assetConfig()) return; clearTimeout(aSync.timer); aSync.timer=setTimeout(()=>{ aSync.timer=null; syncAssets(); },delay); if(!aSync.busy&&!aSync.choice) setAssetSync("pending"); }
+function assetBaseDurable(repo){
+  return !localSaveFailed&&assetRaw()===lastRaw&&JSON.stringify(readJson(A_BASE_KEY+repo,null))===JSON.stringify(doc);
+}
+function assetClearPending(repo){
+  if(!repo)return;
+  assetPendingFallback.delete(repo);
+  if(typeof pageLeave==="object")pageLeave.clearPending?.("assets",repo);
+  assetNotifyLeave();
+}
+function assetMarkPending(repo){
+  assetLeaveRepo=repo;assetPendingFallback.add(repo);
+  if(typeof pageLeave==="object")pageLeave.markPending?.("assets",repo);
+  assetNotifyLeave();
+}
+const assetDisconnected=()=>{try{return !localStorage.getItem(A_TOKEN_KEY);}catch{return false;}};
+const assetOnline=()=>typeof navigator==="undefined"||navigator.onLine!==false;
+const assetHasPending=cfg=>!!cfg&&(typeof pageLeave==="object"&&typeof pageLeave.hasPending==="function"?
+  pageLeave.hasPending("assets",cfg.repo):assetPendingFallback.has(cfg.repo));
+const assetLeaveReady=()=>!!assetConfig()&&assetOnline()&&!linkedStorage?.pending()&&!localSaveFailed&&!aSync.choice&&aSync.state!=="error";
+const assetLeavePending=()=>assetLeaveReady()&&(assetHasPending(assetConfig())||!!(aSync.busy||aSync.timer||aSync.state==="pending"));
+const assetLeaveSyncing=()=>assetLeaveReady()&&!!(aSync.busy||assetSyncRunning);
+async function flushAssets({keepalive=false}={}){
+  clearTimeout(aSync.timer);aSync.timer=null;
+  const cfg=assetConfig();
+  if(!cfg||!assetOnline()||linkedStorage?.pending()||aSync.choice)return;
+  if(typeof flushPlanner==="function"&&typeof syncPlannerRecords==="function"&&typeof recordsSync==="object"){
+    if(assetHasPending(cfg))return flushPlanner({keepalive});
+    return;
+  }
+  while(assetSyncRunning){await assetSyncRunning;if(aSync.state==="error"||aSync.choice)return;}
+  if(assetHasPending(cfg))await syncAssets(false,{skipPrices:true,keepalive});
+}
+if(typeof pageLeave==="object")pageLeave.register({pending:assetLeavePending,dirty:assetLeavePending,syncing:assetLeaveSyncing,flush:flushAssets});
+function scheduleAssetSync(delay,mark=true){
+  const cfg=assetConfig();if(!cfg)return;
+  if(mark&&!localSaveFailed)assetMarkPending(cfg.repo);
+  clearTimeout(aSync.timer);
+  aSync.timer=setTimeout(()=>{aSync.timer=null;if(assetOnline())syncAssets();},delay);
+  if(!aSync.busy&&!aSync.choice)setAssetSync("pending");else assetNotifyLeave();
+}
 
 function restore(incoming){
   return withAssetStorage(()=>restoreNow(incoming));
@@ -677,7 +722,13 @@ function absorbLocal(){
 function start(readPlannerPrices=null){
   if(started)return;started=true;plannerPriceReader=readPlannerPrices;
   setInterval(()=>{if(!document.hidden&&!aSync.busy&&assetConfig())syncAssets();},45000);
-  document.addEventListener("visibilitychange",()=>{if(assetConfig()&&(!document.hidden||aSync.timer))syncAssets();});
+  document.addEventListener("visibilitychange",()=>{
+    if(document.hidden)return flushAssets({keepalive:true});
+    if(assetConfig()&&assetOnline()&&!aSync.choice)return syncAssets();
+  });
+  addEventListener("pagehide",()=>flushAssets({keepalive:true}));
+  addEventListener("offline",assetNotifyLeave);
+  addEventListener("online",()=>{assetNotifyLeave();if(assetHasPending(assetConfig()))return flushAssets();});
   // 다른 페이지의 저장은 storage 알림으로 받고, 떠나 있는 동안 알림을 받지 못했을 수 있는 뒤로 가기 복원(pageshow persisted) 때 한 번 더 합친다(absorbLocal).
   addEventListener("storage",e=>{
     if(e.storageArea&&e.storageArea!==localStorage)return;
@@ -689,14 +740,14 @@ function start(readPlannerPrices=null){
       emit("change");refreshConfig();
     }
   });
-  addEventListener("pageshow",e=>{if(e.persisted){absorbLocal();reloadPriceCache();}});
+  addEventListener("pageshow",e=>{if(e.persisted){absorbLocal();reloadPriceCache();if(assetHasPending(assetConfig()))return flushAssets();}});
   absorbLocal();
   const quotes=visiblePrices();
   if(doc.allocation&&quotes&&fillBases(doc.allocation,quotes))saveSection("allocation");
-  syncAssets();
+  if(assetOnline())syncAssets();
 }
 return {get doc(){return doc;},get localSaveFailed(){return localSaveFailed;},get prices(){return visiblePrices();},get futuresPriceCache(){return prices;},get priceRepo(){return priceRepo();},get corporateActions(){return corporateActions();},get priceMessage(){return priceMessage;},get missingPriceMessage(){return missingPriceMessage();},get priceRefreshing(){return priceRefreshBusy;},get status(){return {...aSync};},
-  get notice(){return notice();},config:assetConfig,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,dispatchPriceRead,finishPriceRead,discardPriceRead,priceReadUnclear,priceReadStamp,withPriceCache,latestPriceRequest,latestPriceFile,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
+  get notice(){return notice();},leavePending:assetLeavePending,config:assetConfig,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,dispatchPriceRead,finishPriceRead,discardPriceRead,priceReadUnclear,priceReadStamp,withPriceCache,latestPriceRequest,latestPriceFile,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
   stageTrade,acceptTrade,tradeStamp:()=>JSON.stringify([lastRaw,doc]),saveAllocationTrade,afterAllocationSave,tradeCurrent:()=>lastRaw===assetRaw(),tradeSaveFailed:()=>setLocalSaveFailed(true),
   recordsStatus:setAssetSync,acceptRecords,keepMerged,
   recovery:()=>readJson(A_RECOVERY_KEY,[]),subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);}};

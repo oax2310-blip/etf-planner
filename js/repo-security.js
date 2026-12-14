@@ -34,7 +34,10 @@ const repoSecurity=(()=>{
           },30000);});
         }
       }
-      const request={cache:"no-store",...options,headers:{Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28",Authorization:`Bearer ${cfg.token}`,...options.headers}};
+      const {keepalive, ...fetchOptions}=options;
+      const request={cache:"no-store",...fetchOptions,headers:{Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28",Authorization:`Bearer ${cfg.token}`,...options.headers}};
+      // 종료 요청에서만 직렬화된 실제 UTF-8 바이트를 확인한다. 큰 본문은 일반 fetch로 보낸다.
+      if(keepalive===true&&(options.body==null||typeof options.body==="string"&&new TextEncoder().encode(options.body).byteLength<=60*1024))request.keepalive=true;
       if(signal===undefined)delete request.signal;else request.signal=signal;
       response=await limited(fetch(`https://api.github.com${path}`,request));
     }catch(error){stop();throw networkError(error);}
@@ -66,9 +69,11 @@ const repoSecurity=(()=>{
     const allowed={GET:/^(?:|\/git\/ref\/heads\/[A-Za-z0-9._%/-]+|\/git\/(?:commits|trees|blobs)\/[0-9a-f]{40,64})$/,POST:/^\/git\/(?:blobs|trees|commits)$/,PATCH:/^\/git\/refs\/heads\/[A-Za-z0-9._%/-]+$/};
     if(!allowed[method]?.test(path)||path.includes(".."))throw Error("기록 동기화 요청 경로를 확인할 수 없습니다.");
   }
-  function recordsRequest(cfg,method,path,body,signal){
+  function recordsRequest(cfg,method,path,body,signal,extraOptions){
     assertRecordsRequest(cfg,method,path);
-    return dataRequest(cfg,`/repos/${cfg.repo}${path}`,{method,redirect:"error",signal,...(body===undefined?{}:{headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})});
+    const encoded=body===undefined?undefined:JSON.stringify(body);
+    return dataRequest(cfg,`/repos/${cfg.repo}${path}`,{method,redirect:"error",signal,...(extraOptions?.keepalive===true?{keepalive:true}:{}),
+      ...(body===undefined?{}:{headers:{"Content-Type":"application/json"},body:encoded})});
   }
   const decodeBase64Text=text=>new TextDecoder().decode(Uint8Array.from(atob(text.replace(/\s/g,"")),c=>c.charCodeAt(0)));
   // 새로 저장할 때만 fine-grained PAT(github_pat_)인지 본다. classic PAT(ghp_)·OAuth 토큰은 고른 저장소 밖
