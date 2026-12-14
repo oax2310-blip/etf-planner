@@ -616,6 +616,7 @@ function renderAlloc(tab="alloc"){
       }finally{cancelingTotal=false;}
     }
   };
+  assetStore.trackInputDraft?.(el("allocMemo"));
   onChange("#allocMemo","allocation",v=>{a.memo=v;});
   onChange("[data-done]","allocation",(v,x)=>{const it=findItem(x.dataset.done)?.it;if(!it)return false;if(x.checked)it.done=true;else delete it.done;});
   // 검색 결과와 관계없이 모든 그룹의 점검완료만 해제하고, 바뀐 기록이 있을 때 한 번 저장한다.

@@ -11,3 +11,6 @@
 .page-leave-toast p{margin:0;min-width:0;flex:1 1 180px;font-size:12px;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
 .page-leave-modal-close{flex:none;min-height:34px}
 #savesDialog .page-leave-modal-close{min-height:44px}
+/* 할부 창의 스크롤 영역만 줄이고 안내와 완료 줄은 서로 다른 높이를 갖는다. */
+.installment-settings-form>[data-page-leave-notice]{flex:none}
+.installment-settings-form .page-leave-toast{position:static}

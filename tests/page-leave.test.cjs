@@ -596,3 +596,60 @@ test('기기 저장 대기는 연결 없이 이탈과 내부 이동을 보호하
   b.reject(Error('synthetic failure'));await assert.rejects(second,/synthetic failure/);
   assert.equal(h.dispatch('beforeunload').defaultPrevented,false);
 });
+
+test('오프라인 기기 쓰기는 클릭·바깥·Escape·닫기 요청에서 보호하고 8초 뒤 미저장을 안내한다',async()=>{
+  const h=page(),work=deferred();
+  const g=guarded(h);
+  h.dispatch('offline');
+  const save=h.leave.trackLocalSave(work.promise);
+  assert.equal(h.click({target:g.button}).defaultPrevented,true);
+  assert.equal(h.click({target:g.dlg}).defaultPrevented,true);
+  assert.equal(h.dispatch('keydown',{key:'Escape'}).defaultPrevented,true);
+  assert.equal(h.dispatch('cancel',{target:g.dlg,cancelable:true}).defaultPrevented,true);
+  assert.match(g.notice().children[0].textContent,/이 기기에 저장 중/);
+  await h.advance(7999);
+  assert.equal(h.click({target:g.button}).defaultPrevented,true);
+  await h.advance(1);
+  assert.equal(h.click({target:g.button}).defaultPrevented,false);
+  assert.match(g.notice().children[0].textContent,/아직 이 기기에 저장되지/);
+  assert.doesNotMatch(g.notice().children[0].textContent,/다음 접속/);
+  assert.equal(h.dispatch('beforeunload').defaultPrevented,true,'창 닫기 유예가 전체 탭의 보호까지 끄지는 않는다');
+  work.resolve(true);assert.equal(await save,true);
+  assert.equal(g.notice(),undefined);
+  assert.equal(h.dispatch('beforeunload').defaultPrevented,false);
+});
+
+test('원격 유예가 끝났더라도 새 로컬 쓰기는 보호하며 오프라인 전환에도 타이머를 유지한다',async()=>{
+  const h=page(),work=deferred();
+  h.leave.register({syncing:()=>true});
+  const g=guarded(h);
+  await h.advance(8000);
+  assert.match(g.notice().children[0].textContent,/다음 접속/);
+  const save=h.leave.trackLocalSave(work.promise);
+  await h.advance(4000);
+  h.dispatch('offline');
+  assert.equal(h.click({target:g.button}).defaultPrevented,true);
+  await h.advance(4000);
+  assert.match(g.notice().children[0].textContent,/아직 이 기기에 저장되지/);
+  work.reject(Error('synthetic write failure'));
+  await assert.rejects(save,/synthetic write failure/);
+  assert.equal(g.notice(),undefined,'오프라인 원격 대기만 남으면 해제한다');
+});
+
+test('창의 전용 안내 자리에 배치하고 완료 제출의 닫기만 기기 쓰기 동안 유예한다',async()=>{
+  const h=page(),work=deferred();let remote=true;
+  h.leave.register({syncing:()=>remote});
+  const {dlg}=guarded(h,'installment-settings-panel'),slot=h.document.createElement('div');
+  dlg.append(slot);
+  dlg.querySelector=selector=>selector==='[data-page-leave-notice]'?slot:null;
+  remote=false;h.leave.notifySyncState();
+  remote=true;h.leave.notifySyncState();
+  assert.equal(slot.children[0]?.className,'page-leave-toast');
+  const submit=()=>({preventDefault(){this.prevented=true;}});
+  assert.equal(h.leave.blockLocalClose(submit(),dlg),false,'원격 대기만으로 정상 입력 완료를 막지 않는다');
+  const save=h.leave.trackLocalSave(work.promise),event=submit();
+  assert.equal(h.leave.blockLocalClose(event,dlg),true);
+  assert.equal(event.prevented,true);
+  work.resolve();await save;
+  assert.equal(h.leave.blockLocalClose(submit(),dlg),false);
+});

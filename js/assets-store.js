@@ -707,6 +707,30 @@ async function flushAssets({keepalive=false}={}){
   while(assetSyncRunning){await assetSyncRunning;if(aSync.state==="error"||aSync.choice)return;}
   if(assetHasPending(cfg))await syncAssets(false,{skipPrices:true,keepalive});
 }
+// change로 확정하는 입력을 렌더 시 표시값에 연결한다. 재바인딩만으로는
+// 아직 확정하지 않은 값을 기준으로 삼지 않으며, DOM에서 없어진 입력은 보지 않는다.
+const assetInputDrafts=new WeakMap();
+function trackInputDraft(input,{numeric=false,reset=false}={}){
+  if(reset||!assetInputDrafts.has(input)){
+    assetInputDrafts.set(input,{value:input.value,numeric});
+    input.setAttribute("data-asset-input-draft","");
+  }
+}
+function assetInputDraft(){
+  const fields=document.querySelectorAll?.("[data-asset-input-draft]")||[];
+  for(const input of fields){
+    if(input.disabled||input.readOnly||!assetInputDrafts.has(input))continue;
+    if(input.validity?.badInput)return true;
+    const {value:before,numeric}=assetInputDrafts.get(input),value=input.value;
+    if(value===before)continue;
+    if(numeric&&input.validity?.valid){
+      const amount=moneyInputNumber(value);
+      if(amount!==null&&amount===moneyInputNumber(before))continue;
+    }
+    return true;
+  }
+  return false;
+}
 function installmentInputDraft(){
   const fields=document.querySelectorAll?.("#installment-settings-panel[open] input[data-installment]:not(:disabled)")||[];
   const settings=doc.installments||(typeof INSTALLMENT_EXAMPLE==="object"?INSTALLMENT_EXAMPLE:null);
@@ -736,16 +760,20 @@ function assetLeaveEqual(a,b){
 }
 function assetMemoryOnly(){
   if(!localSaveFailed)return false;
-  // 할부 입력을 원래 값으로 되돌리면 실패한 쓰기의 savedAt만 새로울 수 있다.
+  // 실패한 쓰기를 원복하면 해당 구역의 저장 시각만 다를 수 있다.
+  // 구역 바로 아래의 메타 필드만 빼며 중첩된 기록 자체는 그대로 비교한다.
   const content=value=>{
-    const {installments,...other}=value;
-    if(!installments)return value;
-    const {savedAt,...fields}=installments;
-    return {...other,installments:fields};
+    const copy={...value};
+    for(const key of ["installments","allocation","savings"]){
+      if(!copy[key])continue;
+      const {savedAt,...fields}=copy[key];
+      copy[key]=fields;
+    }
+    return copy;
   };
   return !assetLeaveEqual(content(doc),content(lastLocal));
 }
-const assetUnpersisted=()=>installmentInputDraft()||assetMemoryOnly();
+const assetUnpersisted=()=>assetInputDraft()||installmentInputDraft()||assetMemoryOnly();
 if(typeof pageLeave==="object")pageLeave.register({pending:assetLeavePending,dirty:()=>assetUnpersisted()||assetLeavePending(),
   unpersisted:assetUnpersisted,syncing:assetLeaveSyncing,flush:flushAssets});
 function scheduleAssetSync(delay,mark=true){
@@ -830,7 +858,7 @@ function start(readPlannerPrices=null){
   if(assetOnline())syncAssets();
 }
 return {get doc(){return doc;},get localSaveFailed(){return localSaveFailed;},get prices(){return visiblePrices();},get futuresPriceCache(){return prices;},get priceRepo(){return priceRepo();},get corporateActions(){return corporateActions();},get priceMessage(){return priceMessage;},get missingPriceMessage(){return missingPriceMessage();},get priceRefreshing(){return priceRefreshBusy;},get status(){return {...aSync};},
-  get notice(){return notice();},leavePending:assetLeavePending,resumePending:assetResumePending,config:assetConfig,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,dispatchPriceRead,finishPriceRead,discardPriceRead,priceReadUnclear,priceReadStamp,withPriceCache,latestPriceRequest,latestPriceFile,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
+  get notice(){return notice();},leavePending:assetLeavePending,resumePending:assetResumePending,config:assetConfig,trackInputDraft,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,dispatchPriceRead,finishPriceRead,discardPriceRead,priceReadUnclear,priceReadStamp,withPriceCache,latestPriceRequest,latestPriceFile,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
   stageTrade,acceptTrade,tradeStamp:()=>JSON.stringify([lastRaw,doc]),leaveSnapshot:assetRaw,saveAllocationTrade,afterAllocationSave,tradeCurrent:()=>lastRaw===assetRaw(),tradeSaveFailed:()=>setLocalSaveFailed(true),
   recordsStatus:setAssetSync,acceptRecords,keepMerged,
   recovery:()=>readJson(A_RECOVERY_KEY,[]),subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);}};

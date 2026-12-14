@@ -220,7 +220,12 @@ function savingsMarkup(S,sc,stages){
 // 이미 보류 중이던 외부 동기화의 redrawLater는 유지한다.
 function savingsOnChange(selector,set,read){
   const bound=doc.savings,scenarioId=(bound.scenarios.find(s=>s.id===ui.scenario)||bound.scenarios[0])?.id;
-  all(selector).forEach(x=>x.onchange=()=>{
+  all(selector).forEach(x=>{
+    const numeric=!["name","note"].includes(x.dataset.param);
+    assetStore.trackInputDraft?.(x,{numeric});
+    x.onchange=()=>commit(x,numeric);
+  });
+  function commit(x,numeric){
     if(!x.validity.valid)return;
     // 입력 중 동기화가 문서를 교체했어도 최신 문서의 같은 시나리오·단계에 값을 반영한다.
     if(bound!==doc.savings){
@@ -230,6 +235,7 @@ function savingsOnChange(selector,set,read){
     }
     const changed=set(x.value,x)!==false, value=read(x);
     x.value=x.hasAttribute("data-money")?moneyInputText(value):String(value??"");
+    assetStore.trackInputDraft?.(x,{numeric,reset:true});
     if(changed){
       const scenario=doc.savings.scenarios.find(s=>s.id===ui.scenario)||doc.savings.scenarios[0];
       const before=[...(scenario?.stages||[])], pending=redrawLater;
@@ -241,7 +247,7 @@ function savingsOnChange(selector,set,read){
       savingsReconnectStages(before,saved);
     }
     updateSavingsResults(x);
-  });
+  }
 }
 function savingsReconnectStages(before,saved){
   const used=new Set();
@@ -269,7 +275,10 @@ function updateSavingsResults(changedInput){
   });
   const spending=view.querySelector('[data-param="spending"]'),nextSpending=next.querySelector('[data-param="spending"]');
   if(spending&&nextSpending){
-    if(document.activeElement!==spending)spending.value=nextSpending.value;
+    if(document.activeElement!==spending){
+      spending.value=nextSpending.value;
+      assetStore.trackInputDraft?.(spending,{numeric:true,reset:true});
+    }
     for(const key of ["readonly","aria-describedby"]){if(nextSpending.hasAttribute(key))spending.setAttribute(key,nextSpending.getAttribute(key));else spending.removeAttribute(key);}
   }
   // 시작/종료 나이로 연도 범위가 바뀌어도 기존 연도의 입력·버튼은 교체하지 않는다.

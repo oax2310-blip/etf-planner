@@ -1448,6 +1448,7 @@ test('할부 설정 입력은 change 전에도 보호하고 확정·원복한 �
   const input={dataset:{installment:'price'},value:'3,500,000',validity:{badInput:false},defaultValue:'3,500,000'};
   let opened=true;
   h.context.document.querySelectorAll=selector=>{
+    if(selector==='[data-asset-input-draft]')return [];
     assert.equal(selector,'#installment-settings-panel[open] input[data-installment]:not(:disabled)');
     return opened?[input]:[];
   };
@@ -1480,4 +1481,25 @@ test('실패한 할부 저장은 중첩 필드를 지웠다가 같은 값으로 
   assert.equal(h.store.saveSection('installments'),false);assert.equal(handler.dirty(),false);
   h.store.doc.installments.methods.once.discountRate=4;
   assert.equal(h.store.saveSection('installments'),false);assert.equal(handler.dirty(),true);
+});
+
+test('실패한 배분 메모와 저축 계획을 원복하면 구역 저장 시각만으로 경고하지 않는다',()=>{
+  const initial={...fake(),savings:{savedAt:'2026-01-01',scenarios:[{id:'s',name:'처음'}],actual:[]}};
+  initial.allocation.memo='처음';
+  initial.allocation.groups[0].items[0].savedAt='2026-01-01T00:00:00.000Z';
+  const h=setup(initial),handler=h.leave[0];
+  h.context.localStorage.setItem=()=>{throw Error('synthetic quota');};
+  for(const [section,target,key] of [
+    ['allocation',()=>h.store.doc.allocation,'memo'],
+    ['savings',()=>h.store.doc.savings.scenarios[0],'name']
+  ]){
+    target()[key]='바뀜';assert.equal(h.store.saveSection(section),false);
+    assert.equal(handler.unpersisted(),true);
+    target()[key]='처음';assert.equal(h.store.saveSection(section),false);
+    assert.notEqual(h.store.doc[section].savedAt,initial[section].savedAt);
+    assert.equal(handler.unpersisted(),false,section);assert.equal(handler.dirty(),false,section);
+  }
+  h.store.doc.allocation.groups[0].items[0].savedAt='2026-02-01T00:00:00.000Z';
+  assert.equal(h.store.saveSection('allocation'),false);
+  assert.equal(handler.dirty(),true,'구역 바로 아래가 아닌 기록 자체의 필드는 제외하지 않는다');
 });

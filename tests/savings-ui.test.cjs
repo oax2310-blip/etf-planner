@@ -5,9 +5,13 @@ const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
 const root=path.join(__dirname,'..'),key='etf-planner-assets-v1';
-const source=['js/ma-ladder.js','js/data-validation.js','js/assets-calc.js','js/money-input.js','js/assets.js','js/assets-ledger.js','js/assets-savings.js','js/assets-installments.js','js/assets-start.js'].map(f=>fs.readFileSync(path.join(root,f),'utf8')).join('\n;\n');
+const readSources=files=>files.map(f=>fs.readFileSync(path.join(root,f),'utf8')).join('\n;\n');
+const sharedSources=['js/ma-ladder.js','js/data-validation.js','js/assets-calc.js','js/money-input.js'];
+const uiSources=['js/assets.js','js/assets-ledger.js','js/assets-savings.js','js/assets-installments.js','js/assets-start.js'];
+const source=readSources([...sharedSources,...uiSources]);
+const realSource=readSources([...sharedSources,'js/repo-security.js','js/gold-estimate.js','js/prices.js','js/futures-holdings.js','js/split-auto.js','js/price-collection.js','js/split-adjust.js','js/purchase-history.js','js/assets-store.js','js/member-link.js','js/stock-names.js',...uiSources]);
 const fixture=()=>({version:1,savings:{savedAt:'2026-01-01',startYear:2025,startAge:31,actual:[{ym:'2025-12',total:1000,note:'기존 필드'}],scenarios:[{id:'base',name:'기본',salary:100,giving:10,spending:50,spendingYear:2025,growth:2,returnRate:5,endAge:60,stages:[]},{id:'other',name:'비교',salary:100,giving:10,spending:50,spendingYear:2025,growth:2,returnRate:3,endAge:60,stages:[]}]}});
-function setup(data=fixture(),year=2026,shared,{cloneOnSave=false}={}){
+function setup(data=fixture(),year=2026,shared,{cloneOnSave=false,realStore=false,tab='savings'}={}){
   let now=new Date(year,9,11).getTime(),saves=0;
   const nodes=new Map(),events=new Map(),intervals=[],timers=[],listeners=[],storage=shared||new Map([[key,JSON.stringify(data)]]);
   class SystemDate extends Date{constructor(...args){super(...(args.length?args:[now]));}static now(){return now;}}
@@ -71,20 +75,24 @@ function setup(data=fixture(),year=2026,shared,{cloneOnSave=false}={}){
       click(){n.focus();n.onclick?.();flush();}
     };return n;
   }
-  const view=element();view.setAttribute('id','savingsView');nodes.set('savingsView',view);
-  const node=id=>view.querySelector(`#${id}`)||nodes.get(id)||(()=>{const n=element();n.setAttribute('id',id);n.querySelector=sel=>node(`${id}:${sel}`);nodes.set(id,n);return n;})();
+  const views=element();
+  const view=element();view.setAttribute('id','savingsView');nodes.set('savingsView',view);views.appendChild(view);
+  const alloc=element();alloc.setAttribute('id','allocView');nodes.set('allocView',alloc);views.appendChild(alloc);
+  const strategy=element();strategy.setAttribute("id","strategyView");nodes.set("strategyView",strategy);views.appendChild(strategy);
+  const node=id=>views.querySelector(`#${id}`)||nodes.get(id)||(()=>{const n=element();n.setAttribute('id',id);n.querySelector=sel=>node(`${id}:${sel}`);nodes.set(id,n);return n;})();
   const document={hidden:false,activeElement:null,getElementById:node,createElement:element,
-    querySelector:sel=>view.querySelector(sel)||node(sel),querySelectorAll:sel=>view.querySelectorAll(sel),addEventListener:(name,fn)=>events.set(`document:${name}`,fn)};
+    querySelector:sel=>views.querySelector(sel)||node(sel),querySelectorAll:sel=>views.querySelectorAll(sel),addEventListener:(name,fn)=>events.set(`document:${name}`,fn)};
   const store={doc:data,prices:null,status:{state:'off'},config:()=>null,recovery:()=>[],subscribe:fn=>listeners.push(fn),start(){},
     saveSection(){saves++;if(cloneOnSave){store.doc=JSON.parse(JSON.stringify(store.doc));storage.set(key,JSON.stringify(store.doc));}listeners.forEach(fn=>fn('change'));},
     saveSavingsMilestone(record){store.doc.savings.milestoneRecord={ym:record.ym,age:record.age};storage.set(key,JSON.stringify(store.doc));saves++;listeners.forEach(fn=>fn('change'));return true;}};
-  const ctx=vm.createContext({Date:SystemDate,document,assetStore:store,splitNotices:{initialize(){}},crypto:require('node:crypto').webcrypto,
+  const leave=[];
+  const ctx=vm.createContext({Date:SystemDate,document,...(realStore?{pageLeave:{register:h=>leave.push(h)}}:{assetStore:store}),splitNotices:{initialize(){}},crypto:require('node:crypto').webcrypto,
     localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,String(v))},
-    addEventListener:(name,fn)=>events.set(`window:${name}`,fn),setInterval:(fn,ms)=>intervals.push({fn,ms}),setTimeout:fn=>{timers.push(fn);return timers.length;},
-    location:{hash:'#savings'},history:{replaceState(){}},scrollTo(){}});
-  vm.runInContext(source,ctx);flush();
+    addEventListener:(name,fn)=>events.set(`window:${name}`,fn),setInterval:(fn,ms)=>intervals.push({fn,ms}),clearTimeout(){},setTimeout:fn=>{timers.push(fn);return timers.length;},
+    location:{hash:`#${tab}`},history:{replaceState(){}},scrollTo(){}});
+  vm.runInContext(realStore?realSource:source,ctx);flush();
   const buttons=()=>view.querySelectorAll('[data-savings-year]');
-  return {ctx,document,storage,events,node,store,flush,emit:type=>listeners.forEach(fn=>fn(type)),inputs:()=>view.querySelectorAll('input'),html:()=>view.innerHTML.replace(/ data-savings-result="[^"]*"/g,''),saves:()=>saves,
+  return {ctx,document,storage,events,node,store,leave,flush,emit:type=>listeners.forEach(fn=>fn(type)),inputs:()=>view.querySelectorAll('input'),html:()=>view.innerHTML.replace(/ data-savings-result="[^"]*"/g,''),saves:()=>saves,
     setYear:y=>now=new Date(y,0,1).getTime(),render:()=>ctx.renderSavings(),tick:()=>intervals.find(i=>i.ms===60000).fn(),
     click:y=>buttons().find(b=>Number(b.dataset.savingsYear)===y).onclick(),
     state:()=>buttons().map(b=>[Number(b.dataset.savingsYear),b.getAttribute('aria-expanded')==='true',!node(b.getAttribute('aria-controls')).hidden])};
@@ -957,3 +965,43 @@ test('저축 남은 금액 단위와 CSS 계약: 남은 금액 끝의 원을 통
 });
 
 
+
+test('실제 저축 입력과 저장 경로는 change 전 이탈을 지키고 저장·원복하면 해제한다',()=>{
+  const data=fixture();
+  data.savings.scenarios[0].note='첫 줄\r\n다음 줄';
+  delete data.savings.scenarios[0].giving;
+  const h=setup(data,2026,null,{realStore:true}),guard=h.leave[0];
+  h.node('savingsTabAssumptions').click();
+  const salary=paramInput(h,'salary'),note=h.document.querySelector('[data-param="note"]');
+  assert.ok(salary&&note);
+  assert.equal(guard.unpersisted(),false);
+  salary.focus();salary.value='100.00';assert.equal(guard.unpersisted(),false,'같은 금액의 형식 차이');
+  salary.value='0';assert.equal(guard.unpersisted(),true);
+  assert.equal(JSON.parse(h.storage.get(key)).savings.scenarios[0].salary,100);
+  salary.blur();assert.equal(JSON.parse(h.storage.get(key)).savings.scenarios[0].salary,0);
+  assert.equal(guard.unpersisted(),false);
+  note.focus();const before=note.value;note.value='새 메모';assert.equal(guard.unpersisted(),true);
+  const growth=paramInput(h,'growth');growth.value='5';growth.onchange();
+  assert.equal(guard.unpersisted(),true,'다른 값을 저장하며 재바인딩해도 남은 메모를 보호한다');
+  note.value=before;assert.equal(guard.unpersisted(),false,'다른 값으로 갱신된 올해 사용금액은 초안이 아니다');
+  note.value='다른 줄';note.blur();assert.equal(guard.unpersisted(),false);
+  const rate=paramInput(h,'growth');rate.focus();rate.value='5.00';
+  assert.equal(guard.unpersisted(),false,'부호를 입력하는 퍼센트 칸도 같은 숫자면 경고하지 않는다');
+  const age=paramInput(h,'giving');age.focus();assert.equal(age.value,'');age.validity.badInput=true;
+  assert.equal(guard.unpersisted(),true,'숫자를 끝내기 전 브라우저가 빈 값으로 노출하는 경우');
+  age.validity.badInput=false;assert.equal(guard.unpersisted(),false);
+});
+
+test('실제 배분 메모 입력은 change 전과 저장·원복 뒤를 구분한다',()=>{
+  const data={...fixture(),allocation:{savedAt:'2026-01-01',groups:[],classes:[],cash:[],memo:'첫 줄\r\n다음 줄'}};
+  const h=setup(data,2026,null,{realStore:true,tab:'strategy'}),guard=h.leave[0];
+  const memo=h.node('allocMemo');
+  assert.equal(memo.tagName,'TEXTAREA');
+  assert.equal(guard.unpersisted(),false);
+  memo.focus();const before=memo.value;
+  memo.value='바뀐 메모';assert.equal(guard.unpersisted(),true);
+  memo.value=before;assert.equal(guard.unpersisted(),false);
+  memo.value='저장할 메모';memo.blur();
+  assert.equal(JSON.parse(h.storage.get(key)).allocation.memo,'저장할 메모');
+  assert.equal(guard.unpersisted(),false);
+});

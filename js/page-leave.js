@@ -33,7 +33,9 @@ const pageLeave = (()=>{
     try{return readQueue()[id]===1;}catch{return false;}
   }
   const dirty=()=>handlers.some(h=>(h.dirty||h.pending)?.());
-  const syncing=()=>localSaves>0||handlers.some(h=>h.syncing?.());
+  const remoteSyncing=()=>handlers.some(h=>h.syncing?.());
+  const syncing=()=>localSaves>0||remoteSyncing();
+  const modalWaitKind=()=>localSaves>0?"local":!offline&&remoteSyncing()?"remote":null;
   // Web Lock 취득을 기다리는 동안에는 성공·실패 어느 쪽도 확정되지 않았다.
   // 동기 반환의 계약을 그대로 두고, 실제 비동기 기기 쓰기만 대기 수에 포함한다.
   function trackLocalSave(result){
@@ -93,7 +95,7 @@ const pageLeave = (()=>{
   }
   document.addEventListener("click",event=>{
     if(event.defaultPrevented||event.button!==0)return;
-    if(!offline&&syncing()){
+    if(modalWaitKind()){
       const dialog=event.target.closest?.("dialog[open]");
       if(dialog){
         const control=event.target.closest?.(closeControls);
@@ -134,7 +136,7 @@ const pageLeave = (()=>{
     "#closeSaves","button[formmethod=dialog]"
   ].join(",");
   const openOrder=[];
-  let guard=null;
+  let guard=null,waitKind=null;
   let offline=typeof navigator==="object"&&navigator.onLine===false;
   let expiredDialogs=new WeakSet();
   const modal=node=>node?.matches?.("dialog");
@@ -175,33 +177,35 @@ const pageLeave = (()=>{
     if(guard!==g)return;
     g.expired=true;expiredDialogs.add(g.dialog);
     g.force?.remove();g.force=null;g.notice.hidden=false;
-    g.message.textContent="동기화가 지연되고 있습니다. 지금 닫아도 이 기기에 저장된 변경분은 다음 접속 시 다시 동기화됩니다.";
+    g.message.textContent=g.kind==="local"
+      ?"이 기기 저장이 지연되고 있습니다. 아직 이 기기에 저장되지 않은 변경이 있습니다."
+      :"동기화가 지연되고 있습니다. 지금 닫아도 이 기기에 저장된 변경분은 다음 접속 시 다시 동기화됩니다.";
     guardButton(g,"지금 닫기",false);
   }
-  function activate(dialog){
+  function activate(dialog,kind){
     const notice=document.createElement("div");
     notice.className="page-leave-toast";notice.hidden=true;
     const message=document.createElement("p");
     message.setAttribute("role","status");message.setAttribute("aria-live","polite");message.setAttribute("aria-atomic","true");
-    notice.append(message);dialog.append(notice);
-    const g={dialog,notice,message,attempts:0,expired:false,force:null,forceReady:false,forceTimer:null,delay:null};
+    notice.append(message);(dialog.querySelector?.("[data-page-leave-notice]")||dialog).append(notice);
+    const g={dialog,kind,notice,message,attempts:0,expired:false,force:null,forceReady:false,forceTimer:null,delay:null};
     guard=g;
     if(expiredDialogs.has(dialog)){expire(g);return;}
     g.forceTimer=setTimeout(()=>{g.forceReady=true;if(!g.notice.hidden)showForce(g);},3000);
     g.delay=setTimeout(()=>expire(g),8000);
   }
   function notifySyncState(){
-    const active=!offline&&syncing();
-    if(!active)expiredDialogs=new WeakSet();
-    const top=topDialog(),dialog=top&&!excluded.has(top.id)&&active?top:null;
-    if(guard?.dialog===dialog)return;
+    const kind=modalWaitKind();
+    if(kind!==waitKind){waitKind=kind;expiredDialogs=new WeakSet();}
+    const top=topDialog(),dialog=top&&!excluded.has(top.id)&&kind?top:null;
+    if(guard?.dialog===dialog&&guard.kind===kind)return;
     clearGuard();
-    if(dialog)activate(dialog);
+    if(dialog)activate(dialog,kind);
   }
   function closeAttempt(){
     const g=guard;
     g.notice.hidden=false;
-    if(!g.attempts)g.message.textContent="동기화 중… 완료되면 닫을 수 있습니다.";
+    if(!g.attempts)g.message.textContent=g.kind==="local"?"이 기기에 저장 중… 완료되면 닫을 수 있습니다.":"동기화 중… 완료되면 닫을 수 있습니다.";
     if(++g.attempts>1||g.forceReady)showForce(g);
   }
   function blockClose(event,dialog){
@@ -247,5 +251,6 @@ const pageLeave = (()=>{
   addEventListener("pageshow",event=>{if(event.persisted){waitId++;clearWaiting();assignEpoch++;internalAssign=false;clearGuard();expiredDialogs=new WeakSet();}});
   return {register:handler=>{handlers.push(handler);notifySyncState();},wait:runWaiting,
     markPending:(scope,repo)=>writePending(scope,repo,true),
-    clearPending:(scope,repo)=>writePending(scope,repo,false),hasPending,notifySyncState,trackLocalSave};
+    clearPending:(scope,repo)=>writePending(scope,repo,false),hasPending,notifySyncState,trackLocalSave,
+    blockLocalClose:(event,dialog)=>localSaves>0&&blockClose(event,dialog)};
 })();
