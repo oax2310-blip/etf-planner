@@ -49,8 +49,11 @@ function finishInstallmentEditor(editor,event){
     saveInstallmentLocal(); // 직전 실패로 메모리에만 남은 조건도 완료에서 재시도할 수 있다.
   const job=installmentWrite;
   const finish=ok=>{
-    if(!ok||!editor.open||editor!==el(installmentSettingsPanelId)||session.revision!==revision||job!==installmentWrite)return;
-    if(typeof assetStore==="object"&&(assetStore.installmentInputDraft?.()||assetStore.installmentUnpersisted?.()))return;
+    if(!editor.open||editor!==el(installmentSettingsPanelId)||session.revision!==revision||job!==installmentWrite)return;
+    const store=typeof assetStore==="object"?assetStore:null;
+    if(store?.installmentInputDraft?.())return;
+    // 이미 기기에 있는 값으로 원복했다면 불필요한 재쓰기의 실패로 창을 막지 않는다.
+    if(store?.installmentUnpersisted ? store.installmentUnpersisted() : !ok)return;
     if(typeof pageLeave==="object"&&pageLeave.blockLocalClose?.(event,editor))return;
     editor.close();
   };

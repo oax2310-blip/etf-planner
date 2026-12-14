@@ -5,9 +5,9 @@ const vm=require('node:vm');
 const code=fs.readFileSync(require('node:path').join(__dirname,'../js/assets-installments.js'),'utf8');
 
 function fixture(){
-  let durable=10,opened;
+  let durable=10,opened,draft=false,anotherWriting=false;
   const doc={installments:{price:10}},writes=[];
-  const assetStore={installmentUnpersisted:()=>doc.installments.price!==durable};
+  const assetStore={installmentUnpersisted:()=>doc.installments.price!==durable,installmentInputDraft:()=>draft};
   function editor(){
     const handlers=new Map(),label={textContent:''};
     const dialog={open:true,closed:0,label,
@@ -18,7 +18,7 @@ function fixture(){
     return dialog;
   }
   opened=editor();
-  const context=vm.createContext({doc,assetStore,el:()=>opened,
+  const context=vm.createContext({doc,assetStore,el:()=>opened,pageLeave:{blockLocalClose:()=>anotherWriting},
     saveSection(section){
       assert.equal(section,'installments');
       const intended=doc.installments.price;
@@ -26,7 +26,8 @@ function fixture(){
     }});
   const f=vm.runInContext(code+'\n({saveInstallmentLocal,finishInstallmentEditor,installmentSaveLabel})',context);
   return {...f,opened,writes,doc,openAnother:()=>opened=editor(),replaceDraft:value=>{doc.installments.price=value;},
-    done:(node=opened)=>f.finishInstallmentEditor(node,{}),durable:()=>durable};
+    done:(node=opened)=>f.finishInstallmentEditor(node,{}),durable:()=>durable,
+    draft:value=>{draft=value;},anotherWriting:value=>{anotherWriting=value;}};
 }
 test('할부 저장과 완료: 저장 성공 뒤 처음 요청으로 닫고 성공 전에는 저장됐다고 표시하지 않는다',async()=>{
   const h=fixture();h.replaceDraft(12);
@@ -67,5 +68,22 @@ for(const variant of ['같은 창을 다시 열기','새 창','입력 추가','�
     h.writes[0].finish(true);await save;await done;
     assert.equal(current.open,true);
     if(later){assert.equal(h.installmentSaveLabel(),'이 기기에 저장 중…');h.writes[1].finish(true);await later;assert.equal(h.durable(),13);}
+  });
+}
+
+for(const block of ['없음','다른 초안','다른 로컬 쓰기']){
+  test('할부 쓰기 실패 뒤 실제 기기 값으로 원복한 완료: '+block,async()=>{
+    const h=fixture();h.replaceDraft(12);
+    const save=h.saveInstallmentLocal(),firstDone=h.done();
+    h.writes[0].finish(false);await save;await firstDone;
+    assert.equal(h.opened.open,true,'다른 값의 저장 실패는 닫지 않음');
+    h.replaceDraft(10);
+    const retry=h.saveInstallmentLocal(),done=h.done();
+    if(block==='다른 초안')h.draft(true);
+    if(block==='다른 로컬 쓰기')h.anotherWriting(true);
+    h.writes[1].finish(false);assert.equal(await retry,false);await done;
+    assert.equal(h.durable(),10);
+    assert.equal(h.opened.open,block!=='없음');
+    if(block==='없음')assert.equal(h.opened.label.textContent,'이 기기에 저장됨');
   });
 }

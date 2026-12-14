@@ -710,9 +710,9 @@ async function flushAssets({keepalive=false}={}){
 // change로 확정하는 입력을 렌더 시 표시값에 연결한다. 재바인딩만으로는
 // 아직 확정하지 않은 값을 기준으로 삼지 않으며, DOM에서 없어진 입력은 보지 않는다.
 const assetInputDrafts=new WeakMap();
-function trackInputDraft(input,{numeric=false,parse,reset=false}={}){
+function trackInputDraft(input,{numeric=false,parse,equal,reset=false}={}){
   if(reset||!assetInputDrafts.has(input)){
-    assetInputDrafts.set(input,{value:input.value,numeric,parse});
+    assetInputDrafts.set(input,{value:input.value,numeric,parse,equal});
     input.setAttribute("data-asset-input-draft","");
   }
 }
@@ -721,8 +721,12 @@ function assetInputDraft(){
   for(const input of fields){
     if(input.disabled||input.readOnly||!assetInputDrafts.has(input))continue;
     if(input.validity?.badInput)return true;
-    const {value:before,numeric,parse}=assetInputDrafts.get(input),value=input.value;
-    if(value===before||parse&&parse(value)===parse(before))continue;
+    const {value:before,numeric,parse,equal}=assetInputDrafts.get(input),value=input.value;
+    if(value===before)continue;
+    if(parse){
+      const a=parse(value),b=parse(before);
+      if(equal?equal(a,b):a===b)continue;
+    }
     if(numeric&&input.validity?.valid){
       const amount=moneyInputNumber(value);
       if(amount!==null&&amount===moneyInputNumber(before))continue;

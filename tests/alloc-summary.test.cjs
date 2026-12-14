@@ -751,3 +751,29 @@ test('두 배분 탭의 합계 입력은 처음 등록하며 저장 가능한 ch
     assert.equal(h.store.doc.allocation.total,1200);
   }
 });
+
+test('총자산의 같은 억·만원·원 표기는 두 탭에서 초안이나 새 저장이 아니고 1원 차이는 유지한다',()=>{
+  for(const tab of ['alloc','strategy']){
+    const state=alloc({total:10009});
+    let h,options,saves=0;
+    page(state,null,'#'+tab,{capture:x=>{h=x;},trackInputDraft:(_input,opts)=>{if(opts?.parse)options=opts;}});
+    const input=h.node('allocTotal');
+    input.parentNode={dataset:{}};input.setCustomValidity=()=>{};
+    h.store.saveSection=()=>{saves++;return true;};
+    const same=(a,b)=>options.equal(options.parse(a),options.parse(b));
+    for(const value of ['1.0009억','100,090,000원','1억 9만원','10,009만원']){
+      assert.equal(same(value,'10,009만원'),true,tab+' '+value);
+      input.value=value;input.onchange();
+      assert.equal(state.allocation.total,10009);
+    }
+    assert.equal(saves,0);
+    assert.equal(same('100,090,001원','1.0009억'),false);
+    assert.equal(same('1원',''),false);
+    assert.equal(same('0',''),true);
+    assert.equal(same('잘못된 값',''),false);
+    assert.equal(same('99,999,999,999원','99,999,999,998원'),false);
+    input.value='100090001원';input.onchange();
+    assert.equal(saves,1);
+    assert.equal(state.allocation.total,10009.0001);
+  }
+});

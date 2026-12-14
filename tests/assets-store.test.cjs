@@ -1505,19 +1505,22 @@ test('실패한 배분 메모와 저축 계획을 원복하면 구역 저장 시
 });
 
 test('배분 합계 초안은 표시 단위가 아니라 저장할 기준 총자산으로 이탈을 판단한다',()=>{
-  const initial=fake();initial.allocation.total=12000;
+  const initial=fake();initial.allocation.total=10009;
   const h=setup(initial),handler=h.leave[0];
-  const input={value:'1억 2,000만원',setAttribute(){},validity:{valid:true}};
+  const input={value:'1억 9만원',setAttribute(){},validity:{valid:true}};
   h.context.document.querySelectorAll=selector=>selector==='[data-asset-input-draft]'?[input]:[];
+  const readAssets=fs.readFileSync(path.join(root,'js/assets.js'),'utf8');
+  const equalSource=readAssets.slice(readAssets.indexOf('function sameAllocationTotal('),readAssets.indexOf('function renderAlloc('));
+  const equal=vm.runInContext(equalSource+'\nsameAllocationTotal',h.context);
   const parse=vm.runInContext('value=>{const n=parseAllocationTotal(value);return Number.isNaN(n)?n:plus(n);}',h.context);
-  h.store.trackInputDraft(input,{parse});
-  for(const same of ['12000','120,000,000원','1억 2000만']){input.value=same;assert.equal(handler.unpersisted(),false,same);}
-  for(const change of ['12001','0','','잘못된 값']){input.value=change;assert.equal(handler.dirty(),true,change);}
-  input.value='12001';h.store.trackInputDraft(input,{parse});
+  h.store.trackInputDraft(input,{parse,equal});
+  for(const same of ['10009','100,090,000원','1.0009억','1억 9만']){input.value=same;assert.equal(handler.unpersisted(),false,same);}
+  for(const change of ['100,090,001원','0','','잘못된 값']){input.value=change;assert.equal(handler.dirty(),true,change);}
+  input.value='100090001원';h.store.trackInputDraft(input,{parse,equal});
   assert.equal(handler.dirty(),true,'재바인딩은 아직 확정하지 않은 값을 기준으로 삼지 않음');
-  input.value='1억 2,000만원';assert.equal(handler.dirty(),false);
+  input.value='1억 9만원';assert.equal(handler.dirty(),false);
   input.value='0';h.store.doc.allocation.total=null;
-  h.store.trackInputDraft(input,{parse,reset:true});assert.equal(h.store.saveSection('allocation'),true);
+  h.store.trackInputDraft(input,{parse,equal,reset:true});assert.equal(h.store.saveSection('allocation'),true);
   assert.equal(handler.dirty(),false);
   input.value='';assert.equal(handler.unpersisted(),false,'해제된 기준은 0과 빈칸이 같음');
 });
