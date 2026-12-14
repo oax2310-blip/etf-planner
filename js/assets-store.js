@@ -101,8 +101,10 @@ function acceptTrade(draft){
 const mergeWithPurchaseHistory=(...args)=>typeof purchaseHistory==="object"?purchaseHistory.merge(...args):mergeAssets(...args);
 function mergeLocalAssets(mine,other,split,otherPlanner=plannerRaw()){
   const prepared=tradeDraft?.name===A_KEY&&split, before=prepared?split.before:parseJson(lastPlannerRaw,null);
-  const proof=typeof linkedRecords==="object"?linkedRecords.detachedSplitProof?.(
-    {planner:before,assets:lastLocal},{planner:prepared?split.after:before,assets:mine},
+  const proof=typeof linkedRecords==="object"?linkedRecords.detachedSaleTransition?.(
+    {planner:before,assets:lastLocal},
+    // 구역 저장은 원본이 준비되기 전에 호출된다. 명시 분할 쌍이 없으면 이쪽에는 원장 보존·취소만 허용한다.
+    {planner:prepared?split.after:null,assets:mine},
     {planner:parseJson(otherPlanner,null),assets:other}):null;
   try{return mergeWithPurchaseHistory(mine,other,lastLocal,undefined,proof);}
   catch(error){setLocalSaveFailed(true);setAssetSync("error",error.message);return null;}
@@ -544,7 +546,7 @@ async function syncAssetRecords(cfg,skipPrices){
     }
     aSync.remote={repo:cfg.repo,doc:A};
     if(!base&&A&&differing(local,A).length){aSync.choice=true;setAssetSync("choose");return null;}
-    result=mergeWithPurchaseHistory(local,A,base,undefined,linkedRecords.detachedSplitProof?.(
+    result=mergeWithPurchaseHistory(local,A,base,undefined,linkedRecords.detachedSaleTransition?.(
       {planner:plannerBase,assets:base},{planner:localPlanner,assets:local},{planner:remote.planner,assets:A}));
     if(!skipPrices&&result.doc.allocation&&fillBases(result.doc.allocation,visiblePrices())){
       result.doc.allocation.savedAt=new Date().toISOString();
@@ -653,7 +655,7 @@ function absorbLocal(){
     return false;
   }
   const raw=assetRaw(),peerPlanner=plannerRaw(),incoming=cleanAssets(parseJson(raw,null));
-  if(!incoming||JSON.stringify(incoming)===JSON.stringify(lastLocal)){lastRaw=raw;return false;}
+  if(!incoming||peerPlanner===lastPlannerRaw&&JSON.stringify(incoming)===JSON.stringify(lastLocal)){lastRaw=raw;return false;}
   const merged=mergeLocalAssets(doc,incoming,null,peerPlanner);
   if(!merged)return false;
   keepMerged(merged);doc=JSON.parse(JSON.stringify(merged.doc));

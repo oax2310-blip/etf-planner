@@ -1287,9 +1287,9 @@ const linkedRecords=(()=>{
       started=performance.now();
     }
   }
-  // 삭제 계좌의 원장 변경은 기준 스냅샷에서 같은 출처의 실제 분할을 재생해 증명한다.
+  // 삭제 계좌의 원본·반영은 기기별 한 쌍이다. 달라진 쌍은 같은 출처의 실제 분할을 재생해 증명한다.
   // 이력은 적용 후보만 알려 준다. 기록에 적힌 수량이나 출처를 근거로 계산하지 않는다.
-  function detachedSplitProof(base,local,remote){
+  function detachedSaleTransition(base,local,remote){
     const same=(a,b)=>JSON.stringify(a??null)===JSON.stringify(b??null);
     const cached=[new Map(),new Map()], sides=[local,remote];
     function replay(key,side,id,after){
@@ -1334,22 +1334,32 @@ const linkedRecords=(()=>{
       return visit(initial,0);
     }
 
-    function projection(pair,key,id){
-      const record=trades(pair)[key], source=record&&target(pair?.planner,key);
-      const fill=source?.value[1], execution=fill?.execution;
-      const rows=record?.items?.filter(row=>row.id===id);
-      if(!fill||rows?.length!==1)return null;
-      // 직접 매도의 옛 체결에는 execution 행이 없다. 같은 회차의 원본 체결 전체를 대조한다.
-      if(!execution)return [record.at??null,record,[source.ticker,source.value]];
-      const originals=execution.group?execution.rows?.filter(row=>row.targetId===id):execution.targetId===id?[execution]:[];
-      return originals?.length===1?[record.at??null,rows[0],originals[0]]:null;
+    function archivedSource(pair,key,id){
+      const source=target(pair?.planner,key), fill=source?.value[1], execution=fill?.execution;
+      if(!fill)return null;
+      // 직접 매도는 계좌별 execution이 없는 옛 형식이므로 기준 ETF와 회차 체결을 함께 비교한다.
+      if(!execution)return ["direct",source.ticker,source.value];
+      return execution.group?["group",execution.rows?.filter(row=>row.targetId===id)??[]]:
+        ["single",execution.targetId===id?execution:null];
     }
-    return (side,key,id)=>{
-      const source=sides[side], before=projection(base,key,id), after=projection(source,key,id);
-      if(!before||!after||!same(before[0],after[0]))return false;
+    function projection(pair,key,id){
+      const record=trades(pair)[key], original=archivedSource(pair,key,id);
+      const rows=record?.items?.filter(row=>row.id===id);
+      if(!original||rows?.length!==1)return null;
+      return [record.at??null,original[0]==="direct"?record:rows[0],original];
+    }
+    return (side,key,id,sameReceipt)=>{
+      const current=sides[side];
+      const paired=!!base?.planner&&!!current?.planner;
+      const recorded=trades(current)[key];
+      if(!recorded)return !paired||!target(current.planner,key)?.value.some(Boolean)?"cancelled":null;
+      if(sameReceipt&&(!paired||same(archivedSource(base,key,id),archivedSource(current,key,id))))return "kept";
+      if(!paired)return null;
+      const before=projection(base,key,id), after=projection(current,key,id);
+      if(!before||!after||!same(before[0],after[0]))return null;
       const cache=cached[side], entry=JSON.stringify([key,id]);
-      if(!cache.has(entry))cache.set(entry,replay(key,source,id,after));
-      return cache.get(entry);
+      if(!cache.has(entry))cache.set(entry,replay(key,current,id,after));
+      return cache.get(entry)?"split":null;
     };
   }
   function overlap(local,remote,base){
@@ -1392,5 +1402,5 @@ const linkedRecords=(()=>{
         return choices;
       }};
   }
-  return {overlap,assertPaired,assertPairedForSync,tradeEditInAssets,groupEditInAssets,splitEditedAmounts,detachedSplitProof};
+  return {overlap,assertPaired,assertPairedForSync,tradeEditInAssets,groupEditInAssets,splitEditedAmounts,detachedSaleTransition};
 })();
