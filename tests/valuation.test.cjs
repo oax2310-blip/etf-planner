@@ -873,3 +873,17 @@ test('로컬·원격 저장 실패를 따로 표시하고 둘 다 실패한 입�
     else assert.equal(h.leave[0].dirty(),false);
   });
 });
+
+test('가정 저장 목록 또는 삭제 표식만 기기에 못 쓴 원격 성공도 두 위치에 알린다',async t=>{
+  for(const key of [LIST,DELETED])await t.test(key,async()=>{
+    const server=githubServer(),h=page({server,storage:connectedStorage()});await h.ready();
+    const set=h.context.localStorage.setItem;
+    h.context.localStorage.setItem=(k,v)=>{if(k===key)throw Error('QuotaExceededError');return set(k,v);};
+    h.adjust('robotM',120);h.flush();await h.sync();
+    assert.equal(h.stored(CURRENT).values.robotM,120);assert.equal(server.data().current.values.robotM,120);
+    const text=h.el('scenarioSyncStatus').textContent;
+    assert.match(text,/원격 동기화 완료.*이 기기에 저장 안 됨/);
+    assert.equal(h.el('saveState').textContent,text);
+    assert.equal(h.leave[0].dirty(),false);
+  });
+});

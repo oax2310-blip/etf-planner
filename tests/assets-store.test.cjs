@@ -1413,3 +1413,16 @@ test('자산 화면은 503 응답 전에 온 온라인 복구를 기록하고 �
   assert.equal(server.puts.length,2);assert.deepEqual(server.keepalives,[true,true]);
   assert.equal(server.doc.allocation.groups[0].items[0].target,53);assert.equal(handler.pending(),false);
 });
+
+test('보이는 자산 조회 도중 숨기면 최초 충돌 선택은 화면 복귀까지 보류한다',async()=>{
+  const other=fake();other.allocation.groups[0].items[0].target=64;
+  const {h,server}=assetLeaveHarness({base:false,remote:other});
+  let release;
+  server.hold=()=>new Promise(resolve=>release=resolve);
+  const first=h.store.sync();await waitFor(()=>!!release);
+  h.context.document.hidden=true;release();await first;
+  assert.equal(h.store.status.choice,false);
+  assert.equal(server.puts.length,0);
+  h.context.document.hidden=false;await h.store.sync();
+  assert.equal(h.store.status.choice,true);
+});

@@ -128,7 +128,7 @@ function scheduleSync(delay=1500){
   if(!sync.localFailed&&dataSnapshot()!==sync.base)markPlannerPending();
   if(sync.blocked||!plannerOnline())return;
   clearPlannerTimer();
-  sync.timer=setTimeout(()=>{sync.timer=null;syncNow();},delay);
+  sync.timer=setTimeout(()=>{sync.timer=null;syncNow(false,document.hidden?{keepalive:true}:undefined);},delay);
 }
 // 같은 브라우저의 여러 페이지(탭·창·뒤로 가기로 복원한 화면·알림으로 다시 연 화면)는 state를 따로 들고 기기 기록(STORAGE_KEY)과 동기화 기준(SYNC_BASE_KEY)은 함께 쓴다.
 // 옛 state를 가진 페이지가 그대로 덮어쓰면 다른 페이지의 체결·알림 삭제가 기기 기록에서 사라지고, 다음에 열 때 더 새 동기화 기준과 비교해 이 기기에서 지운 수정으로 보고
@@ -764,13 +764,15 @@ function installRecords(cfg,next,expected,assetMerge){
     return true;
   });
 }
+// 요청 옵션은 시작 시 정하되, 별도 조회나 선택을 띄울 수 있는지는 사용하는 순간 다시 판단한다.
+const plannerForeground=options=>options?.keepalive!==true&&!document.hidden;
 function syncPlannerRecords(beforePriceCollection=false,skipPrices=false,options){
   if(!connected()||sync.blocked||!plannerOnline())return;
   if(sync.running)return sync.running;
   if(priceRefreshBusy&&beforePriceCollection!==true){sync.again=true;return;}
   const revision=plannerConnectionRevision,cfg={repo:sync.repo,token:sync.token},same=()=>revision===plannerConnectionRevision&&sync.repo===cfg.repo&&sync.token===cfg.token;
   cfg.current=same;
-  const background=options?.keepalive===true;
+  const priceWork=()=>!skipPrices&&plannerForeground(options);
   sync.busy=true;sync.again=false;sync.failed=false;sync.waitTyping=false;clearPlannerTimer();
   sync.running=Promise.resolve().then(async()=>{
     syncStatus("동기화 확인 중…");assetStore.recordsStatus("busy");
@@ -780,7 +782,7 @@ function syncPlannerRecords(beforePriceCollection=false,skipPrices=false,options
       return recordsSync.stamp();
     });
     const opening=await capture();
-    if(!skipPrices){
+    if(priceWork()){
       const [pricesChanged]=await Promise.all([
         readPrices(false,opening[0]),
         typeof readPushConfig==="function"?readPushConfig(opening[0]):null,
@@ -801,7 +803,7 @@ function syncPlannerRecords(beforePriceCollection=false,skipPrices=false,options
       const remote={planner:raw.planner,assets:cleanAssets(raw.assets)};
       if(!remote.planner){
         const last=localStorage.getItem(LAST_REPO_KEY);
-        if(last&&last!==cfg.repo&&background)return null; // 새 저장소 동의는 보이는 화면에서만 받는다.
+        if(last&&last!==cfg.repo&&!plannerForeground(options))return null; // 새 저장소 동의는 보이는 화면에서만 받는다.
         if(last&&last!==cfg.repo&&!confirm(`이전에 쓰던 저장소(${last})와 다릅니다. 이 기기 기록을 ${cfg.repo}에 새로 저장할까요?`)){
           sync.blocked=true;syncStatus("다른 저장소 확인 전 · 이 기기에만 저장 중");return null;
         }
@@ -820,7 +822,7 @@ function syncPlannerRecords(beforePriceCollection=false,skipPrices=false,options
       const overlaps=[...(merged?.conflicts||[]),...units.conflicts];
       let side;
       if(noPlannerBase||initialAssets||overlaps.length){
-        if(background){syncStatus("기록 차이 확인 필요 · 다음 접속에서 다시 확인합니다.");return null;}
+        if(!plannerForeground(options)){syncStatus("기록 차이 확인 필요 · 다음 접속에서 다시 확인합니다.");return null;}
         if(holdForTyping())return null;
         sync.blocked=true;syncStatus("기록 차이 확인 필요 · 자동 저장 대기");
         side=await chooseConflict(l,r||l,overlaps);
@@ -848,7 +850,7 @@ function syncPlannerRecords(beforePriceCollection=false,skipPrices=false,options
         const allocation=chosen.assets?.allocation;
         if(allocation)assetMerge.doc.allocation=assetContent({allocation}).allocation;else delete assetMerge.doc.allocation;
       }
-      if(!skipPrices&&assetMerge.doc.allocation&&fillBases(assetMerge.doc.allocation,assetStore.prices))assetMerge.doc.allocation.savedAt=new Date().toISOString();
+      if(priceWork()&&assetMerge.doc.allocation&&fillBases(assetMerge.doc.allocation,assetStore.prices))assetMerge.doc.allocation.savedAt=new Date().toISOString();
       const changesLocal=!recordsSync.same(L.planner,planner)||!recordsSync.same(L.assets,assetMerge.doc);
       if(changesLocal&&holdForTyping())return null;
       const next={planner,assets:assetMerge.doc};
@@ -889,17 +891,17 @@ async function syncNow(beforePriceCollection=false,options){
     if(!sync.checked){await checkRepo(expected);if(!same())return;}
     const {sha,snapshot:raw}=await readRemote(expected);if(!same())return;
     verify();
-    if(await readPrices(false,expected))sync.redraw=true;
+    if(plannerForeground(options)&&await readPrices(false,expected))sync.redraw=true;
     if(!same())return;
     verify();
-    if(typeof readPushConfig==="function")await readPushConfig(expected);
+    if(plannerForeground(options)&&typeof readPushConfig==="function")await readPushConfig(expected);
     if(!same())return;
     verify();
-    if(typeof readAlertHistory==="function")await readAlertHistory(expected);
+    if(plannerForeground(options)&&typeof readAlertHistory==="function")await readAlertHistory(expected);
     if(!same())return;
     verify();absorbPlanner();
     const prices=plannerPricesForRecords(repo);
-    if(fillPrices(state,prices)){
+    if(plannerForeground(options)&&fillPrices(state,prices)){
       try{await storePlanner(state,true,expected);setLocalSaveFailed(false);}catch(error){if(error.stale||!current())throw error;console.error(error);setLocalSaveFailed(true);}
       sync.redraw=true;
     }
@@ -914,6 +916,7 @@ async function syncNow(beforePriceCollection=false,options){
     if(remote===local)await settle(local);
     else if(remote===null){
       const last=localStorage.getItem(LAST_REPO_KEY);
+      if(last&&last!==repo&&!plannerForeground(options))return;
       if(last&&last!==repo&&!confirm(`이전에 쓰던 저장소(${last})와 다릅니다. 이 기기 기록을 ${repo}에 새로 저장할까요?`)){
         sync.blocked=true;syncStatus("다른 저장소 확인 전 · 이 기기에만 저장 중");return;
       }
@@ -930,6 +933,7 @@ async function syncNow(beforePriceCollection=false,options){
     }
     else{
       if(holdForTyping())return;
+      if(!plannerForeground(options)){syncStatus("기록 차이 확인 필요 · 다음 접속에서 다시 확인합니다.");return;}
       sync.blocked=true;syncStatus("기록 차이 확인 필요 · 자동 저장 대기");
       const choice=await chooseConflict(local,remote,merged?.conflicts);
       if(!same())return;verify();
