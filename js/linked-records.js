@@ -1322,6 +1322,58 @@ const linkedRecords=(()=>{
         ids.add(step.id);
       }
       const grouped=first.value[1].execution?.group===true;
+      const current=grouped?target(side.planner,key):null, currentExecution=current?.value[1]?.execution;
+      const liveIds=new Set((side.assets?.allocation?.groups||[]).flatMap(group=>(group.items||[]).map(item=>item.id)));
+      const eligibleIds=new Set((grouped?(first.value[1].execution.rows||[]):[]).map(row=>row.targetId).filter(id=>liveIds.has(id)));
+      const laterReceipt=trades(side)[key];
+      const previews=new Map();
+      function explainsLiveScope(pair,step,document,replayed){
+        if(!eligibleIds.size||currentExecution?.group!==true)return false;
+        if(!previews.has(step.id)){
+          const allocation={...side.assets?.allocation,trades:laterReceipt?{[key]:laterReceipt}:{}};
+          previews.set(step.id,splitPreview({plans:[current.owner],splitLog:latest},{allocation},step));
+        }
+        const executionRows=currentExecution.rows||[], receiptRows=laterReceipt?.items||[];
+        const priorReceipt=trades(pair)[key];
+        const replayRows=target(pair.planner,key)?.value[1]?.execution?.rows||[], priorItems=priorReceipt?.items||[];
+        const changesOf=(shown,doc)=>shown.items.filter(item=>item.document===doc).flatMap(item=>
+          item.trades.filter(trade=>trade.key===key).flatMap(trade=>trade.changes));
+        const latestPreview=previews.get(step.id);
+        const rows=document==="planner"?executionRows:receiptRows, oldRows=document==="planner"?replayRows:priorItems;
+        const field=document==="planner"?"targetId":"id", rowField=document==="planner"?"rows":"items";
+        const changes=changesOf(latestPreview,document);
+        const edited=row=>{
+          const id=row?.[field];
+          if(!eligibleIds.has(id)||rows.filter(other=>other[field]===id).length!==1)return false;
+          const prior=oldRows.filter(other=>other[field]===id);
+          return prior.length<2&&!same(prior[0],row);
+        };
+        if(changes.some(({path})=>path.at(-3)===rowField&&edited(rows[path.at(-2)])))return true;
+        if(document!=="assets")return false;
+        // 생존 계좌의 중간 편집 순서는 두 스냅샷에 없다. 증명하는 것은 금액이 아니라 분할 적용 범위다.
+        // 동일한 회차의 계좌 ID와 실제 분할 미리보기의 기록된 종목을 사용한다. 현재 연결 종목을 역적용하지 않는다.
+        const withoutReceipt=new Set(executionRows.filter(row=>{
+          const id=row.targetId;
+          return eligibleIds.has(id)&&row.qty===0&&
+            executionRows.filter(r=>r.targetId===id).length===1&&replayRows.filter(r=>r.targetId===id).length===1&&
+            !receiptRows.some(item=>item.id===id);
+        }).map(row=>row.targetId));
+        const affectedRows=(preview,source)=>changesOf(preview,"planner")
+          .filter(({path})=>path.at(-3)==="rows").map(({path})=>source[path.at(-2)]).filter(Boolean);
+        const historical=affectedRows(replayed,replayRows), latestRows=affectedRows(latestPreview,executionRows);
+        const canFill=row=>row.plannedQty>0||row.qty>0;
+        if([...historical,...latestRows].some(row=>withoutReceipt.has(row.targetId)&&canFill(row)))return true;
+
+        // 옛 총계에는 원장 행이 없는 삭제 계좌의 원본도 들어갈 수 있다. 같은 단위의 삭제 원본과
+        // 실제 반영 가능했던 생존 계좌가 함께 있을 때만 허용하며, 계좌별 재생 투영은 그대로 확인한다.
+        if(old?.qty>0)return false;
+        const omittedArchived=historical.some(row=>row.qty>0&&!liveIds.has(row.targetId)&&
+          !receiptRows.some(item=>item.id===row.targetId)&&!priorItems.some(item=>item.id===row.targetId));
+        const reverted=[...replayRows,...executionRows].some(row=>withoutReceipt.has(row.targetId)&&canFill(row));
+        return omittedArchived&&
+          (laterReceipt?.qty>0&&(rows.some(edited)||reverted)&&changes.some(({path})=>path.length===4&&path.at(-1)==="qty")||
+           !laterReceipt&&reverted);
+      }
       const initial={planner:{plans:[first.owner],splitLog:previous},assets:{allocation:{...base.assets?.allocation,trades:old?{[key]:old}:{}}}};
       let budget=512;
       const choices=(enabled,keys,step)=>!enabled||step.dismissed||Date.parse(step.appliedAt)<recordedAt?[false]:
@@ -1343,11 +1395,12 @@ const linkedRecords=(()=>{
             shown??=splitPreview(pair.planner,pair.assets,step);
             const skip=Object.fromEntries(shown.items.flatMap(item=>item.trades.filter(t=>t.key!==key).map(t=>[t.key,false])));
             const applied=applySplit(pair.planner,pair.assets,shown,{groups:{plans:p,allocation:false,trades:a},trades:skip});
-            if(applied.plannerTrades.includes(key)!==p)continue;
-            const assetChanged=applied.assetsTrades.includes(key);
-            // 통합 매도 이력은 회차 전체의 범위다. 기준에 없던 현행 계좌의 정정분만 바뀔 수도 있다.
-            // 선택하지 않은 원장에는 쓰지 않고, 삭제 계좌 행은 마지막에 실제 재생한 값과 대조한다.
-            if(assetChanged!==a&&!(grouped&&a&&!assetChanged))continue;
+            // 회차 전체를 선택했어도 기준 재생에는 없는 생존 계좌의 변경이 실제 미리보기에 있어야 예외를 인정한다.
+            // 미선택 쪽 쓰기와 삭제 계좌 투영은 별도 제한이며, 이 근거의 값은 기준 재생에 섞지 않는다.
+            const matchesScope=(selected,changed,document)=>selected===changed||
+              (selected&&!changed&&explainsLiveScope(pair,step,document,shown));
+            if(!matchesScope(p,applied.plannerTrades.includes(key),"planner")||
+              !matchesScope(a,applied.assetsTrades.includes(key),"assets"))continue;
             if(next({planner:withLog(applied.plannerData),assets:applied.assetsDoc}))return true;
           }catch{/* 실제 적용이 성립한 경로만 남긴다. */}
         }

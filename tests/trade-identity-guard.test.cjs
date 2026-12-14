@@ -8760,3 +8760,308 @@ test('6차: 회차 이력은 제외된 삭제 원장이나 수정된 출처를 �
     }
   }
 });
+
+test('시세·연결 종목이 갱신된 0주 계좌와 삭제 계좌의 연속 분할을 동기화한다',async t=>{
+  const loadSplit=ctx=>vm.runInContext(loadFile('split-adjust.js'),ctx);
+  for(const refreshed of ['price','ticker'])await t.test(refreshed,async()=>{
+    const item={...testAsset('c','111111',0),tradeTicker:refreshed==='price'?'777777':'069500'};
+    const h=makePlanHarness({realStorage:true,plans:[makeSellPlan('stable','111111')],alloc:testAllocation([
+      testAsset('a','111111',24),testAsset('b','111111',40),item,
+    ])});
+    h.ctx.recordPlanGroupFill(h.ctx.state.plans[0],0,new Map([['a',12],['b',3]]));
+    const base=readPair(h), row=(pair,id)=>pair[0].plans[0].fills[0].execution.rows.find(x=>x.targetId===id);
+    base[1].allocation.groups[0].items.shift();
+    base[1].allocation.trades[saleKey].at=splitAt;
+    assert.deepEqual([row(base,'c').qty,row(base,'c').plannedQty],[0,0]);
+    const beforeEdit=plain(base), third=beforeEdit[1].allocation.groups[0].items.find(x=>x.id==='c');
+    third.tradeTicker='777777';
+    const edit=openSplitPair(beforeEdit);
+    runTrade(edit,"priceData={...priceData,stocks:{...assetStore.prices.stocks,'777777':{kind:'국내',asOf:'2026-10-09',close:12000}}}");
+    edit.ctx.recordPlanGroupFill(edit.ctx.state.plans[0],0,new Map([['b',5]]));
+    const edited=readPair(edit);
+    assert.equal(row(edited,'b').qty,5);
+    assert.equal(row(edited,'c').ticker,'777777');
+    assert.equal(row(edited,'c').price,12000);
+    if(refreshed==='price')assert.equal(row(base,'c').price,null);
+    else assert.notEqual(row(base,'c').ticker,row(edited,'c').ticker);
+    const steps=[[1,2,{},'777777'],[1,2,{}]];
+    const result=applySplitSeq(splitRunner(),edited,steps,true,'zero-live');
+    assert.ok(result[0].splitLog[0].plannerTrades.includes(saleKey));
+    assert.ok(!result[0].splitLog[0].assetsTrades.includes(saleKey));
+    assert.equal(row(result,'a').qty,row(base,'a').qty*2);
+    assert.equal(row(result,'c').price,6000);
+    const ledger=pair=>pair[1].allocation.trades[saleKey].items.find(r=>r.id==='a');
+    async function verifyBoth(pair,expected){
+      const local=plain(pair);
+      local[1].savings={savedAt:'2026-11-24T00:00:00Z',actual:[{ym:'2026-11',amount:100}]};
+      const planner=await syncTradePair(pair,base,c=>loadSplit(c.ctx));
+      const assets=await syncAssetOnly(local,pair,base,loadSplit);
+      assert.equal(planner.server.published.length,expected,planner.h.nodes.syncStatus.textContent);
+      assert.equal(assets.server.published.length,expected,assets.status.message);
+      if(expected)for(const run of [planner,assets]){
+        const published=recordsFiles.map(run.server.record);
+        assert.deepEqual(row(published,'a'),row(result,'a'));
+        assert.deepEqual(ledger(published),ledger(result));
+      }
+    }
+    await verifyBoth(result,1);
+    // 짝 검증이 먼저 차단하더라도 삭제 계좌 재생기 자체가 명시적으로 제외된 분할을 인정하면 안 된다.
+    const noPlannerScope=plain(result);noPlannerScope[0].splitLog[1].plannerTrades=[];
+    const check=vm.runInContext(`(b,c)=>{
+      const pair=([planner,assets])=>({planner,assets});
+      return linkedRecords.detachedSaleTransition(pair(b),pair(c),pair(b)).check(0,'sell:stable:0','a',false,true);
+    }`,splitRunner().ctx);
+    assert.equal(check(base,result),'split');
+    assert.equal(check(base,noPlannerScope),null);
+    for(const change of [
+      pair=>{pair[0].splitLog[1].plannerTrades=[];},
+      pair=>{pair[0].splitLog[1].assetsTrades=[];},
+      pair=>{pair[0].splitLog[1].appliedAt='2026-10-01T00:00:00Z';},
+      pair=>{row(pair,'a').price++;},
+      pair=>{ledger(pair).shares--;},
+    ]){
+      const bad=plain(result);change(bad);await verifyBoth(bad,0);
+    }
+  });
+});
+
+test('저축 최단 기록은 다른 탭의 정상 삭제 계좌 분할을 보존하고 불일치는 저장하지 않는다',()=>{
+  const {key,pair:base}=detachedDirectSale();
+  base[1].savings={savedAt:'2026-01-01',actual:[{ym:'2026-01',total:100}]};
+  const converted=applySplitSeq(splitRunner(),base,[[1,2,{}]],true,'savings');
+  assert.notEqual(converted[1].allocation.trades[key].items[0].shares,base[1].allocation.trades[key].items[0].shares);
+  for(const valid of [true,false]){
+    const h=makePlanHarness({realStorage:true,storage:makeStorage({
+      [plannerTradeKey]:JSON.stringify(base[0]),[assetTradeKey]:JSON.stringify(base[1]),
+    })});
+    for(const file of ['linked-records.js','split-adjust.js'])vm.runInContext(loadFile(file),h.ctx);
+    const [planner,assets]=plain(converted);
+    if(!valid)assets.allocation.trades[key].items[0].shares--;
+    h.storage.setItem(plannerTradeKey,JSON.stringify(planner));
+    h.storage.setItem(assetTradeKey,JSON.stringify(assets));
+    const before=diskPair(h), prior=plain(h.assetStore.doc);
+    assert.equal(h.assetStore.saveSavingsMilestone({ym:'2030-12',age:36}),valid);
+    assert.equal(h.storage.getItem(plannerTradeKey),before[0]);
+    if(valid){
+      assert.deepEqual(plain(h.assetStore.doc.allocation.trades[key]),assets.allocation.trades[key]);
+      assert.deepEqual(JSON.parse(h.storage.getItem(assetTradeKey)).savings.milestoneRecord,{ym:'2030-12',age:36});
+      assert.equal(h.assetStore.localSaveFailed,false);
+    }else{
+      assert.deepEqual(diskPair(h),before);
+      assert.deepEqual(plain(h.assetStore.doc),prior);
+      assert.equal(h.assetStore.localSaveFailed,true);
+      assert.equal(h.assetStore.status.state,'error');
+      assert.match(h.assetStore.status.message,/보유량을 함께 맞출 수 없어/);
+    }
+  }
+});
+
+test('누락을 설명할 생존 계좌가 없는 통합 매도의 가짜 분할 적용 범위를 거부한다',async t=>{
+  for(const liveOfSameRound of [false,true])await t.test(liveOfSameRound?'다른 종목의 생존 계좌':'두 계좌 모두 삭제',async()=>{
+    const h=makePlanHarness({realStorage:true,plans:[
+      makeSellPlan('stable','111111'),makeSellPlan('other','069500'),
+    ],alloc:testAllocation([
+      testAsset('a','111111',24),testAsset('b','111111',40),testAsset('c','069500',20),
+      ...(liveOfSameRound?[{...testAsset('d','111111',0),tradeTicker:'777777'}]:[]),
+    ])});
+    h.ctx.recordPlanGroupFill(h.ctx.state.plans[0],0,new Map([['a',12],['b',3]]));
+    const base=readPair(h);
+    base[1].allocation.groups[0].items=base[1].allocation.groups[0].items.filter(r=>!['a','b'].includes(r.id));
+    base[1].allocation.trades[saleKey].at=splitAt;
+    const runner=splitRunner();
+    const result=applySplitSeq(runner,base,[[1,2,{},'069500'],[1,2,{}]],true,'unrelated');
+    const apply=result[0].splitLog[0];
+    assert.equal(apply.planner,true);assert.equal(apply.assets,true);
+    assert.ok(!apply.plannerTrades.includes(saleKey)&&!apply.assetsTrades.includes(saleKey));
+    assert.ok(result[0].splitLog[1].plannerTrades.includes(saleKey));
+    const prove=vm.runInContext(`(b,c)=>{
+      const pair=([planner,assets])=>({planner,assets});
+      return linkedRecords.detachedSaleTransition(pair(b),pair(c),pair(b)).check(0,'sell:stable:0','a',false,true);
+    }`,runner.ctx);
+    const loadSplit=ctx=>vm.runInContext(loadFile('split-adjust.js'),ctx);
+    async function syncBoth(pair, expected){
+      const local=plain(pair);
+      local[1].savings={savedAt:'2026-11-24T00:00:00Z',actual:[{ym:'2026-11',amount:100}]};
+      const planner=await syncTradePair(pair,base,h=>loadSplit(h.ctx));
+      const assets=await syncAssetOnly(local,pair,base,loadSplit);
+      assert.equal(planner.server.published.length,expected,planner.h.nodes.syncStatus.textContent);
+      assert.equal(assets.server.published.length,expected,assets.status.message);
+    }
+    assert.equal(prove(base,result),'split');
+    await syncBoth(result,1);
+    for(const docs of [['plannerTrades'],['assetsTrades'],['plannerTrades','assetsTrades']]){
+      const bad=plain(result);
+      for(const doc of docs)bad[0].splitLog[0][doc].push(saleKey);
+      assert.equal(prove(base,bad),null,docs.join('/'));
+      await syncBoth(bad,0);
+    }
+  });
+});
+
+function zeroedSurvivorSplit(mode, liveTicker='069500'){
+  const withLedger=!mode.startsWith('legacy-');
+  const runner=splitRunner(), init=makePlanHarness({realStorage:true,
+    plans:[makeSellPlan('stable','111111'),makeSellPlan('other','069500')],
+    alloc:testAllocation([testAsset('a','111111',24),{...testAsset('b','111111',40),tradeTicker:liveTicker},testAsset('c','069500',10)]),
+  });
+  init.ctx.recordPlanGroupFill(init.ctx.state.plans[0],0,new Map([['a',12],['b',0]]));
+  const base=readPair(init), item=base[1].allocation.trades[saleKey];
+  base[1].allocation.groups[0].items.shift();item.at=splitAt;
+  if(!withLedger){delete item.qty;item.items=[];}
+  base[1].savings={savedAt:'2026-01-01T00:00:00Z',actual:[{ym:'2026-01',amount:100}]};
+  const enter=(pair,count)=>{
+    const h=openSplitPair(pair);h.ctx.recordPlanGroupFill(h.ctx.state.plans[0],0,new Map([['b',count]]));
+    const saved=readPair(h);saved[1].savings=base[1].savings;
+    assert.equal(saved[0].plans[0].fills[0].execution.rows.find(row=>row.targetId==='b').qty,count);
+    return saved;
+  };
+  let current=enter(base,5);
+  if(mode==='before-second'){
+    current=applySplitSeq(runner,current,[[1,2,{},'069500']],true,'first');
+    assert.ok(current[0].splitLog[0].assetsTrades.includes(saleKey));
+    current=enter(current,0);
+    current=applySplitSeq(runner,current,[[1,2,{}]],true,'second');
+  }else{
+    current=applySplitSeq(runner,current,!withLedger?[[1,2,{}]]:[[1,2,{},mode==='unrelated-scope'?'069500':liveTicker],[1,2,{}]],true,'both');
+    const receiptBeforeZero=current[1].allocation.trades[saleKey];
+    current=enter(current,0);
+    // 저장 경로에 따라 총계가 남은 옛 기록도 불러올 수 있어, 행 없는 총계를 별도 입력으로 대조한다.
+    if(mode==='legacy-retained'){
+      const qty=current[0].plans[0].fills[0].execution.rows.find(r=>r.targetId==='a').qty;
+      current[1].allocation.trades={[saleKey]:{...receiptBeforeZero,qty,items:[]}};
+    }
+  }
+  assert.equal(!!current[1].allocation.trades?.[saleKey]?.items.some(row=>row.id==='b'),false);
+  if(withLedger)assert.equal(current[1].allocation.trades[saleKey].items.find(row=>row.id==='a')?.shares,-24);
+  else if(mode==='legacy-retained')assert.deepEqual([current[1].allocation.trades[saleKey].qty,current[1].allocation.trades[saleKey].items],[24,[]]);
+  else assert.ok(!current[1].allocation.trades?.[saleKey]);
+  return {base,current};
+}
+
+test('생존 계좌 입력·분할 후 0으로 정정하면 삭제 계좌의 분할을 두 화면과 로컬에서 보존한다',async t=>{
+  const loadSplit=ctx=>vm.runInContext(loadFile('split-adjust.js'),ctx);
+  const prove=vm.runInContext(`(b,c)=>{
+    const pair=([planner,assets])=>({planner,assets});
+    return linkedRecords.detachedSaleTransition(pair(b),pair(c),pair(b)).check(0,'sell:stable:0','a',false,!!b[1].allocation.trades?.['sell:stable:0']?.items.some(row=>row.id==='a'));
+  }`,splitRunner().ctx);
+  for(const mode of ['before-second','after-both','legacy-total','legacy-retained'])await t.test(mode,async()=>{
+    const {base,current}=zeroedSurvivorSplit(mode);
+    const mine=plain(current);mine[1].savings={...base[1].savings,milestoneRecord:{ym:'2030-12'}};
+    assert.equal(prove(base,current),'split');
+    const planner=await syncTradePair(current,base,h=>loadSplit(h.ctx));
+    const assets=await syncAssetOnly(mine,current,base,loadSplit);
+    assert.equal(planner.server.published.length,1,planner.h.nodes.syncStatus.textContent);
+    assert.equal(assets.server.published.length,1,assets.status.message);
+    for(const result of [planner,assets])
+      assert.deepEqual(result.server.record(recordsFiles[1]).allocation.trades?.[saleKey],current[1].allocation.trades?.[saleKey]);
+    for(const op of ['absorbLocal','saveSavingsMilestone']){
+      const h=makePlanHarness({realStorage:true,storage:makeStorage({
+        [plannerTradeKey]:JSON.stringify(base[0]),[assetTradeKey]:JSON.stringify(base[1]),
+      })});
+      for(const file of ['linked-records.js','split-adjust.js'])vm.runInContext(loadFile(file),h.ctx);
+      h.storage.setItem(plannerTradeKey,JSON.stringify(current[0]));
+      h.storage.setItem(assetTradeKey,JSON.stringify(current[1]));
+      assert.equal(await h.assetStore[op]({ym:'2030-12',age:36}),true,op);
+      const saved=readPair(h);
+      assert.deepEqual(saved[1].allocation.trades?.[saleKey],current[1].allocation.trades?.[saleKey]);
+      if(op==='saveSavingsMilestone')assert.deepEqual(saved[1].savings.milestoneRecord,{ym:'2030-12',age:36});
+    }
+  });
+});
+
+test('0으로 되돌린 생존 계좌도 무관한 종목의 분할 범위 근거는 아니다',async()=>{
+  const {base,current}=zeroedSurvivorSplit('unrelated-scope','111111');
+  const first=current[0].splitLog[0];
+  assert.equal(first.ticker,'069500');
+  assert.ok(!first.plannerTrades.includes(saleKey)&&!first.assetsTrades.includes(saleKey));
+  const loadSplit=ctx=>vm.runInContext(loadFile('split-adjust.js'),ctx);
+  const check=vm.runInContext(`(b,c)=>{
+    const pair=([planner,assets])=>({planner,assets});
+    return linkedRecords.detachedSaleTransition(pair(b),pair(c),pair(b)).check(0,'sell:stable:0','a',false,true);
+  }`,splitRunner().ctx);
+  assert.equal(check(base,current),'split');
+  for(const scopes of [['plannerTrades'],['assetsTrades'],['plannerTrades','assetsTrades']]){
+    const bad=plain(current);
+    for(const name of scopes)bad[0].splitLog[0][name].push(saleKey);
+    assert.equal(check(base,bad),null,scopes.join('/'));
+    const mine=plain(bad);mine[1].savings={...base[1].savings,milestoneRecord:{ym:'2030-12'}};
+    assert.equal((await syncTradePair(bad,base,h=>loadSplit(h.ctx))).server.published.length,0);
+    assert.equal((await syncAssetOnly(mine,bad,base,loadSplit)).server.published.length,0);
+  }
+});
+
+async function splitThenChangeCurrentAccount(mode){
+  const base=mode==='X4'?zeroedSurvivorSplit('after-both').base:historicalDetachedSale(mode!=='X1');
+  if(mode==='X2'||mode==='X3')delete base[1].allocation.trades[saleKey].qty;
+  base[1].savings={savedAt:'2026-01-01T00:00:00Z',actual:[{ym:'2026-01',amount:100}]};
+  const step=(input,n)=>{
+    const h=openSplitPair(input);
+    assert.equal(h.ctx.recordPlanGroupFill(h.ctx.state.plans[0],0,new Map([['b',n]])),true);
+    const saved=readPair(h);saved[1].savings=base[1].savings;
+    assert.equal(saved[0].plans[0].fills[0].execution.rows.find(row=>row.targetId==='b').qty,n);
+    return saved;
+  };
+  const added=step(base,5);
+  const adjusted=applySplitSeq(splitRunner(),added,mode==='X3'?[[1,2,{}]]:[[1,2,{},'069500'],[1,2,{}]],true,'sequence');
+  const settled=step(adjusted,0);
+  if(mode!=='X4')return {base,settled};
+  const edit=openSplitPair(settled);
+  const allocation=plain(edit.assetStore.doc.allocation);
+  allocation.groups[0].items.find(row=>row.id==='b').tradeTicker='777777';
+  assert.equal(await edit.assetStore.saveSection('allocation',allocation),true);
+  const saved=readPair(edit);saved[1].savings=base[1].savings;
+  assert.equal(saved[1].allocation.groups[0].items.find(row=>row.id==='b').tradeTicker,'777777');
+  return {base,settled:saved};
+}
+
+test('과거 체결 정정·분할 뒤 0주 또는 연결 ETF 변경을 실제 기록 흐름에서 보존한다',async t=>{
+  const loadSplit=ctx=>vm.runInContext(loadFile('split-adjust.js'),ctx);
+  const check=vm.runInContext(`(b,c)=>{
+    const pair=([planner,assets])=>({planner,assets});
+    return linkedRecords.detachedSaleTransition(pair(b),pair(c),pair(b)).check(0,'sell:stable:0','a',false,
+      !!b[1].allocation.trades?.['sell:stable:0']?.items.some(row=>row.id==='a'));
+  }`,splitRunner().ctx);
+  for(const mode of ['X1','X2','X3','X4'])await t.test(mode,async()=>{
+    const {base,settled}=await splitThenChangeCurrentAccount(mode);
+    assert.equal(check(base,settled),'split');
+    const local=plain(settled);local[1].savings={...base[1].savings,milestoneRecord:{ym:'2030-12'}};
+    const planner=await syncTradePair(settled,base,h=>loadSplit(h.ctx));
+    const assets=await syncAssetOnly(local,settled,base,loadSplit);
+    assert.equal(planner.server.published.length,1,planner.h.nodes.syncStatus.textContent);
+    assert.equal(assets.server.published.length,1,assets.status.message);
+    for(const run of [planner,assets])assert.deepEqual(run.server.record(recordsFiles[1]).allocation.trades?.[saleKey],
+      settled[1].allocation.trades?.[saleKey]);
+    for(const op of ['absorbLocal','saveSavingsMilestone']){
+      const h=makePlanHarness({realStorage:true,storage:makeStorage({
+        [plannerTradeKey]:JSON.stringify(base[0]),[assetTradeKey]:JSON.stringify(base[1]),
+      })});
+      for(const file of ['linked-records.js','split-adjust.js'])vm.runInContext(loadFile(file),h.ctx);
+      h.storage.setItem(plannerTradeKey,JSON.stringify(settled[0]));h.storage.setItem(assetTradeKey,JSON.stringify(settled[1]));
+      assert.equal(await h.assetStore[op]({ym:'2030-12',age:36}),true,op);
+      const saved=readPair(h);
+      assert.deepEqual(saved[1].allocation.trades?.[saleKey],settled[1].allocation.trades?.[saleKey]);
+      if(op==='saveSavingsMilestone')assert.deepEqual(saved[1].savings.milestoneRecord,{ym:'2030-12',age:36});
+    }
+  });
+});
+
+test('나중에 바꾼 연결 ETF를 과거 체결 원장의 분할 적용 근거로 쓰지 않는다',async()=>{
+  const {base,settled}=await splitThenChangeCurrentAccount('X4');
+  // 새 연결 ETF의 보유량만 바뀌는 정상 이력을 만든 뒤 원장 적용 범위만 바꿔 대조한다.
+  const runner=splitRunner();
+  const legit=applySplitSeq(runner,settled,[[1,2,{},'777777']],true,'new-link');
+  const last=legit[0].splitLog.at(-1);
+  assert.equal(last.assets,true);
+  assert.ok(!last.assetsTrades.includes(saleKey));
+  const equivalent=vm.runInContext(`(b,c)=>{
+    const pair=([planner,assets])=>({planner,assets});
+    return linkedRecords.detachedSaleTransition(pair(b),pair(c),pair(b)).check(0,'sell:stable:0','a',false,true);
+  }`,runner.ctx);
+  assert.equal(equivalent(base,legit),'split');
+  const bad=plain(legit);bad[0].splitLog.at(-1).assetsTrades.push(saleKey);
+  assert.equal(equivalent(base,bad),null);
+  const loadSplit=ctx=>vm.runInContext(loadFile('split-adjust.js'),ctx);
+  const mine=plain(bad);mine[1].savings={...base[1].savings,milestoneRecord:{ym:'2030-12'}};
+  assert.equal((await syncTradePair(bad,base,h=>loadSplit(h.ctx))).server.published.length,0);
+  assert.equal((await syncAssetOnly(mine,bad,base,loadSplit)).server.published.length,0);
+});
