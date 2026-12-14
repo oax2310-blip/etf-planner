@@ -1470,3 +1470,14 @@ test('기기 쓰기 실패 후 할부 값을 원복하면 저장 시각 차이�
   assert.notEqual(h.store.doc.installments.savedAt,initial.installments.savedAt);
   assert.equal(handler.dirty(),false);assert.equal(handler.unpersisted(),false);
 });
+
+test('실패한 할부 저장은 중첩 필드를 지웠다가 같은 값으로 복구해도 경고하지 않는다',()=>{
+  const initial={...fake(),installments:{price:3500000,returnRate:3,years:3,methods:{once:{discountEnabled:true,discountRate:2,discountCap:50000}}}};
+  const h=setup(initial), handler=h.leave[0];h.context.localStorage.setItem=()=>{throw Error('synthetic quota');};
+  delete h.store.doc.installments.returnRate;delete h.store.doc.installments.methods.once.discountRate;
+  assert.equal(h.store.saveSection('installments'),false);assert.equal(handler.dirty(),true);
+  h.store.doc.installments.returnRate=3;h.store.doc.installments.methods.once.discountRate=2;
+  assert.equal(h.store.saveSection('installments'),false);assert.equal(handler.dirty(),false);
+  h.store.doc.installments.methods.once.discountRate=4;
+  assert.equal(h.store.saveSection('installments'),false);assert.equal(handler.dirty(),true);
+});

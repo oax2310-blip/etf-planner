@@ -2,7 +2,7 @@
 const pageLeave = (()=>{
   const handlers=[];
   let leaving=false,waiting=null,waitId=0,waitingDialog=null,stopDialogWatch=null;
-  let internalAssign=false,assignEpoch=0;
+  let internalAssign=false,assignEpoch=0,localSaves=0;
   const queueKey="etf-planner-sync-queue-v1",memoryQueue=new Map();
   const scopes=new Set(["planner","assets","scenarios"]);
   function queueId(scope,repo){
@@ -33,9 +33,17 @@ const pageLeave = (()=>{
     try{return readQueue()[id]===1;}catch{return false;}
   }
   const dirty=()=>handlers.some(h=>(h.dirty||h.pending)?.());
-  const syncing=()=>handlers.some(h=>h.syncing?.());
+  const syncing=()=>localSaves>0||handlers.some(h=>h.syncing?.());
+  // Web Lock 취득을 기다리는 동안에는 성공·실패 어느 쪽도 확정되지 않았다.
+  // 동기 반환의 계약을 그대로 두고, 실제 비동기 기기 쓰기만 대기 수에 포함한다.
+  function trackLocalSave(result){
+    if(typeof result?.then!=="function")return result;
+    localSaves++;
+    notifySyncState();
+    return Promise.resolve(result).finally(()=>{localSaves--;notifySyncState();});
+  }
   function assign(url){
-    const epoch=++assignEpoch;internalAssign=!handlers.some(h=>h.unpersisted?.());
+    const epoch=++assignEpoch;internalAssign=!localSaves&&!handlers.some(h=>h.unpersisted?.());
     try{location.assign(url);}
     finally{setTimeout(()=>{if(epoch===assignEpoch)internalAssign=false;},0);}
   }
@@ -239,5 +247,5 @@ const pageLeave = (()=>{
   addEventListener("pageshow",event=>{if(event.persisted){waitId++;clearWaiting();assignEpoch++;internalAssign=false;clearGuard();expiredDialogs=new WeakSet();}});
   return {register:handler=>{handlers.push(handler);notifySyncState();},wait:runWaiting,
     markPending:(scope,repo)=>writePending(scope,repo,true),
-    clearPending:(scope,repo)=>writePending(scope,repo,false),hasPending,notifySyncState};
+    clearPending:(scope,repo)=>writePending(scope,repo,false),hasPending,notifySyncState,trackLocalSave};
 })();

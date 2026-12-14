@@ -581,3 +581,18 @@ test('시나리오 강제 닫기와 지금 닫기는 그 창의 보조 버튼 �
   assert.equal(g.notice().children[1].textContent,'지금 닫기');
   assert.match(g.notice().children[1].className,/\bbtn-line\b/);
 });
+
+test('기기 저장 대기는 연결 없이 이탈과 내부 이동을 보호하고 성공·실패 뒤 정리한다',async()=>{
+  let internal;const h=page({onAssign:()=>{internal=h.dispatch('beforeunload').defaultPrevented;}});
+  const a=deferred(),b=deferred();
+  assert.equal(h.leave.trackLocalSave(false),false);
+  assert.equal(h.dispatch('beforeunload').defaultPrevented,false);
+  const first=h.leave.trackLocalSave(a.promise),second=h.leave.trackLocalSave(b.promise);
+  assert.equal(h.dispatch('beforeunload').defaultPrevented,true);
+  h.leave.register({pending:()=>true,dirty:()=>false,flush:()=>{}});
+  h.click();await turn();assert.equal(internal,true,'내부 assign도 실제 쓰기 전에는 우회하지 않는다');
+  a.resolve(true);assert.equal(await first,true);
+  assert.equal(h.dispatch('beforeunload').defaultPrevented,true,'다른 쓰기가 남아 있으면 해제하지 않는다');
+  b.reject(Error('synthetic failure'));await assert.rejects(second,/synthetic failure/);
+  assert.equal(h.dispatch('beforeunload').defaultPrevented,false);
+});

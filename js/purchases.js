@@ -2499,5 +2499,15 @@ function purchaseCardSwitch(it,alertable){
   const on=purchaseOnTickers().has(purchaseAlertTicker(it));
   return `<button class="purchase-alert-switch" type="button" role="switch" aria-label="분할매수 알림" aria-checked="${on}" ${alertable?`data-purchase-alert-all="${escA(it.id)}" data-on="${on?"off":"on"}"`:`disabled title="휴대폰 알림은 자산 배분에서 시세 종목 코드를 넣으면 켤 수 있습니다"`}>알림</button>`;
 }
-return {render:renderPurchases,select:selectPurchase,selectRecord:selectPurchaseRecord,picked:()=>{doc=assetStore.doc;const entry=pickPurchase();return entry&&purchaseSelection?.confirmed?entry.it:null;},initialize,alertCount:()=>purchaseOnTickers().size};
+// 떠나기 보호에는 초안 값이나 선택 상태를 넘기지 않는다. 화면에서 가린 카드의 편집도 확인한다.
+function hasUnpersistedMemo(){
+  if(!purchaseMemoDrafts.size)return false;
+  const items=(assetStore.doc?.allocation?.groups||[]).flatMap(group=>group.items||[]);
+  for(const [id,draft] of purchaseMemoDrafts){
+    if(editingPurchaseMemos.has(id)&&items.some(item=>item.id===id&&item.buyPlan&&
+      draft!==String(item.buyPlan.note??"").replace(/\r\n?/g,"\n")))return true;
+  }
+  return false;
+}
+return {render:renderPurchases,select:selectPurchase,selectRecord:selectPurchaseRecord,picked:()=>{doc=assetStore.doc;const entry=pickPurchase();return entry&&purchaseSelection?.confirmed?entry.it:null;},initialize,alertCount:()=>purchaseOnTickers().size,hasUnpersistedMemo};
 })();

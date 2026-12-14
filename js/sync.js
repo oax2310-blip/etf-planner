@@ -360,7 +360,8 @@ function preparePlannerInput(next,before){
 }
 function save(next,input){
   if(linkedTrade){linkedTrade.planner=next??state;linkedTrade.input=input;return true;}
-  return withPlannerStorage(()=>savePlannerNow(next??state,input));
+  const result=withPlannerStorage(()=>savePlannerNow(next??state,input));
+  return typeof pageLeave==="object"&&pageLeave.trackLocalSave?pageLeave.trackLocalSave(result):result;
 }
 function savePlannerNow(next,input){
   let merged=false,stored=false;
@@ -1087,21 +1088,19 @@ function plannerMemoryOnly(){
   if((state.futures?.note??"")!==(durable?.futures?.note??""))return true;
   return sync.localFailed&&dataSnapshot()!==(durable?snapshotOf(durable):initialSnapshot);
 }
+// HTML의 textarea는 CRLF를 LF로 바꾸고 마크업 첫 줄바꿈 하나를 삼킨다.
+function plannerNoteDraft(field,note){
+  const raw=String(note??"").replace(/\r\n?/g,"\n");
+  return field.value!==raw&&!(field.defaultValue===field.value&&field.value===raw.replace(/^\n/,""));
+}
 function plannerUnpersisted(){
   if(plannerMemoryOnly())return true;
-  // 분할매도·재매수·매수대기의 메모는 저장 전 입력칸에만 있다.
   const field=id=>document.getElementById?.(id);
-  const plan=field("planNote"), rebuy=field("rNote"), purchase=field("purchaseMemo");
+  const plan=field("planNote"),rebuy=field("rNote"),purchase=field("purchaseMemo");
   if(plan&&plan.value!==plan.defaultValue)return true;
-  if(rebuy&&rebuy.value!==(typeof rebuyPick==="function"?rebuyPick()?.note??"":rebuy.defaultValue))return true;
-  if(purchase&&!field("purchaseMemoEditor")&&purchase.value!==purchase.defaultValue)return true;
-  // 인라인 매수 메모는 다시 그릴 때도 초안을 사용하므로 textarea의 기본값만으로는 구별할 수 없다.
-  if(typeof purchaseMemoDrafts==="undefined"||typeof uniqueItem!=="function")return false;
-  for(const [id,draft] of purchaseMemoDrafts){
-    const item=uniqueItem(id)?.it;
-    if(item&&draft!==(item.buyPlan?.note??""))return true;
-  }
-  return false;
+  if(rebuy&&plannerNoteDraft(rebuy,typeof rebuyPick==="function"?rebuyPick()?.note:rebuy.defaultValue))return true;
+  if(typeof purchasePlanner==="object"&&purchasePlanner.hasUnpersistedMemo?.())return true;
+  return !!purchase&&!field("purchaseMemoEditor")&&purchase.value!==purchase.defaultValue; // 매수대기 메모
 }
 if(typeof pageLeave==="object")pageLeave.register({
   pending:()=>!sync.failed&&plannerLeavePending(),flush:flushPlanner,

@@ -111,10 +111,11 @@ function mergeLocalAssets(mine,other,split,otherPlanner=plannerRaw()){
 }
 function saveSection(...args){
   if(tradeDraft)return saveSectionNow(...args);
-  return withAssetStorage(()=>{
+  const result=withAssetStorage(()=>{
     if(linkedStorage&&!linkedStorage.recover()){setLocalSaveFailed(true);return false;}
     return saveSectionNow(...args);
   });
+  return typeof pageLeave==="object"&&pageLeave.trackLocalSave?pageLeave.trackLocalSave(result):result;
 }
 function saveSectionNow(section,replacement,split){
   // 기록 보정의 구역 교체는 저장 성공 전까지 doc을 바꾸지 않는다. 일반 입력·저장 실패 시 메모리 유지 동작은 보존한다.
@@ -726,6 +727,13 @@ function installmentInputDraft(){
   }
   return false;
 }
+// 객체 필드 나열 순서는 저장 내용이 아니다. 배열 순서와 실제 값은 그대로 비교한다.
+function assetLeaveEqual(a,b){
+  if(a===b)return true;
+  if(!a||!b||typeof a!=="object"||typeof b!=="object"||Array.isArray(a)!==Array.isArray(b))return false;
+  const keys=Object.keys(a);
+  return keys.length===Object.keys(b).length&&keys.every(key=>Object.hasOwn(b,key)&&assetLeaveEqual(a[key],b[key]));
+}
 function assetMemoryOnly(){
   if(!localSaveFailed)return false;
   // 할부 입력을 원래 값으로 되돌리면 실패한 쓰기의 savedAt만 새로울 수 있다.
@@ -735,7 +743,7 @@ function assetMemoryOnly(){
     const {savedAt,...fields}=installments;
     return {...other,installments:fields};
   };
-  return JSON.stringify(content(doc))!==JSON.stringify(content(lastLocal));
+  return !assetLeaveEqual(content(doc),content(lastLocal));
 }
 const assetUnpersisted=()=>installmentInputDraft()||assetMemoryOnly();
 if(typeof pageLeave==="object")pageLeave.register({pending:assetLeavePending,dirty:()=>assetUnpersisted()||assetLeavePending(),
