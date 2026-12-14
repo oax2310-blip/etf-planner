@@ -31,7 +31,6 @@ function setup(f=future(),r=etf(),prices=null){
   });
   c.onEdit=(sel,set,redraw)=>document.querySelectorAll(sel).forEach(el=>el.onchange=()=>{if(set(el.value,el)!==false)c.save();redraw?.();});
   for(const file of ['money-input.js','ma-ladder.js','prices.js','assets-calc.js','stock-names.js','item-search.js','rebuy.js','futures-holdings.js','futures.js','futures-plan.js','futures-rebuy.js','trade-alerts.js','data-validation.js'])vm.runInContext(read('js/'+file),c);
-  vm.runInContext('futureRebuyExpanded=true',c);
   const el=id=>document.getElementById(id),input=sel=>{const node=document.querySelector(sel);assert.ok(node,sel);return node;};
   const submit=id=>el(id).onsubmit({preventDefault(){},currentTarget:el(id)});
   return {c,f,r,el,input,stored,submit,document,type:(s,v)=>dom.type(typeof s==='string'?input(s):s,v),change:(s,v)=>dom.change(typeof s==='string'?input(s):s,v),saved:()=>JSON.parse(stored.get('etf-exit-planner-standalone-v1'))};
