@@ -163,16 +163,20 @@ function benchmarkDailyReturns(data, key){
 }
 // 화면의 손익 기준 월에 속하는 지수만 비교한다. 연초 누적이 높은 지수(동점은 S&P 500)를 쓰되,
 // 그쪽 월간 값이 없으면 같은 달의 다른 지수를 쓴다.
+// 올해 누적이 둘 다 있고 동점이 아니며 실제로 그 선두를 표시할 때만 선두로 안내한다.
 // 내 값이 없으면 월간 값만 보여 준다. 차이는 반올림하기 전 내 수익률 − 지수 월간 수익률(%p)이다.
 function allocBenchmarkComparison(spData, goldData, mine, month){
   const forMonth=(data,key)=>benchmarkDailyReturns(data?.latest?.date.slice(0,7)===month?data:null,key);
   const values={sp500:forMonth(spData,"sp500"),gold:forMonth(goldData,"gold")};
-  let key=periodBenchmark(values.sp500.ytd,values.gold.ytd,"sp500");
+  const {sp500:{ytd:spYtd},gold:{ytd:goldYtd}}=values;
+  const leader=periodBenchmark(spYtd,goldYtd,"sp500");
+  let key=leader;
   if(values[key].monthly===null)key=key==="sp500"?"gold":"sp500";
   const {monthly,date}=values[key];
   if(monthly===null)return null;
   const diff=Number.isFinite(mine)?mine-monthly:null;
-  return {key,monthly,date,diff:Number.isFinite(diff)?diff:null};
+  const higherYtd=key===leader&&Number.isFinite(spYtd)&&Number.isFinite(goldYtd)&&spYtd!==goldYtd;
+  return {key,monthly,date,higherYtd,diff:Number.isFinite(diff)?diff:null};
 }
 // 막대: 0을 포함한 범위에 양·음 수익률을 놓고 겹치는 구간은 진하게, 차이는 빗금으로 그린다.
 // 부호가 다르면 내 값과 지수 값이 0의 반대편에 놓인다. 양쪽 0 또는 내 값 없음이면 트랙만 남긴다.

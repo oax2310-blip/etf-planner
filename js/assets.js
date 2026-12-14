@@ -279,26 +279,29 @@ function allocIndexDisplay(index, gap){
   const full=`${rounded<0?"−":rounded>0?"+":""}${pct2(amount).slice(0,-1)}${unit}`;
   // 아주 큰 값은 막대 자리를 모두 차지하지 않도록 축약하고, 정확한 소수 둘째 자리 값은 그대로 전한다.
   const text=amount>=1e9?`${rounded<0?"−":"+"}${amount.toExponential(2)}${unit}`:full;
-  const label=gap?`내 수익률과 ${name} 차이 ${full}, 누르면 지수 수익률 표시`
-    :`${name} 이번 달 ${full}${index.diff===null?"":", 누르면 내 수익률과의 차이 표시"}`;
+  const description=gap?`내 수익률과 ${name} 차이 ${full}, 누르면 지수 수익률 표시`
+    :`${name} 이번 달 수익률 ${full}, 누르면 내 수익률과의 차이 표시`;
   // 62px 숫자 칸은 두 자리 %p까지만 자간을 좁힌다. 더 긴 값은 줄이지 않고 칸을 확보한다.
   const compact=gap&&text.length===8&&amount<100?" compact":"";
-  return {name,text,label,full,style:profitColorA(rounded)+compact};
+  return {name,text,description,full,style:profitColorA(rounded)+compact};
 }
 function allocIndexHtml(index, mine){
   const enabled=index.diff!==null, gap=enabled&&ui.allocIndexGap===true;
   const display=allocIndexDisplay(index,gap), bar=allocBenchmarkSegments(mine,index.monthly);
   const tag=enabled?"button":"div";
-  const control=enabled?` type="button" aria-pressed="${gap}" aria-label="${escA(display.label)}"`:"";
+  const control=enabled?` type="button" aria-pressed="${gap}" aria-label="${escA(display.name)} 수익률 비교" aria-describedby="allocIndexValue"`:"";
   const reserve=(enabled?[allocIndexDisplay(index,false),allocIndexDisplay(index,true)]:[display])
     .map(x=>`<span class="alloc-index-reserve ${x.style}" aria-hidden="true">${escA(x.text)}</span>`).join("");
   const pieces=bar.segments.map(({kind,left,width})=>`<i class="alloc-index-piece ${kind}" style="left:${left.toFixed(3)}%;width:${width.toFixed(3)}%"></i>`).join("");
   const zero=bar.zero===null?"":`<i class="alloc-index-zero" style="left:${bar.zero.toFixed(3)}%"></i>`;
-  return `<${tag} class="alloc-index-pill"${control}><span class="alloc-index-name">${escA(display.name)}</span><span class="alloc-index-track" aria-hidden="true">${pieces}${zero}</span><span class="alloc-index-numbers">${reserve}<b class="alloc-index-value ${display.style}"${display.text===display.full?"":` title="${escA(display.full)}"`}>${escA(display.text)}</b></span></${tag}>`;
+  // 버튼 이름과 눌림 상태는 별개다. 정확한 현재 값은 바깥 설명에서 읽고 토글 때 갱신한다.
+  const description=enabled?`<span id="allocIndexValue" class="sr-only" role="status" aria-atomic="true">${escA(display.description)}</span>`:"";
+  return `<${tag} class="alloc-index-pill"${control}><span class="alloc-index-name">${escA(display.name)}</span><span class="alloc-index-track" aria-hidden="true">${pieces}${zero}</span><span class="alloc-index-numbers">${reserve}<b class="alloc-index-value ${display.style}"${enabled?' aria-hidden="true"':""}${display.text===display.full?"":` title="${escA(display.full)}"`}>${escA(display.text)}</b></span></${tag}>${description}`;
 }
 function bindAllocIndex(view,index){
   const button=index&&index.diff!==null?view.querySelector("button.alloc-index-pill"):null;
   if(!button)return;
+  const description=el("allocIndexValue");
   const activeEditor=()=>{
     const active=document.activeElement;
     return isAssetEditor(active)&&view.contains(active)?active:null;
@@ -324,7 +327,7 @@ function bindAllocIndex(view,index){
     setUi({allocIndexGap:gap});
     const display=allocIndexDisplay(index,gap), value=button.querySelector(".alloc-index-value");
     button.setAttribute("aria-pressed",String(gap));
-    button.setAttribute("aria-label",display.label);
+    description.textContent=display.description;
     value.textContent=display.text;
     value.className=`alloc-index-value ${display.style}`;
     if(value.setAttribute&&display.text!==display.full)value.setAttribute("title",display.full);
@@ -348,7 +351,7 @@ function renderAlloc(tab="alloc"){
   const hasBenchmarkLoader=!strategy&&typeof loadSp500==="function"&&typeof loadGold==="function";
   if(hasBenchmarkLoader){loadSp500();loadGold();}
   const index=hasBenchmarkLoader&&ledgerBenchmarksReady()&&profitTotal.eligible>0?allocBenchmarkComparison(sp500Data,goldData,profitTotal.assetRate,allocProfitMonth):null;
-  const indexHint=index?`<br>지수는 올해 누적이 더 높은 쪽의 이번 달 수익률 · ${Number(index.date.slice(5,7))}/1~${Number(index.date.slice(5,7))}/${Number(index.date.slice(8))} 종가${index.diff===null?"":"<br>지수 칸을 누르면 지수와의 차이(%p)로 바뀝니다"}`
+  const indexHint=index?`<br>${index.higherYtd?"지수는 올해 누적이 더 높은 쪽의 이번 달 수익률":`${index.key==="sp500"?"S&amp;P 500":"금"} 이번 달 수익률`} · ${Number(index.date.slice(5,7))}/1~${Number(index.date.slice(5,7))}/${Number(index.date.slice(8))} 종가${index.diff===null?"":"<br>지수 칸을 누르면 지수와의 차이(%p)로 바뀝니다"}`
     :profitTotal.eligible>0?"<br>지수 자료 반영 전":"";
   const futureIncluded=futures&&!futures.reason;
   const futuresHint=futures?`${futures.reason?"<br>달러선물은 손익 계산 전이라 이번 합계에서 빠짐":""}
@@ -579,8 +582,9 @@ function renderAlloc(tab="alloc"){
     };
   });
   const totalInput=el("allocTotal");
+  let cancelingTotal=false;
   totalInput.oninput=()=>{totalInput.setCustomValidity("");totalInput.parentNode.dataset.value=totalInput.value||totalPlaceholder;};
-  totalInput.onchange=()=>{const n=parseAllocationTotal(totalInput.value);
+  totalInput.onchange=()=>{if(cancelingTotal)return;const n=parseAllocationTotal(totalInput.value);
     if(Number.isNaN(n)){totalInput.setCustomValidity("0 이상의 금액을 억·만원 단위로 입력하세요. 숫자만 넣으면 만원입니다.");totalInput.reportValidity();return;}
     const next=plus(n);
     if(next!==(doc.allocation.total??null)){
@@ -598,7 +602,20 @@ function renderAlloc(tab="alloc"){
         document.getElementById(nextFocus)?.focus({preventScroll:true});
     },0);
   };
-  totalInput.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();totalInput.blur();}if(e.key==="Escape"){e.preventDefault();render();}};
+  totalInput.onkeydown=e=>{
+    if(e.isComposing||e.keyCode===229)return;
+    if(e.key==="Enter"){e.preventDefault();totalInput.blur();}
+    if(e.key==="Escape"){
+      e.preventDefault();
+      // 입력을 지우거나 요소를 교체하기 전에 취소한다. blur의 change가 저장으로 이어지지 않아야 한다.
+      cancelingTotal=true;
+      try{
+        totalInput.value=allocationTotalText(doc.allocation.total);
+        totalInput.oninput();
+        totalInput.blur();
+      }finally{cancelingTotal=false;}
+    }
+  };
   onChange("#allocMemo","allocation",v=>{a.memo=v;});
   onChange("[data-done]","allocation",(v,x)=>{const it=findItem(x.dataset.done)?.it;if(!it)return false;if(x.checked)it.done=true;else delete it.done;});
   // 검색 결과와 관계없이 모든 그룹의 점검완료만 해제하고, 바뀐 기록이 있을 때 한 번 저장한다.
