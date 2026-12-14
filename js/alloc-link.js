@@ -232,7 +232,7 @@ const tradeToast=message=>typeof afterLinkedTrade==="function"?afterLinkedTrade(
 const saveCompletedAllocation=(atomic,change)=>atomic&&typeof assetStore.saveAllocationTrade==="function"?assetStore.saveAllocationTrade(change,typeof atomic==="object"?atomic:undefined):change();
 function savedAllocation(show){
   const done=ok=>{
-    if(ok===false)return false;
+    if(ok===false){toast("체결과 자산 기록을 함께 저장하지 못했습니다. 이 기기의 기록과 다른 탭을 확인해 주세요.");return false;}
     if(show){if(typeof assetStore.afterAllocationSave==="function")assetStore.afterAllocationSave(show);else show();}
     return true;
   };
@@ -302,6 +302,7 @@ function applyDraft(a,key, o, picks){
     rec.items=picks.map(({id,unit,qty})=>{
       const row=reflected.get(id);
       if(!row)return unit==="shares"?{id,shares:0,qty}:{id,amount:0,qty};
+      if(kept.has(id)&&allocAccountAbsent(a,id))return row; // 이미 삭제된 계좌의 원장 행은 환산 메타까지 그대로 둔다.
       return unit!=="shares"||qty!==Math.abs(row.shares)?{...row,qty}:row;
     });
   }
@@ -374,10 +375,24 @@ function pendingAccountsMatch(p,picks){
     return !!group&&p.accounts[at]===tradeAccountIdentity(group,item);
   });
 }
+const allocAccountAbsent=(a,id)=>typeof id==="string"&&!!id.trim()&&!allAllocItems(a).some(it=>it.id===id);
+// 통합 매도에서만, 같은 키에 이미 있는 유일한 원장 행을 보존하는 경우에 한해 삭제된 계좌를 새 반영 대상에서 뺀다.
+function tradePickIds(a,o,picks){
+  const ids=picks.map(p=>p.id);
+  if(new Set(ids).size!==ids.length)return null;
+  if(!o.group||!o.key.startsWith("sell:"))return ids;
+  const detached=(a?.trades?.[o.key]?.items||[]).filter(row=>allocAccountAbsent(a,row.id));
+  const retain=new Set(picks.filter(p=>p.preserve===true).map(p=>p.id));
+  const missing=new Set(detached.map(row=>row.id));
+  if(missing.size!==detached.length||detached.some(row=>!retain.has(row.id)))return null;
+  const active=picks.filter(p=>!(retain.has(p.id)&&missing.has(p.id)));
+  if(active.some(p=>p.ticker&&linkTicker(assetTradeTicker(uniqueAllocItem(a,p.id)))!==linkTicker(p.ticker)))return null;
+  return active.map(p=>p.id);
+}
 function commitCheck(o,picks){
-  if(!tradeAccountsSafe(allocOf(),[o.key],picks.map(p=>p.id)))return false;
   return saveTrade(!o.saveSource,()=>saveCompletedAllocation(o.atomic,()=>{
-    const a=allocOf();
+    const a=allocOf(),ids=tradePickIds(a,o,picks);
+    if(!ids||!tradeAccountsSafe(a,[o.key],ids)){toast("체결을 반영할 자산 계좌나 기존 반영을 구분할 수 없습니다.");return false;}
     if(!picks.length&&!(o.picks&&!o.saveSource&&a?.trades?.[o.key])){
       if(!o.commit())return false;
       o.afterApply?.(a);
@@ -385,7 +400,7 @@ function commitCheck(o,picks){
     }
     // 옛 무명 카드는 출처가 최초 저장 시 명시적 키가 될 수 있다.
     let key=o.key;
-    return editTrade(a,[o.key],o.trade,{ids:picks.map(p=>p.id),mode:picks.length?"apply":"undo",
+    return editTrade(a,[o.key],o.trade,{ids,mode:picks.length?"apply":"undo",
       saveSource:o.saveSource,commit:()=>{key=o.commit();return key;},
       operation:draft=>picks.length?applyDraft(draft,o.key,o,picks):undoDraft(draft,o.key,o.trade),
       committedKey:()=>key,afterApply:o.afterApply,replaceReflection:o.replaceReflection===true});
@@ -421,8 +436,10 @@ function initialize(){
 function check(o){
   if(!prepareTrade(o.key)){o.redraw?.();return false;}
   if(Array.isArray(o.picks)){
-    const ids=o.picks.map(p=>p.id);
-    if(!allocOf()||new Set(ids).size!==ids.length||!tradeAccountsSafe(allocOf(),[o.key],ids)||o.picks.some(p=>!Number.isFinite(p.n)||p.n<0)){o.redraw?.();return false;}
+    const a=allocOf(),ids=tradePickIds(a,o,o.picks);
+    if(!a||!ids||!tradeAccountsSafe(a,[o.key],ids)||o.picks.some(p=>!Number.isFinite(p.n)||p.n<0)){
+      toast("체결을 반영할 자산 계좌나 기존 반영을 구분할 수 없습니다.");o.redraw?.();return false;
+    }
     return redrawTrade(commitCheck(o,o.picks),o.redraw);
   }
   const a=allocOf(), size=plus(o.trade?.qty)||plus(o.trade?.value), rows=a&&size?tradeRows(a,assetStore.prices,o.ticker,o.trade,o.ownId).filter(r=>!o.targetId||r.it.id===o.targetId):[]; // 0주 회차는 체크만
@@ -937,6 +954,9 @@ function forget(keys,label,commit=()=>true,trade){
 function rescale(key,trade,saveSource=false,commit,previousQty,afterApply,atomic=false){
   return saveTrade(!!commit&&!saveSource,()=>saveCompletedAllocation(atomic,()=>{
     const a=allocOf(),existing=a?.trades?.[key];
+    if(existing?.items?.some(row=>allocAccountAbsent(a,row.id))){
+      toast("삭제된 자산 항목에 반영한 기록이 있어 비율로 정정할 수 없습니다. 계좌와 기존 기록을 확인해 주세요.");return false;
+    }
     const adjusted=existing&&(commit||saveSource&&key.startsWith("buy:"))&&typeof linkedRecords==="object"&&typeof state==="object"
       ?linkedRecords.tradeEditInAssets({planner:state,assets:{allocation:a}},key,trade):trade;
     if(!adjusted){toast("기존 체결의 분할 단위를 확인할 수 없습니다.");return false;}
@@ -997,5 +1017,5 @@ function shiftDraft(a,o){
     else if(row?.n&&dir<0)toast(`자산 배분 · ${it.name} 보유량이 없어 빼지 못했습니다`);
   }};
 }
-return {prepareTrade,buyKeyOwnerUnique,keepBuyPlans,keepTargets,line,holding,holdingsProfit,holdingsProfitLine,holdingProfit,holdingProfitLine,account,reflected,check,uncheck,forget,rescale,shift,reprice,initialize};
+return {prepareTrade,notice:toast,buyKeyOwnerUnique,keepBuyPlans,keepTargets,line,holding,holdingsProfit,holdingsProfitLine,holdingProfit,holdingProfitLine,account,reflected,check,uncheck,forget,rescale,shift,reprice,initialize};
 })();

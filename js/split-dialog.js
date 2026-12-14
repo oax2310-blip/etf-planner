@@ -117,7 +117,22 @@ const splitDialog = (()=>{
       if(autoAction&&!splitAuto.pending([autoAction],before.splitLog).length){shown=null;message("다른 화면에서 이미 처리한 분할입니다. 대기 안내를 다시 확인하세요.");return;}
       let result=applySplit(before,oldAssets,shown,selection());if(!result.changedFields)return;
       const entry={id:id(),ticker:shown.ticker,from:shown.from,to:shown.to,exDate:shown.exDate,appliedAt:new Date().toISOString(),planner:result.plannerChanged,assets:result.assetsChanged,plannerTrades:result.plannerTrades,assetsTrades:result.assetsTrades,source:autoAction?"auto":"manual",...(autoAction?{actionId:autoAction.id}:{})};
-      externalData.planner(appendSplitLog(result.plannerData,entry));
+      const previewedPlanner=appendSplitLog(result.plannerData,entry);
+      externalData.planner(previewedPlanner);
+      const liveIds=new Set((oldAssets.allocation?.groups||[]).flatMap(g=>(g.items||[]).map(item=>item.id)));
+      const detachedSale=result.assetsTrades.some(key=>key.startsWith("sell:")&&
+        oldAssets.allocation?.trades?.[key]?.items?.some(row=>!liveIds.has(row.id)));
+      if(detachedSale){
+        // 분할 이력과 삭제 계좌 반영은 같은 로컬 쌍에 저장한다. 실패 시 한쪽 단위만 남기지 않는다.
+        if(typeof saveLinkedTrade!=="function")throw Error("분할 체결과 자산을 함께 저장할 수 없습니다.");
+        externalData.assets(result.assetsDoc);
+        const saved=saveLinkedTrade(()=>store().saveSection("allocation",result.assetsDoc.allocation,
+          {before,after:previewedPlanner})===true&&save(previewedPlanner)===true);
+        if(saved!==true)throw Error("분할 체결과 자산을 함께 저장하지 못했습니다. 기록을 확인한 뒤 다시 시도하세요.");
+        committed=true;appliedCount=result.changedFields;shown=null;
+        message(`${appliedCount}칸을 반영하고 이력을 저장했습니다.`,true);
+        render();return;
+      }
       if(result.assetsChanged){
         oldAllocation=copy(oldAssets.allocation);
         try{externalData.assets(result.assetsDoc);assetsSaved=store().saveSection("allocation",result.assetsDoc.allocation)===true;}catch{assetsSaved=false;}

@@ -1009,7 +1009,7 @@ function oneSidedPlannerTrades(local,remote,base,merged){
   }
   return choices;
 }
-function mergeHoldings(m, section, local, remote, base, linkedChoices, newer){
+function mergeHoldings(m, section, local, remote, base, linkedChoices, newer, detachedTransition){
   if(section!=="allocation"||!base)return m;
   const fields=["shares","amount"];
   const rows=a=>(Array.isArray(a?.groups)?a.groups:[]).flatMap(g=>Array.isArray(g?.items)?g.items:[]).filter(it=>typeof it?.id==="string");
@@ -1050,7 +1050,68 @@ function mergeHoldings(m, section, local, remote, base, linkedChoices, newer){
   const moved=(map,id,field)=>map.get(id)?.[field]??0;
   const overlaps=m.conflicts.slice();
   const holdingConflict=(p,id,field)=>p.length===5&&p[0]==="groups"&&p[2]==="items"&&p[3]===id&&p[4]===field;
-  for(const [id,affected] of linked)if(!M.has(id)&&[...affected].some(field=>moved(deltas[3],id,field)))throw ambiguous();
+  const missing=new Map([...linked].filter(([id])=>!M.has(id)));
+  // 네 자산에 더 이상 없는 계좌는 현재 보유 계산에 쓰지 않는다. 회차 검증 대상은 원본과 원장 쪽 출처를 모두 포함한다.
+  const absent=id=>!L.has(id)&&!R.has(id)&&!B.has(id)&&!M.has(id);
+  const addMissing=id=>{if(typeof id==="string"&&absent(id)&&!missing.has(id))missing.set(id,new Set());};
+  const origins=detachedTransition?.origins;
+  for(const id of origins?.keys()||[])addMissing(id);
+  const [leftTrades,rightTrades,baseTrades]=allocations.map(a=>a.trades||{});
+  const exactTrade=r=>JSON.stringify(r??null);
+  for(const key of new Set([...Object.keys(leftTrades),...Object.keys(rightTrades),...Object.keys(baseTrades)])){
+    if(!key.startsWith("sell:"))continue;
+    const [l,r,b]=[leftTrades[key],rightTrades[key],baseTrades[key]].map(exactTrade);
+    if(!detachedTransition&&l===b&&r===b)continue;
+    for(const row of [...entries(leftTrades[key]),...entries(rightTrades[key]),...entries(baseTrades[key])]){
+      addMissing(row?.id);
+    }
+  }
+  if(missing.size){
+    // 이미 네 기록에서 모두 빠진 계좌의 원장은 보유량을 계산할 근거가 아니다.
+    // 같은 출처를 보존하거나, 회차 전체 취소나 실제 분할 적용으로 설명되는 변경만 허용한다.
+    // 합계가 같아도 다른 회차로 수량을 옮기거나 새 행을 만들면 허용하지 않는다.
+    const absentIds=new Set([...missing].filter(([id])=>!L.has(id)&&!R.has(id)&&!B.has(id)).map(([id])=>id));
+    const histories=allocations.map(a=>{
+      const history=new Map();
+      for(const [key,record] of Object.entries(a.trades||{}))for(const entry of entries(record)){
+        if(!absentIds.has(entry?.id))continue;
+        if(!history.has(entry.id))history.set(entry.id,new Map());
+        const byKey=history.get(entry.id),rows=byKey.get(key)||[record.at??null];
+        rows.push(Object.keys(entry).sort().map(field=>[field,entry[field]]));
+        byKey.set(key,rows);
+      }
+      return history;
+    });
+    for(const [id,affected] of missing){
+      if(!absentIds.has(id)){
+        if([...affected].some(field=>moved(deltas[3],id,field)))throw ambiguous();
+        continue;
+      }
+      const maps=histories.map(history=>history.get(id)||new Map());
+      for(const key of new Set([...maps.flatMap(map=>[...map.keys()]),...(origins?.get(id)||[])])){
+        const [localRow,remoteRow,baseRow,mergedRow]=maps.map(map=>JSON.stringify(map.get(key)??null));
+        const comparePair=key.startsWith("sell:")&&detachedTransition?.check;
+        const sameRows=localRow===baseRow&&remoteRow===baseRow&&mergedRow===baseRow;
+        if(!comparePair&&sameRows)continue;
+        const [left,right,original,merged]=allocations.map(a=>a.trades?.[key]);
+        if(!comparePair&&baseRow==="null")throw ambiguous();
+        const transition=(row,record,side)=>comparePair?comparePair(side,key,id,row===baseRow,baseRow!=="null"):
+          row===baseRow?"kept":row==="null"&&!record?"cancelled":null;
+        const l=transition(localRow,left,0), r=transition(remoteRow,right,1);
+        // 어느 기록을 남길지는 양쪽 모두 기준에서 유효하게 바뀌었다는 확인 뒤에만 판단한다.
+        if(!l||!r)throw ambiguous();
+        if(linkedChoices?.has(key)){
+          if(![left,right].some(record=>exactTrade(record)===exactTrade(merged)))throw ambiguous();
+          continue;
+        }
+        if(sameRows)continue;
+        if(localRow===remoteRow?mergedRow!==localRow:
+          l==="kept"?mergedRow!==remoteRow:r==="kept"?mergedRow!==localRow:true)throw ambiguous();
+        // 회차가 정정되거나 분할된 쪽과 취소가 충돌하면 명시 선택 없이 한쪽을 지우지 않는다.
+        if(!merged&&[left,right].some(record=>record&&exactTrade(record)!==exactTrade(original)))throw ambiguous();
+      }
+    }
+  }
   for(const [id,it] of M)for(const field of fields){
     const peers=[L.get(id),R.get(id),B.get(id)];
     const [l,r,b]=peers.map(item=>finite(item?.[field]));
@@ -1090,7 +1151,7 @@ function mergeHoldings(m, section, local, remote, base, linkedChoices, newer){
 // 자산 기록 구역마다: 한쪽에만 있는 구역은 그쪽, 그 밖에는 mergeThreeWay(겹친 칸은 구역 savedAt이 늦은 쪽, 같으면 이 기기 — 보유량은 mergeHoldings).
 // 칸이 겹친 구역은 다른 쪽 기록 전체를 lost로 돌려줘 이 기기에 보관하고, conflicts는 겹친 칸 수다.
 // 저축 최단 기록만은 양쪽·지난 동기화의 가장 빠른 연월을 보존해, 가정 변경이나 옛 기기의 저장으로 늦어지거나 지워지지 않게 한다.
-function mergeAssets(local, remote, base, linkedChoices){
+function mergeAssets(local, remote, base, linkedChoices, detachedTransition){
   const doc={version:1}, lost=[];
   let conflicts=0;
   for(const s of ASSET_SECTIONS){
@@ -1101,7 +1162,7 @@ function mergeAssets(local, remote, base, linkedChoices){
       for(const [key,value] of linkedChoices){if(value)m.value.trades[key]=value;else delete m.value.trades[key];}
       if(!Object.keys(m.value.trades).length)delete m.value.trades;
     }
-    const merged=m?mergeHoldings(m,s,L,R,B,linkedChoices,newer):null, pick=merged?merged.value:L||R;
+    const merged=m?mergeHoldings(m,s,L,R,B,linkedChoices,newer,detachedTransition):null, pick=merged?merged.value:L||R;
     if(merged?.conflicts.length){conflicts+=merged.conflicts.length;lost.push({section:s,data:newer?R:L});}
     if(pick){const record=s==="savings"?earlierSavingsRecord(L?.milestoneRecord,R?.milestoneRecord,B?.milestoneRecord):null;doc[s]=record?{...pick,milestoneRecord:record}:pick;}
   }

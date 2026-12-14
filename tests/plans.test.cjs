@@ -1215,6 +1215,165 @@ function groupSale({stages=7,a=53,b=34,native=0,salePct=100}={}){
   return r;
 }
 
+function detachedGroupSale({filled=4,stageCount=1}={}){
+  const r=groupSale({a:4,b:15,stages:stageCount}),notices=[],questions=[];
+  r.ctx.allocLink=r.link;
+  r.ctx.toast=message=>notices.push(message);r.ctx.alert=message=>notices.push(message);
+  let confirmAnswer=true;
+  r.ctx.confirm=message=>{questions.push(message);return confirmAnswer;};
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../js/linked-records.js'),'utf8'),r.ctx);
+  const key='sell:sale:0';
+  r.member(0,r.isa.id,filled);
+  const snap=()=>JSON.stringify([r.p,r.alloc]);
+  const executionRow=()=>r.p.fills?.[0]?.execution?.rows.find(row=>row.targetId===r.isa.id);
+  const ledgerRow=()=>r.alloc.trades?.[key]?.items.find(row=>row.id===r.isa.id);
+  const deleteAccount=()=>{r.alloc.groups[0].items=[];};
+  return {...r,key,notice:notices,questions,snap,executionRow,ledgerRow,deleteAccount,setConfirm:v=>{confirmAnswer=v;}};
+}
+test('삭제된 통합 매도 행의 실행·원장을 보존하며 다른 계좌의 추가·정정·개별 취소를 저장한다',()=>{
+  const r=detachedGroupSale();
+  const original=[r.executionRow(),r.ledgerRow()].map(JSON.stringify);
+  assert.equal(r.isa.shares,0);
+  r.deleteAccount();
+  for(const [n,held] of [[5,10],[3,12],[0,15]]){
+    r.member(0,r.pension.id,n);
+    assert.equal(r.pension.shares,held,'현재 계좌에만 차이를 반영한다');
+    assert.deepEqual([r.executionRow(),r.ledgerRow()].map(JSON.stringify),original);
+    assert.deepEqual(r.alloc.groups[0].items,[]);
+    assert.equal(r.p.fills[0].execution.rows.find(x=>x.targetId===r.pension.id).qty,n);
+    const pair={planner:r.ctx.state,assets:{allocation:r.alloc}};
+    r.ctx.fixture=pair;assert.doesNotThrow(()=>vm.runInContext('linkedRecords.assertPaired(fixture)',r.ctx));
+  }
+});
+test('삭제된 통합 매도 행을 바꾸면 안내하고 기록을 보존한다',()=>{
+  const r=detachedGroupSale();
+  r.deleteAccount();
+  const before=r.snap();
+  for(const n of [3,0,NaN])r.member(0,r.isa.id,n);
+  assert.equal(r.snap(),before);
+  assert.ok(r.notice.some(s=>s.includes('삭제된 자산 항목')));
+  assert.equal(r.questions.length,0,'한 계좌 수정은 전체 취소 확인으로 대체하지 않는다');
+});
+test('통합 매도 전체 체크는 삭제된 계좌를 늘리지 않고 남은 계좌만 채운다',()=>{
+  for(const qty of [4,2]){
+    const r=detachedGroupSale({filled:qty});
+    r.deleteAccount();
+    const retained=[r.executionRow(),r.ledgerRow()].map(JSON.stringify);
+    r.finish(0);
+    assert.equal(r.pension.shares,0);
+    assert.equal(r.p.checked[0],qty===4);
+    assert.deepEqual([r.executionRow(),r.ledgerRow()].map(JSON.stringify),retained);
+    if(qty===2)assert.ok(r.notice.some(s=>s.includes('잔량')));
+  }
+});
+test('삭제 계좌가 있는 회차 전체 취소는 명시 확인하고 남은 계좌만 되돌린다',()=>{
+  const r=detachedGroupSale();
+  r.member(0,r.pension.id,5);
+  r.deleteAccount();
+  const before=r.snap();
+  r.setConfirm(false);
+  r.api.recordPlanQuantity(r.p,0,0,()=>{});
+  assert.equal(r.snap(),before);
+  assert.match(r.questions.at(-1),/삭제된 자산 항목/);
+  r.setConfirm(true);
+  r.api.recordPlanQuantity(r.p,0,0,()=>{});
+  assert.equal(r.p.fills,undefined);assert.equal(r.p.checked[0],false);
+  assert.equal(r.alloc.trades?.[r.key],undefined);
+  assert.deepEqual(r.alloc.groups[0].items,[]);assert.equal(r.pension.shares,15);
+});
+
+test('삭제된 계좌의 원장이 한 행이라도 확인되지 않으면 통합 반영을 저장하지 않는다',()=>{
+  for(const mode of ['orphan','duplicate','duplicate-live-id']){
+    const r=detachedGroupSale();
+    r.deleteAccount();
+    if(mode==='orphan')r.alloc.trades[r.key].items.push({id:'other-deleted',shares:-1});
+    if(mode==='duplicate')r.alloc.trades[r.key].items.push({...r.ledgerRow()});
+    if(mode==='duplicate-live-id')r.alloc.groups[0].items.push({...r.pension});
+    const snap=r.snap();r.member(0,r.pension.id,5);
+    assert.equal(r.snap(),snap,mode);assert.ok(r.notice.length,mode);
+  }
+});
+test('없는 계좌의 보존 행은 새 적용에 쓰지 않고 비어 있던 반영은 만들지 않는다',()=>{
+  const r=detachedGroupSale();
+  r.deleteAccount();
+  // 구형 기록: 플래너 체결만 있는 행(자산 반영 없음).
+  delete r.alloc.trades[r.key];
+  const saved=JSON.stringify(r.executionRow());
+  r.member(0,r.pension.id,2);
+  assert.equal(r.pension.shares,13);
+  assert.equal(JSON.stringify(r.executionRow()),saved);
+  assert.ok(!r.ledgerRow());
+  assert.equal(r.alloc.trades[r.key].qty,6);
+});
+test('삭제 계좌의 과거 원장은 같은 행만 병합하며 전체 회차 취소 외의 새 반영·이동·정정을 차단한다',()=>{
+  const r=detachedGroupSale(),key=r.key,otherKey='sell:sale:1';
+  r.deleteAccount();
+  const base={allocation:JSON.parse(JSON.stringify(r.alloc))};
+  base.allocation.trades[otherKey]={at:'2026-10-15T00:00:00Z',qty:3,items:[{id:r.isa.id,shares:-3}]};
+  const change=()=>JSON.parse(JSON.stringify(base));
+  const merge=(local,remote=base)=>{r.ctx.fixtures=[local,remote,base];return vm.runInContext('mergeAssets(...fixtures)',r.ctx).doc;};
+  const live=change(),snapshot=JSON.stringify(base.allocation.trades[key].items[0]);
+  live.allocation.groups[1].items[0].shares-=2;
+  live.allocation.trades[key].qty+=2;
+  live.allocation.trades[key].items.push({id:r.pension.id,shares:-2});
+  const merged=merge(live);
+  assert.equal(merged.allocation.groups[1].items[0].shares,13);
+  assert.equal(merged.allocation.groups[0].items.length,0);
+  assert.equal(JSON.stringify(merged.allocation.trades[key].items[0]),snapshot);
+  const cancelled=change();delete cancelled.allocation.trades[key];
+  assert.equal(merge(cancelled).allocation.trades[key],undefined);
+  assert.ok(merge(cancelled).allocation.trades[otherKey]);
+  for(const mode of ['new','quantity','swap','timestamp','dropped-row','changed-other-side']){
+    const bad=change(),remote=change();
+    const k=bad.allocation.trades[key];
+    if(mode==='new')bad.allocation.trades['sell:sale:2']={qty:1,items:[{id:r.isa.id,shares:-1}]};
+    if(mode==='quantity')k.items[0].shares-=1;
+    if(mode==='swap'){k.items[0].shares--;bad.allocation.trades[otherKey].items[0].shares++;}
+    if(mode==='timestamp')k.at='2026-10-16T00:00:00Z';
+    if(mode==='dropped-row')k.items=[];
+    if(mode==='changed-other-side'){delete bad.allocation.trades[key];remote.allocation.trades[key].items[0].shares--;}
+    assert.throws(()=>merge(bad,remote),/보유량을 함께 맞출 수 없어/,mode);
+  }
+});
+
+test('삭제 계좌의 양쪽 동일 변경도 이전 원장과 출처별로 대조한다',()=>{
+  const r=detachedGroupSale({stageCount:2});
+  const copy=x=>JSON.parse(JSON.stringify(x)), otherKey='sell:sale:1';
+  r.deleteAccount();
+  const planner=copy(r.ctx.state),base={version:1,allocation:copy(r.alloc)};
+  const trades=base.allocation.trades;
+  trades[otherKey]=copy(trades[r.key]);
+  planner.plans[0].fills[1]=copy(planner.plans[0].fills[0]);
+  const validate=vm.runInContext('(assets,planner)=>{externalData.assets(assets);linkedRecords.assertPaired({assets,planner});}',r.ctx);
+  const merge=vm.runInContext('(l,r,b,c)=>purchaseHistory.merge(l,r,b,c).doc',r.ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../js/purchase-history.js'),'utf8'),r.ctx);
+  const alter=d=>{const next=copy(base);next.allocation.trades[r.key].items[0].shares+=d;next.allocation.trades[otherKey].items[0].shares-=d;return next;};
+  const total=doc=>Object.values(doc.allocation.trades).flatMap(t=>t.items).reduce((n,row)=>n+(row.shares||0),0);
+  const changed=alter(1),different=alter(-1);
+  assert.equal(total(changed),total(base));
+  assert.doesNotThrow(()=>validate(changed,planner),'형식과 체결 총량 검증만으로는 출처별 반영량이 확인되지 않는다');
+  const selected=vm.runInContext('(doc,keys)=>new Map(keys.map(k=>[k,doc.allocation.trades?.[k]]))',r.ctx);
+  const snapshots=[base,changed,different].map(JSON.stringify);
+  for(const picks of [undefined,selected(changed,[r.key,otherKey]),selected(changed,[])])for(const [left,right] of [[changed,base],[base,changed],[changed,copy(changed)],[changed,different]]){
+    assert.throws(()=>merge(left,right,base,picks),/보유량을 함께 맞출 수 없어/);
+  }
+  assert.deepEqual([base,changed,different].map(JSON.stringify),snapshots,'거부한 기록을 건드리지 않는다');
+  const live=copy(base);
+  live.allocation.groups[1].items[0].shares--;
+  live.allocation.trades[r.key].qty++;
+  live.allocation.trades[r.key].items.push({id:r.pension.id,shares:-1});
+  const cancelled=copy(live);delete cancelled.allocation.trades[r.key];cancelled.allocation.groups[1].items[0].shares++;
+  for(const doc of [base,live,cancelled]){
+    const basis=doc===cancelled?live:base;
+    for(const picks of [undefined,selected(doc,[r.key]),selected(doc,[])]){
+      const result=merge(doc,copy(doc),basis,picks);
+      assert.deepEqual(copy(result.allocation.trades),doc.allocation.trades);
+      assert.equal(result.allocation.groups[0].items.length,0);
+      assert.equal(result.allocation.groups[1].items[0].shares,doc.allocation.groups[1].items[0].shares);
+    }
+  }
+});
+
 test('매도 보유 목록은 실제 ETF 평가액과 전체 자산 비중을 표시하며 계획 환율·우선순위·체결로 보유 기록을 덮어쓰지 않는다',()=>{
   const r=groupSale({a:10,b:5,native:2,stages:3});r.pension.tradeTicker='222222';r.alloc.total=100;
   r.prices.fx.close=1200;r.ctx.priceData.stocks.AAA.close=50;r.prices.stocks.AAA={kind:'해외',close:50,asOf:'2026-10-08'};

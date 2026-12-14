@@ -171,8 +171,8 @@ const purchaseHistory=(()=>{
         delete f.b.completionSnapshot;
     }
   }
-  function merge(local,remote,base,choices){
-    const result=mergeAssets(local,remote,base,choices),merged=result.doc;
+  function merge(local,remote,base,choices,detachedProof){
+    const result=mergeAssets(local,remote,base,choices,detachedProof),merged=result.doc;
     if(!local?.allocation||!remote?.allocation||!merged.allocation)return result;
     const M=fills(merged.allocation),L=fills(local.allocation),R=fills(remote.allocation),B=fills(base?.allocation);
     if(![M,L,R].some(map=>[...map.values()].some(f=>valid(f?.b.completionSnapshot))))return result;

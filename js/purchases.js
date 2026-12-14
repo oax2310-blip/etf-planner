@@ -1925,7 +1925,9 @@ function renderPurchases(replay){
     if(n===0)return clearFill(id,r);
     if(!checkPurchaseOrder(found.it,r.key,"fill"))return rejectPurchaseEdit();
     const lead=leadOf(found.it,plan),follow=followsLead(r,lead);
-    if(!follow&&r.targetId&&!uniqueItem(r.targetId))return rejectPurchaseEdit();
+    if(!follow&&r.targetId&&!uniqueItem(r.targetId)){
+      if(typeof allocLink==="object")allocLink.notice?.("체결을 반영할 자산 항목이 없거나 계좌를 구분할 수 없습니다.");return rejectPurchaseEdit();
+    }
     if(follow&&!uniqueItem(lead.id))return rejectPurchaseEdit();
     if(!r.recorded&&!(r.plannedShares>0))return rejectPurchaseEdit();
     if(!(r.price>0))return rejectPurchaseEdit();
