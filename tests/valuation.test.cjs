@@ -825,3 +825,50 @@ test('전송 도중 최신 가정을 저장하고 숨겼다 복귀하면 완료 
   assert.equal(server.data().current.values.robotM,125);
   assert.equal(h.queued(),false);assert.match(h.el('scenarioSyncStatus').textContent,/완료/);
 });
+
+test('이전 가정 전송이 503으로 끝나도 복귀 때 잡아 둔 최신 변경을 한 번 이어 보낸다',async t=>{
+  for(const resume of ['visible','online'])await t.test(resume,async()=>{
+    const server=githubServer(),request=server.fetch;
+    let release,attempts=0;
+    server.fetch=async(url,options)=>{
+      if(options?.method==='PUT'&&++attempts===1){
+        await new Promise(resolve=>release=resolve);
+        return reply(503,{});
+      }
+      return request(url,options);
+    };
+    const h=page({server,storage:connectedStorage()});await h.ready();
+    h.adjust('robotM',110);h.flush();const sending=vm.runInContext('syncScenarios()',h.context);
+    for(let i=0;i<100&&!release;i++)await new Promise(resolve=>setImmediate(resolve));assert.ok(release);
+    h.adjust('robotM',125);h.context.document.hidden=true;h.fire('visibilitychange');
+    if(resume==='visible'){h.context.document.hidden=false;h.fire('visibilitychange');}
+    else h.windowEvent('online');
+    release();await sending;
+    assert.equal(h.stored(CURRENT).values.robotM,125);assert.ok(h.queued());
+    assert.equal(h.pendingSync(),true);assert.doesNotMatch(h.el('scenarioSyncStatus').textContent,/완료/);
+    for(const [id,timer] of [...h.timers]){h.timers.delete(id);timer.fn();}
+    await h.settle();
+    assert.equal(attempts,2);assert.equal(server.data().current.values.robotM,125);assert.equal(h.queued(),false);
+  });
+});
+
+test('로컬·원격 저장 실패를 따로 표시하고 둘 다 실패한 입력만 메모리 보호로 남긴다',async t=>{
+  for(const [device,remote] of [[false,true],[true,true],[true,false]])await t.test(`device=${device}, remote=${remote}`,async()=>{
+    const server=githubServer(),request=server.fetch;
+    let fail=false;
+    server.fetch=(url,options)=>remote&&fail&&options?.method==='PUT'?reply(503,{}):request(url,options);
+    const h=page({server,storage:connectedStorage()});await h.ready();
+    h.adjust('robotM',95);h.flush();await h.sync();fail=true;
+    if(device){
+      const put=h.context.localStorage.setItem;
+      h.context.localStorage.setItem=(key,value)=>{if(key===CURRENT)throw Error('QuotaExceededError');return put(key,value);};
+    }
+    h.adjust('robotM',120);h.flush();await h.sync();
+    assert.equal(h.stored(CURRENT).values.robotM,device?95:120);
+    assert.equal(server.data().current.values.robotM,remote?95:120);
+    const status=h.el('scenarioSyncStatus').textContent;
+    if(device)assert.doesNotMatch(status,/이 기기에는 저장됨/);
+    if(device&&remote){assert.match(status,/이 기기에 저장 안 됨/);assert.equal(h.leave[0].dirty(),true);}
+    else assert.equal(h.leave[0].dirty(),false);
+  });
+});

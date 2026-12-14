@@ -84,9 +84,14 @@ function hasPlannerPending(){
   return connected()&&typeof pageLeave==="object"&&!!pageLeave.hasPending?.("planner",sync.repo);
 }
 function clearPlannerTimer(){clearTimeout(sync.timer);sync.timer=null;}
-function resumePlanner(){
-  if(!hasPlannerPending()||sync.blocked||!plannerOnline()||document.hidden)return;
-  return sync.running||syncNow();
+async function resumePlanner(){
+  if(sync.running)await sync.running;
+  if(!hasPlannerPending()||sync.blocked||!plannerOnline())return;
+  if(sync.running)return sync.running;
+  if(!document.hidden)return syncNow();
+  // 온라인 복구는 종료 신호와 다르다. 충돌 창과 시세 조회를 열지 않는 백그라운드 경로만 재시도한다.
+  plannerHideAttempt=null;
+  return flushPlanner({keepalive:true});
 }
 // 빈 기기만 처음 연결 때 자동 수신. rebuy·alerts가 있으면 비어 있지 않다.
 // 옛 futures.rolls·targetProfit·actions도 이 판정에 보존한다(화면·계산에 다시 넣지 않음).

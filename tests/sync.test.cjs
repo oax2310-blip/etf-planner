@@ -3912,14 +3912,14 @@ test('플래너 종료 이벤트는 실제 대기 표식을 유지하고 온라�
   h.fire('pagehide');await syncIdle(h);assert.deepEqual(opts,[true],'실패 응답 뒤 종료 신호가 같은 기록을 다시 보내지 않는다');
   assert.equal(queued(),true);assert.deepEqual(unload(),[false,undefined]);
   assert.equal(JSON.parse(h.items.get('test-state')).plans[0].note,'방금 쓴 가상 메모');
-  fail=false;h.context.document.hidden=false;h.fire('online');await syncIdle(h);
-  assert.deepEqual(opts,[true,undefined]);assert.equal(queued(),false);
+  fail=false;assert.equal(h.context.document.hidden,true);h.fire('online');await syncIdle(h);
+  assert.deepEqual(opts,[true,true]);assert.equal(queued(),false);
   assert.equal(h.remoteData().plans[0].note,'방금 쓴 가상 메모');
   editNote(h,'다음 가상 수정');h.context.navigator.onLine=false;
   hidePage(h);h.fire('pagehide');await syncIdle(h);
   assert.equal(queued(),true);assert.deepEqual(unload(),[false,undefined]);
   h.elements.get('disconnectRepo').click();assert.equal(queued(),false);
-  assert.deepEqual(opts,[true,undefined]);
+  assert.deepEqual(opts,[true,true]);
 });
 
 test('플래너 이전 전송 성공이 그동안 저장된 최신 대기 표시를 지우지 않는다',async()=>{

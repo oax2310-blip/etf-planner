@@ -35,7 +35,7 @@ const pageLeave = (()=>{
   const dirty=()=>handlers.some(h=>(h.dirty||h.pending)?.());
   const syncing=()=>handlers.some(h=>h.syncing?.());
   function assign(url){
-    const epoch=++assignEpoch;internalAssign=true;
+    const epoch=++assignEpoch;internalAssign=!handlers.some(h=>h.unpersisted?.());
     try{location.assign(url);}
     finally{setTimeout(()=>{if(epoch===assignEpoch)internalAssign=false;},0);}
   }
@@ -125,8 +125,8 @@ const pageLeave = (()=>{
     "#purchaseAccountCancel","#purchaseNoteCancel","#splitClose","#splitDismissCancel","#closeAlerts",
     "#closeSaves","button[formmethod=dialog]"
   ].join(",");
-  const modalHistoryKey="__etfSyncModalGuard",openOrder=[];
-  let guard=null,historyToken=null,retiring=null,historySeq=0;
+  const openOrder=[];
+  let guard=null;
   let offline=typeof navigator==="object"&&navigator.onLine===false;
   let expiredDialogs=new WeakSet();
   const modal=node=>node?.matches?.("dialog");
@@ -143,30 +143,6 @@ const pageLeave = (()=>{
     }
     for(const d of listed)if(!openOrder.includes(d))openOrder.unshift(d);
     return openOrder.at(-1);
-  }
-  const dummyEntries=new Set();
-  function armHistory(token){
-    if(typeof history==="undefined"||retiring||location.href!==token.url)return;
-    if(history.state?.[modalHistoryKey]===token.id)return true;
-    const nav=typeof navigation==="object"?navigation:null;
-    if(!nav||typeof nav.canGoForward!=="boolean")return false;
-    // pushState는 앞으로가기 항목을 삭제한다. 앱이 만든 더미만 뒤에 있는 경우에만 바꿀 수 있다.
-    if(nav.canGoForward){
-      const index=nav.currentEntry?.index,following=nav.entries?.().filter(entry=>entry.index>index);
-      if(!following?.length||following.some(entry=>!dummyEntries.has(entry.key)))return false;
-    }
-    const state=history.state;
-    try{
-      history.pushState({...state,[modalHistoryKey]:token.id},"",token.url);
-      if(nav.currentEntry?.key)dummyEntries.add(nav.currentEntry.key);
-      return true;
-    }catch{return false;}
-  }
-  function releaseHistory(){
-    const token=historyToken;historyToken=null;
-    if(!token||typeof history==="undefined"||location.href!==token.url||history.state?.[modalHistoryKey]!==token.id)return;
-    retiring=token;
-    try{history.back();}catch{retiring=null;}
   }
   function guardButton(g,label,force){
     const button=document.createElement("button");
@@ -185,14 +161,14 @@ const pageLeave = (()=>{
   function clearGuard(){
     if(!guard)return;
     clearTimeout(guard.delay);clearTimeout(guard.forceTimer);
-    guard.notice.remove();guard=null;releaseHistory();
+    guard.notice.remove();guard=null;
   }
   function expire(g){
     if(guard!==g)return;
     g.expired=true;expiredDialogs.add(g.dialog);
     g.force?.remove();g.force=null;g.notice.hidden=false;
     g.message.textContent="동기화가 지연되고 있습니다. 지금 닫아도 이 기기에 저장된 변경분은 다음 접속 시 다시 동기화됩니다.";
-    releaseHistory();guardButton(g,"지금 닫기",false);
+    guardButton(g,"지금 닫기",false);
   }
   function activate(dialog){
     const notice=document.createElement("div");
@@ -203,8 +179,6 @@ const pageLeave = (()=>{
     const g={dialog,notice,message,attempts:0,expired:false,force:null,forceReady:false,forceTimer:null,delay:null};
     guard=g;
     if(expiredDialogs.has(dialog)){expire(g);return;}
-    historyToken={id:`${Date.now()}-${++historySeq}`,url:location.href};
-    if(!armHistory(historyToken)&&!retiring)historyToken=null;
     g.forceTimer=setTimeout(()=>{g.forceReady=true;if(!g.notice.hidden)showForce(g);},3000);
     g.delay=setTimeout(()=>expire(g),8000);
   }
@@ -235,7 +209,12 @@ const pageLeave = (()=>{
     if(!event.defaultPrevented&&!event.isComposing&&event.key==="Escape")blockClose(event,topDialog());
   },true);
   document.addEventListener("cancel",event=>{
-    if(!event.defaultPrevented&&modal(event.target))blockClose(event,event.target);
+    if(event.defaultPrevented||!modal(event.target))return;
+    if(event.cancelable===false){
+      if(guard?.dialog===event.target)clearGuard();
+      return;
+    }
+    blockClose(event,event.target);
   },true);
   document.addEventListener("beforetoggle",event=>{
     if(!modal(event.target))return;
@@ -253,16 +232,9 @@ const pageLeave = (()=>{
       notifySyncState();
     }).observe(document.documentElement,{subtree:true,attributes:true,attributeFilter:["open"],childList:true});
   }
-  addEventListener("popstate",()=>{
-    const wasRetiring=!!retiring;
-    retiring=null;
-    if(historyToken&&guard&&!guard.expired&&guard.dialog.open&&!offline&&syncing()){
-      if(location.href===historyToken.url&&history.state?.[modalHistoryKey]!==historyToken.id){
-        if(!armHistory(historyToken))historyToken=null;
-        else if(!wasRetiring)closeAttempt();
-      }
-    }else if(!wasRetiring)notifySyncState();
-  });
+  // 모달 닫기 요청(모바일 뒤로 포함)은 브라우저의 cancel에서 막는다.
+  // 다른 문서로 실제 이동하면 beforeunload가 보호한다. 보이지 않는 타 출처 이력을 자르는 pushState는 하지 않는다.
+  addEventListener("popstate",notifySyncState);
   // 복원 시 이전 대기·닫기 보호를 무효로 한다. 취소된 이동의 예외도 복원 뒤 남기지 않는다.
   addEventListener("pageshow",event=>{if(event.persisted){waitId++;clearWaiting();assignEpoch++;internalAssign=false;clearGuard();expiredDialogs=new WeakSet();}});
   return {register:handler=>{handlers.push(handler);notifySyncState();},wait:runWaiting,

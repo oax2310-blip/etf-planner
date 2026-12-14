@@ -495,22 +495,19 @@ test('다른 입력을 건드리지 않고 3초 또는 반복 시도 뒤 강제 
     const action=notice().children[1];
     assert.equal(action.textContent,mode==='8초'?'지금 닫기':'강제 닫기');
     action.emit('click');assert.equal(dlg.open,false);assert.equal(notice(),undefined);
-    assert.equal(h.historyCalls.filter(([key])=>key==='back').length,1);
+    assert.deepEqual(h.historyCalls,[]);
   }
 });
 
-test('같은 주소의 히스토리 표식을 한 번 추가하고 뒤로 시 재설치, 완료·복원에서 정확한 표식만 정리한다',()=>{
+test('되돌아온 페이지에서 기존 기록을 그대로 두고 네이티브 닫기 요청만 막는다',()=>{
   const h=page();let syncing=true;h.leave.register({syncing:()=>syncing});
-  const g=guarded(h);const marker=h.history.state.__etfSyncModalGuard;
-  assert.ok(marker);assert.equal(h.history.state.existing,42);
-  h.leave.notifySyncState();assert.equal(h.historyCalls.length,1);
-  h.history.state={existing:44};h.dispatch('popstate');assert.equal(h.history.state.__etfSyncModalGuard,marker);
-  assert.equal(h.history.state.existing,44);assert.equal(h.historyCalls.length,2);
-  h.show(false);assert.ok(g.notice());
-  h.show(true);assert.equal(g.notice(),undefined);assert.equal(h.historyCalls.filter(([x])=>x==='back').length,1);
-  h.dispatch('popstate');assert.equal(g.notice(),undefined,'직접 요청한 정리 이동에서 안내를 다시 열지 않는다');
-  h.history.state={existing:99,__etfSyncModalGuard:'unrelated'};syncing=false;h.leave.notifySyncState();
-  assert.equal(h.historyCalls.filter(([x])=>x==='back').length,1,'정확한 표식이 아니면 뒤로 가지 않는다');
+  const g=guarded(h);
+  assert.equal(h.dispatch('cancel',{target:g.dlg,cancelable:true}).defaultPrevented,true);
+  assert.match(g.notice().children[0].textContent,/동기화 중/);
+  h.show(false);assert.ok(g.notice());h.show(true);assert.equal(g.notice(),undefined);
+  h.dispatch('popstate');assert.deepEqual(h.historyCalls,[]);
+  syncing=false;h.leave.notifySyncState();
+  assert.equal(h.dispatch('cancel',{target:g.dlg,cancelable:true}).defaultPrevented,false);
 });
 
 test('오프라인으로 전환하면 진행 표시가 남아도 모달 보호를 끝낸다',()=>{
@@ -539,17 +536,21 @@ test('창 정리 때 주소가 바뀌었으면 같은 표식이 남아도 뒤로
   assert.equal(h.historyCalls.filter(([op])=>op==='back').length,0);
 });
 
-test('앞선 모달의 늦은 popstate는 다시 열린 모달의 표식을 한 번만 설치한다',()=>{
+test('브라우저가 연속 뒤로가기를 강제로 허용하면 모달 안내를 즉시 해제한다',()=>{
   const h=page();h.leave.register({syncing:()=>true});
-  const first=guarded(h);const old=h.history.state.__etfSyncModalGuard;
-  first.dlg.close();
-  const next=guarded(h,'secondDialog');assert.equal(h.history.state.__etfSyncModalGuard,undefined);
-  h.dispatch('popstate');const fresh=h.history.state.__etfSyncModalGuard;
-  assert.ok(fresh);assert.notEqual(fresh,old);assert.equal(next.notice().hidden,true);
-  h.leave.notifySyncState();
-  assert.equal(h.historyCalls.filter(([op])=>op==='push').length,2);
+  const g=guarded(h);
+  assert.equal(h.dispatch('cancel',{target:g.dlg,cancelable:true}).defaultPrevented,true);
+  assert.equal(h.dispatch('cancel',{target:g.dlg,cancelable:false}).defaultPrevented,false);
+  assert.equal(g.notice(),undefined);assert.deepEqual(h.historyCalls,[]);
 });
 
+test('기기에도 원격에도 남지 않은 입력이면 내부 링크 이동도 네이티브 종료 경고를 건너뛰지 않는다',async()=>{
+  let cancel=false,memoryOnly=true;
+  const h=page({onAssign:()=>{cancel=h.dispatch('beforeunload').defaultPrevented;}});
+  h.leave.register({pending:()=>true,flush:()=>{},dirty:()=>memoryOnly,unpersisted:()=>memoryOnly});
+  h.click();await turn();assert.equal(cancel,true);
+  memoryOnly=false;h.click();await turn();assert.equal(cancel,false);
+});
 
 test('뒤로 돌아온 페이지에서 모달을 잠가도 원래 앞으로가기 항목은 자르지 않는다',()=>{
   for(const navigation of [{canGoForward:true},null]){
@@ -561,4 +562,13 @@ test('뒤로 돌아온 페이지에서 모달을 잠가도 원래 앞으로가�
     active=false;h.leave.notifySyncState();
     assert.deepEqual(h.historyCalls,[]);
   }
+});
+
+test('Navigation API에 보이지 않는 다른 출처의 앞으로가기까지 모달이 덮어쓰지 않는다',()=>{
+  const h=page({navigation:{canGoForward:false}});h.leave.register({syncing:()=>true});
+  const g=guarded(h);
+  assert.deepEqual(h.historyCalls,[]);
+  const ev=h.dispatch('cancel',{target:g.dlg});assert.equal(ev.defaultPrevented,true);
+  assert.equal(g.dlg.open,true);
+  h.dispatch('popstate');assert.deepEqual(h.historyCalls,[]);
 });
