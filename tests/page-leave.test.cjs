@@ -610,7 +610,12 @@ test('오프라인 기기 쓰기는 클릭·바깥·Escape·닫기 요청에서 
   await h.advance(7999);
   assert.equal(h.click({target:g.button}).defaultPrevented,true);
   await h.advance(1);
-  assert.equal(h.click({target:g.button}).defaultPrevented,false);
+  assert.equal(h.click({target:g.button}).defaultPrevented,true);
+  assert.equal(h.click({target:g.dlg}).defaultPrevented,true);
+  assert.equal(h.dispatch('keydown',{key:'Escape'}).defaultPrevented,true);
+  assert.equal(h.dispatch('cancel',{target:g.dlg,cancelable:true}).defaultPrevented,true);
+  assert.equal(h.leave.blockLocalClose(h.dispatch('submit'),g.dlg),true);
+  assert.equal(g.notice().children[1].textContent,'지금 닫기');
   assert.match(g.notice().children[0].textContent,/아직 이 기기에 저장되지/);
   assert.doesNotMatch(g.notice().children[0].textContent,/다음 접속/);
   assert.equal(h.dispatch('beforeunload').defaultPrevented,true,'창 닫기 유예가 전체 탭의 보호까지 끄지는 않는다');

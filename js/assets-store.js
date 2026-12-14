@@ -758,6 +758,13 @@ function assetLeaveEqual(a,b){
   const keys=Object.keys(a);
   return keys.length===Object.keys(b).length&&keys.every(key=>Object.hasOwn(b,key)&&assetLeaveEqual(a[key],b[key]));
 }
+function withoutAssetSectionStamp(section){
+  if(!section)return section;
+  const {savedAt,...value}=section;
+  return value;
+}
+// 화면에 표시하는 저장 상태는 편집 중인 객체가 아니라 마지막 기기 기록과 비교한다.
+const installmentUnpersisted=()=>!assetLeaveEqual(withoutAssetSectionStamp(doc.installments),withoutAssetSectionStamp(lastLocal.installments));
 function assetMemoryOnly(){
   if(!localSaveFailed)return false;
   // 실패한 쓰기를 원복하면 해당 구역의 저장 시각만 다를 수 있다.
@@ -765,9 +772,7 @@ function assetMemoryOnly(){
   const content=value=>{
     const copy={...value};
     for(const key of ["installments","allocation","savings"]){
-      if(!copy[key])continue;
-      const {savedAt,...fields}=copy[key];
-      copy[key]=fields;
+      if(copy[key])copy[key]=withoutAssetSectionStamp(copy[key]);
     }
     return copy;
   };
@@ -858,7 +863,7 @@ function start(readPlannerPrices=null){
   if(assetOnline())syncAssets();
 }
 return {get doc(){return doc;},get localSaveFailed(){return localSaveFailed;},get prices(){return visiblePrices();},get futuresPriceCache(){return prices;},get priceRepo(){return priceRepo();},get corporateActions(){return corporateActions();},get priceMessage(){return priceMessage;},get missingPriceMessage(){return missingPriceMessage();},get priceRefreshing(){return priceRefreshBusy;},get status(){return {...aSync};},
-  get notice(){return notice();},leavePending:assetLeavePending,resumePending:assetResumePending,config:assetConfig,trackInputDraft,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,dispatchPriceRead,finishPriceRead,discardPriceRead,priceReadUnclear,priceReadStamp,withPriceCache,latestPriceRequest,latestPriceFile,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
+  get notice(){return notice();},leavePending:assetLeavePending,resumePending:assetResumePending,config:assetConfig,trackInputDraft,installmentUnpersisted,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,dispatchPriceRead,finishPriceRead,discardPriceRead,priceReadUnclear,priceReadStamp,withPriceCache,latestPriceRequest,latestPriceFile,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
   stageTrade,acceptTrade,tradeStamp:()=>JSON.stringify([lastRaw,doc]),leaveSnapshot:assetRaw,saveAllocationTrade,afterAllocationSave,tradeCurrent:()=>lastRaw===assetRaw(),tradeSaveFailed:()=>setLocalSaveFailed(true),
   recordsStatus:setAssetSync,acceptRecords,keepMerged,
   recovery:()=>readJson(A_RECOVERY_KEY,[]),subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);}};

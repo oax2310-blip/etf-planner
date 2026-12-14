@@ -9552,3 +9552,24 @@ test('저장 보호: 자동 감지 제외 확인은 잠금을 기다리는 동�
   assert.equal(h.nodes.splitDismissDialog.open,false);
   assert.equal(leavePrompt(h),false);
 });
+
+test('저장 보호: 명시적으로 닫고 다시 연 자동 감지 제외를 이전 잠금 요청이 확정하지 않는다',async()=>{
+  const h=queuedWriteHarness(),before=diskPair(h);
+  h.ctx.document.body.classList={contains:()=>false};
+  const detectedAt=new Date(Date.now()-1000).toISOString(),exDate=detectedAt.slice(0,10);
+  h.ctx.pendingActions=['111111','222222'].map(ticker=>({ticker,kind:'split',from:1,to:2,basisThrough:exDate,detectedAt,exDate,id:`${ticker}:${exDate}:1:2`}));
+  runTrade(h,'plannerActionsCache=splitAuto.remember(localStorage,sync.repo||localStorage.getItem(REPO_KEY),priceData?.etag,{corporateActions:pendingActions})');
+  for(const file of ['split-adjust.js','split-notices.js'])vm.runInContext(loadFile(file),h.ctx,{filename:file});
+  assert.equal(runTrade(h,'splitNotices.initialize();splitNotices.dismiss(pendingActions[0])'),true);
+  let release;
+  const held=h.storage.locks.request(leaveLockKey,{},()=>new Promise(resolve=>release=resolve));
+  const old=h.nodes.splitDismissConfirm.onclick();
+  try{
+    h.nodes.splitDismissDialog.close();
+    assert.equal(runTrade(h,'splitNotices.dismiss(pendingActions[1])'),true);
+  }finally{release();await held;await old;}
+  assert.deepEqual(diskPair(h),before);
+  assert.equal(h.nodes.splitDismissDialog.open,true);
+  await h.nodes.splitDismissConfirm.onclick();
+  assert.equal(JSON.parse(diskPair(h)[0]).splitLog[0].actionId,h.ctx.pendingActions[1].id);
+});

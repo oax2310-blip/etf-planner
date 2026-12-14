@@ -205,12 +205,13 @@ const pageLeave = (()=>{
   function closeAttempt(){
     const g=guard;
     g.notice.hidden=false;
+    if(g.expired)return; // 늦었다는 안내와 명시적 닫기 버튼을 유지한다.
     if(!g.attempts)g.message.textContent=g.kind==="local"?"이 기기에 저장 중… 완료되면 닫을 수 있습니다.":"동기화 중… 완료되면 닫을 수 있습니다.";
     if(++g.attempts>1||g.forceReady)showForce(g);
   }
   function blockClose(event,dialog){
     notifySyncState();
-    if(!guard||guard.dialog!==dialog||guard.expired)return false;
+    if(!guard||guard.dialog!==dialog||guard.kind==="remote"&&guard.expired)return false;
     event.preventDefault();event.stopImmediatePropagation?.();
     closeAttempt();
     return true;

@@ -30,7 +30,7 @@ let doc=assetStore.doc, prices=assetStore.prices;
 const ui = {tab:"alloc", year:null, scenario:null, ...readJson(A_UI_KEY, {})};
 const setUi = patch => { Object.assign(ui, patch); writeJson(A_UI_KEY, ui); };
 // 바꾼 구역의 savedAt을 새로 찍고 저장 → 잠시 뒤 동기화
-function saveSection(section){assetStore.saveSection(section);}
+function saveSection(section){return assetStore.saveSection(section);}
 
 // ---------- 탭 ----------
 const TABS = ["strategy","alloc","ledger","savings","installments"];

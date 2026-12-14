@@ -51,11 +51,13 @@ const splitNotices = (()=>{
     byId("splitDismissDialog").showModal();updateDismiss();return true;
   }
   function confirmDismiss(){
-    if(typeof withPlannerStorage!=="function")return confirmDismissNow();
-    return withPlannerStorage(confirmDismissNow);
+    const requested=queued,apply=()=>confirmDismissNow(requested);
+    if(typeof withPlannerStorage!=="function")return apply();
+    return withPlannerStorage(apply);
   }
-  function confirmDismissNow(){
-    if(!queued||busy())return;
+  function confirmDismissNow(requested){
+    // 명시적으로 취소하거나 다시 연 창의 다른 요청은 이전 대기에서 확정하지 않는다.
+    if(!requested||queued!==requested||!byId("splitDismissDialog").open||busy())return;
     try{
       absorbPlanner();assetStore.absorbLocal?.();
       const action=waiting().find(a=>a.id===queued.id);if(!action){render();byId("splitDismissDialog").close();return;}
@@ -69,7 +71,7 @@ const splitNotices = (()=>{
     if(ready)return;ready=true;
     if(!assetsPage()){
       byId("splitDismissCancel").onclick=()=>byId("splitDismissDialog").close();byId("splitDismissConfirm").onclick=confirmDismiss;
-      byId("splitDismissDialog").addEventListener("close",()=>{queued=null;});
+      byId("splitDismissDialog").addEventListener("close",()=>{if(!byId("splitDismissDialog").open)queued=null;});
     }
     assetStore.subscribe(render);
     addEventListener("storage",event=>{if(event.key===plannerKey||event.key===null||typeof tradeStorage==="object"&&event.key===tradeStorage.key)render();});
