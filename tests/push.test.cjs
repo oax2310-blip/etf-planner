@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, '../js/push.js'), 'utf8');
+const source = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
 const publicBytes = Uint8Array.from({length:65}, (_, i) => i === 0 ? 4 : i);
 const publicKey = Buffer.from(publicBytes).toString('base64url');
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -82,7 +82,8 @@ function load({initial={},permission='granted',ready=true,syncMode='complete',ex
     if(syncMode==='discard'){ctx.state.alerts.subscriptions=[];}
     ctx.sync.base=JSON.stringify(ctx.state);
   };
-  vm.runInContext(source,ctx);
+  vm.runInContext(source('js/push-notification-icon.js'),ctx);
+  vm.runInContext(source('js/push.js'),ctx);
   vm.runInContext(`pushConfig={repo:sync.repo,publicKey:${JSON.stringify(publicKey)},ready:${ready}}`,ctx);
   return {ctx,calls,testStats,nodes,subscription,storage,notification,registration,serviceWorker,docMock,docListeners,message:()=>vm.runInContext('pushMessage',ctx),tone:()=>vm.runInContext('pushMessageTone',ctx),detail:()=>vm.runInContext('pushMessageDetail',ctx)};
 }
@@ -448,7 +449,8 @@ test('알림 테스트는 클릭 시 권한을 먼저 확인하고 PNG 아이콘
   assert.equal(options.tag,'etf-planner-push-test');
   assert.equal(options.renotify,true);
   assert.equal(options.data.url,'https://example.test/etf-planner/');
-  assert.equal(options.icon,'https://example.test/etf-planner/icons/push-192.png');
+  assert.match(options.icon,/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/);
+  assert.equal(options.icon,vm.runInContext('PUSH_NOTIFICATION_ICON_DATA_URL',ctx));
   assert.match(message(),/이 휴대폰에 테스트 알림을 보냈습니다/);
   assert.match(message(),/웹사이트·기타 알림/);
   assert.equal(vm.runInContext('pushSubscription',ctx),initialSub);
@@ -478,7 +480,11 @@ test('알림 테스트에서 권한이 거부되거나 아이콘 실패·표시 
   await fallback.nodes.testPhonePush.onclick();
   assert.equal(iconAttempt,2);
   assert.equal(fallback.testStats.shown.length,2);
-  assert.equal('icon' in fallback.testStats.shown[1][1],false);
+  const [primary,retry]=fallback.testStats.shown;
+  assert.match(primary[1].icon,/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/);
+  assert.equal('icon' in retry[1],false);
+  const {icon,...sameOptions}=primary[1];
+  assert.deepEqual(plain(retry),plain([primary[0],sameOptions]));
   assert.match(fallback.message(),/테스트 알림을 보냈습니다/);
   assert.equal(JSON.stringify(fallback.ctx.state),before);
 

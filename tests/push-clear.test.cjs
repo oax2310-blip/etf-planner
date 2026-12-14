@@ -191,8 +191,8 @@ test('알림의 close()가 예외를 던져도 정상 완료되고 다른 알림
   assert.equal(nNormal.isClosed, true);
 });
 
-test('kind가 없는 일반 푸시는 지금처럼 tag가 eventId인 알림을 띄운다(회귀 확인)', async () => {
-  const {push, calls} = worker();
+test('kind가 없는 일반 푸시는 tag가 eventId인 알림에 공유 투명 PNG를 쓴다', async () => {
+  const {push, calls, ctx} = worker();
 
   await push({
     eventId: 'event-reg-1',
@@ -207,8 +207,8 @@ test('kind가 없는 일반 푸시는 지금처럼 tag가 eventId인 알림을 �
   assert.equal(options.tag, 'event-reg-1');
   assert.ok(title);
   assert.ok(options.body);
-  assert.equal(options.icon, scope + 'icons/push-192.png');
-  assert.ok(!options.icon.includes('push-icon.svg'));
+  assert.match(options.icon, /^data:image\/png;base64,[A-Za-z0-9+/]+=*$/);
+  assert.equal(options.icon, vm.runInContext('PUSH_NOTIFICATION_ICON_DATA_URL', ctx));
 });
 
 test('알림 아이콘 표시가 실패하면 아이콘 없이 다시 표시해 푸시 처리를 완료한다', async () => {
@@ -230,7 +230,7 @@ test('알림 아이콘 표시가 실패하면 아이콘 없이 다시 표시해 
 
   assert.equal(attempt, 2);
   assert.equal(calls.shown.length, 2);
-  assert.equal(calls.shown[0][1].icon, scope + 'icons/push-192.png');
+  assert.match(calls.shown[0][1].icon, /^data:image\/png;base64,[A-Za-z0-9+/]+=*$/);
   assert.equal('icon' in calls.shown[1][1], false);
   assert.equal(calls.shown[1][1].tag, 'event-icon-fallback');
   assert.equal(calls.shown[1][0], calls.shown[0][0]);

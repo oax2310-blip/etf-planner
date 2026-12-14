@@ -272,7 +272,9 @@ test('fitSide는 좁은 화면·숨겨진 목록과 관련 없는 전환에서 �
 // 확장자·선언 크기만 맞고 실제 PNG가 없거나 잘린 경우도 잡는다. 외부 이미지 라이브러리를 쓰지 않는다.
 function readPng(file) {
   assert.match(file, /^icons\/[\w-]+\.png$/);
-  const data = fs.readFileSync(path.join(root, file));
+  return parsePng(fs.readFileSync(path.join(root, file)), file);
+}
+function parsePng(data, file) {
   assert.equal(data.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', file);
   assert.equal(data.toString('ascii', 12, 16), 'IHDR', file);
   const compressed = [];
@@ -315,8 +317,7 @@ test('매니페스트와 Apple Touch 아이콘이 실제 크기의 투명 PNG를
 });
 
 // 8비트 RGBA·비인터레이스 PNG에서 로고(알파 > 8)의 가로·세로 비율과 픽셀 면적, 투명 배경을 잰다.
-function logoCover(file) {
-  const {data, raw, width, height} = readPng(file);
+function logoCover({data, raw, width, height}, file) {
   assert.deepEqual([data[24], data[25], data[28]], [8, 6, 0], `${file}: 8비트 RGBA 비인터레이스`);
   const stride = width * 4;
   assert.equal(raw.length, (stride + 1) * height, `${file}: 스캔라인 길이`);
@@ -346,7 +347,7 @@ test('32·48·64·1024px는 로고를 거의 채우고 기존 192·512px는 투�
   // 파일의 그림과 여백을 검사한다. 런처·시작 화면에 어느 크기를 쓸지는 브라우저와 설치 경로가 결정한다.
   for (const icon of manifest.icons) {
     const file = icon.src.split('?')[0], size = Number(icon.sizes.split('x')[0]);
-    const {w, h, area, background} = logoCover(file);
+    const {w, h, area, background} = logoCover(readPng(file), file);
     assert.ok(background >= 0.1, `${file}: 완전히 투명한 배경 면적 10% (${background})`);
     // 끝점 두 점만으로 영역 검사를 통과하지 않도록 로고의 픽셀 면적도 본다.
     assert.ok(area >= 0.1, `${file}: 최소 로고 픽셀 면적 10% (${area})`);
@@ -360,21 +361,25 @@ test('32·48·64·1024px는 로고를 거의 채우고 기존 192·512px는 투�
   assert.ok(!sizes.some(size => size > 512 && size !== 1024), '512px보다 큰 매니페스트 후보는 1024px 하나뿐');
 });
 
-test('푸시 알림 아이콘은 홈 화면 아이콘과 따로 둔 투명 바탕 192px PNG다', () => {
-  const file = 'icons/push-192.png';
-  for (const source of ['push-sw.js', 'js/push.js']) {
-    const code = fs.readFileSync(path.join(root, source), 'utf8');
-    assert.ok(code.includes(`"${file}"`), source);
-    assert.ok(!code.includes('icons/planner-192.png'), `${source}: 홈 화면 아이콘(남색 바탕)을 알림에 쓰지 않는다`);
+test('두 알림 경로가 공유하는 data URL은 모든 픽셀이 투명한 192×192 RGBA PNG다', () => {
+  const shared = 'js/push-notification-icon.js';
+  const scripts = tags(read('index.html'), 'script').filter(tag => tag.src).map(tag => tag.src.split('?')[0]);
+  assert.ok(scripts.includes(shared) && scripts.indexOf(shared) < scripts.indexOf('js/push.js'), '테스트 버튼보다 공유 스크립트를 먼저 로드');
+  for (const page of pages) {
+    assert.doesNotMatch(read(page), /icons\/push-192\.png/);
   }
-  assert.equal(pngSize(file), '192x192');
-  const data = fs.readFileSync(path.join(root, file));
-  assert.equal(data[25], 6, `${file}: 투명도(RGBA) PNG`);
-  const base = new URL('https://oax2310-blip.github.io/etf-planner/manifest.webmanifest');
-  const pushIcon = new URL(file, base);
-  // 같은 파일은 버전 쿼리나 조각이 달라도 설치용으로 쓰지 않는다.
-  assert.ok(!manifest.icons.some(icon => {
-    const url = new URL(icon.src, base);
-    return url.origin === pushIcon.origin && url.pathname === pushIcon.pathname;
-  }), '홈 화면 설치 아이콘으로는 쓰지 않는다');
+  assert.doesNotMatch(read('manifest.webmanifest'), /icons\/push-192\.png|data:image/);
+  assert.ok(!fs.existsSync(path.join(root, 'icons/push-192.png')), '사용하지 않는 알림 PNG를 제거');
+  const sandbox = vm.createContext({});
+  vm.runInContext(read(shared), sandbox);
+  const url = vm.runInContext('PUSH_NOTIFICATION_ICON_DATA_URL', sandbox);
+  const m = /^data:image\/png;base64,([A-Za-z0-9+/]+=*)$/.exec(url);
+  assert.ok(m, '별도 주소·SVG가 아닌 PNG data URL');
+  const png = parsePng(Buffer.from(m[1], 'base64'), '공유 알림 PNG');
+  assert.equal(png.data.readUInt32BE(8), 13, 'IHDR 길이');
+  assert.deepEqual([png.width, png.height], [192, 192]);
+  assert.deepEqual([...png.data.subarray(24,29)], [8,6,0,0,0], '8비트 RGBA, PNG 압축·필터, 비인터레이스');
+  const {background, area} = logoCover(png, '공유 알림 PNG');
+  assert.equal(background, 1, 'alpha가 0인 픽셀 비율');
+  assert.equal(area, 0);
 });
