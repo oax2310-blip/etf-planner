@@ -77,10 +77,11 @@ test('보유 계약·계획·손절 기준이 없으면 손익분기·보유 평
 
 test('달러선물 화면은 사다리와 월물교체 예상을 그리고 확인 환율 손실 상쇄 비율을 숫자로 보인다',()=>{
   const ctx=load(),els={};
-  const el=id=>els[id]||(els[id]={id,innerHTML:'',open:false,value:'',classList:{toggle(){}},setAttribute(){},querySelector:()=>({textContent:''}),addEventListener(){},focus(){}});
+  const el=id=>els[id]||(els[id]={id,innerHTML:'',open:false,value:'',classList:{toggle(){}},setAttribute(){},querySelector:()=>({textContent:'',addEventListener(){}}),addEventListener(){},focus(){}});
   Object.assign(ctx,{$:el,$$:()=>[],onEdit(){},save(){},money:v=>`${new Intl.NumberFormat('ko-KR').format(Math.round(v))}원`,decimal:new Intl.NumberFormat('ko-KR',{maximumFractionDigits:1}),memoCount:()=>'',priceData:null});
   ctx.state={futures:futures({baselinePnl:0,rollSpread:-0.5})};
   vm.runInContext('renderFutures()',ctx);
+  assert.match(els.futureRebuyPanel.innerHTML,/<button[^>]+id="frToggle" aria-expanded="true"/);
   const html=els.futuresView.innerHTML;
   assert.match(html,/id="futureLadder"/);assert.match(html,/id="futureRollDetails"/);
   assert.match(html,/확인 1,320원 손익 \+ 교체 이득[^]*1년 후 · \d+% 상쇄/);

@@ -246,8 +246,6 @@ for(const entry of ['알림내역에서','푸시 해시로'])test(`${entry} 지�
   p.ctx.renderFutures();p.flush(); // 같은 화면의 후속 시세·동기화 렌더도 새 카드 방문이 아니다.
   assert.equal(read(newId),undefined);
   const panel=p.nodes.futureRebuyPanel,toggle=p.nodes.frToggle;
-  assert.match(panel.innerHTML,/<summary id="frToggle"/);
-  toggle.onclick({preventDefault(){}});
   assert.match(panel.innerHTML,/<button[^>]+id="frToggle" aria-expanded="true"/);
   assert.ok(vm.runInContext('alertHistoryVisits.has("future-rebuy:202612")',p.ctx),'지난 매수 방문 제한은 손절·재매수 카드에 적용하지 않는다');
   assert.equal(read(newId),undefined);
@@ -257,6 +255,24 @@ for(const entry of ['알림내역에서','푸시 해시로'])test(`${entry} 지�
   assert.equal(read(newId),undefined,'다른 카드 접기는 이번 세대의 삭제된 미읽음 알림을 읽지 않는다');
   p.tabs.find(x=>x.dataset.tab==='futures').onclick();p.flush();
   assert.ok(read(newId),'사용자가 달러선물 탭을 직접 열면 기존 읽음 정책을 따른다');
+});
+test('달러선물 탭 재진입은 재매수 섹션만 기본으로 열고 같은 탭에서는 직접 접은 상태를 유지한다',()=>{
+  const p=page({futures:{positions:[],levels:[]}});
+  p.ctx.renderAlerts=()=>{};
+  p.ctx.document.getElementById=name=>p.nodes[name]??=p.node(name);
+  for(const name of ['frCuts','frBuys'])p.ctx.document.getElementById(name).querySelector=()=>p.node('summary');
+  for(const file of ['money-input','prices','trade-alerts','futures','futures-plan','futures-rebuy'])
+    vm.runInContext(source(`js/${file}.js`),p.ctx);
+  const panel=p.ctx.document.getElementById('futureRebuyPanel'),toggle=p.ctx.document.getElementById('frToggle');
+  p.ctx.openTab('futures');
+  assert.match(panel.innerHTML,/<button[^>]+id="frToggle" aria-expanded="true"/);
+  toggle.onclick();
+  p.ctx.openTab('futures');
+  assert.match(panel.innerHTML,/<summary id="frToggle"/);
+  p.ctx.openTab('plans');p.ctx.openTab('futures');
+  assert.match(panel.innerHTML,/<button[^>]+id="frToggle" aria-expanded="true"/);
+  assert.match(panel.innerHTML,/<details[^>]+id="frCuts">/);
+  assert.match(panel.innerHTML,/<details[^>]+id="frBuys">/);
 });
 function linkAlertRow(p,table,attr,value,{hidden=false,done=false}={}){
   const line=p.node('alert-row'),fold=p.node('fold');

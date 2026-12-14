@@ -5991,14 +5991,14 @@ test('시·일·주·월선 추가는 ETF와 달러선물 모두 확인된 저�
   h.storage.setItem('etf-planner-data-repo',recordsRepo);
   h.ctx.renderRebuy();h.nodes.rTimeframes.onclick();
   for(const id of ["frCuts","frBuys"])(h.nodes[id]??=makeEl(id)).querySelector=()=>makeEl("summary");
-  runTrade(h,'futureRebuyExpanded=true;renderFutureRebuy(state.futures)');
+  runTrade(h,'renderFutureRebuy(state.futures)');
   h.nodes.frTimeframes.onclick();
   const read=()=>{const d=readPair(h)[0];return [d.rebuy.items[0],d.futures.rebuy].map(x=>[x.stages.length,x.stages.find(v=>v.name==='25일선').price,x.auto?.at]);};
   assert.deepEqual(read().map(x=>x.slice(1)),[[9000,undefined],[1320,undefined]]);
   assert.ok(read().every(x=>x[0]>1));
   runTrade(h,'acceptPlannerPrices({repo:"owner/fixture",token:"synthetic"},fakeQuotes,"current")');
   h.nodes.rTimeframes.onclick();
-  runTrade(h,'futureRebuyExpanded=true;renderFutureRebuy(state.futures)');
+  runTrade(h,'renderFutureRebuy(state.futures)');
   h.nodes.frTimeframes.onclick();
   assert.deepEqual(read().map(x=>x.slice(1)),[[12345,doc.updatedAt],[1340,doc.updatedAt]]);
 });

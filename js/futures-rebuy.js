@@ -1,9 +1,10 @@
 // 달러선물 신저점 손절 후 재매수 화면. 계산은 rebuy.js(futureRebuySummary 등), 달러선물 화면은 futures.js.
 // 손절·재매수 계산은 rebuy.js에 둔다(비공개 시세 수집 작업도 같은 함수를 사용). 아래 보유 반영은 화면 쪽에서만 하며 계산 함수는 기록만 읽는다.
-// 손절은 특수한 상황이라 실행 전·진행 중·완료 모두 섹션 전체를 한 줄로 접어 두고(futureRebuyFoldLine), 매매 시점(futureCutDue·futureBuyDue)이나
+// 실행 전·진행 중·완료 모두 섹션 전체를 기본으로 펼쳐 두고, 접으면 한 줄로 상태를 보여 준다(futureRebuyFoldLine). 매매 시점(futureCutDue·futureBuyDue)이나
 // 보유 미반영·체결 초과 경고가 새로 생기면 펼친다(futureRebuyOpenNow). 펼치기·접기로 고른 상태는 다음에 새 매매 시점·경고가 생길 때까지 유지한다.
-// 접힌 줄 전체와 펼친 제목(왼쪽 화살표)을 누르면 펼치고 접는다. 접힌 줄은 '보유·계산 기준'과 같은 details 카드다(배경 있는 button은 삼성 인터넷 다크 색 변환에서 혼자 밝아짐). 화면 상태라 저장·동기화하지 않는다(페이지를 새로 열면 다시 접힘). 손절·재매수 알림으로 이동하면 push.js가 펼친다.
-let futureRebuyExpanded=false,futureRebuySeen=[];
+// 접힌 줄 전체와 펼친 제목(왼쪽 화살표)을 누르면 펼치고 접는다. 접힌 줄은 '보유·계산 기준'과 같은 details 카드다(배경 있는 button은 삼성 인터넷 다크 색 변환에서 혼자 밝아짐). 화면 상태라 저장·동기화하지 않는다(페이지를 새로 열거나 다른 탭에서 돌아오면 다시 펼침). 손절·재매수 알림으로 이동하면 push.js가 펼친다.
+let futureRebuyExpanded=true,futureRebuySeen=[];
+function enterFutureRebuy(){futureRebuyExpanded=true;} // 다른 탭에서 진입할 때만 복원. 같은 탭 재렌더와 안쪽 회차표 상태에는 영향 없음
 // 펼친 화면의 '1. 분할 손절'·'2. 반등 단계별 재매수' 표도 그 표의 회차가 매매 시점(futureCutDue·futureBuyDue)일 때만 기본으로 펼친다. 사용자가 기본과 다르게 열거나 접은 상태와
 // 표 안에서 체크·입력한 뒤의 열린 상태는 다시 그려도 유지하고(화면 상태, 저장·동기화 안 함), 다른 회차가 새로 매매 시점이 되면 기본으로 돌린다.
 const futureTableState={cuts:{open:null,due:""},buys:{open:null,due:""}};
