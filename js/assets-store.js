@@ -35,7 +35,7 @@ function acceptLocal(next,raw){
 }
 function withAssetStorage(change){
   if(!linkedStorage)return change();
-  return linkedStorage.run(change);
+  return linkedStorage.runLocalWrite(change);
 }
 function checkAssetStorage(expected){
   const current=linkedStorage.requireReady();
@@ -111,11 +111,10 @@ function mergeLocalAssets(mine,other,split,otherPlanner=plannerRaw()){
 }
 function saveSection(...args){
   if(tradeDraft)return saveSectionNow(...args);
-  const result=withAssetStorage(()=>{
+  return withAssetStorage(()=>{
     if(linkedStorage&&!linkedStorage.recover()){setLocalSaveFailed(true);return false;}
     return saveSectionNow(...args);
   });
-  return typeof pageLeave==="object"&&pageLeave.trackLocalSave?pageLeave.trackLocalSave(result):result;
 }
 function saveSectionNow(section,replacement,split){
   // 기록 보정의 구역 교체는 저장 성공 전까지 doc을 바꾸지 않는다. 일반 입력·저장 실패 시 메모리 유지 동작은 보존한다.
@@ -546,8 +545,8 @@ async function syncAssetRecords(cfg,skipPrices,keepalive){
     if(localSaveFailed)throw Error(linkedStorage.message);
     return {expected:recordsSync.stamp(),local:JSON.parse(JSON.stringify(doc)),base:recordsSync.base(cfg,"assets")};
   };
-  if(priceWork()){await withAssetStorage(withLocal);if(priceWork())await readAssetPrices(cfg,{notify:true});}
-  const {expected,local,base}=await withAssetStorage(withLocal);
+  if(priceWork()){await linkedStorage.run(withLocal);if(priceWork())await readAssetPrices(cfg,{notify:true});}
+  const {expected,local,base}=await linkedStorage.run(withLocal);
   let result;
   await recordsSync.run(cfg,expected,async remote=>{
     const A=remote.assets?cleanAssets(externalData.assets(remote.assets)):null;
@@ -570,7 +569,7 @@ async function syncAssetRecords(cfg,skipPrices,keepalive){
       {base:{planner:plannerBase,assets:base},remote:{planner:remote.planner,assets:A}},()=>recordsSync.verify(expected));
     if(!cfg.current())return null;
     return {assets:A||!assetsBlank(result.doc)?result.doc:undefined};
-  },(next,stamp)=>withAssetStorage(()=>{
+  },(next,stamp)=>linkedStorage.run(()=>{
     recordsSync.verify(stamp);
     if(next.assets&& !recordsSync.same(next.assets,doc)){
       const before=assetRaw(),after=JSON.stringify(next.assets),committed=linkedStorage.commit([{name:A_KEY,before,after}]);
@@ -595,7 +594,7 @@ async function syncAssets(beforePriceCollection=false,{skipPrices=false,keepaliv
   aSync.busy=true; aSync.again=false; clearTimeout(aSync.timer); aSync.timer=null; setAssetSync("busy");
   try{
     if(typeof recordsSync==="object")return await syncAssetRecords(cfg,skipPrices,keepalive);
-    const expected=linkedStorage?await withAssetStorage(()=>checkAssetStorage()):undefined;
+    const expected=linkedStorage?await linkedStorage.run(()=>checkAssetStorage()):undefined;
     if(aSync.checked!==cfg.repo){
       const send=()=>repoSecurity.checkPrivateDataRepo(cfg,{
         unauthorized:"GitHub 토큰이 맞지 않거나 만료됐습니다. 메인 플래너의 동기화 설정에서 새 토큰을 넣어 주세요.",
@@ -611,7 +610,7 @@ async function syncAssets(beforePriceCollection=false,{skipPrices=false,keepaliv
     for(let attempt=1;;attempt++){
       const remote=await readAssetRemote(cfg,expected);
       if(!sameConfig(cfg))return;
-      const outcome=await withAssetStorage(()=>{
+      const apply=()=>{
         if(linkedStorage)checkAssetStorage(expected);
         absorbLocal(); // storage 알림을 놓친 페이지도 다른 탭 체결을 합친 뒤 비교한다
         const base=cleanAssets(memoryBases.get(cfg.repo)||readJson(A_BASE_KEY+cfg.repo,null));
@@ -627,7 +626,8 @@ async function syncAssets(beforePriceCollection=false,{skipPrices=false,keepaliv
         if(doc.allocation&&quotes&&fillBases(doc.allocation,quotes)){doc.allocation.savedAt=new Date().toISOString();writeLocal();redraw=true;}
         if(remote.doc?JSON.stringify(doc)===JSON.stringify(remote.doc):assetsBlank(doc)){writeBase(cfg.repo,doc);return "done";}
         return JSON.parse(JSON.stringify(doc));
-      });
+      };
+      const outcome=await (linkedStorage?linkedStorage.run(apply):apply());
       if(outcome==="choose")return;
       if(outcome==="done")break;
       // PUT 중 입력으로 doc이 바뀌어도 실제 전송한 사본만 기준으로 남기고, 새 입력은 다음 동기화로 올린다.

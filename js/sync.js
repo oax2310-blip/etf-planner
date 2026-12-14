@@ -269,7 +269,7 @@ function mergePlannerPages(mine,theirs,base,preferMine,out={}){
 // 기기 기록에 쓴다. 다른 페이지가 그사이 쓴 기록이 있으면 합친 뒤 쓰고 true. 브라우저 저장이 실패하면 예외를 던지고 state도 바꾸지 않는다.
 function withPlannerStorage(change){
   if(!plannerTradeStorage)return change();
-  return plannerTradeStorage.run(change);
+  return plannerTradeStorage.runLocalWrite(change);
 }
 function storePlanner(next,preferMine=true,expected){
   return withPlannerStorage(()=>{
@@ -360,8 +360,7 @@ function preparePlannerInput(next,before){
 }
 function save(next,input){
   if(linkedTrade){linkedTrade.planner=next??state;linkedTrade.input=input;return true;}
-  const result=withPlannerStorage(()=>savePlannerNow(next??state,input));
-  return typeof pageLeave==="object"&&pageLeave.trackLocalSave?pageLeave.trackLocalSave(result):result;
+  return withPlannerStorage(()=>savePlannerNow(next??state,input));
 }
 function savePlannerNow(next,input){
   let merged=false,stored=false;
@@ -735,13 +734,14 @@ function markSynced(snapshot,sha){
 // 병합: 원격에 rebuy·alerts가 없으면 이 기기 값 유지. 빈 목록도 지우려면 {items:[]}·{rules:[]}로 저장.
 // 기기 기록에 쓰기 직전 다른 페이지가 저장한 칸은 그 페이지 값을 둔다(storePlanner).
 function applyRemote(snapshot,expected){
-  return withPlannerStorage(()=>{
+  const install=()=>{
     if(plannerTradeStorage)checkPlannerStorage(expected);
     const incoming=externalData.planner(JSON.parse(snapshot)),next={...state,...incoming};normalize(next);
     try{storePlannerNow(next,false);setLocalSaveFailed(false);}catch(error){setLocalSaveFailed(true);throw error;}
     if(typeof refreshOpenPlanQuotes==="function")refreshOpenPlanQuotes();
     render();
-  });
+  };
+  return plannerTradeStorage?plannerTradeStorage.run(install):install();
 }
 // 충돌 창: 겹친 곳(overlap = mergeThreeWay 경로, 없으면 지난 동기화 기준이 없는 기기)과 양쪽 계획·월물 수. 저장소 기록을 기본(첫 버튼)으로 둔다.
 const CONFLICT_AREAS={plans:"분할매도",futures:"달러선물",rebuy:"재매수",alerts:"알림 설정",actions:"이전 기록",alertHistory:"알림내역",splitLog:"액면분할 이력"};
@@ -753,7 +753,7 @@ function chooseConflict(local,remote,overlap=[]){return new Promise(resolve=>{
   dialog.onclose=()=>finish("later");dialog.showModal();
 });}
 function installRecords(cfg,next,expected,assetMerge){
-  return withPlannerStorage(()=>{
+  return plannerTradeStorage.run(()=>{
     recordsSync.verify(expected);
     const planner={...state,...next.planner};normalize(planner);
     const beforePlanner=plannerLocalRaw(),beforeAssets=tradeStorage.read(recordsSync.localKeys.assets);
@@ -785,7 +785,7 @@ function syncPlannerRecords(beforePriceCollection=false,skipPrices=false,options
   sync.busy=true;sync.again=false;sync.failed=false;sync.waitTyping=false;clearPlannerTimer();
   sync.running=Promise.resolve().then(async()=>{
     syncStatus("동기화 확인 중…");assetStore.recordsStatus("busy");
-    const capture=()=>withPlannerStorage(()=>{
+    const capture=()=>plannerTradeStorage.run(()=>{
       checkPlannerStorage();absorbPlanner();assetStore.absorbLocal();
       if(sync.localFailed||assetStore.localSaveFailed)throw Error(tradeStorage.message);
       return recordsSync.stamp();
@@ -866,7 +866,7 @@ function syncPlannerRecords(beforePriceCollection=false,skipPrices=false,options
       const next={planner,assets:assetMerge.doc};
       await linkedRecords.assertPairedForSync(next,{base:B,remote:R},()=>recordsSync.verify(expected));
       if(!same()||(changesLocal&&holdForTyping()))return null;
-      if(restartDiscarded)await withPlannerStorage(()=>{recordsSync.verify(expected);backupFutureBuyRestart(restartDiscarded);});
+      if(restartDiscarded)await plannerTradeStorage.run(()=>{recordsSync.verify(expected);backupFutureBuyRestart(restartDiscarded);});
       return next;
     },async (next,stamp)=>{
       if(!same())return false;
@@ -895,7 +895,7 @@ async function syncNow(beforePriceCollection=false,options){
   let finish;sync.running=new Promise(resolve=>finish=resolve);
   sync.busy=true;sync.again=false;sync.failed=false;sync.waitTyping=false;clearPlannerTimer();syncStatus("동기화 확인 중…");
   try{
-    const expected=plannerTradeStorage?await withPlannerStorage(()=>{const revision=checkPlannerStorage();absorbPlanner();return revision;}):(absorbPlanner(),undefined);
+    const expected=plannerTradeStorage?await plannerTradeStorage.run(()=>{const revision=checkPlannerStorage();absorbPlanner();return revision;}):(absorbPlanner(),undefined);
     const current=()=>!plannerTradeStorage||!plannerTradeStorage.pending()&&plannerTradeStorage.revision()===expected;
     const verify=()=>{if(!current())throw Object.assign(Error("다른 탭의 체결 기록이 바뀌었습니다."),{stale:!plannerTradeStorage.pending()});};
     if(!sync.checked){await checkRepo(expected);if(!same())return;}
@@ -920,7 +920,7 @@ async function syncNow(beforePriceCollection=false,options){
     let remote=pricedSnapshot(raw,prices),local=dataSnapshot(),base=pricedSnapshot(sync.base,prices),merged=null;
     if(typeof alignAlertHistorySnapshots==="function"){
       const align=()=>{if(plannerTradeStorage)checkPlannerStorage(expected);return alignAlertHistorySnapshots(dataSnapshot(),remote,base);};
-      ({local,remote,base}=plannerTradeStorage?await withPlannerStorage(align):align());
+      ({local,remote,base}=plannerTradeStorage?await plannerTradeStorage.run(align):align());
     }
     const settle=async json=>{verify();if(json===raw)markSynced(json,sha);else{await writeRemote(json,sha,expected,options);if(!same())return;markSynced(json);}sync.blocked=false;};
     if(remote===local)await settle(local);
@@ -1008,7 +1008,7 @@ async function flushPlanner(options){
       const local=dataSnapshot();if(local===sync.base||!sync.baseSha)return null;
       return {local,sha:sync.baseSha,expected:plannerTradeStorage?.revision()};
     };
-    const write=plannerTradeStorage?await withPlannerStorage(prepare):prepare();
+    const write=plannerTradeStorage?await plannerTradeStorage.run(prepare):prepare();
     if(!write)return false;
     sync.busy=true;sync.failed=false;syncStatus("동기화 확인 중…");
     await writeRemote(write.local,write.sha,write.expected,options);
@@ -1106,8 +1106,7 @@ if(typeof pageLeave==="object")pageLeave.register({
   pending:()=>!sync.failed&&plannerLeavePending(),flush:flushPlanner,
   dirty:()=>plannerUnpersisted()||plannerOnline()&&!sync.failed&&!sync.localFailed&&plannerLeavePending(),
   unpersisted:plannerUnpersisted,
-  syncing:()=>plannerOnline()&&!sync.failed&&!sync.localFailed&&!sync.blocked&&
-    (tradeWaiting>0||connected()&&!!(sync.busy||sync.running)),
+  syncing:()=>plannerOnline()&&!sync.failed&&!sync.localFailed&&!sync.blocked&&connected()&&!!(sync.busy||sync.running),
 });
 // 같은 브라우저의 다른 페이지가 저장하면 바로 받고, 그 알림을 받지 못했을 수 있는 뒤로 가기 복원 때도 받는다(그 밖의 놓친 저장은 화면 복귀·동기화 직전에 받음).
 addEventListener("storage",e=>{if((e.key===STORAGE_KEY||e.key===plannerTradeStorage?.key)&&absorbPlanner())redrawIdle();});

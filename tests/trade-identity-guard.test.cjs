@@ -14,7 +14,7 @@ function makeEl(id = '', tag = 'div') {
   const classes = new Set();
   const attrs = new Map();
   const el = {
-    id, tagName: tag.toUpperCase(), value: '', textContent: '', innerHTML: '', placeholder: '',
+    id, tagName: tag.toUpperCase(), value: '', defaultValue: '', textContent: '', innerHTML: '', placeholder: '',
     hidden: false, disabled: false, readOnly: false, required: false, checked: false, open: false,
     dataset: {}, style: {setProperty() {}},
     classList: {
@@ -25,6 +25,7 @@ function makeEl(id = '', tag = 'div') {
     },
     setAttribute(k, v) { attrs.set(k, String(v)); },
     getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+    hasAttribute(k) { return attrs.has(k); },
     addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
     dispatch(type, ev = {}) {
       ev.currentTarget = el; ev.target = ev.target || el;
@@ -46,7 +47,7 @@ function makeEl(id = '', tag = 'div') {
     querySelector() { return null; },
     querySelectorAll() { return []; },
     getClientRects() { return []; },
-    append() {}, replaceChildren() {},
+    append() {}, replaceChildren() {}, remove() {},
   };
   return el;
 }
@@ -93,7 +94,7 @@ function parseAttr(tag, name) {
   return m ? m[1] : undefined;
 }
 
-function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null, realStorage = false, storage = makeStorage()} = {}) {
+function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null, realStorage = false, storage = makeStorage(), realLeave = false} = {}) {
   const alerts = [], confirms = [], toasts = [];
   let confirmAnswer = true;
   const nodes = {};
@@ -315,7 +316,7 @@ function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null,
 
   for (const file of [
     'repo-security.js', 'money-input.js', 'ma-ladder.js', 'split-auto.js', 'data-validation.js',
-    ...(realStorage ? ['trade-storage.js'] : []), 'futures-holdings.js', 'core.js', 'prices.js', 'price-chart.js', 'assets-calc.js', 'sync.js', 'alloc-link.js',
+    ...(realStorage ? ['trade-storage.js'] : []), ...(realLeave ? ['page-leave.js'] : []), 'futures-holdings.js', 'core.js', 'prices.js', 'price-chart.js', 'assets-calc.js', 'sync.js', 'alloc-link.js',
     'rebuy.js', 'trade-alerts.js', 'plans.js', ...(realStorage ? ['assets-store.js','futures.js','futures-rebuy.js'] : []),
   ]) {
     vm.runInContext(loadFile(file), ctx, {filename: file});
@@ -9321,3 +9322,158 @@ test('플래너와 자산의 자동 시세 잠금이 기다리는 사이 숨기�
     assert.equal(requests.filter(r=>r.path==='/contents/etf-planner-prices.json').length,0);
   });
 });
+
+const leavePrompt=h=>{
+  const event={preventDefault(){this.defaultPrevented=true;}};
+  h.fire('beforeunload',event);
+  assert.equal(event.returnValue,event.defaultPrevented?'':undefined);
+  return !!event.defaultPrevented;
+};
+
+function queuedWriteHarness(){
+  const h=makePlanHarness({realStorage:true,realLeave:true,
+    plans:[makeSellPlan('stable','111111')],alloc:testAllocation([testAsset('a','111111',20)])});
+  const asset=readPair(h)[1];
+  asset.savings={};
+  h.storage.setItem(assetTradeKey,JSON.stringify(asset));
+  assert.equal(h.assetStore.absorbLocal(),true);
+  return h;
+}
+
+function startLinkedFill(h){
+  return runTrade(h,`(()=>{
+    const original=saveLinkedTrade;let pending;
+    saveLinkedTrade=(...args)=>(pending=original(...args));
+    try{recordPlanFill(state.plans[0],0,4);return pending;}
+    finally{saveLinkedTrade=original;}
+  })()`);
+}
+const pendingLocalWrites=[
+  ['연동 체결',startLinkedFill],
+  ['분할매수 체결 구역',h=>h.assetStore.saveAllocationTrade(()=>{
+    h.assetStore.doc.allocation.groups[0].items[0].shares=21;
+    return h.assetStore.saveSection('allocation');
+  })],
+  ['저축 최단 기록',h=>h.assetStore.saveSavingsMilestone({ym:'2030-12',age:35})],
+  ['자산 백업 복원',h=>{
+    const incoming=readPair(h)[1];
+    incoming.allocation.groups[0].items[0].shares=32;
+    return h.assetStore.restore(incoming);
+  }],
+  ['플래너 백업·알림 보관 공통 저장',h=>{
+    const next=readPair(h)[0];
+    next.plans[0].note='합성 보관 메모';
+    return h.ctx.storePlanner(next);
+  }],
+];
+
+for(const [name,write] of pendingLocalWrites)test(`8차 Web Lock: ${name} 대기부터 확정 또는 실패 원복까지 보호한다`,async()=>{
+  for(const failure of [false,true]){
+    const h=queuedWriteHarness();
+    h.ctx.navigator.onLine=false;
+    assert.equal(leavePrompt(h),false,'대기 전에는 경고 없음');
+    const before=diskPair(h),restore=failure?failTradeWrite(h,key=>[plannerTradeKey,assetTradeKey].includes(key)):()=>{};
+    let release;
+    const holder=h.storage.locks.request('etf-planner-linked-trade',{},()=>new Promise(resolve=>{release=resolve;}));
+    const save=write(h);
+    const finished=Promise.resolve(save).catch(()=>false);
+    try{
+      assert.equal(leavePrompt(h),true,'저장을 제출한 즉시 오프라인이어도 보호');
+      await Promise.resolve();await Promise.resolve();
+      assert.deepEqual(diskPair(h),before,'다른 탭의 잠금이 쓰기보다 먼저');
+      assert.equal(leavePrompt(h),true,'기기 기록이 바뀌기 전 경고 유지');
+    }finally{
+      release();await holder;await finished;restore();
+    }
+    assert.equal(leavePrompt(h),false,'기기 쓰기 성공 또는 실패 뒤 대기 보호 해제');
+    if(failure)assert.deepEqual(diskPair(h),before,'실패한 기기 쓰기는 원복');
+    else assert.notDeepEqual(diskPair(h),before,'잠금을 얻으면 실제 기기 기록 갱신');
+  }
+});
+
+test('8차 Web Lock: 연동 체결이 대기 중이면 내부 링크 4초 만료도 경고를 우회하지 않는다',async()=>{
+  const h=queuedWriteHarness(),elapsed=new Map();
+  h.ctx.setTimeout=(fn,ms)=>{elapsed.set(ms,fn);return ms;};
+  h.ctx.clearTimeout=ms=>elapsed.delete(ms);
+  h.ctx.URL=URL;
+  h.ctx.location.assign=()=>{promptOnAssign=leavePrompt(h);};
+  let promptOnAssign;
+  runTrade(h,`sync.repo="example/private-records";sync.token="fake-token";sync.failed=false;sync.running=new Promise(()=>{})`);
+  let release;
+  const held=h.storage.locks.request('etf-planner-linked-trade',{},()=>new Promise(resolve=>{release=resolve;}));
+  const save=startLinkedFill(h);
+  const link={closest:s=>s==='a[href]'?link:null,hasAttribute:()=>false,getAttribute:()=>'/assets.html'};
+  const click={button:0,target:link,preventDefault(){this.defaultPrevented=true;}};
+  try{
+    h.fireDocument('click',click);
+    assert.equal(click.defaultPrevented,true);
+    elapsed.get(4000)();
+    for(let i=0;i<12;i++)await Promise.resolve();
+    assert.equal(promptOnAssign,true);
+  }finally{release();await held;await save;}
+  assert.deepEqual(saleStorageOutcome(h),[4,16,true]);
+});
+
+test('8차 Web Lock: 원격 실패·충돌·기기 오류는 연동 체결의 로컬 대기 보호를 끄지 않는다',async()=>{
+  for(const field of ['failed','blocked','localFailed']){
+    const h=queuedWriteHarness();
+    runTrade(h,`sync.repo="example/private-records";sync.token="fake-token";sync.${field}=true`);
+    let release;
+    const held=h.storage.locks.request('etf-planner-linked-trade',{},()=>new Promise(resolve=>{release=resolve;}));
+    const save=startLinkedFill(h);
+    try{assert.ok(save?.then);assert.equal(leavePrompt(h),true,field);}
+    finally{release();await held;await save;}
+    assert.deepEqual(saleStorageOutcome(h),[4,16,true]);
+  }
+});
+
+function submitLockedFutureRebuy(h){
+  vm.runInContext(loadFile("futures-plan.js"),h.ctx);
+  h.ctx.state.futures.positions=[{month:"202612",contracts:4,settlementPrice:1450}];
+  h.ctx.state.futures.rebuy={lowPrice:1400,floorPrice:1300,contracts:4,steps:2};
+  assert.equal(h.ctx.save(),true);
+  const dialog=h.ctx.document.getElementById('futureRebuyDialog'),fields=new Map();
+  Object.defineProperty(dialog,'innerHTML',{set(html){
+    for(const m of html.matchAll(/<input data-fr-field="([^"]+)"[^>]*>/g)){
+      const input=makeEl('','input');
+      input.dataset.frField=m[1];
+      input.value=parseAttr(m[0],"value")||"";
+      if(/\bdata-money(?=\s)/.test(m[0]))input.setAttribute('data-money','');
+      fields.set(m[1],input);
+    }
+  }});
+  dialog.querySelectorAll=selector=>selector==='[data-fr-field]'?[...fields.values()]:[];
+  dialog.querySelector=selector=>selector==='[data-fr-field="floorPrice"]'?fields.get('floorPrice'):null;
+  for(const id of ['frCuts','frBuys','toggleFutureBuys','toggleFutureCuts','toggleFutureStages'])
+    h.ctx.document.getElementById(id).querySelector=()=>makeEl();
+  h.ctx.openFutureRebuyDialog();
+  fields.get('lowPrice').value='1410';
+  return ()=>h.ctx.document.getElementById('futureRebuyForm').onsubmit({preventDefault(){}});
+}
+function submitLockedSplit(h){
+  for(const file of ['split-adjust.js','split-dialog.js'])vm.runInContext(loadFile(file),h.ctx);
+  runTrade(h,'splitDialog.initialize();splitDialog.open("111111")');
+  h.ctx.document.getElementById('splitForm').onsubmit({preventDefault(){}});
+  assert.equal(h.ctx.document.getElementById('splitApply').disabled,false);
+  return ()=>h.ctx.document.getElementById('splitApply').onclick();
+}
+function submitFuturePlanStorage(h){
+  vm.runInContext(loadFile('futures-plan.js'),h.ctx);
+  return ()=>runTrade(h,'saveFutureBuyPlanWhenReady(()=>savePlannerNow({...state,futures:{...state.futures,note:"합성 선물 메모"}},"futures"))');
+}
+for(const [name,prepare] of [['달러선물 손절·재매수 제출',submitLockedFutureRebuy],
+  ['액면분할 반영',submitLockedSplit],['달러선물 분할매수 저장',submitFuturePlanStorage]]){
+  test(`8차 Web Lock: ${name}의 바깥 잠금 대기에 이탈 경고가 뜬다`,async()=>{
+    const h=queuedWriteHarness(),submit=prepare(h),before=diskPair(h);
+    let release;
+    const locked=h.storage.locks.request('etf-planner-linked-trade',{},()=>new Promise(resolve=>{release=resolve;}));
+    const saved=submit();
+    try{
+      assert.ok(saved?.then);
+      assert.equal(leavePrompt(h),true);
+      assert.deepEqual(diskPair(h),before);
+    }finally{release();await locked;await saved;}
+    assert.notDeepEqual(diskPair(h),before);
+    assert.equal(leavePrompt(h),false);
+  });
+}
