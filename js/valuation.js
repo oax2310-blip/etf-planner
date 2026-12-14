@@ -453,42 +453,52 @@ function describeAssumptions(values){
   const parts=assumptionGroups.map(([name,list])=>[name,list.filter(id=>owns(values,id)).length]).filter(([,count])=>count>0).map(([name,count])=>name+" "+count+"개");
   return parts.length?parts.join(" · ")+" 변경":"모두 기본값";
 }
-const scenarioSync={state:"off",message:"",at:"",checked:"",busy:false,again:false,waitTyping:false,timer:null};
-let scenarioSyncRunning=null; // 페이지 이동에서 진행 중인 읽기·쓰기를 기다린다(저장 데이터에는 포함하지 않음).
+const scenarioSync={state:"off",message:"",at:"",checked:"",busy:false,again:false,waitTyping:false,timer:null,generation:0,resume:false};
+let scenarioHideAttempt=null, scenarioSyncRunning=null, scenarioLastRepo=null; // 페이지 이동에서 진행 중인 읽기·쓰기를 기다린다(저장 데이터에는 포함하지 않음).
 const numericValues=values=>{ const source=validValues(values); return Object.fromEntries(Object.keys(source).sort().filter(id=>typeof source[id]==="number"&&Number.isFinite(source[id])).map(id=>[id,source[id]])); };
 // 추가 프리셋은 있을 때만 남긴다. 옛 저장본·옛 코드 기기가 올린 기록에는 없는 필드를 보태지 않는다.
 const presetChoices=presets=>({sdi:typeof presets?.sdi==="string"?presets.sdi:"",battery:typeof presets?.battery==="string"?presets.battery:"",...(typeof presets?.humn==="string"?{humn:presets.humn}:{}),...(typeof presets?.ai==="string"?{ai:presets.ai}:{})});
 const assumptionKey=saved=>JSON.stringify([numericValues(saved?.values),presetChoices(saved?.presets)]);
 // savedAt은 값이 실제로 바뀔 때만 새로 적는다. 기기 간에는 더 나중에 바꾼 쪽의 현재 조정값을 쓰므로
 // 열어 보기만 한 기기(savedAt 없음)가 다른 기기에서 바꾼 조정값을 덮어쓰지 않는다.
-let currentAssumptions={...collectAssumptions({}),savedAt:""}, assumptionSaveTimer=null, assumptionStorageOk=true;
+let currentAssumptions={...collectAssumptions({}),savedAt:""}, assumptionSaveTimer=null, assumptionStorageOk=true, scenarioMemoryOnly=false, scenarioCurrentSeen=null;
 function adoptAssumptions(saved){
   applyAssumptions(saved);
   currentAssumptions={...collectAssumptions({}),savedAt:typeof saved?.savedAt==="string"?saved.savedAt:""};
 }
+const scenarioLocalFailureStatus="원격 동기화 완료 · 이 기기에 저장 안 됨";
 function showAssumptionState(){
   const values=validValues(currentAssumptions.values),count=changedCount(values);
-  const sync={pending:" · 동기화 대기",busy:" · 동기화 중",typing:" · 입력 후 동기화",done:" · 동기화됨",error:" · 동기화 오류"}[scenarioSync.state]||(count?" · 자동 저장됨":"");
-  el("saveState").textContent=!assumptionStorageOk?"저장 안 됨":(count?"조정 "+count+"개":"기본값")+sync;
+  const sync={pending:" · 동기화 대기",busy:" · 동기화 중",typing:" · 입력 후 동기화",done:" · 동기화됨",error:" · 동기화 오류",doneLocalError:" · 동기화됨"}[scenarioSync.state]||(count?" · 자동 저장됨":"");
+  el("saveState").textContent=scenarioSync.state==="doneLocalError"?scenarioLocalFailureStatus:
+    !assumptionStorageOk?"이 기기에 저장 안 됨":(count?"조정 "+count+"개":"기본값")+sync;
   el("currentSummary").textContent=(assumptionStorageOk?"":"이 브라우저에 저장할 수 없습니다 · ")+describeAssumptions(values);
 }
+// 같은 밀리초 내 두 사용자 입력도 먼저 보낸 응답에 덮이지 않게 순서를 보존한다.
+const nextScenarioTime=(...previous)=>new Date(Math.max(Date.now(),...previous.map(at=>(Date.parse(at)||0)+1))).toISOString();
 function saveAssumptions(){
   clearTimeout(assumptionSaveTimer); assumptionSaveTimer=null;
   const next=collectAssumptions(currentAssumptions.values);
   if(assumptionKey(next)!==assumptionKey(currentAssumptions)){
-    currentAssumptions={...next,savedAt:new Date().toISOString()};
+    currentAssumptions={...next,savedAt:nextScenarioTime(currentAssumptions.savedAt,readStored(ASSUMPTION_KEY,null)?.savedAt)};
     assumptionStorageOk=writeStored(ASSUMPTION_KEY,currentAssumptions);
-    scheduleScenarioSync(5000);
+    scenarioMemoryOnly=!assumptionStorageOk;
+    if(assumptionStorageOk)scenarioCurrentSeen=JSON.stringify(currentAssumptions);
+    scenarioChanged(5000);
   }
   showAssumptionState();
+  scenarioLeave()?.notifySyncState?.();
 }
-function scheduleAssumptionSave(){ clearTimeout(assumptionSaveTimer); assumptionSaveTimer=setTimeout(saveAssumptions,300); }
+function scheduleAssumptionSave(){
+  clearTimeout(assumptionSaveTimer);
+  assumptionSaveTimer=setTimeout(saveAssumptions,300);
+  scenarioLeave()?.notifySyncState?.();
+}
 document.addEventListener("input",event=>{ if(assumptionIdSet.has(event.target.id)) scheduleAssumptionSave(); });
 document.addEventListener("change",event=>{ if(assumptionIdSet.has(event.target.id)) saveAssumptions(); });
 document.addEventListener("click",event=>{ if(event.target.closest?.("[data-preset],[data-battery-preset],[data-humn-preset],[data-ai-preset]")) saveAssumptions(); });
-document.addEventListener("visibilitychange",()=>{ if(document.hidden&&assumptionSaveTimer) saveAssumptions(); });
-window.addEventListener("pagehide",()=>{ if(assumptionSaveTimer) saveAssumptions(); });
 const storedAssumptions=readStored(ASSUMPTION_KEY,null);
+scenarioCurrentSeen=JSON.stringify(storedAssumptions);
 if(storedAssumptions&&typeof storedAssumptions==="object"&&!Array.isArray(storedAssumptions)) adoptAssumptions(storedAssumptions);
 showAssumptionState();
 
@@ -533,14 +543,14 @@ el("scenarioForm").addEventListener("submit",event=>{
   saveAssumptions();
   const list=readScenarios(),existing=list.findIndex(item=>item.name===name);
   if(existing>=0&&!confirm("'"+name+"' 저장본을 현재 가정으로 덮어쓸까요?")) return;
-  const entry={id:existing>=0?list[existing].id:(crypto.randomUUID?crypto.randomUUID():Date.now()+"-"+Math.random()),name,savedAt:new Date().toISOString(),values:currentAssumptions.values,presets:currentAssumptions.presets};
+  const entry={id:existing>=0?list[existing].id:(crypto.randomUUID?crypto.randomUUID():Date.now()+"-"+Math.random()),name,savedAt:nextScenarioTime(list[existing]?.savedAt),values:currentAssumptions.values,presets:currentAssumptions.presets};
   if(existing>=0) list.splice(existing,1);
   list.unshift(entry);
   if(!writeStored(SCENARIO_LIST_KEY,list)){ setSavesStatus("이 브라우저에 저장하지 못했습니다. 개인정보 보호 모드나 저장 공간을 확인하세요."); return; }
   el("scenarioName").value="";
   renderScenarioList();
   setSavesStatus("'"+name+"'(으)로 저장했습니다.");
-  scheduleScenarioSync(300);
+  scenarioChanged(300);
 });
 el("scenarioList").addEventListener("click",event=>{
   const button=event.target.closest?.("[data-scenario-action]");
@@ -556,7 +566,7 @@ el("scenarioList").addEventListener("click",event=>{
     if(!writeStored(SCENARIO_LIST_KEY,list.filter(entry=>entry.id!==item.id))||!writeStored(DELETED_KEY,{...readDeleted(),[item.id]:new Date().toISOString()})){ setSavesStatus("삭제하지 못했습니다."); return; }
     renderScenarioList();
     setSavesStatus("'"+item.name+"'을(를) 삭제했습니다.");
-    scheduleScenarioSync(300);
+    scenarioChanged(300);
   }
 });
 el("resetAssumptions").addEventListener("click",()=>{
@@ -581,7 +591,15 @@ function cleanScenarioData(data){
   const scenarios=data.scenarios.filter(item=>item&&typeof item.id==="string"&&typeof item.name==="string").map(item=>({id:item.id,name:item.name.slice(0,40),...cleanSaved(item)}));
   return {version:1,current,scenarios,deleted:cleanDeleted(data.deleted)};
 }
-const localScenarioData=()=>cleanScenarioData({current:currentAssumptions,scenarios:readScenarios(),deleted:readDeleted()});
+const storedScenarioData=(current=readStored(ASSUMPTION_KEY,null))=>cleanScenarioData({current,scenarios:readScenarios(),deleted:readDeleted()});
+const localScenarioCurrent=()=>cleanScenarioData({current:currentAssumptions,scenarios:[]}).current;
+function localScenarioData(){
+  const raw=readStored(ASSUMPTION_KEY,null),stored=storedScenarioData(raw),current=localScenarioCurrent();
+  // 다른 탭의 저장을 늦게 받은 조회 응답으로 지우지 않는다. 같은 시각이면 관찰한 원본이 바뀌었는지도 본다.
+  const useMemory=!stored.current||current?.savedAt>stored.current.savedAt||
+    current?.savedAt===stored.current.savedAt&&JSON.stringify(raw)===scenarioCurrentSeen;
+  return useMemory?{...stored,current}:stored;
+}
 function mergeScenarioData(local,remote){
   const deleted={...remote.deleted};
   Object.entries(local.deleted).forEach(([id,at])=>{ if(!(deleted[id]>=at)) deleted[id]=at; });
@@ -620,80 +638,174 @@ async function readRemoteScenarios(config){
   if(!data) throw Error("저장소의 "+SCENARIO_FILE+" 형식을 확인할 수 없어 자동으로 덮어쓰지 않았습니다.");
   return {sha:meta.sha,data};
 }
-async function writeRemoteScenarios(config,data,sha){
+async function writeRemoteScenarios(config,data,sha,keepalive){
   const body={message:"시나리오 가정 동기화 "+new Date().toISOString(),content:toB64(JSON.stringify(data,null,2)+"\n"),...(sha?{sha}:{})};
-  const response=await scenarioGh(config,"/repos/"+config.repo+"/contents/"+SCENARIO_FILE,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  const payload=JSON.stringify(body);
+  const response=await scenarioGh(config,"/repos/"+config.repo+"/contents/"+SCENARIO_FILE,{method:"PUT",headers:{"Content-Type":"application/json"},body:payload,...(keepalive?{keepalive:true}:{})});
   if(response.status===409||response.status===422){ const error=Error("다른 기기가 먼저 저장했습니다."); error.stale=true; throw error; }
   if(!response.ok) throw Error("가정 저장 실패 ("+response.status+")");
+  return true;
 }
 function setScenarioSyncState(state,message=""){
   const config=readSyncConfig();
   scenarioSync.state=state; scenarioSync.message=message;
   if(state==="done") scenarioSync.at=new Date().toLocaleTimeString("ko-KR",{hour:"2-digit",minute:"2-digit"});
-  el("scenarioSyncStatus").textContent={off:"연결 안 됨",pending:"잠시 후 동기화",busy:"동기화 중…",typing:"입력 중 · 끝나면 동기화",done:"동기화 완료 · "+scenarioSync.at,error:"동기화 오류 · 이 기기에는 저장됨"}[state];
+  el("scenarioSyncStatus").textContent={off:"연결 안 됨",pending:"잠시 후 동기화",busy:"동기화 중…",typing:"입력 중 · 끝나면 동기화",done:"동기화 완료 · "+scenarioSync.at,doneLocalError:scenarioLocalFailureStatus,error:assumptionStorageOk?"동기화 오류 · 이 기기에는 저장됨":"동기화 오류 · 이 기기에 저장 안 됨"}[state];
   el("scenarioSyncError").textContent=message; el("scenarioSyncError").hidden=!message;
   el("scenarioSyncNow").hidden=!config; el("scenarioSyncOff").hidden=!!config; el("scenarioSyncOn").hidden=!config;
   el("scenarioSyncRepo").textContent=config?config.repo:"";
   showAssumptionState();
+  scenarioLeave()?.notifySyncState?.();
 }
 const remoteCurrentNewer=(merged,local)=>!!merged.current&&merged.current.savedAt>(local.current?.savedAt||"");
 // 숫자 칸을 입력하는 중(빈칸·범위 밖 값은 저장하지 않고 직전 값을 유지)에는 다른 기기의 더 새 조정값으로 칸을 다시 쓰지 않는다.
 // 적용은 칸에서 나올 때까지 미루고 focusout에서 다시 동기화한다(js/sync.js holdForTyping과 같은 방식). 슬라이더·선택 칸은 바꾸는 즉시 저장되어 대상이 아니다.
 const typingAssumption=node=>!!node&&node.tagName==="INPUT"&&node.type!=="range"&&assumptionIdSet.has(node.id);
-function adoptMergedScenarios(merged,local){
-  writeStored(SCENARIO_LIST_KEY,merged.scenarios); writeStored(DELETED_KEY,merged.deleted);
-  if(remoteCurrentNewer(merged,local)){ adoptAssumptions(merged.current); assumptionStorageOk=writeStored(ASSUMPTION_KEY,currentAssumptions); }
+function adoptMergedScenarios(merged){
+  const listOk=writeStored(SCENARIO_LIST_KEY,merged.scenarios),deletedOk=writeStored(DELETED_KEY,merged.deleted);
+  const latest=readStored(ASSUMPTION_KEY,null);
+  if(merged.current&&(remoteCurrentNewer(merged,{current:currentAssumptions})||
+    JSON.stringify(latest)!==scenarioCurrentSeen)&&JSON.stringify(localScenarioCurrent())!==JSON.stringify(merged.current)){
+    adoptAssumptions(merged.current);
+  }
+  if(merged.current&&JSON.stringify(storedScenarioData(latest).current)!==JSON.stringify(merged.current)&&
+    (JSON.stringify(latest)!==scenarioCurrentSeen||latest?.savedAt!==merged.current.savedAt)){
+    assumptionStorageOk=writeStored(ASSUMPTION_KEY,merged.current);
+  }
+  if(assumptionStorageOk){scenarioCurrentSeen=JSON.stringify(readStored(ASSUMPTION_KEY,null));scenarioMemoryOnly=false;}
+  const persisted=listOk&&deletedOk&&assumptionStorageOk;
   if(el("savesDialog").open) renderScenarioList();
+  return persisted;
 }
-async function syncScenarios(){
+const scenarioLeave=()=>typeof pageLeave==="object"?pageLeave:null;
+const sameScenarioConfig=config=>{
+  const now=readSyncConfig();
+  return now?.repo===config.repo&&now.token===config.token;
+};
+const scenarioOnline=()=>typeof navigator==="undefined"||navigator.onLine!==false;
+const scenarioQueued=config=>!!(config&&scenarioLeave()?.hasPending?.("scenarios",config.repo));
+function scenarioChanged(delay){
+  scenarioSync.generation++;
   const config=readSyncConfig();
-  if(!config){ clearTimeout(scenarioSync.timer); scenarioSync.timer=null; setScenarioSyncState("off"); return; }
-  if(scenarioSync.busy){ scenarioSync.again=true; return; }
+  if(config)scenarioLeave()?.markPending?.("scenarios",config.repo);
+  scheduleScenarioSync(delay);
+  scenarioLeave()?.notifySyncState?.();
+}
+function clearScenarioDisconnect(){
+  try{
+    if(!localStorage.getItem(SYNC_TOKEN_KEY)){
+      const repo=scenarioLastRepo||localStorage.getItem(SYNC_REPO_KEY)?.trim();
+      if(repo)scenarioLeave()?.clearPending?.("scenarios",repo);
+      scenarioLastRepo=null;scenarioSync.checked="";
+    }
+  }catch{/* 실제로 연결이 해제됐는지 읽지 못하면 대기를 보존한다. */}
+}
+async function syncScenarios(keepalive=false){
+  const config=readSyncConfig();
+  if(!config){ clearTimeout(scenarioSync.timer); scenarioSync.timer=null; clearScenarioDisconnect();setScenarioSyncState("off"); return; }
+  scenarioLastRepo=config.repo;
+  if(!scenarioOnline()){clearTimeout(scenarioSync.timer);scenarioSync.timer=null;setScenarioSyncState("error","네트워크 연결을 확인해 주세요.");return;}
+  if(scenarioSync.busy){ if(!keepalive)scenarioSync.again=true; return; }
   let finish;scenarioSyncRunning=new Promise(resolve=>finish=resolve);
-  scenarioSync.busy=true; scenarioSync.again=false; scenarioSync.waitTyping=false; clearTimeout(scenarioSync.timer); scenarioSync.timer=null;
+  scenarioSync.busy=true; scenarioSync.again=false; scenarioSync.resume=false; scenarioSync.waitTyping=false; clearTimeout(scenarioSync.timer); scenarioSync.timer=null;
   setScenarioSyncState("busy");
   try {
-    if(scenarioSync.checked!==config.repo){ await checkScenarioRepo(config); scenarioSync.checked=config.repo; }
+    if(scenarioSync.checked!==config.repo){ await checkScenarioRepo(config); if(!sameScenarioConfig(config))return; scenarioSync.checked=config.repo; }
     for(let attempt=1;;attempt++){
+      if(!sameScenarioConfig(config))return;
       const remote=await readRemoteScenarios(config);
-      if(assumptionSaveTimer) saveAssumptions();
+      if(!sameScenarioConfig(config))return;
+      if(assumptionSaveTimer)saveAssumptions();
+      const generation=scenarioSync.generation;
       const local=localScenarioData(),merged=mergeScenarioData(local,remote.data||{current:null,scenarios:[],deleted:{}});
-      if(remoteCurrentNewer(merged,local)&&typingAssumption(document.activeElement)){ scenarioSync.waitTyping=true; setScenarioSyncState("typing"); return; }
-      adoptMergedScenarios(merged,local);
+      if(remoteCurrentNewer(merged,{current:currentAssumptions})&&typingAssumption(document.activeElement)){ scenarioSync.waitTyping=true; setScenarioSyncState("typing"); return; }
+      const persisted=adoptMergedScenarios(merged);
+      const diskSnapshot=JSON.stringify(storedScenarioData());
       const empty=!merged.current&&!merged.scenarios.length&&!Object.keys(merged.deleted).length;
-      if(remote.data?JSON.stringify(merged)===JSON.stringify(remote.data):empty) break;
-      try { await writeRemoteScenarios(config,merged,remote.sha); break; }
+      const unchanged=remote.data?JSON.stringify(merged)===JSON.stringify(remote.data):empty;
+      try {
+        if(!unchanged)await writeRemoteScenarios(config,merged,remote.sha,keepalive);
+        if(!sameScenarioConfig(config))return;
+        const caughtUp=scenarioSync.generation===generation&&!assumptionSaveTimer&&
+          JSON.stringify(storedScenarioData())===diskSnapshot&&
+          JSON.stringify(mergeScenarioData(localScenarioData(),merged))===JSON.stringify(merged);
+        if(caughtUp){
+          clearTimeout(scenarioSync.timer);scenarioSync.timer=null;
+          scenarioMemoryOnly=false; // 동일한 최종본의 원격 반영이 끝나면 이 탭만의 입력은 아니다.
+          scenarioLeave()?.clearPending?.("scenarios",config.repo);
+        }
+        else scenarioLeave()?.markPending?.("scenarios",config.repo);
+        setScenarioSyncState(caughtUp?(persisted?"done":"doneLocalError"):"pending",
+          persisted?"":"이 기기에 가정을 저장하지 못했습니다.");
+        // 숨김/종료가 디바운스를 취소했어도 열린 화면에서 최신 변경을 다시 보낸다.
+        if(!caughtUp&&!document.hidden&&!scenarioSync.timer)scenarioSync.again=true;
+        break;
+      }
       catch (error) { if(!error.stale||attempt>=3) throw error; }
     }
-    setScenarioSyncState(scenarioSync.timer?"pending":"done");
   } catch (error) {
-    setScenarioSyncState("error",error?.name==="TypeError"&&/fetch|network|load/i.test(error.message)?"네트워크 연결을 확인해 주세요.":error?.message||String(error));
+    if(sameScenarioConfig(config))setScenarioSyncState("error",error?.name==="TypeError"&&/fetch|network|load/i.test(error.message)?"네트워크 연결을 확인해 주세요.":error?.message||String(error));
   } finally {
     scenarioSyncRunning=null;finish();
     scenarioSync.busy=false;
-    if(scenarioSync.again&&!scenarioSync.waitTyping) scheduleScenarioSync(300);
+    if(!readSyncConfig())setScenarioSyncState("off");
+    else if(!scenarioSync.waitTyping&&scenarioOnline()&&(scenarioSync.again||
+      scenarioSync.resume&&scenarioNeedsRetry(readSyncConfig())))scheduleScenarioSync(300,document.hidden);
+    scenarioSync.resume=false;
+    scenarioLeave()?.notifySyncState?.();
   }
 }
-const scenarioLeavePending=()=>!scenarioSync.waitTyping&&scenarioSync.state!=="error"&&!!(assumptionSaveTimer||scenarioSync.timer||scenarioSync.busy);
-async function flushScenarios(){
+const scenarioLeavePending=()=>scenarioOnline()&&!scenarioSync.waitTyping&&scenarioSync.state!=="error"&&
+  !!(assumptionSaveTimer||readSyncConfig()&&(scenarioSync.timer||scenarioSync.busy||scenarioQueued(readSyncConfig())));
+async function flushScenarios({keepalive=false}={}){
+  const hadTimer=!!scenarioSync.timer;
+  clearTimeout(scenarioSync.timer);scenarioSync.timer=null;
   if(assumptionSaveTimer)saveAssumptions();
+  if(keepalive){
+    const queuedTimer=hadTimer||!!scenarioSync.timer;
+    clearTimeout(scenarioSync.timer);scenarioSync.timer=null;
+    const cfg=readSyncConfig();
+    if(!cfg){clearScenarioDisconnect();setScenarioSyncState("off");return;}
+    if(scenarioSyncRunning)return scenarioSyncRunning;
+    const attempt=cfg.repo+":"+scenarioSync.generation;
+    if(scenarioHideAttempt===attempt||!scenarioOnline()||scenarioSync.waitTyping||!(queuedTimer||scenarioQueued(cfg)))return;
+    scenarioHideAttempt=attempt;
+    return syncScenarios(true);
+  }
   while(scenarioSyncRunning)await scenarioSyncRunning;
-  if(scenarioLeavePending())await syncScenarios();
+  if(scenarioLeavePending()||hadTimer&&readSyncConfig()&&scenarioOnline()&&scenarioSync.state!=="error"&&!scenarioSync.waitTyping)await syncScenarios();
 }
-if(typeof pageLeave==="object")pageLeave.register({pending:scenarioLeavePending,flush:flushScenarios});
+scenarioLeave()?.register({pending:scenarioLeavePending,flush:flushScenarios,
+  dirty:()=>scenarioMemoryOnly||!!assumptionSaveTimer||scenarioLeavePending(),unpersisted:()=>scenarioMemoryOnly,
+  syncing:()=>!!readSyncConfig()&&scenarioOnline()&&scenarioSync.busy&&scenarioSync.state!=="error"});
 document.addEventListener("focusout",event=>{ if(scenarioSync.waitTyping&&!typingAssumption(event.relatedTarget)){ scenarioSync.waitTyping=false; scheduleScenarioSync(300); } }); // 입력 칸에서 나오면 미룬 동기화를 이어 간다
-function scheduleScenarioSync(delay){
+function scheduleScenarioSync(delay,keepalive=false){
   if(!readSyncConfig()) return;
   clearTimeout(scenarioSync.timer);
-  scenarioSync.timer=setTimeout(()=>{ scenarioSync.timer=null; syncScenarios(); },delay);
+  scenarioSync.timer=setTimeout(()=>{ scenarioSync.timer=null; syncScenarios(keepalive); },delay);
   if(!scenarioSync.busy) setScenarioSyncState("pending");
 }
 el("scenarioSyncNow").addEventListener("click",()=>{ scenarioSync.checked=""; syncScenarios(); });
 setInterval(()=>{ if(!document.hidden&&!scenarioSync.busy&&readSyncConfig()) syncScenarios(); },45000);
+const scenarioNeedsRetry=config=>!!(scenarioQueued(config)||scenarioSync.timer||assumptionSaveTimer||scenarioMemoryOnly);
+function resumeScenarios(refresh=false){
+  const config=readSyncConfig();
+  if(!config){clearScenarioDisconnect();return;}
+  if(!scenarioOnline()||scenarioSync.waitTyping)return;
+  if(scenarioSync.busy){
+    // 복귀와 재연결 신호를 진행 중인 요청이 삼키지 않도록 완료 뒤 한 번만 재평가한다.
+    scenarioSync.resume=true;
+    return;
+  }
+  if(refresh||scenarioNeedsRetry(config))return syncScenarios(document.hidden);
+}
 document.addEventListener("visibilitychange",()=>{
-  if(!readSyncConfig()) return;
-  if(!document.hidden) syncScenarios();
-  else if(scenarioSync.timer) syncScenarios(); // 앱 전환·탭 닫기 전에 대기 중인 변경을 바로 올린다
+  if(document.hidden)flushScenarios({keepalive:true});
+  else {scenarioHideAttempt=null;resumeScenarios(true);}
 });
+window.addEventListener("pagehide",()=>{flushScenarios({keepalive:true});});
+window.addEventListener("pageshow",event=>{if(event.persisted){scenarioHideAttempt=null;resumeScenarios();}});
+window.addEventListener("offline",()=>scenarioLeave()?.notifySyncState?.());
+window.addEventListener("online",()=>resumeScenarios());
 window.addEventListener("storage",event=>{ if(event.key===null||event.key===SYNC_REPO_KEY||event.key===SYNC_TOKEN_KEY){ scenarioSync.checked=""; syncScenarios(); } });
 const scenarioSyncReady=syncScenarios();

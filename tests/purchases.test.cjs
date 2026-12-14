@@ -8193,3 +8193,23 @@ test('비동기 체결가 blur 뒤 가격 확인 버튼은 사라진 동작을 �
   assert.equal(snapshotStage(r.store.doc,0).execPrice,104.25);
   assert.equal(Object.hasOwn(snapshotStage(r.store.doc,0),'execPending'),false);
 });
+
+test('이탈용 분할매수 메모 판정은 다른 카드를 열어도 초안을 지키고 원복·저장·취소면 푼다',()=>{
+  const r=setup({manual:true,seed:(doc,item)=>{
+    item.buyPlan.note='저장된 메모';
+    doc.allocation.groups[0].items.push({...structuredClone(item),id:'second',ticker:'222222'});
+  }});
+  const js=expr=>vm.runInContext(expr,r.ctx);
+  const pending=()=>js('purchasePlanner.hasUnpersistedMemo()');
+  const write=value=>{const field=r.element('purchaseMemo');field.value=value;field.oninput();};
+  const choose=id=>{js(`purchasePlanner.select(${JSON.stringify(id)})`);r.render();};
+  const open=()=>{if(!/id="purchaseAccountDrawer">/.test(r.html()))r.element('purchaseAccountToggle').onclick();r.element('purchaseMemoEdit').onclick();};
+  assert.equal(pending(),false);
+  open();write('남겨 둔 첫 카드 초안');assert.equal(pending(),true);
+  choose('second');assert.equal(pending(),true,'열린 화면에 입력칸이 없어도 초안은 남아 있다');
+  choose('a');assert.match(r.html(),/남겨 둔 첫 카드 초안/);
+  write('저장된 메모');assert.equal(pending(),false);
+  write('취소할 초안');r.element('purchaseMemoCancel').onclick();assert.equal(pending(),false);
+  open();write('새로 저장할 메모');r.element('savePurchaseNote').onclick();
+  assert.equal(r.item.buyPlan.note,'새로 저장할 메모');assert.equal(pending(),false);
+});

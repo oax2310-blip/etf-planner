@@ -57,8 +57,15 @@ const tradeStorage = (()=>{
     }catch(error){return rejected(error);}
     return result?.then?result.catch(rejected):result;
   }
+  // 기기 쓰기를 요청한 시점부터 완료·실패까지 보호한다. 이미 잠금을 쥔
+  // 호출은 동기 반환을 유지한다. 읽기·원격 요청의 잠금 대기는 따로 추적하지 않는다.
+  function trackLocalWrite(result){
+    return typeof pageLeave==="object"&&pageLeave.trackLocalSave?pageLeave.trackLocalSave(result):result;
+  }
+  const runLocalWrite=change=>trackLocalWrite(run(change));
+  const saveWhenReady=(change,onWait)=>trackLocalWrite(waitForWritableLock(change,onWait));
   function requireExclusive(){if(!held)throw Error(unavailable);}
-  function saveWhenReady(change,onWait){
+  function waitForWritableLock(change,onWait){
     if(held)return change();
     let expectedFailure,expected;
     try{[,expectedFailure]=publication();expected=revision();}catch(error){return Promise.reject(error);}
@@ -204,5 +211,5 @@ const tradeStorage = (()=>{
     if(result===false)throw Error(message);
     return write?result:result.response;
   }
-  return {key,message,unavailable,deferred,pending,revision,read,run,recover,commit,request,requireReady,saveWhenReady,isDeferred};
+  return {key,message,unavailable,deferred,pending,revision,read,run,runLocalWrite,recover,commit,request,requireReady,saveWhenReady,isDeferred};
 })();

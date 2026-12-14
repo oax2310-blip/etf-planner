@@ -33,6 +33,7 @@ function githubServer({remote = null, isPrivate = true, raw = null, staleStatus 
       if (server.beforePut) { const hook = server.beforePut; server.beforePut = null; hook(); }
       const body = JSON.parse(options.body);
       server.puts.push(body);
+      (server.keepalives??=[]).push(options.keepalive===true);
       if ((server.file && body.sha !== server.file.sha) || (!server.file && body.sha)) return reply(staleStatus, {message: 'sha mismatch'});
       server.file = {sha: `sha-${++version}`, text: Buffer.from(body.content, 'base64').toString('utf8')};
       return reply(200, {content: {sha: server.file.sha}});
@@ -97,12 +98,18 @@ function page({storage = new Map(), defaults = {}, confirmAnswer = true, brokenS
   };
   const presetAttrs = {'[data-preset]': 'preset', '[data-battery-preset]': 'batteryPreset', '[data-humn-preset]': 'humnPreset', '[data-ai-preset]': 'aiPreset'};
   const presetButtons = Object.fromEntries(Object.entries(presetAttrs).map(([sel, attr]) => [sel, ['low', 'base', 'high'].map(k => button(attr, k))]));
-  const confirms = [],leave=[];
+  const confirms = [],leave=[],windowEvents={};
+  const queueKey=(scope,repo)=>"pending:"+scope+":"+repo;
+  let notifications=0;
   const timers = new Map();
   let timerId = 0;
   const renders = {count: 0};
   const context = vm.createContext({
-    pageLeave:{register:handler=>leave.push(handler)},
+    pageLeave:{register:handler=>leave.push(handler),notifySyncState:()=>{notifications++;},
+      markPending:(scope,repo)=>{storage.set(queueKey(scope,repo),"1");},
+      clearPending:(scope,repo)=>{storage.delete(queueKey(scope,repo));},
+      hasPending:(scope,repo)=>storage.has(queueKey(scope,repo))},
+    navigator:{onLine:true},
     el, ids: ['robotM', 'evShare'], batteryInputs: ['batYear', 'batCarM','riseBasePrice','chinaBasePrice'], companyInputIds: ['bc-lg-ev','bc-lg-cap'], groupInputIds: ['bg-skon-cap'], humnControlIds: ['humnUnits'], terControlIds: ['terPE'], aiControlIds: ['aiInference', 'aiPaidRatio', 'aiFixed'],
     sdiPresetLabels: {low: '보수적 시나리오', base: '기본 시나리오', high: '낙관적 시나리오'},
     batteryPresetLabels: {low: '보수적 가정', base: '기본 가정', high: '낙관적 가정'},
@@ -120,7 +127,7 @@ function page({storage = new Map(), defaults = {}, confirmAnswer = true, brokenS
       querySelectorAll: sel => sel==='input[data-money]'?controls.filter(c=>c.dataset?.money!==undefined):presetButtons[sel] || [],
       createElement: () => generic('')
     },
-    window: {addEventListener() {}},
+    window: {addEventListener(type,fn){(windowEvents[type]??=[]).push(fn);}},
     confirm: message => { confirms.push(message); return confirmAnswer; },
     crypto: {randomUUID: (() => { let n = 0; return () => `id-${++n}`; })()},
     setTimeout: (fn, ms) => { timers.set(++timerId, {fn, ms}); return timerId; }, clearTimeout: id => { timers.delete(id); }, setInterval() {},
@@ -148,6 +155,8 @@ function page({storage = new Map(), defaults = {}, confirmAnswer = true, brokenS
   return {context, el, storage, confirms, renders, adjust, clickPreset, submit, listAction, fire, presetButtons, timers, leave,
     // 자동 저장 대기만 실행한다. 동기화 예약은 pendingSync로 확인하고 sync()로 직접 돌린다.
     flush: () => { for (const [id, t] of timers) if (t.fn === saveFn) { timers.delete(id); t.fn(); } },
+    windowEvent:type=>(windowEvents[type]||[]).forEach(fn=>fn({})),
+    notified:()=>notifications, queued:()=>storage.has(queueKey("scenarios",REPO)), settle,
     pendingSync: () => [...timers.values()].some(t => t.fn !== saveFn),
     // 진행 중인 동기화(저장 창 열기 등)가 끝나기를 기다린 뒤 한 번 더 동기화한다.
     sync: async () => { await settle(); await vm.runInContext('syncScenarios()', context); await settle(); },
@@ -359,7 +368,7 @@ test('저장 기록이 깨졌거나 저장소를 쓸 수 없어도 기본값으�
 
   const blocked = page({brokenStorage: true});
   blocked.adjust('robotM', 120); blocked.flush();
-  assert.equal(blocked.el('saveState').textContent, '저장 안 됨');
+  assert.equal(blocked.el('saveState').textContent, '이 기기에 저장 안 됨');
   assert.match(blocked.el('currentSummary').textContent, /저장할 수 없습니다/);
 });
 
@@ -706,4 +715,175 @@ test('진행 중인 시나리오 동기화가 오류·입력 대기로 끝나면
     assert.equal(vm.runInContext('scenarioSync.state',h.context),state);
     assert.equal(server.puts.length,0);assert.equal(h.leave[0].pending(),false);
   }
+});
+
+test('시나리오 화면 숨김은 입력을 즉시 기기에 저장하고 pagehide와 한 번만 keepalive로 올린다',async()=>{
+  const server=githubServer(),h=page({server,storage:connectedStorage()}); await h.ready();
+  h.adjust('robotM',120);
+  assert.equal(h.leave[0].dirty(),true);assert.equal(h.storage.has(CURRENT),false);
+  h.context.document.hidden=true;h.fire('visibilitychange');h.windowEvent('pagehide');
+  assert.equal(h.stored(CURRENT).values.robotM,120);assert.equal(h.queued(),true);
+  assert.equal(h.leave[0].syncing(),true);
+  await h.settle();h.windowEvent('pagehide');await h.settle();
+  assert.deepEqual(server.keepalives,[true]);assert.equal(h.queued(),false);
+  assert.equal(h.leave[0].dirty(),false);assert.equal(h.leave[0].syncing(),false);assert.ok(h.notified()>0);
+});
+
+test('시나리오 종료 전 업로드가 실패하면 재방문·온라인에서 기존 경로로 재개한다',async()=>{
+  const server=githubServer(),request=server.fetch;
+  let fail=true;
+  server.fetch=(url,options)=>fail&&options?.method==='PUT'?reply(500,{}):request(url,options);
+  const h=page({server,storage:connectedStorage()});await h.ready();
+  h.adjust('robotM',120);h.windowEvent('pagehide');await h.settle();
+  assert.equal(h.stored(CURRENT).values.robotM,120);assert.equal(h.queued(),true);
+  assert.equal(h.leave[0].dirty(),false);assert.equal(h.leave[0].syncing(),false);
+  fail=false;h.windowEvent('online');await h.settle();
+  assert.equal(server.data().current.values.robotM,120);assert.deepEqual(server.keepalives,[false]);assert.equal(h.queued(),false);
+  fail=true;h.adjust('robotM',140);h.windowEvent('pagehide');await h.settle();
+  assert.equal(h.queued(),true);
+  fail=false;const next=page({server,storage:h.storage});await next.ready();
+  assert.equal(next.queued(),false);assert.equal(server.data().current.values.robotM,140);
+});
+
+test('시나리오 새 가정은 이전 요청이 성공해도 대기 표시를 지우지 않는다',async()=>{
+  const server=githubServer(),request=server.fetch;let release;
+  server.fetch=async(url,options)=>{
+    if(options?.method==='PUT'&&!release)await new Promise(resolve=>release=resolve);
+    return request(url,options);
+  };
+  const h=page({server,storage:connectedStorage()});await h.ready();
+  h.context.Date=class extends Date{static now(){return Date.parse('2026-12-14T12:00:00.000Z');}};
+  h.adjust('robotM',120);h.windowEvent('pagehide');
+  for(let i=0;i<100&&!release;i++)await new Promise(resolve=>setImmediate(resolve));assert.ok(release);
+  h.adjust('robotM',140);h.flush();release();await h.settle();
+  assert.equal(server.data().current.values.robotM,120);assert.equal(h.queued(),true);
+  await h.sync();assert.equal(server.data().current.values.robotM,140);assert.equal(h.queued(),false);
+});
+
+test('시나리오 연결이 끊기면 숨김·온라인 이벤트도 이전 설정으로 요청하지 않는다',async()=>{
+  const server=githubServer(),h=page({server,storage:connectedStorage()});await h.ready();
+  h.adjust('robotM',120);
+  h.storage.delete('etf-planner-github-token');
+  h.windowEvent('pagehide');h.windowEvent('online');await h.settle();
+  assert.equal(h.stored(CURRENT).values.robotM,120);assert.equal(server.puts.length,0);
+  assert.equal(h.leave[0].dirty(),false);assert.equal(h.leave[0].syncing(),false);
+});
+
+test('시나리오 오프라인 종료는 기기 저장만 하며 연결 복구 시 대기 건을 올린다',async()=>{
+  const server=githubServer(),h=page({server,storage:connectedStorage()});await h.ready();
+  h.adjust('robotM',120);h.context.navigator.onLine=false;
+  h.context.document.hidden=true;h.fire('visibilitychange');h.windowEvent('pagehide');await h.settle();
+  assert.equal(h.stored(CURRENT).values.robotM,120);assert.equal(h.queued(),true);
+  assert.equal(server.puts.length,0);assert.equal(h.leave[0].dirty(),false);assert.equal(h.leave[0].syncing(),false);
+  h.context.navigator.onLine=true;h.windowEvent('online');await h.settle();
+  assert.equal(h.queued(),false);assert.equal(server.data().current.values.robotM,120);
+});
+
+test('가정 조회 응답보다 먼저 다른 탭이 저장한 최신 로컬 값은 게시·복원까지 유지된다',async()=>{
+  const saved=(robotM,savedAt)=>({values:{robotM},presets:{},savedAt});
+  const old=saved(100,'2026-01-01T00:00:00.000Z'), remote=saved(105,'2026-01-02T00:00:00.000Z');
+  const server=githubServer({remote:{version:1,current:remote,scenarios:[],deleted:{}}}),request=server.fetch;
+  let release;
+  server.fetch=async(url,options)=>{
+    const response=await request(url,options);
+    if(!release&&new URL(url).pathname===FILE&&options?.method!=='PUT')await new Promise(resolve=>release=resolve);
+    return response;
+  };
+  const storage=connectedStorage({[CURRENT]:old}),a=page({server,storage});
+  for(let i=0;i<100&&!release;i++)await new Promise(resolve=>setImmediate(resolve));assert.ok(release);
+  const b=page({storage});b.adjust('robotM',125);b.flush();
+  assert.equal(a.stored(CURRENT).values.robotM,125);assert.ok(a.queued());
+  release();await a.ready();
+  assert.equal(a.stored(CURRENT).values.robotM,125);
+  assert.equal(a.el('robotM').value,'125');
+  assert.equal(server.data().current.values.robotM,125);
+  assert.equal(a.queued(),false);
+  assert.equal(page({storage}).el('robotM').value,'125');
+});
+
+test('전송 도중 최신 가정을 저장하고 숨겼다 복귀하면 완료 전에 후속 전송을 예약한다',async()=>{
+  const server=githubServer(),request=server.fetch;let release;
+  server.fetch=async(url,options)=>{
+    if(options?.method==='PUT'&&!release)await new Promise(resolve=>release=resolve);
+    return request(url,options);
+  };
+  const h=page({server,storage:connectedStorage()});await h.ready();
+  h.adjust('robotM',110);h.flush();
+  const sending=vm.runInContext('syncScenarios()',h.context);
+  for(let i=0;i<100&&!release;i++)await new Promise(resolve=>setImmediate(resolve));assert.ok(release);
+  h.adjust('robotM',125);
+  h.context.document.hidden=true;h.fire('visibilitychange');
+  h.context.document.hidden=false;h.fire('visibilitychange');
+  release();await sending;
+  assert.equal(server.data().current.values.robotM,110);
+  assert.equal(h.stored(CURRENT).values.robotM,125);
+  assert.equal(h.queued(),true);assert.equal(h.pendingSync(),true);
+  assert.doesNotMatch(h.el('scenarioSyncStatus').textContent,/완료/);
+  for(const [id,t] of [...h.timers]){h.timers.delete(id);t.fn();}
+  await h.settle();
+  assert.equal(server.puts.length,2);
+  assert.equal(server.data().current.values.robotM,125);
+  assert.equal(h.queued(),false);assert.match(h.el('scenarioSyncStatus').textContent,/완료/);
+});
+
+test('이전 가정 전송이 503으로 끝나도 복귀 때 잡아 둔 최신 변경을 한 번 이어 보낸다',async t=>{
+  for(const resume of ['visible','online'])await t.test(resume,async()=>{
+    const server=githubServer(),request=server.fetch;
+    let release,attempts=0;
+    server.fetch=async(url,options)=>{
+      if(options?.method==='PUT'&&++attempts===1){
+        await new Promise(resolve=>release=resolve);
+        return reply(503,{});
+      }
+      return request(url,options);
+    };
+    const h=page({server,storage:connectedStorage()});await h.ready();
+    h.adjust('robotM',110);h.flush();const sending=vm.runInContext('syncScenarios()',h.context);
+    for(let i=0;i<100&&!release;i++)await new Promise(resolve=>setImmediate(resolve));assert.ok(release);
+    h.adjust('robotM',125);h.context.document.hidden=true;h.fire('visibilitychange');
+    if(resume==='visible'){h.context.document.hidden=false;h.fire('visibilitychange');}
+    else h.windowEvent('online');
+    release();await sending;
+    assert.equal(h.stored(CURRENT).values.robotM,125);assert.ok(h.queued());
+    assert.equal(h.pendingSync(),true);assert.doesNotMatch(h.el('scenarioSyncStatus').textContent,/완료/);
+    for(const [id,timer] of [...h.timers]){h.timers.delete(id);timer.fn();}
+    await h.settle();
+    assert.equal(attempts,2);assert.equal(server.data().current.values.robotM,125);assert.equal(h.queued(),false);
+  });
+});
+
+test('로컬·원격 저장 실패를 따로 표시하고 둘 다 실패한 입력만 메모리 보호로 남긴다',async t=>{
+  for(const [device,remote] of [[false,true],[true,true],[true,false]])await t.test(`device=${device}, remote=${remote}`,async()=>{
+    const server=githubServer(),request=server.fetch;
+    let fail=false;
+    server.fetch=(url,options)=>remote&&fail&&options?.method==='PUT'?reply(503,{}):request(url,options);
+    const h=page({server,storage:connectedStorage()});await h.ready();
+    h.adjust('robotM',95);h.flush();await h.sync();fail=true;
+    if(device){
+      const put=h.context.localStorage.setItem;
+      h.context.localStorage.setItem=(key,value)=>{if(key===CURRENT)throw Error('QuotaExceededError');return put(key,value);};
+    }
+    h.adjust('robotM',120);h.flush();await h.sync();
+    assert.equal(h.stored(CURRENT).values.robotM,device?95:120);
+    assert.equal(server.data().current.values.robotM,remote?95:120);
+    const status=h.el('scenarioSyncStatus').textContent;
+    if(device)assert.doesNotMatch(status,/이 기기에는 저장됨/);
+    if(device&&!remote)assert.match(h.el('saveState').textContent,/원격 동기화 완료.*이 기기에 저장 안 됨/);
+    if(device&&remote){assert.match(status,/이 기기에 저장 안 됨/);assert.equal(h.leave[0].dirty(),true);}
+    else assert.equal(h.leave[0].dirty(),false);
+  });
+});
+
+test('가정 저장 목록 또는 삭제 표식만 기기에 못 쓴 원격 성공도 두 위치에 알린다',async t=>{
+  for(const key of [LIST,DELETED])await t.test(key,async()=>{
+    const server=githubServer(),h=page({server,storage:connectedStorage()});await h.ready();
+    const set=h.context.localStorage.setItem;
+    h.context.localStorage.setItem=(k,v)=>{if(k===key)throw Error('QuotaExceededError');return set(k,v);};
+    h.adjust('robotM',120);h.flush();await h.sync();
+    assert.equal(h.stored(CURRENT).values.robotM,120);assert.equal(server.data().current.values.robotM,120);
+    const text=h.el('scenarioSyncStatus').textContent;
+    assert.match(text,/원격 동기화 완료.*이 기기에 저장 안 됨/);
+    assert.equal(h.el('saveState').textContent,text);
+    assert.equal(h.leave[0].dirty(),false);
+  });
 });

@@ -35,7 +35,7 @@ function acceptLocal(next,raw){
 }
 function withAssetStorage(change){
   if(!linkedStorage)return change();
-  return linkedStorage.run(change);
+  return linkedStorage.runLocalWrite(change);
 }
 function checkAssetStorage(expected){
   const current=linkedStorage.requireReady();
@@ -161,7 +161,9 @@ function saveSavingsMilestoneNow(record){
   keepMerged(result);scheduleAssetSync(1500);emit("change");return true;
 }
 const aSync = {busy:false, again:false, timer:null, checked:"", state:"off", message:"", at:"", remote:null, choice:false};
-let assetSyncRunning=null; // 진행 중인 syncAssets의 완료를 페이지 이동에서 기다린다(기기에 저장하지 않음).
+let assetLeaveRepo=assetConfig()?.repo||"";
+const assetPendingFallback=new Set();
+let assetHideAttempt=null,assetSyncRunning=null,assetResumeRunning=null,assetResumeVisible=false; // 진행 중인 syncAssets의 완료를 페이지 이동에서 기다린다(기기에 저장하지 않음).
 let plannerPriceReader=null,assetPriceConnectionRevision=0;
 function assetConfig(){ try { const repo=(localStorage.getItem(A_REPO_KEY)||"").trim(), token=localStorage.getItem(A_TOKEN_KEY)||""; return token&&/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(repo)?{repo,token}:null; } catch { return null; } }
 // 플래너의 연결이 바뀌면 이전 저장소의 시세를 새 계획과 평가에 섞지 않는다.
@@ -249,8 +251,10 @@ function withPriceCache(change){
 }
 // start는 동기적으로 발송을 시작하고 응답 Promise는 객체로 감싼다.
 // 순번이 기기에 공유되지 않으면 발송하지 않고, 기존 확인 시세는 그대로 둔다.
-function dispatchPriceRead(cfg,current,start){
+function dispatchPriceRead(cfg,current,start,allowed=()=>true){
+  const verifyAllowed=()=>{if(!allowed())throw Object.assign(Error(),{priceDeferred:true});};
   return withPriceCache(()=>{
+    verifyAllowed();
     if(!current())throw Error("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");
     const disk=readJson(A_PRICE_KEY,null),issued=disk?.futuresIssued?.repo===cfg.repo?disk.futuresIssued:null;
     const order=priceReadStamp(cfg,Number.isFinite(issued?.order)?issued.order:0);
@@ -258,6 +262,7 @@ function dispatchPriceRead(cfg,current,start){
     // 닫힌 탭과 복구 불가 쓰기로 남은 순번은 제한한다. 오래된 미확정도 확인으로 추정하지 않는다.
     const uncertain=Math.max(issued?.uncertain||0,...pending.splice(0,Math.max(0,pending.length-32)));
     return withPriceReadLease(cfg,order,ticket=>{
+      verifyAllowed(); // 잠금 대기 후 실제 발송 전에는 다시 화면 상태를 확인한다.
       if(!current())throw Error("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");
       if(!writeJson(A_PRICE_KEY,{...disk,futuresIssued:{repo:cfg.repo,order,pending,...(uncertain?{uncertain}:{})}}))
         throw Error("이 기기에 시세 조회 순서를 저장하지 못했습니다. 저장 공간을 확인한 뒤 다시 시도해 주세요.");
@@ -352,10 +357,10 @@ async function readAssetRemote(cfg,expected){
   if(!data) throw Error(`저장소의 ${A_FILE} 형식을 확인할 수 없어 자동으로 덮어쓰지 않았습니다.`);
   return (aSync.remote={repo:cfg.repo,sha:meta.sha,doc:data,etag:r.headers.get("ETag")||""});
 }
-async function writeAssetRemote(cfg, data, sha, expected){
+async function writeAssetRemote(cfg, data, sha, expected, keepalive=false){
   if(linkedStorage?.pending())throw Error(linkedStorage.message);
   const body={message:`자산 현황 동기화 ${new Date().toISOString()}`,content:toB64A(JSON.stringify(data,null,2)+"\n"),...(sha?{sha}:{})};
-  const r=await aGh(cfg,`/repos/${cfg.repo}/contents/${A_FILE}`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)},expected);
+  const r=await aGh(cfg,`/repos/${cfg.repo}/contents/${A_FILE}`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),...(keepalive?{keepalive:true}:{})},expected);
   if(r.status===409||r.status===422){ const e=Error("다른 기기가 먼저 저장했습니다."); e.stale=true; throw e; }
   if(!r.ok) throw Error(`기록 저장 실패 (${r.status})`);
   const res=await r.json(); aSync.remote={repo:cfg.repo,sha:res.content?.sha||"",doc:JSON.parse(JSON.stringify(data)),etag:""};
@@ -363,10 +368,11 @@ async function writeAssetRemote(cfg, data, sha, expected){
 // 시세 파일은 ETag로 읽고 종가·환율만 이 기기에 둔다. 수동 조회(force)는 ETag 없이 다시 받으며 연결이 바뀐 뒤의 응답은 무시한다. 자산 종목은 kis_prices.py가 마감 후 하루 한 번 수집한다. 시세가 바뀌었으면 true.
 const noAssetPriceFile="데이터 저장소에 시세 파일이 없어 입력한 금액 그대로 계산합니다.";
 async function readAssetPrices(cfg,{force=false,expected,notify=false}={}){
-  const current=currentAssetPriceConnection(cfg);
+  const current=currentAssetPriceConnection(cfg),allowed=()=>force||!document.hidden;
+  if(!allowed())return false;
   let ticket,applied=false;
   try{
-    const dispatch=start=>dispatchPriceRead(cfg,current,value=>{ticket=value;return start();});
+    const dispatch=start=>dispatchPriceRead(cfg,current,value=>{ticket=value;return start();},allowed);
     const etag=!force&&prices?.repo===cfg.repo&&prices.format===A_PRICE_FORMAT&&Object.hasOwn(prices,"futures")&&Object.hasOwn(prices,"usdFuturesSettlements")&&Object.hasOwn(prices,"futuresPnlCollectedAt")&&Array.isArray(prices.usdCalendarDisputedDays)&&Object.hasOwn(prices,"usdCalendarEvidenceAt")&&prices.etag&&
       (typeof splitAuto!=="object"||splitAuto.cached(actionsCache,cfg.repo,prices.etag)!==null)?prices.etag:"";
     const r=await aGh(cfg,`/repos/${cfg.repo}/contents/${A_PRICE_FILE}`,{headers:{Accept:"application/vnd.github.raw+json",...(etag?{"If-None-Match":etag}:{})}},expected,dispatch);
@@ -387,7 +393,7 @@ async function readAssetPrices(cfg,{force=false,expected,notify=false}={}){
       if(!priceReadCurrent(cfg,read)||await priceReadUnclear(cfg,read)||!current()){reloadPriceCache();return false;}
       outcome.confirmed=true;return acceptPrices(cfg,d,r.headers.get("ETag")||"",notify,read);
     });
-  }catch(error){ if(current())priceLine(`시세 확인 실패 · ${error.message}`); return false; }
+  }catch(error){ if(current()&&!error?.priceDeferred)priceLine(`시세 확인 실패 · ${error.message}`); return false; }
   finally{if(!applied)await discardPriceRead(cfg,ticket);}
 }
 // 메인에서 즉시 읽은 시세 파일을 분할매수·자산 평가에도 반영한다. 연결 변경 뒤의 응답은 받지 않는다.
@@ -479,12 +485,12 @@ async function refreshPrices(){
       manualPriceLine(missingPriceMessage()||result.message||`시세 불러오기 완료${prices?.updatedAt?` · 최근 수집 ${new Date(prices.updatedAt).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}`:""}`);
     });
   }catch(error){manualPriceLine(`시세 확인 실패 · ${error.message}`);}
-  finally{if(!applied)await discardPriceRead(cfg,ticket);priceRefreshBusy=false;emit("prices");if(aSync.again)scheduleAssetSync(300);}
+  finally{if(!applied)await discardPriceRead(cfg,ticket);priceRefreshBusy=false;emit("prices");if(aSync.again)scheduleAssetSync(300,false);}
 }
 function setAssetSync(state, message=""){
   aSync.state=state; aSync.message=message;
   if(state==="done") aSync.at=new Date().toLocaleTimeString("ko-KR",{hour:"2-digit",minute:"2-digit"});
-  emit("status");
+  emit("status");assetNotifyLeave();
 }
 function keepLost(lost){
   if(!lost.length)return; const list=readJson(A_RECOVERY_KEY,[]);
@@ -525,17 +531,22 @@ function acceptRecords(cfg,next,raw,result){
   if(next){acceptLocal(next,raw);emit("change");}
   if(result)keepMerged(result);
   clearTimeout(aSync.timer);aSync.timer=null;
-  writeBase(cfg.repo,next||doc);aSync.choice=false;setAssetSync("done");
+  writeBase(cfg.repo,next||doc);aSync.choice=false;
+  if(sameConfig(cfg)&&assetBaseDurable(cfg.repo))assetClearPending(cfg.repo);
+  setAssetSync("done");
 }
-async function syncAssetRecords(cfg,skipPrices){
+// 시세·선택은 실제 사용할 때 가시성을 확인한다. 전송의 keepalive 설정과는 별개다.
+const assetForeground=keepalive=>!keepalive&&!document.hidden;
+async function syncAssetRecords(cfg,skipPrices,keepalive){
+  const priceWork=()=>!skipPrices&&assetForeground(keepalive);
   cfg.current=currentAssetPriceConnection(cfg);
   const withLocal=()=>{
     checkAssetStorage();absorbLocal();
     if(localSaveFailed)throw Error(linkedStorage.message);
     return {expected:recordsSync.stamp(),local:JSON.parse(JSON.stringify(doc)),base:recordsSync.base(cfg,"assets")};
   };
-  if(!skipPrices){await withAssetStorage(withLocal);await readAssetPrices(cfg,{notify:true});}
-  const {expected,local,base}=await withAssetStorage(withLocal);
+  if(priceWork()){await linkedStorage.run(withLocal);if(priceWork())await readAssetPrices(cfg,{notify:true});}
+  const {expected,local,base}=await linkedStorage.run(withLocal);
   let result;
   await recordsSync.run(cfg,expected,async remote=>{
     const A=remote.assets?cleanAssets(externalData.assets(remote.assets)):null;
@@ -545,36 +556,45 @@ async function syncAssetRecords(cfg,skipPrices){
       throw Error("플래너 화면에서 체결과 자산 기록을 함께 동기화해 주세요.");
     }
     aSync.remote={repo:cfg.repo,doc:A};
-    if(!base&&A&&differing(local,A).length){aSync.choice=true;setAssetSync("choose");return null;}
+    if(!base&&A&&differing(local,A).length){
+      if(!assetForeground(keepalive)){setAssetSync("pending");return null;}
+      aSync.choice=true;setAssetSync("choose");return null;
+    }
     result=mergeWithPurchaseHistory(local,A,base,undefined,linkedRecords.detachedSaleTransition?.(
       {planner:plannerBase,assets:base},{planner:localPlanner,assets:local},{planner:remote.planner,assets:A}));
-    if(!skipPrices&&result.doc.allocation&&fillBases(result.doc.allocation,visiblePrices())){
+    if(priceWork()&&result.doc.allocation&&fillBases(result.doc.allocation,visiblePrices())){
       result.doc.allocation.savedAt=new Date().toISOString();
     }
     await linkedRecords.assertPairedForSync({planner:remote.planner,assets:result.doc},
       {base:{planner:plannerBase,assets:base},remote:{planner:remote.planner,assets:A}},()=>recordsSync.verify(expected));
     if(!cfg.current())return null;
     return {assets:A||!assetsBlank(result.doc)?result.doc:undefined};
-  },(next,stamp)=>withAssetStorage(()=>{
+  },(next,stamp)=>linkedStorage.run(()=>{
     recordsSync.verify(stamp);
     if(next.assets&& !recordsSync.same(next.assets,doc)){
       const before=assetRaw(),after=JSON.stringify(next.assets),committed=linkedStorage.commit([{name:A_KEY,before,after}]);
       if(!committed){setLocalSaveFailed(true);throw Error(linkedStorage.message);}
+      if(next.assets)recordsSync.markBase(cfg,{assets:next.assets});
       acceptRecords(cfg,next.assets,committed[0],result);
-    }else acceptRecords(cfg,null,null,result);
-    if(next.assets)recordsSync.markBase(cfg,{assets:next.assets});
-  }));
+    }else{
+      if(next.assets)recordsSync.markBase(cfg,{assets:next.assets});
+      acceptRecords(cfg,null,null,result);
+    }
+  }),{keepalive});
 }
-async function syncAssets(beforePriceCollection=false,{skipPrices=false}={}){
+async function syncAssets(beforePriceCollection=false,{skipPrices=false,keepalive=false}={}){
+  const priceWork=()=>!skipPrices&&assetForeground(keepalive);
   const cfg=assetConfig();
-  if(!cfg){ clearTimeout(aSync.timer); aSync.timer=null; aSync.choice=false; setAssetSync("off"); return; }
-  if(typeof syncPlannerRecords==="function"&&typeof recordsSync==="object")return syncPlannerRecords(beforePriceCollection,skipPrices);
-  if(aSync.busy||(priceRefreshBusy&&beforePriceCollection!==true)){ aSync.again=true; return; }
+  if(!cfg){ clearTimeout(aSync.timer); aSync.timer=null; aSync.choice=false; if(assetDisconnected()){assetClearPending(assetLeaveRepo||priceRepo());assetLeaveRepo="";} setAssetSync("off"); return; }
+  assetLeaveRepo=cfg.repo;
+  if(!assetOnline()){clearTimeout(aSync.timer);aSync.timer=null;setAssetSync("error","네트워크 연결을 확인해 주세요.");return;}
+  if(typeof syncPlannerRecords==="function"&&typeof recordsSync==="object")return syncPlannerRecords(beforePriceCollection,skipPrices,keepalive?{keepalive:true}:undefined);
+  if(aSync.busy||(!keepalive&&priceRefreshBusy&&beforePriceCollection!==true)){ aSync.again=true; return; }
   let finish;assetSyncRunning=new Promise(resolve=>finish=resolve);
   aSync.busy=true; aSync.again=false; clearTimeout(aSync.timer); aSync.timer=null; setAssetSync("busy");
   try{
-    if(typeof recordsSync==="object")return await syncAssetRecords(cfg,skipPrices);
-    const expected=linkedStorage?await withAssetStorage(()=>checkAssetStorage()):undefined;
+    if(typeof recordsSync==="object")return await syncAssetRecords(cfg,skipPrices,keepalive);
+    const expected=linkedStorage?await linkedStorage.run(()=>checkAssetStorage()):undefined;
     if(aSync.checked!==cfg.repo){
       const send=()=>repoSecurity.checkPrivateDataRepo(cfg,{
         unauthorized:"GitHub 토큰이 맞지 않거나 만료됐습니다. 메인 플래너의 동기화 설정에서 새 토큰을 넣어 주세요.",
@@ -585,52 +605,159 @@ async function syncAssets(beforePriceCollection=false,{skipPrices=false}={}){
       aSync.checked=cfg.repo;
     }
     const previousDoc=doc;
-    let redraw=skipPrices?false:await (plannerPriceReader?plannerPriceReader(cfg):readAssetPrices(cfg,{expected}));
+    let redraw=!priceWork()?false:await (plannerPriceReader?plannerPriceReader(cfg):readAssetPrices(cfg,{expected}));
     if(!sameConfig(cfg))return;
     for(let attempt=1;;attempt++){
       const remote=await readAssetRemote(cfg,expected);
       if(!sameConfig(cfg))return;
-      const outcome=await withAssetStorage(()=>{
+      const apply=()=>{
         if(linkedStorage)checkAssetStorage(expected);
         absorbLocal(); // storage 알림을 놓친 페이지도 다른 탭 체결을 합친 뒤 비교한다
         const base=cleanAssets(memoryBases.get(cfg.repo)||readJson(A_BASE_KEY+cfg.repo,null));
         if(!base&&remote.doc&&differing(doc,remote.doc).length){
+          if(!assetForeground(keepalive)){setAssetSync("pending");return "choose";}
           aSync.choice=true;if(redraw)emit("change");setAssetSync("choose");return "choose";
         }
         aSync.choice=false;
         const result=mergeWithPurchaseHistory(doc,remote.doc,base),merged=result.doc;
         keepMerged(result);
         if(JSON.stringify(merged)!==JSON.stringify(doc)){doc=JSON.parse(JSON.stringify(merged));writeLocal();redraw=true;}
-        const quotes=visiblePrices();
+        const quotes=priceWork()?visiblePrices():null;
         if(doc.allocation&&quotes&&fillBases(doc.allocation,quotes)){doc.allocation.savedAt=new Date().toISOString();writeLocal();redraw=true;}
         if(remote.doc?JSON.stringify(doc)===JSON.stringify(remote.doc):assetsBlank(doc)){writeBase(cfg.repo,doc);return "done";}
         return JSON.parse(JSON.stringify(doc));
-      });
+      };
+      const outcome=await (linkedStorage?linkedStorage.run(apply):apply());
       if(outcome==="choose")return;
       if(outcome==="done")break;
       // PUT 중 입력으로 doc이 바뀌어도 실제 전송한 사본만 기준으로 남기고, 새 입력은 다음 동기화로 올린다.
       const sent=outcome;
       try{
-        await writeAssetRemote(cfg,sent,remote.sha,expected); writeBase(cfg.repo,sent);
+        await writeAssetRemote(cfg,sent,remote.sha,expected,keepalive); writeBase(cfg.repo,sent);
         if(JSON.stringify(doc)!==JSON.stringify(sent))aSync.again=true;
         break;
       }
       catch(error){ if(!error.stale||attempt>=3||linkedStorage&&linkedStorage.revision()!==expected) throw error; aSync.remote=null; }
     }
-    if(plannerPriceReader&&!skipPrices&&doc!==previousDoc)redraw=(await plannerPriceReader(cfg,previousDoc))||redraw;
+    if(plannerPriceReader&&priceWork()&&doc!==previousDoc)redraw=(await plannerPriceReader(cfg,previousDoc))||redraw;
     if(!sameConfig(cfg))return;
     if(redraw) emit("change");
-    setAssetSync(aSync.timer?"pending":"done");
+    if(!aSync.timer&&!aSync.again&&assetBaseDurable(cfg.repo))assetClearPending(cfg.repo);
+    setAssetSync(aSync.timer||aSync.again?"pending":"done");
   }catch(error){ if(error.stale)aSync.again=true;setAssetSync("error",error?.name==="TypeError"&&/fetch|network|load/i.test(error.message)?"네트워크 연결을 확인해 주세요.":error?.message||String(error)); }
-  finally{ assetSyncRunning=null;finish();aSync.busy=false; emit("status"); if(aSync.again) scheduleAssetSync(300); }
+  finally{ assetSyncRunning=null;finish();aSync.busy=false; emit("status"); assetNotifyLeave(); if(aSync.again) scheduleAssetSync(300,false); }
 }
-const assetLeavePending=()=>!linkedStorage?.pending()&&!aSync.choice&&aSync.state!=="error"&&!!(aSync.busy||aSync.timer||aSync.state==="pending");
-async function flushAssets(){
-  while(assetSyncRunning)await assetSyncRunning;
-  if(assetLeavePending())await syncAssets(false,{skipPrices:true});
+function assetNotifyLeave(){
+  if(typeof pageLeave==="object")pageLeave.notifySyncState?.();
 }
-if(typeof pageLeave==="object")pageLeave.register({pending:assetLeavePending,flush:flushAssets});
-function scheduleAssetSync(delay){ if(!assetConfig()) return; clearTimeout(aSync.timer); aSync.timer=setTimeout(()=>{ aSync.timer=null; syncAssets(); },delay); if(!aSync.busy&&!aSync.choice) setAssetSync("pending"); }
+function assetBaseDurable(repo){
+  return !localSaveFailed&&assetRaw()===lastRaw&&JSON.stringify(readJson(A_BASE_KEY+repo,null))===JSON.stringify(doc);
+}
+function assetClearPending(repo){
+  if(!repo)return;
+  assetPendingFallback.delete(repo);
+  if(typeof pageLeave==="object")pageLeave.clearPending?.("assets",repo);
+  assetNotifyLeave();
+}
+function assetMarkPending(repo){
+  assetLeaveRepo=repo;assetPendingFallback.add(repo);
+  if(typeof pageLeave==="object")pageLeave.markPending?.("assets",repo);
+  assetNotifyLeave();
+}
+const assetDisconnected=()=>{try{return !localStorage.getItem(A_TOKEN_KEY);}catch{return false;}};
+const assetOnline=()=>typeof navigator==="undefined"||navigator.onLine!==false;
+const assetHasPending=cfg=>!!cfg&&(typeof pageLeave==="object"&&typeof pageLeave.hasPending==="function"?
+  pageLeave.hasPending("assets",cfg.repo):assetPendingFallback.has(cfg.repo));
+const assetLeaveReady=()=>!!assetConfig()&&assetOnline()&&!linkedStorage?.pending()&&!localSaveFailed&&!aSync.choice&&aSync.state!=="error";
+const assetLeavePending=()=>assetLeaveReady()&&(assetHasPending(assetConfig())||!!(aSync.busy||aSync.timer||aSync.state==="pending"));
+const assetLeaveSyncing=()=>assetLeaveReady()&&!!(aSync.busy||assetSyncRunning);
+const assetUsesPlanner=()=>typeof syncPlannerRecords==="function"&&typeof recordsSync==="object";
+const assetResumePending=()=>!linkedStorage?.pending()&&!localSaveFailed&&!aSync.choice&&assetHasPending(assetConfig());
+function resumeAssets(){
+  // 두 화면이 함께 있을 땐 모든 재개 신호를 하나의 원자 게시 소유자가 맡는다.
+  if(assetUsesPlanner()&&typeof resumePlanner==="function")return resumePlanner();
+  if(assetResumeRunning){
+    if(!document.hidden)assetResumeVisible=true;
+    return assetResumeRunning;
+  }
+  assetResumeRunning=(async()=>{
+    if(assetSyncRunning)await assetSyncRunning;
+    if(!assetOnline()||!assetResumePending())return;
+    if(assetSyncRunning)return assetSyncRunning;
+    const background=document.hidden;
+    await syncAssets(false,{skipPrices:true,keepalive:background});
+    if(background&&assetResumeVisible&&!document.hidden&&assetOnline()&&assetResumePending())
+      return syncAssets(false,{skipPrices:true});
+  })().finally(()=>{assetResumeRunning=null;assetResumeVisible=false;});
+  return assetResumeRunning;
+}
+async function flushAssets({keepalive=false}={}){
+  clearTimeout(aSync.timer);aSync.timer=null;
+  const cfg=assetConfig();
+  if(!cfg||!assetOnline()||linkedStorage?.pending()||aSync.choice)return;
+  if(typeof flushPlanner==="function"&&assetUsesPlanner()){
+    if(assetHasPending(cfg))return flushPlanner({keepalive});
+    return;
+  }
+  if(keepalive&&assetHasPending(cfg)){
+    const stamp=JSON.stringify([cfg.repo,assetRaw(),plannerRaw()]);
+    if(assetHideAttempt===stamp)return assetSyncRunning;
+    assetHideAttempt=stamp;
+  }
+  while(assetSyncRunning){await assetSyncRunning;if(aSync.state==="error"||aSync.choice)return;}
+  if(assetHasPending(cfg))await syncAssets(false,{skipPrices:true,keepalive});
+}
+function installmentInputDraft(){
+  const fields=document.querySelectorAll?.("#installment-settings-panel[open] input[data-installment]:not(:disabled)")||[];
+  const settings=doc.installments||(typeof INSTALLMENT_EXAMPLE==="object"?INSTALLMENT_EXAMPLE:null);
+  for(const input of fields){
+    if(input.type==="checkbox")continue; // 체크박스는 변경 이벤트와 함께 확정된다.
+    const {installment:key,method}=input.dataset;
+    const source=method?settings?.methods?.[method]:settings;
+    const fallback=key==="months"?INSTALLMENT_TERMS.find(term=>term.id===method)?.months:
+      key==="discountRate"||key==="discountCap"?0:"";
+    const saved=settings?(source?.[key]??fallback):input.defaultValue;
+    const value=input.value.trim(), original=String(saved??"");
+    if(input.validity?.badInput)return true;
+    if(key==="startYm"){if(value!==original)return true;continue;}
+    if(value===original)continue;
+    // 금액 표시(쉼표 등)만 다르거나 편집을 되돌렸으면 저장할 내용이 없다.
+    const amount=moneyInputNumber(value);
+    if(amount!==moneyInputNumber(original)||amount===null&&value)return true;
+  }
+  return false;
+}
+// 객체 필드 나열 순서는 저장 내용이 아니다. 배열 순서와 실제 값은 그대로 비교한다.
+function assetLeaveEqual(a,b){
+  if(a===b)return true;
+  if(!a||!b||typeof a!=="object"||typeof b!=="object"||Array.isArray(a)!==Array.isArray(b))return false;
+  const keys=Object.keys(a);
+  return keys.length===Object.keys(b).length&&keys.every(key=>Object.hasOwn(b,key)&&assetLeaveEqual(a[key],b[key]));
+}
+function assetMemoryOnly(){
+  if(!localSaveFailed)return false;
+  // 할부 입력을 원래 값으로 되돌리면 실패한 쓰기의 savedAt만 새로울 수 있다.
+  const content=value=>{
+    const {installments,...other}=value;
+    if(!installments)return value;
+    const {savedAt,...fields}=installments;
+    return {...other,installments:fields};
+  };
+  return !assetLeaveEqual(content(doc),content(lastLocal));
+}
+const assetUnpersisted=()=>installmentInputDraft()||assetMemoryOnly();
+if(typeof pageLeave==="object")pageLeave.register({pending:assetLeavePending,dirty:()=>assetUnpersisted()||assetLeavePending(),
+  unpersisted:assetUnpersisted,syncing:assetLeaveSyncing,flush:flushAssets});
+function scheduleAssetSync(delay,mark=true){
+  const cfg=assetConfig();if(!cfg)return;
+  if(mark&&!localSaveFailed)assetMarkPending(cfg.repo);
+  clearTimeout(aSync.timer);
+  aSync.timer=setTimeout(()=>{
+    aSync.timer=null;
+    if(assetOnline())syncAssets(false,{skipPrices:document.hidden,keepalive:document.hidden});
+  },delay);
+  if(!aSync.busy&&!aSync.choice)setAssetSync("pending");else assetNotifyLeave();
+}
 
 function restore(incoming){
   return withAssetStorage(()=>restoreNow(incoming));
@@ -677,7 +804,14 @@ function absorbLocal(){
 function start(readPlannerPrices=null){
   if(started)return;started=true;plannerPriceReader=readPlannerPrices;
   setInterval(()=>{if(!document.hidden&&!aSync.busy&&assetConfig())syncAssets();},45000);
-  document.addEventListener("visibilitychange",()=>{if(assetConfig()&&(!document.hidden||aSync.timer))syncAssets();});
+  document.addEventListener("visibilitychange",()=>{
+    if(document.hidden)return flushAssets({keepalive:true});
+    assetHideAttempt=null;
+    if(assetConfig()&&assetOnline()&&!aSync.choice)return assetResumePending()?resumeAssets():syncAssets();
+  });
+  addEventListener("pagehide",()=>flushAssets({keepalive:true}));
+  addEventListener("offline",assetNotifyLeave);
+  addEventListener("online",()=>{assetNotifyLeave();if(assetResumePending())return resumeAssets();});
   // 다른 페이지의 저장은 storage 알림으로 받고, 떠나 있는 동안 알림을 받지 못했을 수 있는 뒤로 가기 복원(pageshow persisted) 때 한 번 더 합친다(absorbLocal).
   addEventListener("storage",e=>{
     if(e.storageArea&&e.storageArea!==localStorage)return;
@@ -689,15 +823,15 @@ function start(readPlannerPrices=null){
       emit("change");refreshConfig();
     }
   });
-  addEventListener("pageshow",e=>{if(e.persisted){absorbLocal();reloadPriceCache();}});
+  addEventListener("pageshow",e=>{if(e.persisted){assetHideAttempt=null;absorbLocal();reloadPriceCache();if(assetResumePending())return resumeAssets();}});
   absorbLocal();
   const quotes=visiblePrices();
   if(doc.allocation&&quotes&&fillBases(doc.allocation,quotes))saveSection("allocation");
-  syncAssets();
+  if(assetOnline())syncAssets();
 }
 return {get doc(){return doc;},get localSaveFailed(){return localSaveFailed;},get prices(){return visiblePrices();},get futuresPriceCache(){return prices;},get priceRepo(){return priceRepo();},get corporateActions(){return corporateActions();},get priceMessage(){return priceMessage;},get missingPriceMessage(){return missingPriceMessage();},get priceRefreshing(){return priceRefreshBusy;},get status(){return {...aSync};},
-  get notice(){return notice();},config:assetConfig,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,dispatchPriceRead,finishPriceRead,discardPriceRead,priceReadUnclear,priceReadStamp,withPriceCache,latestPriceRequest,latestPriceFile,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
-  stageTrade,acceptTrade,tradeStamp:()=>JSON.stringify([lastRaw,doc]),saveAllocationTrade,afterAllocationSave,tradeCurrent:()=>lastRaw===assetRaw(),tradeSaveFailed:()=>setLocalSaveFailed(true),
+  get notice(){return notice();},leavePending:assetLeavePending,resumePending:assetResumePending,config:assetConfig,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,dispatchPriceRead,finishPriceRead,discardPriceRead,priceReadUnclear,priceReadStamp,withPriceCache,latestPriceRequest,latestPriceFile,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
+  stageTrade,acceptTrade,tradeStamp:()=>JSON.stringify([lastRaw,doc]),leaveSnapshot:assetRaw,saveAllocationTrade,afterAllocationSave,tradeCurrent:()=>lastRaw===assetRaw(),tradeSaveFailed:()=>setLocalSaveFailed(true),
   recordsStatus:setAssetSync,acceptRecords,keepMerged,
   recovery:()=>readJson(A_RECOVERY_KEY,[]),subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);}};
 })();

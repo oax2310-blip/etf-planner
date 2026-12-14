@@ -17,9 +17,14 @@ function setup(initial,fetcher,shared){
   const collection={id:'',dispatches:[]},leave=[];
   storage.set('etf-planner-collection-request-token','fake-issues-token');
   storage.set('etf-planner-collection-data-repo','example/private-data');
-  const context={pageLeave:{register:handler=>leave.push(handler)},localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,String(v)),removeItem:k=>storage.delete(k)},
+  const pendingKey=(type,repo)=>'test-pending:'+type+':'+repo;
+  const context={pageLeave:{register:handler=>leave.push(handler),
+    markPending:(type,repo)=>storage.set(pendingKey(type,repo),'1'),
+    clearPending:(type,repo)=>storage.delete(pendingKey(type,repo)),
+    hasPending:(type,repo)=>storage.has(pendingKey(type,repo)),
+  },localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,String(v)),removeItem:k=>storage.delete(k)},
     TextEncoder,TextDecoder,btoa:s=>Buffer.from(s,'binary').toString('base64'),atob:s=>Buffer.from(s,'base64').toString('binary'),
-    AbortController,AbortSignal,crypto:require('node:crypto').webcrypto,setTimeout:(fn,ms)=>{if(ms===5000)queueMicrotask(fn);return 1;},clearTimeout(){},setInterval(){},document:{hidden:false,addEventListener(){}},addEventListener:(type,fn)=>listeners.set(type,fn),
+    AbortController,AbortSignal,crypto:require('node:crypto').webcrypto,setTimeout:(fn,ms)=>{if(ms===5000)queueMicrotask(fn);return 1;},clearTimeout(){},setInterval(){},navigator:{onLine:true},document:{hidden:false,addEventListener:(type,fn)=>listeners.set(type,fn)},addEventListener:(type,fn)=>listeners.set(type,fn),
     async fetch(url,options){
       if(url.endsWith('/issues/123'))return new Response(JSON.stringify({state:'open'}));
       if(url.endsWith('/issues')){const body=JSON.parse(options.body);collection.id=JSON.parse(body.body).request_id;collection.dispatches.push(body);return new Response(JSON.stringify({number:123}),{status:201});}
@@ -31,7 +36,7 @@ function setup(initial,fetcher,shared){
     }};
   const code=['js/repo-security.js','js/gold-estimate.js','js/ma-ladder.js','js/prices.js','js/futures-holdings.js','js/split-auto.js','js/data-validation.js','js/assets-calc.js','js/price-collection.js','js/split-adjust.js','js/purchase-history.js','js/assets-store.js'].map(f=>fs.readFileSync(path.join(root,f),'utf8')).join('\n');
   const store=vm.runInNewContext(`${code}\nassetStore`,context);
-  return {store,storage,context,collection,leave,event:(key=KEY)=>listeners.get('storage')?.({key}),pageshow:persisted=>listeners.get('pageshow')?.({persisted})};
+  return {store,storage,context,collection,leave,event:(key=KEY)=>listeners.get('storage')?.({key}),lifecycle:(type,event)=>listeners.get(type)?.(event),pageshow:persisted=>listeners.get('pageshow')?.({persisted})};
 }
 const clone=v=>JSON.parse(JSON.stringify(v));
 
@@ -845,7 +850,7 @@ test('storage 알림을 놓친 페이지의 자산 동기화도 다른 페이지
 });
 
 function assetLeaveHarness({base=true,remote=fake()}={}){
-  const server={doc:clone(remote),version:1,prices:0,puts:[],hold:null,fail:false,onPut:null};
+  const server={doc:clone(remote),version:1,prices:0,puts:[],hold:null,fail:false,onPut:null,keepalives:[],failPut:false,holdPut:null};
   const h=setup(fake(),async(url,options={})=>{
     if(url.endsWith('/repos/example/private-data'))return json({private:true});
     if(url.endsWith('/contents/etf-planner-prices.json')){server.prices++;return new Response(null,{status:404});}
@@ -853,8 +858,10 @@ function assetLeaveHarness({base=true,remote=fake()}={}){
     if(server.hold){const hold=server.hold;server.hold=null;await hold();}
     if(server.fail)return json({message:'synthetic failure'},500);
     if(options.method==='PUT'){
-      const body=JSON.parse(options.body);server.puts.push(body);
+      const body=JSON.parse(options.body);server.puts.push(body);server.keepalives.push(options.keepalive);
       if(server.onPut){const hook=server.onPut;server.onPut=null;hook();}
+      if(server.holdPut){const hold=server.holdPut;server.holdPut=null;if(await hold())return json({message:'synthetic failure'},503);}
+      if(server.failPut)return json({message:"synthetic failure"},503);
       if(body.sha!==`sha-${server.version}`)return json({message:'conflict'},409);
       server.doc=JSON.parse(Buffer.from(body.content,'base64').toString());server.version++;
       return json({content:{sha:`sha-${server.version}`}});
@@ -894,12 +901,12 @@ test('공유 자산 이동 중 SHA가 달라지면 기존 재읽기·병합을 �
   assert.equal(server.doc.allocation.groups[0].items[0].target,20);assert.equal(server.doc.ledger.years[0].months[0].pnl,100);
 });
 
-test('공유 자산의 선택 대기·오류는 예약이 남아도 이동을 기다리지 않으며 flush도 재시도하지 않는다',async()=>{
+test('공유 자산의 선택 대기·오류는 미반영 상태를 보존하면서 진행 중 표시는 해제한다',async()=>{
   const different=fake();different.allocation.groups[0].items[0].target=30;
   const choice=assetLeaveHarness({base:false,remote:different});await choice.h.store.sync();
   choice.h.store.doc.allocation.groups[0].items[0].target=20;choice.h.store.saveSection('allocation');
   assert.equal(choice.h.store.status.choice,true);assert.ok(choice.h.store.status.timer);
-  assert.equal(choice.handler.pending(),false);await choice.handler.flush();assert.equal(choice.server.puts.length,0);
+  assert.equal(choice.handler.dirty(),false);assert.equal(choice.handler.syncing(),false);await choice.handler.flush();assert.equal(choice.server.puts.length,0);
   const failed=assetLeaveHarness();await failed.h.store.sync();
   let release;failed.server.fail=true;failed.server.hold=()=>new Promise(resolve=>release=resolve);
   const work=failed.h.store.sync();await waitFor(()=>release);
@@ -907,7 +914,7 @@ test('공유 자산의 선택 대기·오류는 예약이 남아도 이동을 �
   failed.h.store.doc.allocation.groups[0].items[0].target=20;failed.h.store.saveSection('allocation');
   assert.equal(finished,false);release();await work;await leaving;
   assert.equal(failed.h.store.status.state,'error');assert.ok(failed.h.store.status.timer);
-  assert.equal(failed.handler.pending(),false);assert.equal(failed.server.puts.length,0);
+  assert.equal(failed.handler.dirty(),false);assert.equal(failed.handler.syncing(),false);assert.equal(failed.server.puts.length,0);
 });
 
 test('완료 평단과 원장은 동기화 SHA 재시도·다시 읽기에서 함께 유지되며 정정으로 지운 점은 돌아오지 않는다',async()=>{
@@ -1352,4 +1359,125 @@ test('분할매수 가격 확인 백업 복원은 새 표시를 보존하고 옛
     }
     assert.equal(JSON.stringify(incoming),before);
   }
+});
+
+test('숨김과 pagehide가 겹쳐도 자산은 시세 없이 keepalive PUT 한 번으로 보낸다',async()=>{
+  const {h,server,handler}=assetLeaveHarness();h.store.start();await waitFor(()=>h.store.status.state==='done');
+  h.store.doc.allocation.groups[0].items[0].target=42;h.store.saveSection('allocation');
+  assert.equal(handler.pending(),true);assert.equal(handler.syncing(),false);
+  const count=server.prices;
+  h.context.document.hidden=true;
+  const first=h.lifecycle('visibilitychange'),second=h.lifecycle('pagehide');
+  assert.equal(h.store.status.timer,null);assert.equal(handler.syncing(),true);
+  await Promise.all([first,second]);
+  assert.deepEqual(server.keepalives,[true]);assert.equal(server.prices,count);
+  assert.equal(server.doc.allocation.groups[0].items[0].target,42);assert.equal(handler.pending(),false);
+});
+
+test('오프라인에 남긴 자산 수정은 온라인 복귀 시 전송하고 연결 해제 시 대기를 지운다',async()=>{
+  const {h,server,handler}=assetLeaveHarness();h.store.start();await waitFor(()=>h.store.status.state==='done');
+  h.store.doc.allocation.groups[0].items[0].target=41;h.store.saveSection('allocation');
+  h.context.navigator.onLine=false;h.lifecycle('offline');await h.lifecycle('pagehide');
+  assert.equal(handler.dirty(),false);assert.equal(handler.syncing(),false);assert.equal(server.puts.length,0);
+  const reloaded=setup(null,null,h.storage);
+  assert.equal(reloaded.leave[0].dirty(),true,'미반영 표시는 탭을 다시 열어도 남는다');
+  h.context.navigator.onLine=true;await h.lifecycle('online');
+  assert.equal(server.doc.allocation.groups[0].items[0].target,41);assert.equal(handler.dirty(),false);
+  h.store.doc.allocation.groups[0].items[0].target=43;h.store.saveSection('allocation');
+  h.storage.delete('etf-planner-github-token');await h.store.refreshConfig();
+  assert.equal(handler.dirty(),false);assert.equal(handler.syncing(),false);assert.equal(server.puts.length,1);
+});
+
+
+test('숨김 자산 전송이 503으로 끝나도 같은 변경을 pagehide에 재전송하지 않는다',async()=>{
+  const {h,server}=assetLeaveHarness();h.store.start();await waitFor(()=>h.store.status.state==='done');
+  h.store.doc.allocation.groups[0].items[0].target=49;h.store.saveSection('allocation');
+  server.failPut=true;h.context.document.hidden=true;
+  await h.lifecycle('visibilitychange');
+  assert.equal(server.puts.length,1);assert.equal(h.store.status.state,'error');
+  await h.lifecycle('pagehide');assert.equal(server.puts.length,1);
+  server.failPut=false;await h.lifecycle('online');
+  assert.equal(server.puts.length,2);assert.equal(server.doc.allocation.groups[0].items[0].target,49);
+});
+
+test('자산 화면은 503 응답 전에 온 온라인 복구를 기록하고 요청 종료 뒤 한 번 재전송한다',async()=>{
+  const {h,server,handler}=assetLeaveHarness();h.store.start();await waitFor(()=>h.store.status.state==='done');
+  let release;
+  server.holdPut=()=>new Promise(resolve=>release=resolve);
+  h.store.doc.allocation.groups[0].items[0].target=53;h.store.saveSection('allocation');
+  h.context.document.hidden=true;
+  const hidden=h.lifecycle('visibilitychange');await waitFor(()=>!!release);
+  const closing=h.lifecycle('pagehide'),online1=h.lifecycle('online'),online2=h.lifecycle('online');
+  assert.equal(server.puts.length,1);
+  release(true);await Promise.all([hidden,closing,online1,online2]);
+  assert.equal(server.puts.length,2);assert.deepEqual(server.keepalives,[true,true]);
+  assert.equal(server.doc.allocation.groups[0].items[0].target,53);assert.equal(handler.pending(),false);
+});
+
+test('보이는 자산 조회 도중 숨기면 최초 충돌 선택은 화면 복귀까지 보류한다',async()=>{
+  const other=fake();other.allocation.groups[0].items[0].target=64;
+  const {h,server}=assetLeaveHarness({base:false,remote:other});
+  let release;
+  server.hold=()=>new Promise(resolve=>release=resolve);
+  const first=h.store.sync();await waitFor(()=>!!release);
+  h.context.document.hidden=true;release();await first;
+  assert.equal(h.store.status.choice,false);
+  assert.equal(server.puts.length,0);
+  h.context.document.hidden=false;await h.store.sync();
+  assert.equal(h.store.status.choice,true);
+});
+
+test('기기에 쓰지 못한 자산 값은 이탈에서 보호하고 대체값 원복이나 저장 성공 뒤에는 푼다',()=>{
+  const h=setup(fake()),handler=h.leave[0],put=h.context.localStorage.setItem;
+  h.context.localStorage.setItem=(k,v)=>{if(k===KEY)throw Error('synthetic quota');return put(k,v);};
+  h.store.doc.allocation.groups[0].items[0].target=77;
+  assert.equal(h.store.saveSection('allocation'),false);
+  assert.equal(handler.dirty(),true);assert.equal(handler.unpersisted(),true);assert.equal(handler.syncing(),false);
+  assert.equal(h.store.doc.allocation.groups[0].items[0].target,77);
+  h.context.localStorage.setItem=put;assert.equal(h.store.saveSection('allocation'),true);
+  assert.equal(handler.unpersisted(),false);assert.equal(handler.dirty(),false);
+  const candidate=clone(h.store.doc.allocation);candidate.groups[0].items[0].target=88;
+  h.context.localStorage.setItem=(k,v)=>{if(k===KEY)throw Error('synthetic quota');return put(k,v);};
+  assert.equal(h.store.saveSection('allocation',candidate),false);
+  assert.equal(h.store.doc.allocation.groups[0].items[0].target,77);assert.equal(handler.unpersisted(),false);
+});
+
+test('할부 설정 입력은 change 전에도 보호하고 확정·원복한 값은 다시 묻지 않는다',()=>{
+  const h=setup({...fake(),installments:{price:3500000,returnRate:3}}),handler=h.leave[0];
+  vm.runInContext(fs.readFileSync(path.join(root,'js/money-input.js'),'utf8').split('document.addEventListener')[0],vm.createContext(h.context));
+  const input={dataset:{installment:'price'},value:'3,500,000',validity:{badInput:false},defaultValue:'3,500,000'};
+  let opened=true;
+  h.context.document.querySelectorAll=selector=>{
+    assert.equal(selector,'#installment-settings-panel[open] input[data-installment]:not(:disabled)');
+    return opened?[input]:[];
+  };
+  assert.equal(handler.dirty(),false);
+  input.value='4700000';assert.equal(handler.dirty(),true);assert.equal(handler.unpersisted(),true);
+  input.value='3500000';assert.equal(handler.dirty(),false,'쉼표 차이는 편집이 아니다');
+  input.value='4,700,000';h.store.doc.installments.price=4700000;
+  assert.equal(h.store.saveSection('installments'),true);
+  assert.equal(handler.dirty(),false,'열린 창에서 defaultValue가 예전 값이어도 현재 기준이 맞으면 해제한다');
+  input.value='5000000';opened=false;assert.equal(handler.dirty(),false,'이미 닫힌 편집창은 이탈을 막지 않는다');
+});
+
+test('기기 쓰기 실패 후 할부 값을 원복하면 저장 시각 차이만으로 경고하지 않는다',()=>{
+  const initial={...fake(),installments:{price:3500000,returnRate:3,savedAt:'2026-12-01T00:00:00.000Z'}};
+  const h=setup(initial),handler=h.leave[0];
+  h.context.localStorage.setItem=()=>{throw Error('synthetic quota');};
+  h.store.doc.installments.price=4700000;assert.equal(h.store.saveSection('installments'),false);
+  assert.equal(handler.dirty(),true);
+  h.store.doc.installments.price=3500000;assert.equal(h.store.saveSection('installments'),false);
+  assert.notEqual(h.store.doc.installments.savedAt,initial.installments.savedAt);
+  assert.equal(handler.dirty(),false);assert.equal(handler.unpersisted(),false);
+});
+
+test('실패한 할부 저장은 중첩 필드를 지웠다가 같은 값으로 복구해도 경고하지 않는다',()=>{
+  const initial={...fake(),installments:{price:3500000,returnRate:3,years:3,methods:{once:{discountEnabled:true,discountRate:2,discountCap:50000}}}};
+  const h=setup(initial), handler=h.leave[0];h.context.localStorage.setItem=()=>{throw Error('synthetic quota');};
+  delete h.store.doc.installments.returnRate;delete h.store.doc.installments.methods.once.discountRate;
+  assert.equal(h.store.saveSection('installments'),false);assert.equal(handler.dirty(),true);
+  h.store.doc.installments.returnRate=3;h.store.doc.installments.methods.once.discountRate=2;
+  assert.equal(h.store.saveSection('installments'),false);assert.equal(handler.dirty(),false);
+  h.store.doc.installments.methods.once.discountRate=4;
+  assert.equal(h.store.saveSection('installments'),false);assert.equal(handler.dirty(),true);
 });

@@ -202,3 +202,60 @@ test('세 페이지 base64 해독 래퍼는 공백과 UTF-8 문자열을 유지�
 test('세 페이지 파일에 직접 GitHub API fetch 호출이 남지 않는다',()=>{
   for(const [page,source] of Object.entries(sources))assert.doesNotMatch(source,/\bfetch\s*\(\s*["'`]https:\/\/api\.github\.com/,files[page]);
 });
+
+test('Records keepalive는 명시한 요청과 UTF-8 본문 60 KiB 이하에만 붙고 인증 경계는 그대로다',async()=>{
+  const h=setup('planner'), path='/git/blobs', opt={keepalive:true,redirect:'follow',method:'DELETE'};
+  const close='한'.repeat(20477)+'a'; // {"v":"..."}의 JSON 오버헤드까지 61440바이트
+  const payload={v:close};
+  assert.equal(Buffer.byteLength(JSON.stringify(payload)),61440);
+  await h.security.recordsRequest(h.config,'POST',path,payload,h.signal,opt);
+  await h.security.recordsRequest(h.config,'POST',path,{v:close+'a'},h.signal,opt);
+  await h.security.recordsRequest(h.config,'POST',path,{v:'x'},h.signal);
+  await h.security.recordsRequest(h.config,'POST',path,{v:'x'},h.signal,{keepalive:1});
+  await h.security.recordsRequest(h.config,'GET','',undefined,h.signal,opt);
+  assert.deepEqual(h.requests.map(r=>r.options.keepalive),[true,undefined,undefined,undefined,true]);
+  assert.equal(Object.hasOwn(h.requests[1].options,'keepalive'),false);
+  assert.equal(h.requests[0].options.method,'POST');
+  assert.equal(h.requests[0].options.redirect,'error');
+  assert.equal(h.requests[0].options.signal,h.signal);
+  assert.throws(()=>h.security.recordsRequest({...h.config,token:'wrong'},'POST',path,payload,h.signal,opt),/데이터 전용 토큰/);
+  assert.throws(()=>h.security.recordsRequest(h.config,'PUT',path,payload,h.signal,opt),/요청 경로/);
+  assert.equal(h.requests.length,5);
+});
+
+test('Records 실제 transaction이 종료 옵션을 읽기·블롭·트리·커밋·최종 ref 요청까지 전달한다',async()=>{
+  const sha='a'.repeat(40);
+  let activeBlobs=0,highestBlobs=0;
+  const h=setup('planner',{fetcher:async(url,{method})=>{
+    if(method==='POST'&&url.endsWith('/git/blobs')){
+      highestBlobs=Math.max(highestBlobs,++activeBlobs);
+      await new Promise(resolve=>setImmediate(resolve));
+      --activeBlobs;
+    }
+    if(method==='GET'){
+      if(url.endsWith('/git/ref/heads/main'))return reply(200,{object:{sha}});
+      if(url.includes('/git/commits/'))return reply(200,{tree:{sha}});
+      if(url.includes('/git/trees/'))return reply(200,{tree:[]});
+      return reply(200,{private:true,full_name:REPO,default_branch:'main'});
+    }
+    return reply(200,{sha});
+  }});
+  h.context.tradeStorage={read:()=>null,revision:()=>0,pending:()=>false,
+    request:(send,guard)=>{guard.beforeSend();return send(h.signal);}};
+  vm.runInContext(read('records-sync.js'),h.context);
+  const transaction=vm.runInContext('recordsSync',h.context);
+  for(const [options,size] of [[undefined,30000],[{keepalive:true},30000],[{keepalive:true},60000]]){
+    h.requests.length=0;highestBlobs=0;
+    const pair={planner:{x:'a'.repeat(size)},assets:{x:'a'.repeat(30000)}};
+    assert.equal(await transaction.run(h.config,transaction.stamp(),()=>pair,x=>x,options),pair);
+    assert.equal(h.requests.length,10);
+    assert.equal(highestBlobs,options?1:2);
+    for(const {options:sent} of h.requests){
+      const small=!sent.body||Buffer.byteLength(sent.body)<=60*1024;
+      assert.equal(sent.keepalive,options&&small?true:undefined);
+    }
+    const published=h.requests.at(-1);
+    assert.equal(published.options.method,'PATCH');
+    assert.deepEqual(JSON.parse(published.options.body),{sha,force:false});
+  }
+});

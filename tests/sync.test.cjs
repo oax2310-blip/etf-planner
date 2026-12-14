@@ -46,7 +46,7 @@ const b64 = text => Buffer.from(text, 'utf8').toString('base64').replace(/(.{60}
 
 // 가짜 GitHub API: 파일 sha가 다르면 409로 거절한다(실제 GitHub과 같은 동시 저장 보호).
 // 시세 파일(prices)은 있으면 ETag와 함께 돌려주고, 같은 ETag로 물으면 304. priceStatus를 주면 시세 파일 요청만 그 상태로 실패.
-function harness({local = empty(), remote = null, base = '', hadStoredState = true, stored = {}, connect = true, isPrivate = true, failStatus = 0, prices = null, priceStatus = 0, includeHistory = false, historyEvents = [], fetcher = null, timeout = AbortSignal.timeout, allocation = null, assetRecord = null, items: sharedItems = null, server: sharedServer = null} = {}) {
+function harness({local = empty(), remote = null, base = '', hadStoredState = true, stored = {}, connect = true, isPrivate = true, failStatus = 0, prices = null, priceStatus = 0, includeHistory = false, historyEvents = [], fetcher = null, timeout = AbortSignal.timeout, allocation = null, assetRecord = null, realLeave = false, items: sharedItems = null, server: sharedServer = null} = {}) {
   const items = sharedItems || new Map(Object.entries(stored)); // items·server를 넘기면 같은 브라우저의 다른 페이지처럼 기기 기록·저장소를 함께 쓴다
   if (connect) {
     items.set('etf-planner-data-repo', REPO);
@@ -66,7 +66,7 @@ function harness({local = empty(), remote = null, base = '', hadStoredState = tr
   const reply = (status, body, headers = {}) => ({ok: status >= 200 && status < 300, status, headers: {get: name => headers[name.toLowerCase()] ?? null}, async json() { return body; }, async text() { return typeof body === 'string' ? body : JSON.stringify(body); }});
   const context = vm.createContext({
     pageLeave:{register:handler=>leave.push(handler)},
-    state: structuredClone(local), STORAGE_KEY: 'test-state', hadStoredState,
+    navigator:{onLine:true}, state: structuredClone(local), STORAGE_KEY: 'test-state', hadStoredState,
     localStorage: {getItem: key => items.get(key) ?? null, setItem: (key, value) => items.set(key, String(value)), removeItem: key => items.delete(key)},
     $: element, $$:()=>[], esc:value=>String(value??""), document: {on: {}, addEventListener(type, fn) { (this.on[type] ??= []).push(fn); }, hidden: false, createElement: () => ({children: [], append(...c) { this.children.push(...c); }})},
     console:{error:error=>storageErrors.push(error)},Date, URLSearchParams, JSON, TextEncoder, TextDecoder, Uint8Array, String, btoa, atob, AbortController,AbortSignal:{timeout},crypto:require('node:crypto').webcrypto,
@@ -117,6 +117,7 @@ function harness({local = empty(), remote = null, base = '', hadStoredState = tr
   if(fetcher){const request=context.fetch;context.fetch=(url,options)=>fetcher(url,options,request);}
   if(includeHistory)for(const name of ['alert-history-store.js','alert-history.js'])vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../js',name),'utf8'),context);
   vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../js/split-auto.js'),'utf8'),context);
+  if(realLeave)vm.runInContext(fs.readFileSync(require("node:path").join(__dirname,"../js/page-leave.js"),"utf8"),context);
   vm.runInContext(source, context);
   vm.runInContext(pricesSource, context);
   vm.runInContext(fs.readFileSync(require('node:path').join(__dirname, '../js/assets-calc.js'), 'utf8'), context); // 충돌 자동 병합(mergeThreeWay)
@@ -760,7 +761,7 @@ test('시세 저장 실패 뒤 복귀해도 옛 기기 캐시가 최신 메모�
   recover();
 });
 
-async function chartPlanDuringPriceRead({reply=304,planFirst=true,changeRepo=false,retryStatus=0,changeRepoOnRetry=false,roundTripOnRetry=false}={}){
+async function chartPlanDuringPriceRead({reply=304,planFirst=true,changeRepo=false,retryStatus=0,changeRepoOnRetry=false,roundTripOnRetry=false,hideOnRetry=false}={}){
   let assetReply,priceReply,holdAssets=false,holdPrice=false,current;
   const {h,run,raw}=await sharedChartPrices(async(url,options,request)=>{
     const path=new URL(url).pathname;
@@ -784,6 +785,7 @@ async function chartPlanDuringPriceRead({reply=304,planFirst=true,changeRepo=fal
   const switchRepo=()=>{h.items.set('etf-planner-data-repo','other/fixture');h.fire('storage',{key:'etf-planner-data-repo'});};
   if(changeRepo)switchRepo();
   if(retryStatus)h.server.priceStatus=retryStatus;
+  if(hideOnRetry)h.context.document.hidden=true;
   if(changeRepoOnRetry||roundTripOnRetry){
     const releaseFirst=priceReply;priceReply=null;holdPrice=true;releaseFirst();
     await waitFor(()=>priceReply);switchRepo();
@@ -803,6 +805,11 @@ test('새 계획이 보류 중인 304 요청에 합쳐지면 무조건부 조회
   const {h,run}=await chartPlanDuringPriceRead();
   assert.deepEqual(h.server.priceAsks.slice(1),['"p1"','"p1"',null]);
   assert.equal(run('plannerPurchaseHistory("FAKEB")?.daily.at(-1)[4]'),110);
+});
+
+test('조건부 304 뒤 탭이 이미 숨었으면 자동 무조건부 시세 재조회는 보내지 않는다',async()=>{
+  const {h}=await chartPlanDuringPriceRead({hideOnRetry:true});
+  assert.deepEqual(h.server.priceAsks.slice(1),['"p1"','"p1"']);
 });
 
 test('공유 시세 응답 순서와 200·404·503·저장소 변경에서 현재 계획과 시세를 맞춘다',async()=>{
@@ -3886,4 +3893,115 @@ test('달력 분쟁: 뒤늦게 새로 조회한 이전 수집본은 해소 근�
     for(const source of [holidayDisputePlanner,holidayDisputeAssets])
       assert.equal(holidayDisputeRead(run,source).day,holidayDisputeDay,'이미 해소된 날을 더 옛 분쟁이 닫지 않음');
   });
+});
+
+test('플래너 종료 이벤트는 실제 대기 표식을 유지하고 온라인에서 일반 병합으로 재시도한다',async()=>{
+  let fail=false;const opts=[];
+  const local=leaveLocal(),h=harness({local,remote:local,base:snap(local),realLeave:true,fetcher:async(url,options,request)=>{
+    if(options.method==='PUT'){
+      opts.push(options.keepalive);
+      if(fail)throw new TypeError('synthetic connection interrupted');
+    }
+    return request(url,options);
+  }});
+  await h.restored();
+  const queued=(repo=REPO)=>{h.context.checkRepoName=repo;return vm.runInContext('pageLeave.hasPending("planner",checkRepoName)',h.context);};
+  const unload=()=>{let blocked=false;const event={preventDefault(){blocked=true;}};h.fire('beforeunload',event);return [blocked,event.returnValue];};
+  assert.deepEqual(unload(),[false,undefined]);
+  editNote(h);
+  assert.equal(queued(),true);assert.equal(queued('another/fixture'),false);
+  assert.deepEqual(unload(),[true,'']);
+  assert.ok(vm.runInContext('sync.timer',h.context));
+  fail=true;hidePage(h);h.fire('pagehide');
+  assert.equal(vm.runInContext('sync.timer',h.context),null);
+  await syncIdle(h);assert.deepEqual(opts,[true]);
+  h.fire('pagehide');await syncIdle(h);assert.deepEqual(opts,[true],'실패 응답 뒤 종료 신호가 같은 기록을 다시 보내지 않는다');
+  assert.equal(queued(),true);assert.deepEqual(unload(),[false,undefined]);
+  assert.equal(JSON.parse(h.items.get('test-state')).plans[0].note,'방금 쓴 가상 메모');
+  fail=false;assert.equal(h.context.document.hidden,true);h.fire('online');await syncIdle(h);
+  assert.deepEqual(opts,[true,true]);assert.equal(queued(),false);
+  assert.equal(h.remoteData().plans[0].note,'방금 쓴 가상 메모');
+  editNote(h,'다음 가상 수정');h.context.navigator.onLine=false;
+  hidePage(h);h.fire('pagehide');await syncIdle(h);
+  assert.equal(queued(),true);assert.deepEqual(unload(),[false,undefined]);
+  h.elements.get('disconnectRepo').click();assert.equal(queued(),false);
+  assert.deepEqual(opts,[true,true]);
+});
+
+test('플래너 이전 전송 성공이 그동안 저장된 최신 대기 표시를 지우지 않는다',async()=>{
+  const local=leaveLocal(),n=[];
+  let hold=false,release;
+  const h=harness({local,remote:local,base:snap(local),realLeave:true,fetcher:async(url,options,request)=>{
+    if(options.method==='PUT'){
+      n.push(options.keepalive);
+      if(hold){hold=false;await new Promise(resolve=>release=resolve);}
+    }
+    return request(url,options);
+  }});
+  await h.restored();editNote(h,'먼저 쓴 가상 메모');hold=true;
+  hidePage(h);
+  for(let i=0;i<100&&!release;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.ok(release);editNote(h,'나중 가상 메모');h.fire('pagehide');release();await syncIdle(h);
+  assert.equal(h.remoteData().plans[0].note,'먼저 쓴 가상 메모');
+  assert.equal(vm.runInContext('pageLeave.hasPending("planner",sync.repo)',h.context),true);
+  assert.deepEqual(n,[true]);
+  h.context.document.hidden=false;h.fire('pageshow',{persisted:true});await syncIdle(h);
+  assert.equal(h.remoteData().plans[0].note,'나중 가상 메모');
+  assert.equal(vm.runInContext('pageLeave.hasPending("planner",sync.repo)',h.context),false);
+});
+
+test('이전 스냅샷의 성공은 다른 탭이 이미 저장한 메모의 대기열을 지우지 않는다',async()=>{
+  const local=leaveLocal(),h=harness({local,remote:local,base:snap(local),realLeave:true});
+  await h.restored();editNote(h,'이 탭의 가상 메모');
+  const accepted=vm.runInContext('dataSnapshot()',h.context);
+  const peer=JSON.parse(h.items.get('test-state'));peer.plans[0].note='다른 탭의 최신 가상 메모';
+  h.items.set('test-state',JSON.stringify(peer));
+  h.context.accepted=accepted;
+  vm.runInContext('markSynced(accepted,"fake-published-sha")',h.context);
+  assert.equal(vm.runInContext('pageLeave.hasPending("planner",sync.repo)',h.context),true);
+  assert.equal(JSON.parse(h.items.get('test-state')).plans[0].note,peer.plans[0].note);
+});
+
+test('기기에 쓰지 못한 달러선물 메모는 브라우저 이탈 확인에서 보호한다',async()=>{
+  const local=leaveLocal(),h=harness({local,connect:false,realLeave:true});await h.restored();vm.runInContext('save()',h.context);
+  const put=h.context.localStorage.setItem;h.context.localStorage.setItem=(k,v)=>{if(k==='test-state')throw Error('synthetic quota');return put(k,v);};
+  vm.runInContext('state.futures.note="메모리에만 남은 가상 메모";save()',h.context);
+  const event={preventDefault(){this.blocked=true;}};h.fire('beforeunload',event);
+  assert.equal(event.blocked,true);
+  assert.equal(vm.runInContext('state.futures.note',h.context),'메모리에만 남은 가상 메모');
+  assert.notEqual(JSON.parse(h.items.get('test-state')).futures.note,'메모리에만 남은 가상 메모');
+  h.context.localStorage.setItem=put;vm.runInContext('save()',h.context);
+  const cleared={preventDefault(){this.blocked=true;}};h.fire('beforeunload',cleared);assert.equal(cleared.blocked,undefined);
+});
+
+test('달러선물 메모는 저장 호출 전에도 이탈을 막고 입력 원복이나 저장 뒤에는 푼다',async()=>{
+  const local=leaveLocal();local.futures.note='기기에 있는 가상 메모';
+  const h=harness({local,connect:false,realLeave:true});await h.restored();
+  const warned=()=>{const event={preventDefault(){this.blocked=true;}};h.fire('beforeunload',event);return event.blocked===true;};
+  const draft=note=>{h.context.draft=note;vm.runInContext('state.futures.note=draft',h.context);}; // fNote.oninput의 실제 상태 전이
+  assert.equal(warned(),false);
+  draft('저장 전 가상 메모');assert.equal(warned(),true);
+  assert.equal(vm.runInContext('plannerMemoryOnly()',h.context),true,'내부 이동에도 같은 보호를 전달한다');
+  assert.equal(vm.runInContext('sync.localFailed',h.context),false);
+  draft(local.futures.note);assert.equal(warned(),false);
+  draft('저장할 가상 메모');await vm.runInContext('save()',h.context);assert.equal(warned(),false);
+  assert.equal(h.server.requests,0);
+});
+
+test('분할매도·재매수·분할매수의 별도 메모 초안은 포커스나 재렌더 여부와 무관하게 보호한다',()=>{
+  const h=harness({connect:false}),guard=h.leave[0];
+  const fields=new Map();h.context.document.getElementById=id=>fields.get(id);
+  h.context.rebuyPick=()=>({note:'이미 확정한 메모'});
+  let otherCard=false;h.context.purchasePlanner={hasUnpersistedMemo:()=>otherCard};
+  assert.equal(guard.unpersisted(),false);
+  fields.set('planNote',{defaultValue:'',value:'매도 초안'});assert.equal(guard.unpersisted(),true);
+  fields.delete('planNote');
+  fields.set('rNote',{defaultValue:'예전 기본값',value:'이미 확정한 메모'});assert.equal(guard.unpersisted(),false);
+  fields.get('rNote').value='재매수 초안';assert.equal(guard.unpersisted(),true);
+  h.context.rebuyPick=()=>({note:'\n이미 확정한 메모'});
+  fields.get('rNote').defaultValue=fields.get('rNote').value='이미 확정한 메모';assert.equal(guard.unpersisted(),false,'textarea의 첫 줄바꿈을 다시 렌더한 저장본');
+  fields.delete('rNote');
+  fields.set('purchaseMemo',{defaultValue:'',value:'매수대기 초안'});assert.equal(guard.unpersisted(),true);
+  fields.delete('purchaseMemo');otherCard=true;assert.equal(guard.unpersisted(),true);
+  otherCard=false;assert.equal(guard.unpersisted(),false);
 });
