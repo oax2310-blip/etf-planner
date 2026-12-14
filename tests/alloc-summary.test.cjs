@@ -39,7 +39,7 @@ function page(data, prices, hash = '#strategy', fixture = {}) {
   }
   const beforePlanner=storage.get('etf-exit-planner-standalone-v1');
   const documentListeners={}, document = {hidden: false, activeElement: null, getElementById: id => id==='allocGroupsEmpty'&&!node('allocView').innerHTML.includes('id="allocGroupsEmpty"')?null:node(id), querySelector: node, querySelectorAll: sel => fixture.folds&&sel==='[data-alloc-fold-all]'?[node('foldAll')]:[], addEventListener(event,fn) {(documentListeners[event]??=[]).push(fn);}};
-  const store = {doc: data, prices, status: {state: 'off'}, config: () => null, recovery: () => [], subscribe() {}, start() {}, saveSection() { throw Error('조회만으로 저장하면 안 된다'); }};
+  const store = {trackInputDraft:fixture.trackInputDraft,doc: data, prices, status: {state: 'off'}, config: () => null, recovery: () => [], subscribe() {}, start() {}, saveSection() { throw Error('조회만으로 저장하면 안 된다'); }};
   const DateForTest=(fixture.futures||fixture.now)?class extends Date {
     static now(){return Date.parse(fixture.now||'2026-12-11T10:00:00Z');}
     constructor(...args){super(...(args.length?args:[DateForTest.now()]));}
@@ -730,5 +730,24 @@ test('기준 총자산 Escape는 두 탭에서 change 저장을 막고 다음 En
       input.value='1500';input.onkeydown({key:'Enter',preventDefault:()=>prevented++});
       assert.equal(asset.allocation.total,1500);assert.equal(saves,1);assert.equal(prevented,2);
     }
+  }
+});
+
+test('두 배분 탭의 합계 입력은 처음 등록하며 저장 가능한 change만 기준을 확정한다',()=>{
+  for(const tab of ['alloc','strategy']){
+    let h;
+    const calls=[];
+    page(alloc(),null,'#'+tab,{capture:x=>{h=x;},trackInputDraft:(input,options)=>{if(options?.parse)calls.push({input,...options});}});
+    const input=h.node('allocTotal');
+    input.parentNode={dataset:{}};
+    input.setCustomValidity=()=>{};input.reportValidity=()=>{};
+    h.store.saveSection=()=>true;
+    assert.equal(calls[0]?.input,input);
+    assert.equal(calls[0].parse('10,000,000원'),1000);
+    input.value='잘못된 값';input.onchange();
+    assert.equal(calls.filter(call=>call.reset).length,0);
+    input.value='1200';input.onchange();
+    assert.equal(calls.filter(call=>call.reset).length,1);
+    assert.equal(h.store.doc.allocation.total,1200);
   }
 });

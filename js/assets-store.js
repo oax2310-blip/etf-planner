@@ -710,9 +710,9 @@ async function flushAssets({keepalive=false}={}){
 // change로 확정하는 입력을 렌더 시 표시값에 연결한다. 재바인딩만으로는
 // 아직 확정하지 않은 값을 기준으로 삼지 않으며, DOM에서 없어진 입력은 보지 않는다.
 const assetInputDrafts=new WeakMap();
-function trackInputDraft(input,{numeric=false,reset=false}={}){
+function trackInputDraft(input,{numeric=false,parse,reset=false}={}){
   if(reset||!assetInputDrafts.has(input)){
-    assetInputDrafts.set(input,{value:input.value,numeric});
+    assetInputDrafts.set(input,{value:input.value,numeric,parse});
     input.setAttribute("data-asset-input-draft","");
   }
 }
@@ -721,8 +721,8 @@ function assetInputDraft(){
   for(const input of fields){
     if(input.disabled||input.readOnly||!assetInputDrafts.has(input))continue;
     if(input.validity?.badInput)return true;
-    const {value:before,numeric}=assetInputDrafts.get(input),value=input.value;
-    if(value===before)continue;
+    const {value:before,numeric,parse}=assetInputDrafts.get(input),value=input.value;
+    if(value===before||parse&&parse(value)===parse(before))continue;
     if(numeric&&input.validity?.valid){
       const amount=moneyInputNumber(value);
       if(amount!==null&&amount===moneyInputNumber(before))continue;
@@ -863,7 +863,7 @@ function start(readPlannerPrices=null){
   if(assetOnline())syncAssets();
 }
 return {get doc(){return doc;},get localSaveFailed(){return localSaveFailed;},get prices(){return visiblePrices();},get futuresPriceCache(){return prices;},get priceRepo(){return priceRepo();},get corporateActions(){return corporateActions();},get priceMessage(){return priceMessage;},get missingPriceMessage(){return missingPriceMessage();},get priceRefreshing(){return priceRefreshBusy;},get status(){return {...aSync};},
-  get notice(){return notice();},leavePending:assetLeavePending,resumePending:assetResumePending,config:assetConfig,trackInputDraft,installmentUnpersisted,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,dispatchPriceRead,finishPriceRead,discardPriceRead,priceReadUnclear,priceReadStamp,withPriceCache,latestPriceRequest,latestPriceFile,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
+  get notice(){return notice();},leavePending:assetLeavePending,resumePending:assetResumePending,config:assetConfig,trackInputDraft,installmentInputDraft,installmentUnpersisted,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,dispatchPriceRead,finishPriceRead,discardPriceRead,priceReadUnclear,priceReadStamp,withPriceCache,latestPriceRequest,latestPriceFile,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
   stageTrade,acceptTrade,tradeStamp:()=>JSON.stringify([lastRaw,doc]),leaveSnapshot:assetRaw,saveAllocationTrade,afterAllocationSave,tradeCurrent:()=>lastRaw===assetRaw(),tradeSaveFailed:()=>setLocalSaveFailed(true),
   recordsStatus:setAssetSync,acceptRecords,keepMerged,
   recovery:()=>readJson(A_RECOVERY_KEY,[]),subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);}};

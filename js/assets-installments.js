@@ -9,6 +9,7 @@ let installmentSchedule = "m36";
 let installmentWrite=null;
 const installmentEditors=new WeakMap();
 function installmentSaveLabel(){
+  if(typeof assetStore==="object"&&assetStore.installmentInputDraft?.())return "아직 이 기기에 저장되지 않은 입력이 있습니다";
   if(installmentWrite?.pending)return "이 기기에 저장 중…";
   if(typeof assetStore==="object"&&assetStore.installmentUnpersisted?.())
     return installmentWrite?.ok===false?"이 기기에 저장하지 못했습니다":"아직 이 기기에 저장되지 않았습니다";
@@ -35,7 +36,7 @@ function saveInstallmentLocal(){
 function installmentEditorSession(editor){
   if(!installmentEditors.has(editor)){
     const session={revision:0};
-    editor.addEventListener("input",()=>session.revision++);
+    editor.addEventListener("input",()=>{session.revision++;updateInstallmentSaveLabel();});
     editor.addEventListener("beforetoggle",e=>{if(e.newState==="closed")session.revision++;});
     editor.addEventListener("close",()=>{if(!editor.open)session.revision++;});
     installmentEditors.set(editor,session);
@@ -49,7 +50,7 @@ function finishInstallmentEditor(editor,event){
   const job=installmentWrite;
   const finish=ok=>{
     if(!ok||!editor.open||editor!==el(installmentSettingsPanelId)||session.revision!==revision||job!==installmentWrite)return;
-    if(typeof assetStore==="object"&&assetStore.installmentUnpersisted?.())return;
+    if(typeof assetStore==="object"&&(assetStore.installmentInputDraft?.()||assetStore.installmentUnpersisted?.()))return;
     if(typeof pageLeave==="object"&&pageLeave.blockLocalClose?.(event,editor))return;
     editor.close();
   };

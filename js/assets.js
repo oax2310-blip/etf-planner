@@ -582,11 +582,14 @@ function renderAlloc(tab="alloc"){
     };
   });
   const totalInput=el("allocTotal");
+  const totalDraftValue=value=>{const n=parseAllocationTotal(value);return Number.isNaN(n)?n:plus(n);};
+  assetStore.trackInputDraft?.(totalInput,{parse:totalDraftValue});
   let cancelingTotal=false;
   totalInput.oninput=()=>{totalInput.setCustomValidity("");totalInput.parentNode.dataset.value=totalInput.value||totalPlaceholder;};
   totalInput.onchange=()=>{if(cancelingTotal)return;const n=parseAllocationTotal(totalInput.value);
     if(Number.isNaN(n)){totalInput.setCustomValidity("0 이상의 금액을 억·만원 단위로 입력하세요. 숫자만 넣으면 만원입니다.");totalInput.reportValidity();return;}
     const next=plus(n);
+    assetStore.trackInputDraft?.(totalInput,{parse:totalDraftValue,reset:true});
     if(next!==(doc.allocation.total??null)){
       doc.allocation.total=next;
       allocTotalSaving=!strategy;

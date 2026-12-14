@@ -1503,3 +1503,55 @@ test('실패한 배분 메모와 저축 계획을 원복하면 구역 저장 시
   assert.equal(h.store.saveSection('allocation'),false);
   assert.equal(handler.dirty(),true,'구역 바로 아래가 아닌 기록 자체의 필드는 제외하지 않는다');
 });
+
+test('배분 합계 초안은 표시 단위가 아니라 저장할 기준 총자산으로 이탈을 판단한다',()=>{
+  const initial=fake();initial.allocation.total=12000;
+  const h=setup(initial),handler=h.leave[0];
+  const input={value:'1억 2,000만원',setAttribute(){},validity:{valid:true}};
+  h.context.document.querySelectorAll=selector=>selector==='[data-asset-input-draft]'?[input]:[];
+  const parse=vm.runInContext('value=>{const n=parseAllocationTotal(value);return Number.isNaN(n)?n:plus(n);}',h.context);
+  h.store.trackInputDraft(input,{parse});
+  for(const same of ['12000','120,000,000원','1억 2000만']){input.value=same;assert.equal(handler.unpersisted(),false,same);}
+  for(const change of ['12001','0','','잘못된 값']){input.value=change;assert.equal(handler.dirty(),true,change);}
+  input.value='12001';h.store.trackInputDraft(input,{parse});
+  assert.equal(handler.dirty(),true,'재바인딩은 아직 확정하지 않은 값을 기준으로 삼지 않음');
+  input.value='1억 2,000만원';assert.equal(handler.dirty(),false);
+  input.value='0';h.store.doc.allocation.total=null;
+  h.store.trackInputDraft(input,{parse,reset:true});assert.equal(h.store.saveSection('allocation'),true);
+  assert.equal(handler.dirty(),false);
+  input.value='';assert.equal(handler.unpersisted(),false,'해제된 기준은 0과 빈칸이 같음');
+});
+
+test('할부의 앞선 쓰기가 끝나도 아직 change하지 않은 다른 입력은 저장됐다고 표시하지 않는다',async()=>{
+  const h=setup({...fake(),installments:{price:100000,returnRate:3}});
+  const read=f=>fs.readFileSync(path.join(root,f),'utf8');
+  vm.runInContext(read('js/money-input.js').split('document.addEventListener')[0],h.context);
+  const price={type:'text',dataset:{installment:'price'},value:'100,000'},rate={type:'text',dataset:{installment:'returnRate'},value:'3'};
+  const handlers=new Map(),status={textContent:''};
+  const dialog={open:true,querySelector:()=>status,addEventListener:(name,callback)=>handlers.set(name,callback),
+    close(){this.open=false;}};
+  h.context.document.querySelectorAll=selector=>selector.startsWith('#installment-settings-panel[open]')&&dialog.open?[price,rate]:[];
+  h.context.el=()=>dialog;
+  h.context.doc=h.store.doc;
+  let release,fail=false;
+  h.context.saveSection=section=>new Promise(resolve=>{release=()=>resolve(!fail&&h.store.saveSection(section));});
+  const run=vm.runInContext(read('js/assets-installments.js')+'\n;({installmentEditorSession,updateInstallmentSaveLabel,installmentSaveLabel,saveInstallmentLocal,finishInstallmentEditor})',h.context);
+  run.installmentEditorSession(dialog);run.updateInstallmentSaveLabel();
+  const input=(el,value)=>{el.value=value;handlers.get('input')();};
+  assert.equal(status.textContent,'이 기기에 저장됨');
+  input(rate,'4');assert.match(status.textContent,/저장되지 않은 입력/);assert.equal(h.leave[0].unpersisted(),true);
+  input(rate,'3.0');assert.equal(status.textContent,'이 기기에 저장됨');
+  input(price,'120000');h.store.doc.installments.price=120000;
+  const first=run.saveInstallmentLocal(),done=run.finishInstallmentEditor(dialog,{});
+  assert.equal(status.textContent,'이 기기에 저장 중…');
+  input(rate,'4');release();await first;await done;
+  assert.equal(dialog.open,true);assert.equal(JSON.parse(h.storage.get(KEY)).installments.returnRate,3);
+  assert.match(status.textContent,/저장되지 않은 입력/);
+  input(rate,'3');assert.equal(status.textContent,'이 기기에 저장됨');
+  input(rate,'4');h.store.doc.installments.returnRate=4;fail=true;
+  const rejected=run.saveInstallmentLocal();release();await rejected;
+  assert.equal(status.textContent,'이 기기에 저장하지 못했습니다');
+  fail=false;
+  const retry=run.finishInstallmentEditor(dialog,{});release();await retry;
+  assert.equal(dialog.open,false);assert.equal(JSON.parse(h.storage.get(KEY)).installments.returnRate,4);
+});
