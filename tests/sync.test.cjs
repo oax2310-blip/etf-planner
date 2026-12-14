@@ -761,7 +761,7 @@ test('시세 저장 실패 뒤 복귀해도 옛 기기 캐시가 최신 메모�
   recover();
 });
 
-async function chartPlanDuringPriceRead({reply=304,planFirst=true,changeRepo=false,retryStatus=0,changeRepoOnRetry=false,roundTripOnRetry=false}={}){
+async function chartPlanDuringPriceRead({reply=304,planFirst=true,changeRepo=false,retryStatus=0,changeRepoOnRetry=false,roundTripOnRetry=false,hideOnRetry=false}={}){
   let assetReply,priceReply,holdAssets=false,holdPrice=false,current;
   const {h,run,raw}=await sharedChartPrices(async(url,options,request)=>{
     const path=new URL(url).pathname;
@@ -785,6 +785,7 @@ async function chartPlanDuringPriceRead({reply=304,planFirst=true,changeRepo=fal
   const switchRepo=()=>{h.items.set('etf-planner-data-repo','other/fixture');h.fire('storage',{key:'etf-planner-data-repo'});};
   if(changeRepo)switchRepo();
   if(retryStatus)h.server.priceStatus=retryStatus;
+  if(hideOnRetry)h.context.document.hidden=true;
   if(changeRepoOnRetry||roundTripOnRetry){
     const releaseFirst=priceReply;priceReply=null;holdPrice=true;releaseFirst();
     await waitFor(()=>priceReply);switchRepo();
@@ -804,6 +805,11 @@ test('새 계획이 보류 중인 304 요청에 합쳐지면 무조건부 조회
   const {h,run}=await chartPlanDuringPriceRead();
   assert.deepEqual(h.server.priceAsks.slice(1),['"p1"','"p1"',null]);
   assert.equal(run('plannerPurchaseHistory("FAKEB")?.daily.at(-1)[4]'),110);
+});
+
+test('조건부 304 뒤 탭이 이미 숨었으면 자동 무조건부 시세 재조회는 보내지 않는다',async()=>{
+  const {h}=await chartPlanDuringPriceRead({hideOnRetry:true});
+  assert.deepEqual(h.server.priceAsks.slice(1),['"p1"','"p1"']);
 });
 
 test('공유 시세 응답 순서와 200·404·503·저장소 변경에서 현재 계획과 시세를 맞춘다',async()=>{
@@ -3954,4 +3960,16 @@ test('이전 스냅샷의 성공은 다른 탭이 이미 저장한 메모의 대
   vm.runInContext('markSynced(accepted,"fake-published-sha")',h.context);
   assert.equal(vm.runInContext('pageLeave.hasPending("planner",sync.repo)',h.context),true);
   assert.equal(JSON.parse(h.items.get('test-state')).plans[0].note,peer.plans[0].note);
+});
+
+test('기기에 쓰지 못한 달러선물 메모는 브라우저 이탈 확인에서 보호한다',async()=>{
+  const local=leaveLocal(),h=harness({local,connect:false,realLeave:true});await h.restored();vm.runInContext('save()',h.context);
+  const put=h.context.localStorage.setItem;h.context.localStorage.setItem=(k,v)=>{if(k==='test-state')throw Error('synthetic quota');return put(k,v);};
+  vm.runInContext('state.futures.note="메모리에만 남은 가상 메모";save()',h.context);
+  const event={preventDefault(){this.blocked=true;}};h.fire('beforeunload',event);
+  assert.equal(event.blocked,true);
+  assert.equal(vm.runInContext('state.futures.note',h.context),'메모리에만 남은 가상 메모');
+  assert.notEqual(JSON.parse(h.items.get('test-state')).futures.note,'메모리에만 남은 가상 메모');
+  h.context.localStorage.setItem=put;vm.runInContext('save()',h.context);
+  const cleared={preventDefault(){this.blocked=true;}};h.fire('beforeunload',cleared);assert.equal(cleared.blocked,undefined);
 });

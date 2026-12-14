@@ -251,8 +251,10 @@ function withPriceCache(change){
 }
 // start는 동기적으로 발송을 시작하고 응답 Promise는 객체로 감싼다.
 // 순번이 기기에 공유되지 않으면 발송하지 않고, 기존 확인 시세는 그대로 둔다.
-function dispatchPriceRead(cfg,current,start){
+function dispatchPriceRead(cfg,current,start,allowed=()=>true){
+  const verifyAllowed=()=>{if(!allowed())throw Object.assign(Error(),{priceDeferred:true});};
   return withPriceCache(()=>{
+    verifyAllowed();
     if(!current())throw Error("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");
     const disk=readJson(A_PRICE_KEY,null),issued=disk?.futuresIssued?.repo===cfg.repo?disk.futuresIssued:null;
     const order=priceReadStamp(cfg,Number.isFinite(issued?.order)?issued.order:0);
@@ -260,6 +262,7 @@ function dispatchPriceRead(cfg,current,start){
     // 닫힌 탭과 복구 불가 쓰기로 남은 순번은 제한한다. 오래된 미확정도 확인으로 추정하지 않는다.
     const uncertain=Math.max(issued?.uncertain||0,...pending.splice(0,Math.max(0,pending.length-32)));
     return withPriceReadLease(cfg,order,ticket=>{
+      verifyAllowed(); // 잠금 대기 후 실제 발송 전에는 다시 화면 상태를 확인한다.
       if(!current())throw Error("연결 설정이 바뀌었습니다. 다시 시세를 불러와 주세요.");
       if(!writeJson(A_PRICE_KEY,{...disk,futuresIssued:{repo:cfg.repo,order,pending,...(uncertain?{uncertain}:{})}}))
         throw Error("이 기기에 시세 조회 순서를 저장하지 못했습니다. 저장 공간을 확인한 뒤 다시 시도해 주세요.");
@@ -365,10 +368,11 @@ async function writeAssetRemote(cfg, data, sha, expected, keepalive=false){
 // 시세 파일은 ETag로 읽고 종가·환율만 이 기기에 둔다. 수동 조회(force)는 ETag 없이 다시 받으며 연결이 바뀐 뒤의 응답은 무시한다. 자산 종목은 kis_prices.py가 마감 후 하루 한 번 수집한다. 시세가 바뀌었으면 true.
 const noAssetPriceFile="데이터 저장소에 시세 파일이 없어 입력한 금액 그대로 계산합니다.";
 async function readAssetPrices(cfg,{force=false,expected,notify=false}={}){
-  const current=currentAssetPriceConnection(cfg);
+  const current=currentAssetPriceConnection(cfg),allowed=()=>force||!document.hidden;
+  if(!allowed())return false;
   let ticket,applied=false;
   try{
-    const dispatch=start=>dispatchPriceRead(cfg,current,value=>{ticket=value;return start();});
+    const dispatch=start=>dispatchPriceRead(cfg,current,value=>{ticket=value;return start();},allowed);
     const etag=!force&&prices?.repo===cfg.repo&&prices.format===A_PRICE_FORMAT&&Object.hasOwn(prices,"futures")&&Object.hasOwn(prices,"usdFuturesSettlements")&&Object.hasOwn(prices,"futuresPnlCollectedAt")&&Array.isArray(prices.usdCalendarDisputedDays)&&Object.hasOwn(prices,"usdCalendarEvidenceAt")&&prices.etag&&
       (typeof splitAuto!=="object"||splitAuto.cached(actionsCache,cfg.repo,prices.etag)!==null)?prices.etag:"";
     const r=await aGh(cfg,`/repos/${cfg.repo}/contents/${A_PRICE_FILE}`,{headers:{Accept:"application/vnd.github.raw+json",...(etag?{"If-None-Match":etag}:{})}},expected,dispatch);
@@ -389,7 +393,7 @@ async function readAssetPrices(cfg,{force=false,expected,notify=false}={}){
       if(!priceReadCurrent(cfg,read)||await priceReadUnclear(cfg,read)||!current()){reloadPriceCache();return false;}
       outcome.confirmed=true;return acceptPrices(cfg,d,r.headers.get("ETag")||"",notify,read);
     });
-  }catch(error){ if(current())priceLine(`시세 확인 실패 · ${error.message}`); return false; }
+  }catch(error){ if(current()&&!error?.priceDeferred)priceLine(`시세 확인 실패 · ${error.message}`); return false; }
   finally{if(!applied)await discardPriceRead(cfg,ticket);}
 }
 // 메인에서 즉시 읽은 시세 파일을 분할매수·자산 평가에도 반영한다. 연결 변경 뒤의 응답은 받지 않는다.
@@ -702,7 +706,9 @@ async function flushAssets({keepalive=false}={}){
   while(assetSyncRunning){await assetSyncRunning;if(aSync.state==="error"||aSync.choice)return;}
   if(assetHasPending(cfg))await syncAssets(false,{skipPrices:true,keepalive});
 }
-if(typeof pageLeave==="object")pageLeave.register({pending:assetLeavePending,dirty:assetLeavePending,syncing:assetLeaveSyncing,flush:flushAssets});
+const assetMemoryOnly=()=>localSaveFailed&&JSON.stringify(doc)!==JSON.stringify(lastLocal);
+if(typeof pageLeave==="object")pageLeave.register({pending:assetLeavePending,dirty:()=>assetMemoryOnly()||assetLeavePending(),
+  unpersisted:assetMemoryOnly,syncing:assetLeaveSyncing,flush:flushAssets});
 function scheduleAssetSync(delay,mark=true){
   const cfg=assetConfig();if(!cfg)return;
   if(mark&&!localSaveFailed)assetMarkPending(cfg.repo);

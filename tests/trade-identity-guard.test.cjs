@@ -9257,3 +9257,67 @@ test('다른 탭 저장 뒤 자산 단독 재시도도 숨은 동안 시세와 �
   ctx.document.hidden=false;await vm.runInContext('assetStore.sync()',ctx);
   assert.equal(readiness().choice,true);
 });
+
+test('공유 게시 중 숨은 재충돌은 복귀 후 다시 선택할 수 있다',async t=>{
+  for(const onlyAsset of [false,true])await t.test(onlyAsset?'자산만':'플래너만',async()=>{
+    const h=makeStorageSale(),base=readPair(h),server=gitRecords(base);
+    connectRecords(h,server,onlyAsset?null:base);
+    if(onlyAsset)h.storage.setItem('etf-planner-sync-base:'+recordsRepo,JSON.stringify(base[0]));
+    runTrade(h,'loadConfig()');
+    vm.runInContext(loadFile('page-leave.js'),h.ctx);
+    const idx=onlyAsset?1:0,name=recordsFiles[idx],remote=plain(base[idx]);
+    const edit=(doc,step)=>{if(onlyAsset)doc.allocation.groups[0].items[0].target=step;else doc.plans[0].note='가상 메모 '+step;};
+    edit(remote,61);server.change({[name]:remote});
+    if(onlyAsset)await runTrade(h,'(assetStore.doc.allocation.groups[0].items[0].target=56,assetStore.saveSection("allocation"))');
+    else {edit(h.ctx.state,56);h.ctx.save();}
+    let pause=false,release;
+    const fetch=server.fetch;
+    h.ctx.fetch=async(url,options)=>{
+      if(pause&&url.includes('/git/ref/heads/main')){
+        pause=false;await new Promise(resolve=>release=resolve);
+      }
+      return fetch(url,options);
+    };
+    const first=h.ctx.syncNow();await eventually(()=>h.nodes.conflictDialog.open);
+    pause=true;h.nodes.keepLocal.dispatch('click');await eventually(()=>!!release);
+    const changed=plain(remote);edit(changed,72);server.change({[name]:changed});
+    h.ctx.document.hidden=true;h.fireDocument('visibilitychange',{});release();await first;
+    assert.equal(h.nodes.conflictDialog.open,false);assert.equal(server.published.length,0);
+    h.ctx.document.hidden=false;h.fireDocument('visibilitychange',{});await eventually(()=>h.nodes.conflictDialog.open);
+    const visible=runTrade(h,'sync.running');h.nodes.keepLocal.dispatch('click');await visible;
+    assert.equal(server.published.length,1);
+  });
+});
+
+test('플래너와 자산의 자동 시세 잠금이 기다리는 사이 숨기면 발송하지 않는다',async t=>{
+  for(const onlyAsset of [false,true])for(const stage of ['cache','lease'])await t.test((onlyAsset?'자산 단독':'플래너')+' '+stage,async()=>{
+    const base=readPair(makeStorageSale());
+    let hold,release,requests;
+    const capture=(ctx,store,server)=>{
+      requests=server.requests;
+      const original=store.locks.request.bind(store.locks);
+      if(stage==='cache')hold=original('etf-planner-assets-prices',()=>new Promise(resolve=>release=resolve));
+      else store.locks.query=async()=>({held:[]});
+      store.locks.request=(name,...args)=>{
+        if(stage==='lease'&&name.startsWith('etf-planner-assets-prices:read:')&&!release){
+          return new Promise(resolve=>{
+            release=()=>{ctx.document.hidden=true;resolve(original(name,...args));};
+          });
+        }
+        const ready=original(name,...args);
+        if(stage==='cache'&&name==='etf-planner-assets-prices'&&!ctx.document.hidden)ctx.document.hidden=true;
+        return ready;
+      };
+    };
+    let done;
+    if(onlyAsset)done=syncAssetOnly(base,base,base,capture,false);
+    else{
+      const h=makeStorageSale(),server=gitRecords(base);connectRecords(h,server,base);capture(h.ctx,h.storage,server);
+      done=h.ctx.syncNow();
+    }
+    await eventually(()=>!!release);
+    for(let i=0;i<8;i++)await new Promise(resolve=>setImmediate(resolve));
+    release();await hold;await done;
+    assert.equal(requests.filter(r=>r.path==='/contents/etf-planner-prices.json').length,0);
+  });
+});

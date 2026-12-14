@@ -1426,3 +1426,18 @@ test('보이는 자산 조회 도중 숨기면 최초 충돌 선택은 화면 �
   h.context.document.hidden=false;await h.store.sync();
   assert.equal(h.store.status.choice,true);
 });
+
+test('기기에 쓰지 못한 자산 값은 이탈에서 보호하고 대체값 원복이나 저장 성공 뒤에는 푼다',()=>{
+  const h=setup(fake()),handler=h.leave[0],put=h.context.localStorage.setItem;
+  h.context.localStorage.setItem=(k,v)=>{if(k===KEY)throw Error('synthetic quota');return put(k,v);};
+  h.store.doc.allocation.groups[0].items[0].target=77;
+  assert.equal(h.store.saveSection('allocation'),false);
+  assert.equal(handler.dirty(),true);assert.equal(handler.unpersisted(),true);assert.equal(handler.syncing(),false);
+  assert.equal(h.store.doc.allocation.groups[0].items[0].target,77);
+  h.context.localStorage.setItem=put;assert.equal(h.store.saveSection('allocation'),true);
+  assert.equal(handler.unpersisted(),false);assert.equal(handler.dirty(),false);
+  const candidate=clone(h.store.doc.allocation);candidate.groups[0].items[0].target=88;
+  h.context.localStorage.setItem=(k,v)=>{if(k===KEY)throw Error('synthetic quota');return put(k,v);};
+  assert.equal(h.store.saveSection('allocation',candidate),false);
+  assert.equal(h.store.doc.allocation.groups[0].items[0].target,77);assert.equal(handler.unpersisted(),false);
+});
