@@ -1327,7 +1327,7 @@ const linkedRecords=(()=>{
       const eligibleIds=new Set((grouped?(first.value[1].execution.rows||[]):[]).map(row=>row.targetId).filter(id=>liveIds.has(id)));
       const laterReceipt=trades(side)[key];
       const previews=new Map();
-      function explainsLiveEdit(pair,step,document){
+      function explainsLiveScope(pair,step,document,replayed){
         if(!eligibleIds.size||currentExecution?.group!==true)return false;
         if(!previews.has(step.id)){
           const allocation={...side.assets?.allocation,trades:laterReceipt?{[key]:laterReceipt}:{}};
@@ -1336,11 +1336,12 @@ const linkedRecords=(()=>{
         const executionRows=currentExecution.rows||[], receiptRows=laterReceipt?.items||[];
         const priorReceipt=trades(pair)[key];
         const replayRows=target(pair.planner,key)?.value[1]?.execution?.rows||[], priorItems=priorReceipt?.items||[];
-        const changesOf=doc=>previews.get(step.id).items.filter(item=>item.document===doc).flatMap(item=>
+        const changesOf=(shown,doc)=>shown.items.filter(item=>item.document===doc).flatMap(item=>
           item.trades.filter(trade=>trade.key===key).flatMap(trade=>trade.changes));
+        const latestPreview=previews.get(step.id);
         const rows=document==="planner"?executionRows:receiptRows, oldRows=document==="planner"?replayRows:priorItems;
         const field=document==="planner"?"targetId":"id", rowField=document==="planner"?"rows":"items";
-        const changes=changesOf(document);
+        const changes=changesOf(latestPreview,document);
         const edited=row=>{
           const id=row?.[field];
           if(!eligibleIds.has(id)||rows.filter(other=>other[field]===id).length!==1)return false;
@@ -1349,27 +1350,29 @@ const linkedRecords=(()=>{
         };
         if(changes.some(({path})=>path.at(-3)===rowField&&edited(rows[path.at(-2)])))return true;
         if(document!=="assets")return false;
-        // 0으로 돌린 계좌는 원장에 남지 않는다. 같은 회차의 실재 계좌·예정량과 분할 대상 행을
-        // 플래너에서 확인한다. 이 근거는 자산 범위에만 쓰고 재생할 때 가상 반영을 만들지 않는다.
-        const allocation=side.assets?.allocation, code=linkTicker(step.ticker);
-        const zeroed=executionRows.filter(row=>{
-          const id=row.targetId, account=allocItemById(allocation,id);
-          const prior=replayRows.filter(r=>r.targetId===id);
-          return eligibleIds.has(id)&&executionRows.filter(r=>r.targetId===id).length===1&&prior.length===1&&
-            row.qty===0&&prior[0].qty===0&&row.plannedQty>0&&account&&
-            groupTicker(side,row)===linkTicker(assetTradeTicker(account))&&
-            !receiptRows.some(item=>item.id===id)&&!priorItems.some(item=>item.id===id);
-        });
-        const plannerRows=changesOf("planner").filter(({path})=>path.at(-3)==="rows").map(({path})=>executionRows[path.at(-2)]);
-        if(plannerRows.some(row=>zeroed.includes(row)))return true;
-        // 옛 총계는 손대지 않은 삭제 계좌의 원본도 포함할 수 있다. 현재 생존 계좌의 정정 흔적 또는
-        // 0으로 돌아온 예정 행이 있고, 그 원본의 단위가 실제로 바뀌는 총계 경로만 인정한다.
-        if(priorReceipt?.qty>0)return false;
-        const omittedArchived=plannerRows.some(row=>row?.qty>0&&groupTicker(side,row)===code&&!liveIds.has(row.targetId)&&
+        // 생존 계좌의 중간 편집 순서는 두 스냅샷에 없다. 증명하는 것은 금액이 아니라 분할 적용 범위다.
+        // 동일한 회차의 계좌 ID와 실제 분할 미리보기의 기록된 종목을 사용한다. 현재 연결 종목을 역적용하지 않는다.
+        const withoutReceipt=new Set(executionRows.filter(row=>{
+          const id=row.targetId;
+          return eligibleIds.has(id)&&row.qty===0&&
+            executionRows.filter(r=>r.targetId===id).length===1&&replayRows.filter(r=>r.targetId===id).length===1&&
+            !receiptRows.some(item=>item.id===id);
+        }).map(row=>row.targetId));
+        const affectedRows=(preview,source)=>changesOf(preview,"planner")
+          .filter(({path})=>path.at(-3)==="rows").map(({path})=>source[path.at(-2)]).filter(Boolean);
+        const historical=affectedRows(replayed,replayRows), latestRows=affectedRows(latestPreview,executionRows);
+        const canFill=row=>row.plannedQty>0||row.qty>0;
+        if([...historical,...latestRows].some(row=>withoutReceipt.has(row.targetId)&&canFill(row)))return true;
+
+        // 옛 총계에는 원장 행이 없는 삭제 계좌의 원본도 들어갈 수 있다. 같은 단위의 삭제 원본과
+        // 실제 반영 가능했던 생존 계좌가 함께 있을 때만 허용하며, 계좌별 재생 투영은 그대로 확인한다.
+        if(old?.qty>0)return false;
+        const omittedArchived=historical.some(row=>row.qty>0&&!liveIds.has(row.targetId)&&
           !receiptRows.some(item=>item.id===row.targetId)&&!priorItems.some(item=>item.id===row.targetId));
-        if(!omittedArchived)return false;
-        return (rows.some(edited)||zeroed.length>0)&&
-          (laterReceipt?.qty>0&&changes.some(({path})=>path.length===4&&path.at(-1)==="qty")||!laterReceipt&&zeroed.length>0);
+        const reverted=[...replayRows,...executionRows].some(row=>withoutReceipt.has(row.targetId)&&canFill(row));
+        return omittedArchived&&
+          (laterReceipt?.qty>0&&(rows.some(edited)||reverted)&&changes.some(({path})=>path.length===4&&path.at(-1)==="qty")||
+           !laterReceipt&&reverted);
       }
       const initial={planner:{plans:[first.owner],splitLog:previous},assets:{allocation:{...base.assets?.allocation,trades:old?{[key]:old}:{}}}};
       let budget=512;
@@ -1395,7 +1398,7 @@ const linkedRecords=(()=>{
             // 회차 전체를 선택했어도 기준 재생에는 없는 생존 계좌의 변경이 실제 미리보기에 있어야 예외를 인정한다.
             // 미선택 쪽 쓰기와 삭제 계좌 투영은 별도 제한이며, 이 근거의 값은 기준 재생에 섞지 않는다.
             const matchesScope=(selected,changed,document)=>selected===changed||
-              (selected&&!changed&&explainsLiveEdit(pair,step,document));
+              (selected&&!changed&&explainsLiveScope(pair,step,document,shown));
             if(!matchesScope(p,applied.plannerTrades.includes(key),"planner")||
               !matchesScope(a,applied.assetsTrades.includes(key),"assets"))continue;
             if(next({planner:withLog(applied.plannerData),assets:applied.assetsDoc}))return true;

@@ -8989,3 +8989,79 @@ test('0으로 되돌린 생존 계좌도 무관한 종목의 분할 범위 근�
     assert.equal((await syncAssetOnly(mine,bad,base,loadSplit)).server.published.length,0);
   }
 });
+
+async function splitThenChangeCurrentAccount(mode){
+  const base=mode==='X4'?zeroedSurvivorSplit('after-both').base:historicalDetachedSale(mode!=='X1');
+  if(mode==='X2'||mode==='X3')delete base[1].allocation.trades[saleKey].qty;
+  base[1].savings={savedAt:'2026-01-01T00:00:00Z',actual:[{ym:'2026-01',amount:100}]};
+  const step=(input,n)=>{
+    const h=openSplitPair(input);
+    assert.equal(h.ctx.recordPlanGroupFill(h.ctx.state.plans[0],0,new Map([['b',n]])),true);
+    const saved=readPair(h);saved[1].savings=base[1].savings;
+    assert.equal(saved[0].plans[0].fills[0].execution.rows.find(row=>row.targetId==='b').qty,n);
+    return saved;
+  };
+  const added=step(base,5);
+  const adjusted=applySplitSeq(splitRunner(),added,mode==='X3'?[[1,2,{}]]:[[1,2,{},'069500'],[1,2,{}]],true,'sequence');
+  const settled=step(adjusted,0);
+  if(mode!=='X4')return {base,settled};
+  const edit=openSplitPair(settled);
+  const allocation=plain(edit.assetStore.doc.allocation);
+  allocation.groups[0].items.find(row=>row.id==='b').tradeTicker='777777';
+  assert.equal(await edit.assetStore.saveSection('allocation',allocation),true);
+  const saved=readPair(edit);saved[1].savings=base[1].savings;
+  assert.equal(saved[1].allocation.groups[0].items.find(row=>row.id==='b').tradeTicker,'777777');
+  return {base,settled:saved};
+}
+
+test('과거 체결 정정·분할 뒤 0주 또는 연결 ETF 변경을 실제 기록 흐름에서 보존한다',async t=>{
+  const loadSplit=ctx=>vm.runInContext(loadFile('split-adjust.js'),ctx);
+  const check=vm.runInContext(`(b,c)=>{
+    const pair=([planner,assets])=>({planner,assets});
+    return linkedRecords.detachedSaleTransition(pair(b),pair(c),pair(b)).check(0,'sell:stable:0','a',false,
+      !!b[1].allocation.trades?.['sell:stable:0']?.items.some(row=>row.id==='a'));
+  }`,splitRunner().ctx);
+  for(const mode of ['X1','X2','X3','X4'])await t.test(mode,async()=>{
+    const {base,settled}=await splitThenChangeCurrentAccount(mode);
+    assert.equal(check(base,settled),'split');
+    const local=plain(settled);local[1].savings={...base[1].savings,milestoneRecord:{ym:'2030-12'}};
+    const planner=await syncTradePair(settled,base,h=>loadSplit(h.ctx));
+    const assets=await syncAssetOnly(local,settled,base,loadSplit);
+    assert.equal(planner.server.published.length,1,planner.h.nodes.syncStatus.textContent);
+    assert.equal(assets.server.published.length,1,assets.status.message);
+    for(const run of [planner,assets])assert.deepEqual(run.server.record(recordsFiles[1]).allocation.trades?.[saleKey],
+      settled[1].allocation.trades?.[saleKey]);
+    for(const op of ['absorbLocal','saveSavingsMilestone']){
+      const h=makePlanHarness({realStorage:true,storage:makeStorage({
+        [plannerTradeKey]:JSON.stringify(base[0]),[assetTradeKey]:JSON.stringify(base[1]),
+      })});
+      for(const file of ['linked-records.js','split-adjust.js'])vm.runInContext(loadFile(file),h.ctx);
+      h.storage.setItem(plannerTradeKey,JSON.stringify(settled[0]));h.storage.setItem(assetTradeKey,JSON.stringify(settled[1]));
+      assert.equal(await h.assetStore[op]({ym:'2030-12',age:36}),true,op);
+      const saved=readPair(h);
+      assert.deepEqual(saved[1].allocation.trades?.[saleKey],settled[1].allocation.trades?.[saleKey]);
+      if(op==='saveSavingsMilestone')assert.deepEqual(saved[1].savings.milestoneRecord,{ym:'2030-12',age:36});
+    }
+  });
+});
+
+test('나중에 바꾼 연결 ETF를 과거 체결 원장의 분할 적용 근거로 쓰지 않는다',async()=>{
+  const {base,settled}=await splitThenChangeCurrentAccount('X4');
+  // 새 연결 ETF의 보유량만 바뀌는 정상 이력을 만든 뒤 원장 적용 범위만 바꿔 대조한다.
+  const runner=splitRunner();
+  const legit=applySplitSeq(runner,settled,[[1,2,{},'777777']],true,'new-link');
+  const last=legit[0].splitLog.at(-1);
+  assert.equal(last.assets,true);
+  assert.ok(!last.assetsTrades.includes(saleKey));
+  const equivalent=vm.runInContext(`(b,c)=>{
+    const pair=([planner,assets])=>({planner,assets});
+    return linkedRecords.detachedSaleTransition(pair(b),pair(c),pair(b)).check(0,'sell:stable:0','a',false,true);
+  }`,runner.ctx);
+  assert.equal(equivalent(base,legit),'split');
+  const bad=plain(legit);bad[0].splitLog.at(-1).assetsTrades.push(saleKey);
+  assert.equal(equivalent(base,bad),null);
+  const loadSplit=ctx=>vm.runInContext(loadFile('split-adjust.js'),ctx);
+  const mine=plain(bad);mine[1].savings={...base[1].savings,milestoneRecord:{ym:'2030-12'}};
+  assert.equal((await syncTradePair(bad,base,h=>loadSplit(h.ctx))).server.published.length,0);
+  assert.equal((await syncAssetOnly(mine,bad,base,loadSplit)).server.published.length,0);
+});
