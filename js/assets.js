@@ -34,12 +34,55 @@ function saveSection(section){assetStore.saveSection(section);}
 
 // ---------- 탭 ----------
 const TABS = ["strategy","alloc","ledger","savings","installments"];
-function openTab(tab){ if(!TABS.includes(tab)) tab="alloc"; setUi({tab}); all("nav.tabs .tab[data-tab]").forEach(b=>{ const active=b.dataset.tab===tab; b.classList.toggle("active",active); if(active)b.setAttribute("aria-current","page"); else b.removeAttribute("aria-current"); }); TABS.forEach(t=>el(t+"View").classList.toggle("hidden",t!==tab)); document.querySelector(".price-refresh").classList.toggle("hidden",tab==="installments"); render(); }
+function openTab(tab){
+  if(!TABS.includes(tab))tab="alloc";
+  const returningToAlloc=tab==="alloc"&&ui.tab!==tab&&Boolean(doc.allocation);
+  setUi({tab});
+  if(returningToAlloc&&typeof refreshAllocBenchmarks==="function")refreshAllocBenchmarks();
+  all("nav.tabs .tab[data-tab]").forEach(b=>{ const active=b.dataset.tab===tab; b.classList.toggle("active",active); if(active)b.setAttribute("aria-current","page"); else b.removeAttribute("aria-current"); });
+  TABS.forEach(t=>el(t+"View").classList.toggle("hidden",t!==tab));
+  document.querySelector(".price-refresh").classList.toggle("hidden",tab==="installments");
+  render();
+}
 function render(){ if(ui.tab==="alloc"||ui.tab==="strategy") renderAlloc(ui.tab); if(ui.tab==="ledger") renderLedger(); if(ui.tab==="savings") renderSavings(); if(ui.tab==="installments") renderInstallments(); }
 // 시세·동기화로 다시 그릴 때 입력 중인 칸이 있으면 미룬다(쓰던 값이 지워지지 않게)
-let redrawLater = false;
-function redrawIdle(){ const a=document.activeElement; if(a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)&&!a.closest("dialog")){ redrawLater=true; return; } redrawLater=false; render(); }
+let redrawLater = false, allocTotalSaving = false, allocIndexGesture = null;
+let canceledAllocIndexPointer=null;
+const isAssetEditor=element=>element&&/^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName)&&!element.closest("dialog");
+function redrawIdle(){
+  if(allocTotalSaving)return; // the edit schedules its own redraw after focus moves
+  const active=document.activeElement;
+  if(isAssetEditor(active)||(ui.tab==="alloc"&&allocIndexGesture)){ redrawLater=true; return; }
+  redrawLater=false;
+  const refocusIndex=ui.tab==="alloc"&&active?.matches?.("button.alloc-index-pill");
+  render();
+  if(refocusIndex)el("allocView").querySelector("button.alloc-index-pill")?.focus({preventScroll:true});
+}
 document.addEventListener("focusout",()=>setTimeout(()=>{ if(redrawLater) redrawIdle(); },0));
+// 네이티브 click이 끝날 때까지 같은 버튼을 유지한다. hit test는 터치의 암묵 캡처와 무관한 실제 해제 위치다.
+function releaseAllocIndexGesture(e){
+  const gesture=allocIndexGesture;
+  if(!gesture||gesture.ending)return;
+  if(e.type!=="blur"){
+    if(gesture.kind==="key"?e.type!=="keyup"||e.key!==" ":e.pointerId!==gesture.id)return;
+  }
+  gesture.ending=true;
+  gesture.canceled=e.type==="blur"||e.type==="pointercancel"||
+    (e.type==="pointerup"&&!gesture.button.contains(document.elementFromPoint(e.clientX,e.clientY)));
+  // 지연된 터치 click의 대상은 재렌더 뒤의 새 버튼일 수도 있어 포인터 ID로 취소를 기억한다.
+  if(gesture.kind==="pointer"&&gesture.canceled)canceledAllocIndexPointer=gesture.id;
+  // 터치 click은 pointerup 뒤 별도 태스크에서 오기도 한다. 클릭이 없을 때만 대기 상한을 쓴다.
+  setTimeout(()=>finishAllocIndexGesture(gesture),gesture.touch&&!gesture.canceled?400:0);
+}
+function finishAllocIndexGesture(gesture){
+  if(allocIndexGesture!==gesture)return;
+  allocIndexGesture=null;
+  if(redrawLater)setTimeout(()=>{if(redrawLater)redrawIdle();},0);
+}
+document.addEventListener("pointerup",releaseAllocIndexGesture,true);
+document.addEventListener("pointercancel",releaseAllocIndexGesture,true);
+document.addEventListener("keyup",releaseAllocIndexGesture,true);
+addEventListener("blur",releaseAllocIndexGesture);
 // 칸 공통: 바뀌면 set(값, 칸) → false가 아니면 저장 → 다시 그림
 const onChange = (sel, section, set) => all(sel).forEach(x=>x.onchange=()=>{ if(!x.validity.valid)return; if(set(x.value,x)!==false) saveSection(section); render(); });
 function emptyCard(title, text, button){ return `<div class="card empty assets-empty"><h2>${title}</h2><p>${text}</p>${button}</div>`; }
@@ -228,6 +271,68 @@ function allocFuturesCard(f){
     <div class="group-sub"><small class="group-target">${escA(holdings.join(" · "))}</small><span class="group-profit">${result}</span></div>
   </div></section>`;
 }
+// 조각 좌표는 검증된 수익률로 계산한다. 화면 설정만 바꾸며 금액·막대·키보드 포커스는 그대로 둔다.
+function allocIndexDisplay(index, gap){
+  const name=index.key==="sp500"?"S&P 500":"금", value=gap?index.diff:index.monthly;
+  const rounded=Math.abs(value)<.005?0:value, unit=gap?"%p":"%";
+  const amount=Math.abs(rounded);
+  const full=`${rounded<0?"−":rounded>0?"+":""}${pct2(amount).slice(0,-1)}${unit}`;
+  // 아주 큰 값은 막대 자리를 모두 차지하지 않도록 축약하고, 정확한 소수 둘째 자리 값은 그대로 전한다.
+  const text=amount>=1e9?`${rounded<0?"−":"+"}${amount.toExponential(2)}${unit}`:full;
+  const label=gap?`내 수익률과 ${name} 차이 ${full}, 누르면 지수 수익률 표시`
+    :`${name} 이번 달 ${full}${index.diff===null?"":", 누르면 내 수익률과의 차이 표시"}`;
+  // 62px 숫자 칸은 두 자리 %p까지만 자간을 좁힌다. 더 긴 값은 줄이지 않고 칸을 확보한다.
+  const compact=gap&&text.length===8&&amount<100?" compact":"";
+  return {name,text,label,full,style:profitColorA(rounded)+compact};
+}
+function allocIndexHtml(index, mine){
+  const enabled=index.diff!==null, gap=enabled&&ui.allocIndexGap===true;
+  const display=allocIndexDisplay(index,gap), bar=allocBenchmarkSegments(mine,index.monthly);
+  const tag=enabled?"button":"div";
+  const control=enabled?` type="button" aria-pressed="${gap}" aria-label="${escA(display.label)}"`:"";
+  const reserve=(enabled?[allocIndexDisplay(index,false),allocIndexDisplay(index,true)]:[display])
+    .map(x=>`<span class="alloc-index-reserve ${x.style}" aria-hidden="true">${escA(x.text)}</span>`).join("");
+  const pieces=bar.segments.map(({kind,left,width})=>`<i class="alloc-index-piece ${kind}" style="left:${left.toFixed(3)}%;width:${width.toFixed(3)}%"></i>`).join("");
+  const zero=bar.zero===null?"":`<i class="alloc-index-zero" style="left:${bar.zero.toFixed(3)}%"></i>`;
+  return `<${tag} class="alloc-index-pill"${control}><span class="alloc-index-name">${escA(display.name)}</span><span class="alloc-index-track" aria-hidden="true">${pieces}${zero}</span><span class="alloc-index-numbers">${reserve}<b class="alloc-index-value ${display.style}"${display.text===display.full?"":` title="${escA(display.full)}"`}>${escA(display.text)}</b></span></${tag}>`;
+}
+function bindAllocIndex(view,index){
+  const button=index&&index.diff!==null?view.querySelector("button.alloc-index-pill"):null;
+  if(!button)return;
+  const activeEditor=()=>{
+    const active=document.activeElement;
+    return isAssetEditor(active)&&view.contains(active)?active:null;
+  };
+  button.onpointerdown=e=>{
+    if(e.button!==0||e.isPrimary===false)return;
+    canceledAllocIndexPointer=null;
+    allocIndexGesture={kind:"pointer",id:e.pointerId,button,touch:e.pointerType==="touch"};
+    // click이 먼저 실행되어야 이후 편집 저장이 이 버튼을 바꿔도 토글을 잃지 않는다.
+    if(activeEditor())e.preventDefault();
+  };
+  button.onkeydown=e=>{
+    if(e.key===" "&&!e.repeat)allocIndexGesture={kind:"key",button};
+  };
+  button.onblur=()=>{
+    if(allocIndexGesture?.button===button&&allocIndexGesture.kind==="key")releaseAllocIndexGesture({type:"blur"});
+  };
+  button.onclick=e=>{
+    if(e?.detail>0&&canceledAllocIndexPointer!==null&&(e.pointerId==null||e.pointerId===canceledAllocIndexPointer))return;
+    const gesture=allocIndexGesture?.button===button?allocIndexGesture:null;
+    const editor=activeEditor();
+    const gap=ui.allocIndexGap!==true;
+    setUi({allocIndexGap:gap});
+    const display=allocIndexDisplay(index,gap), value=button.querySelector(".alloc-index-value");
+    button.setAttribute("aria-pressed",String(gap));
+    button.setAttribute("aria-label",display.label);
+    value.textContent=display.text;
+    value.className=`alloc-index-value ${display.style}`;
+    if(value.setAttribute&&display.text!==display.full)value.setAttribute("title",display.full);
+    else value.removeAttribute?.("title");
+    if(gesture)finishAllocIndexGesture(gesture);
+    editor?.blur();
+  };
+}
 function renderAlloc(tab="alloc"){
   const a=doc.allocation, view=el(tab+"View"), strategy=tab==="strategy";
   el((strategy?"alloc":"strategy")+"View").innerHTML=""; // 같은 입력칸 id가 두 화면에 남지 않게
@@ -240,6 +345,11 @@ function renderAlloc(tab="alloc"){
   const futureCard=allocFuturesCard(futures);
   const hasKrwBtcAverage=[...profits.items.values()].some(p=>p.currentPriceKRW!==undefined),profitTotal=profitTotalA(profits,s.fx,futures,s.base);
   const profitRateBasis="손익률은 기준 총자산 대비입니다.";
+  const hasBenchmarkLoader=!strategy&&typeof loadSp500==="function"&&typeof loadGold==="function";
+  if(hasBenchmarkLoader){loadSp500();loadGold();}
+  const index=hasBenchmarkLoader&&ledgerBenchmarksReady()&&profitTotal.eligible>0?allocBenchmarkComparison(sp500Data,goldData,profitTotal.assetRate,allocProfitMonth):null;
+  const indexHint=index?`<br>지수는 올해 누적이 더 높은 쪽의 이번 달 수익률 · ${Number(index.date.slice(5,7))}/1~${Number(index.date.slice(5,7))}/${Number(index.date.slice(8))} 종가${index.diff===null?"":"<br>지수 칸을 누르면 지수와의 차이(%p)로 바뀝니다"}`
+    :profitTotal.eligible>0?"<br>지수 자료 반영 전":"";
   const futureIncluded=futures&&!futures.reason;
   const futuresHint=futures?`${futures.reason?"<br>달러선물은 손익 계산 전이라 이번 합계에서 빠짐":""}
     <span id="allocFuturesMarginCheck"${futures.check?"":" hidden"}><br><span>${escA(futures.check||"")}</span></span>`:"";
@@ -427,7 +537,7 @@ function renderAlloc(tab="alloc"){
       <small class="alloc-total-hint" id="allocTotalHint">억·만원으로 입력 · 숫자만 넣으면 만원 · 비우면 종목 + 현금 합계 기준</small>
       ${regionBar}
       <p class="alloc-summary-note"><span>종목 + 현금 합계 ${man(s.grand)} · ${totalGap}</span><span>시세 반영 ${live} / ${count}개 · ${usd?`달러 $${nf2.format(usd)} · ${fxText}`:fxNote}</span></p></section>
-    ${strategy?"":`<section class="card alloc-profit" aria-label="보유 평가손익 합계"><div class="alloc-profit-head"><h2>보유 평가손익</h2><span>${futureIncluded?"원화 합산 · 달러선물 포함":hasKrwBtcAverage?"원화 합산 · 평균매수가 통화 기준":"원화 합산 · 환차손익 제외"}</span></div><div class="alloc-profit-totals">${profitTotal.eligible||profitTotal.missingFx?`<span class="alloc-profit-label">원화 합계</span><div class="alloc-profit-values"><strong class="${profitColorA(profitTotal.profit)}">${profitTotal.missingFx?"환율 대기":profitMoneyA(profitTotal.profit,"KRW",true)}</strong><div class="alloc-profit-rate"><span class="sr-only">총자산 대비</span>${profitTotalRateA(profitTotal.assetRate)}</div></div>`:'<p class="hint">종목별 평균매수가와 보유 수량을 입력하면 합산 손익을 확인할 수 있습니다.</p>'}</div><p class="hint">${profitRateBasis}<br>계산 가능 ${profitTotal.eligible} / 보유 ${profitTotal.count}개 · 평균매수가·수량·현재가가 있는 종목만 합산${profitTotal.missingFx?"<br>달러 보유를 환산할 환율이 없어 전체 원화 합계와 손익률을 기다립니다.":profits.currencies.has("USD")?`<br>달러 손익은 현재 환율 ${nf2.format(s.fx)}원으로 환산${hasKrwBtcAverage?" · 달러 평균가 보유의 환차손익 제외":""}`:""}${hasKrwBtcAverage?"<br>원화 평균매수가 비트코인은 달러 시세 × 현재 환율로 계산":""}${futuresHint}</p></section>`}
+    ${strategy?"":`<section class="card alloc-profit" aria-label="보유 평가손익 합계"><div class="alloc-profit-head"><h2>보유 평가손익</h2><span>${futureIncluded?"원화 합산 · 달러선물 포함":hasKrwBtcAverage?"원화 합산 · 평균매수가 통화 기준":"원화 합산 · 환차손익 제외"}</span></div><div class="alloc-profit-totals">${profitTotal.eligible||profitTotal.missingFx?`<span class="alloc-profit-label">원화 합계</span><div class="alloc-profit-values"><strong class="${profitColorA(profitTotal.profit)}">${profitTotal.missingFx?"환율 대기":profitMoneyA(profitTotal.profit,"KRW",true)}</strong><div class="alloc-profit-rate"><span class="sr-only">총자산 대비</span>${profitTotalRateA(profitTotal.assetRate)}</div></div>`:'<p class="hint">종목별 평균매수가와 보유 수량을 입력하면 합산 손익을 확인할 수 있습니다.</p>'}</div>${index?allocIndexHtml(index,profitTotal.assetRate):""}<p class="hint">${profitRateBasis}${indexHint}<br>계산 가능 ${profitTotal.eligible} / 보유 ${profitTotal.count}개 · 평균매수가·수량·현재가가 있는 종목만 합산${profitTotal.missingFx?"<br>달러 보유를 환산할 환율이 없어 전체 원화 합계와 손익률을 기다립니다.":profits.currencies.has("USD")?`<br>달러 손익은 현재 환율 ${nf2.format(s.fx)}원으로 환산${hasKrwBtcAverage?" · 달러 평균가 보유의 환차손익 제외":""}`:""}${hasKrwBtcAverage?"<br>원화 평균매수가 비트코인은 달러 시세 × 현재 환율로 계산":""}${futuresHint}</p></section>`}
     ${strategy?`<div class="section-heading"><h2>배분 개요</h2><span>지역별 합계와 목표 · 목표 합계 ${pc(s.regions.some(r=>r.target!==null)?s.regions.reduce((n,r)=>n+(r.target??0),0):null)}</span><button class="btn mini" type="button" id="addClass">＋ 분류</button></div>
     <div class="region-grid">${regionCards||`<div class="card empty">분류가 없습니다</div>`}</div>
     <p class="footnote">목표 비중은 자산 배분의 종목에서 수정하면 소분류·그룹·분류에 자동 합산됩니다. 모든 목표 비중은 기준 총자산 대비입니다. 하위 목표가 하나라도 있으면 그 합계를 쓰고, 전부 비어 있으면 직접 입력한 목표를 씁니다. 목표 없는 종목 ${a.groups.reduce((n,g)=>n+g.items.filter(it=>finite(it.target)===null).length,0)}개.</p>`:`<div class="section-heading"><h2>종목별</h2><span>그룹 ${a.groups.length}개 · 종목 ${count+(futures?1:0)}개</span><div class="alloc-actions"><button class="btn mini" type="button" id="clearAllocDone" title="검색 결과와 관계없이 모든 종목의 점검완료를 해제합니다."${reviewed?"":" disabled"}>점검완료 일괄해제</button><button class="btn mini" type="button" id="addGroup">＋ 그룹</button></div></div>
@@ -439,6 +549,7 @@ function renderAlloc(tab="alloc"){
     <section class="card cash-card"><div class="cash-total">${foldButton("cash","allocCashBody","현금 상세",`<span>합계</span><b><span>${man(s.cash)}</span><small class="cash-pct" title="기준 총자산 대비 비중">(${cashPct})</small></b>`)}</div><div class="alloc-fold-body" id="allocCashBody"${allocOpenCards.has("cash")?"":" hidden"}>${cashRows||`<p class="group-empty">현금 항목 없음</p>`}</div></section>
     <p class="footnote">금액은 만원 단위, 비중은 기준 총자산 대비입니다. 종목 이름을 눌러 목표를 수정하세요. 체크는 점검을 끝냈다는 직접 표시입니다. 달러선물 증거금은 비중·합계에 넣지 않고, 이번 달 손익만 보유 평가손익 합계에 더합니다.<br>${profitRateBasis}</p>`}
     <section class="card panel memo assets-memo"><div class="memo-head"><h2>${strategy?'<label for="allocMemo">배분 메모</label>':foldButton("memo","allocMemoBody","배분 메모","<span>배분 메모</span>")}</h2></div><div class="alloc-fold-body" id="allocMemoBody"${strategy||allocOpenCards.has("memo")?"":" hidden"}><textarea id="allocMemo" aria-label="배분 메모" maxlength="4000">${escA(a.memo||"")}</textarea></div></section>`;
+  bindAllocIndex(view,index);
   view.querySelectorAll("[data-alloc-fold]").forEach(button=>{
     // 입력 저장으로 화면이 다시 그려져 클릭이 사라지지 않게, 접힘을 먼저 바꾼 뒤 포커스를 옮긴다.
     // 터치·마우스(e.detail>0)로 누르면 초점을 옮기지 않는다. 옮기면 키보드 초점 테두리가 남는다.
@@ -471,7 +582,22 @@ function renderAlloc(tab="alloc"){
   totalInput.oninput=()=>{totalInput.setCustomValidity("");totalInput.parentNode.dataset.value=totalInput.value||totalPlaceholder;};
   totalInput.onchange=()=>{const n=parseAllocationTotal(totalInput.value);
     if(Number.isNaN(n)){totalInput.setCustomValidity("0 이상의 금액을 억·만원 단위로 입력하세요. 숫자만 넣으면 만원입니다.");totalInput.reportValidity();return;}
-    const next=plus(n);if(next!==(doc.allocation.total??null)){doc.allocation.total=next;saveSection("allocation");}render();};
+    const next=plus(n);
+    if(next!==(doc.allocation.total??null)){
+      doc.allocation.total=next;
+      allocTotalSaving=!strategy;
+      try{saveSection("allocation");}finally{allocTotalSaving=false;}
+    }
+    if(strategy){render();return;}
+    setTimeout(()=>{
+      if(ui.tab!=="alloc")return;
+      const nextFocus=document.activeElement?.id;
+      // If still editing, typing must not be overwritten. Otherwise redraw after the native focus/click transition.
+      redrawIdle();
+      if(!redrawLater&&nextFocus&&document.activeElement?.id!==nextFocus)
+        document.getElementById(nextFocus)?.focus({preventScroll:true});
+    },0);
+  };
   totalInput.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();totalInput.blur();}if(e.key==="Escape"){e.preventDefault();render();}};
   onChange("#allocMemo","allocation",v=>{a.memo=v;});
   onChange("[data-done]","allocation",(v,x)=>{const it=findItem(x.dataset.done)?.it;if(!it)return false;if(x.checked)it.done=true;else delete it.done;});

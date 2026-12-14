@@ -111,6 +111,24 @@
 .alloc-profit-label{font-size:11px;color:var(--text-3)}
 .alloc-profit-values strong{font-size:21px;letter-spacing:-.03em;white-space:nowrap}
 .alloc-profit-rate{font-size:14px;white-space:nowrap}
+.alloc-index-pill{--index-bg:rgba(0,0,0,.04);--index-pressed:rgba(0,0,0,.08);--index-track:rgba(0,0,0,.07);position:relative;display:grid;grid-template-columns:49.5px minmax(18px,1fr) minmax(62px,max-content);align-items:center;gap:8px;box-sizing:border-box;width:230px;max-width:100%;margin:10px 0 0;padding:5px 12px;border:1px solid transparent;border-radius:999px;background:var(--index-bg);font:inherit;font-variant-numeric:tabular-nums;text-align:left;color:var(--text)}
+:root[data-theme=dark] .alloc-index-pill{--index-bg:rgba(255,255,255,.045);--index-pressed:rgba(255,255,255,.09);--index-track:rgba(255,255,255,.06)}
+button.alloc-index-pill{cursor:pointer;touch-action:manipulation}button.alloc-index-pill[aria-pressed=true]{background:var(--index-pressed)}
+button.alloc-index-pill::before{content:"";position:absolute;inset:-7px 0}
+button.alloc-index-pill:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.alloc-index-name{font-size:11.5px;font-weight:600;color:var(--text-2);white-space:nowrap}
+/* 둘 중 긴 숫자의 폭을 미리 잡아 전환해도 막대가 움직이지 않는다. */
+.alloc-index-numbers{display:grid;font-size:13px;font-weight:700;text-align:right;white-space:nowrap}
+.alloc-index-numbers>*{grid-area:1/1;font-weight:inherit}
+.alloc-index-reserve{visibility:hidden}
+.alloc-index-numbers>.compact{letter-spacing:-1.15px}
+.alloc-index-track{position:relative;height:5px;border-radius:4px;background:var(--index-track)}
+.alloc-index-piece{position:absolute;top:0;bottom:0;border-radius:4px}
+.alloc-index-piece.gain{background:color-mix(in srgb,var(--danger) 45%,transparent)}
+.alloc-index-piece.loss{background:color-mix(in srgb,var(--accent) 45%,transparent)}
+.alloc-index-piece.ahead{background:repeating-linear-gradient(-45deg,var(--danger) 0 3px,rgba(0,0,0,.6) 3px 5px)}
+.alloc-index-piece.behind{background:repeating-linear-gradient(-45deg,var(--accent) 0 3px,rgba(0,0,0,.6) 3px 5px)}
+.alloc-index-zero{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;background:var(--text-3);border-radius:1px}
 .alloc-profit>.hint{margin:10px 0 0;font-size:11px}.alloc-profit-totals>.hint{margin:0}
 .average-price-label{color:var(--text-2);font-size:12.5px;font-weight:600}.average-price-inputs{display:flex;align-items:center;gap:8px}.average-price-inputs>input{min-width:0;min-height:44px}.average-price-inputs>select{width:auto;flex-shrink:0;min-height:44px}
 .item-profit-preview{padding:12px 14px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--surface-2)}.average-price-holding{display:flex;flex-wrap:wrap;gap:6px 20px;font-size:12px;color:var(--text-3)}.average-price-holding>span{display:flex;align-items:baseline;gap:8px}.average-price-holding b{color:var(--text);font-weight:500;text-align:right}

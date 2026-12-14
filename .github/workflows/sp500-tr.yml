@@ -1,10 +1,12 @@
-name: S&P 500 Total Return 월말 자료 갱신
-# 월별 손익의 S&P 500 비교용 연말·월말 종가만 공개 자료로 기록한다(scripts/collect-sp500.cjs). Secrets·개인 기록을 쓰지 않는다.
+name: S&P 500 Total Return 종가 자료 갱신
+# 월별 손익의 S&P 500 비교용 연말·월말과 최근 거래일 종가를 공개 자료로 기록한다(scripts/collect-sp500.cjs). Secrets·개인 기록을 쓰지 않는다.
 on:
   schedule:
     # 매월 26~31일·1~7일 UTC 22:40(뉴욕 장 마감 뒤 17~18시대, 한국시간 다음날 07:40). 그달 마지막 평일 장 마감 뒤나 주말로 끝나는 달의 마지막 금요일 뒤면
-    # 다음 달을 기다리지 않고 그달 말 종가를 기록한다(scripts/month-close.cjs). 1~7일은 실패·늦은 정정 재시도이며 새 월말 종가가 있을 때만 커밋한다.
+    # 다음 달을 기다리지 않고 그달 말 종가를 기록한다(scripts/month-close.cjs). 1~7일은 실패·늦은 정정 재시도다.
     - cron: '40 22 1-7,26-31 * *'
+    # 평일 최근 종가도 같은 검증을 거쳐 기록한다. 공개 JSON이 달라질 때만 커밋한다.
+    - cron: '40 22 * * 1-5'
   push:
     branches: [main]
     paths:
@@ -66,7 +68,7 @@ jobs:
             git config user.name github-actions[bot]
             git config user.email 41898282+github-actions[bot]@users.noreply.github.com
             git add data/sp500-tr.json
-            git commit -m 'S&P 500 Total Return 월말 종가 갱신'
+            git commit -m 'S&P 500 Total Return 종가 자료 갱신'
             git pull --rebase origin main
             git push origin HEAD:main
             echo "changed=true" >> "$GITHUB_OUTPUT"

@@ -1,9 +1,9 @@
-// GLDM(SPDR Gold MiniShares, 보수 0.10%) 달러 종가에서 연말·월말 값만 data/gold-etf.json에 기록한다.
+// GLDM(SPDR Gold MiniShares, 보수 0.10%) 달러 종가에서 연말·월말 값과 최근 거래일 종가를 data/gold-etf.json에 기록한다.
 // 개인 기록·토큰·Secrets를 읽지 않는다. 사용: node scripts/collect-gold.cjs [--dry-run]
 const fs=require('node:fs');
 const path=require('node:path');
-const {GOLD_LBMA_YEAR_END,GOLD_ETF_YEAR_END}=require('../js/ledger-benchmark.js');
-const {closedMonthCutoff}=require('./month-close.cjs');
+const {GOLD_LBMA_YEAR_END,GOLD_ETF_YEAR_END,cleanGoldData}=require('../js/ledger-benchmark.js');
+const {CLOSE_HOUR,closedMonthCutoff}=require('./month-close.cjs');
 
 const OUT=path.join(__dirname,'../data/gold-etf.json');
 const SYMBOL='GLDM';
@@ -22,8 +22,17 @@ function parseChart(payload){
   const times=result.timestamp, closes=result.indicators?.quote?.[0]?.close;
   if(!Array.isArray(times)||!Array.isArray(closes)||times.length!==closes.length||!times.length)throw Error('invalid-response');
   const byDate=new Map();
-  times.forEach((t,i)=>{const v=closes[i];if(Number.isFinite(t)&&typeof v==='number'&&Number.isFinite(v)&&v>0)byDate.set(dateIn(t,zone),Math.round(v*100)/100);});
+  times.forEach((t,i)=>{const v=closes[i];if(!Number.isFinite(t)||typeof v!=='number'||!Number.isFinite(v)||v<=0)return;
+    const close=Math.round(v*100)/100;
+    if(Number.isFinite(close)&&close>0)byDate.set(dateIn(t,zone),close);});
   return {zone,points:[...byDate].sort(([a],[b])=>a.localeCompare(b)).map(([date,close])=>({date,close}))};
+}
+// 최근 일별 종가는 대조할 공표치가 없다(계열·통화·양수만 확인). Yahoo의 장중 당일 봉은
+// 종가가 아니므로 기존 월말 판정과 같은 장 마감 후 여유를 지난 뒤에만 당일 값을 쓴다.
+function latestTradingClose(points, now, zone){
+  const date=dateIn(now.getTime()/1000,zone);
+  const hour=Number(new Intl.DateTimeFormat('en-CA',{timeZone:zone,hour:'2-digit',hourCycle:'h23'}).format(now));
+  return points.findLast(p=>p.date<date||(p.date===date&&hour>=CLOSE_HOUR));
 }
 const lastDay=(y,m)=>new Date(Date.UTC(y,m,0)).getUTCDate();
 // today는 main이 month-close.cjs의 closedMonthCutoff로 정한 기준일이다(그달 거래가 모두 끝났으면 다음 달 1일).
@@ -34,14 +43,22 @@ const lastDay=(y,m)=>new Date(Date.UTC(y,m,0)).getUTCDate();
 // etfPct·lbmaPct = (그해 말 ÷ 전년 말 − 1) × 100, diff = etfPct − lbmaPct(%p). 반올림 전 차이가 ±5%p를 넘으면 official-mismatch로 기록하지 않는다.
 // LBMA와의 대조는 다른 종목·단위 오류를 막는 느슨한 교차 확인이다. 보수 0.10%와 마지막 런던 PM·뉴욕 종가의 서로 다른 연말 시점은 허용한다.
 // 교차 확인할 해의 종가가 빠져도 기록하지 않는다.
-function summarize(points, today){
+function summarize(points, today, latest){
   const thisYear=Number(today.slice(0,4)), thisMonth=today.slice(0,7), last=new Map();
   for(const p of points){last.set(p.date.slice(0,4),p);last.set(p.date.slice(0,7),p);}
   const complete=(p,y,m)=>p.date.startsWith(`${y}-${String(m).padStart(2,'0')}-`)&&Number(p.date.slice(8,10))>=lastDay(y,m)-4;
   const yearEnd=[], monthEnd=[];
+  const requireMonth=ym=>{
+    const p=last.get(ym), [year,month]=ym.split('-').map(Number);
+    if(!p||!complete(p,year,month))throw Error(`incomplete-month-${ym}`);
+    return {ym,...p};
+  };
+  // 수집 범위는 올해 1월보다 앞서 시작한다. 끝난 달이 통째로 빠져도 건너뛰지 않는다.
+  // 12월 마지막 거래 뒤 기준일이 1월로 넘어가도, latest가 12월인 동안은 11월 종가가 필요하다.
+  if(latest?.date.startsWith(`${thisYear-1}-12-`))monthEnd.push(requireMonth(`${thisYear-1}-11`));
+  for(let m=1;m<Number(thisMonth.slice(5));m++)monthEnd.push(requireMonth(`${thisYear}-${String(m).padStart(2,'0')}`));
   for(const [key,p] of last){
     if(key.length===4&&Number(key)>=2020&&Number(key)<thisYear){if(!complete(p,Number(key),12))throw Error(`incomplete-year-${key}`);yearEnd.push({year:Number(key),...p});}
-    if(key.length===7&&key.startsWith(`${thisYear}-`)&&key<thisMonth){if(!complete(p,thisYear,Number(key.slice(5))))throw Error(`incomplete-month-${key}`);monthEnd.push({ym:key,...p});}
   }
   yearEnd.sort((a,b)=>a.year-b.year);monthEnd.sort((a,b)=>a.ym.localeCompare(b.ym));
   if(!yearEnd.some(y=>y.year===thisYear-1))throw Error('missing-base');
@@ -74,14 +91,26 @@ async function fetchChart(start, now, fetcher=fetch){
 }
 // 같은 종가면 파일을 다시 쓰지 않는다(수집 시각만 바뀌는 커밋을 만들지 않음).
 function nextFile(previous, summary, fetchedAt){
-  const body={...META,verified:summary.verified,yearEnd:summary.yearEnd,monthEnd:summary.monthEnd};
+  // 늦거나 빠진 응답으로 이미 확인한 날짜를 되돌리지 않는다. 날짜가 같은 종가 정정은 허용한다.
+  const old=cleanGoldData(previous), oldLatest=old?.latest;
+  if(oldLatest&&(!summary.latest||summary.latest.date<oldLatest.date))throw Error('latest-date-regressed');
+  const earlier=(date,known)=>known&&date<known&&new Date(`${known}T00:00:00Z`).toJSON()?.slice(0,10)===known;
+  // 새 요약에 있는 기간만 대조해 정상적인 보관 범위 변경을 허용한다.
+  // 같은 기간에 이미 공개한 일별 종가도 연·월말이 그날보다 빠를 수 없다는 근거다.
+  for(const {year,date} of summary.yearEnd)
+    if(earlier(date,old?.yearEnd[year]?.date)||(oldLatest?.date.startsWith(`${year}-12-`)&&date<oldLatest.date))throw Error(`year-end-date-regressed-${year}`);
+  for(const {ym,date} of summary.monthEnd)
+    if(earlier(date,old?.monthEnd[ym]?.date)||(oldLatest?.date.startsWith(`${ym}-`)&&date<oldLatest.date))throw Error(`month-end-date-regressed-${ym}`);
+  const body={...META,fetchedAt,verified:summary.verified,yearEnd:summary.yearEnd,monthEnd:summary.monthEnd,
+    ...(summary.latest?{latest:summary.latest}:{})};
   const same=previous&&JSON.stringify({...previous,fetchedAt:undefined})===JSON.stringify({...body,fetchedAt:undefined});
-  return same?null:{...META,fetchedAt,verified:body.verified,yearEnd:body.yearEnd,monthEnd:body.monthEnd};
+  return same?null:body;
 }
 async function main(argv=process.argv.slice(2), now=new Date(), fetcher=fetch){
   const dry=argv.includes('--dry-run');
   const {zone,points}=parseChart(await fetchChart(rangeStart(),now,fetcher));
-  const summary=summarize(points,closedMonthCutoff(now,zone,points));
+  const latest=latestTradingClose(points,now,zone);
+  const summary={...summarize(points,closedMonthCutoff(now,zone,points),latest),latest};
   let previous=null;try{previous=JSON.parse(fs.readFileSync(OUT,'utf8'));}catch{}
   const file=nextFile(previous,summary,now.toISOString());
   console.log(JSON.stringify({dryRun:dry,changed:!!file,points:points.length,first:points[0]?.date,last:points[points.length-1]?.date,...summary},null,1));

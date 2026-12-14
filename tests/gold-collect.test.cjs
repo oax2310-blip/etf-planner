@@ -5,7 +5,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
 const {parseChart,summarize,rangeStart,fetchChart,nextFile,main}=require('../scripts/collect-gold.cjs');
-const {GOLD_LBMA_YEAR_END,GOLD_ETF_YEAR_END,cleanGoldData}=require('../js/ledger-benchmark.js');
+const {GOLD_LBMA_YEAR_END,GOLD_ETF_YEAR_END,cleanGoldData,benchmarkDailyReturns}=require('../js/ledger-benchmark.js');
 const SCRIPT=path.join(__dirname,'../scripts/collect-gold.cjs'),OUT=path.join(__dirname,'../data/gold-etf.json');
 const round=v=>Math.round(v*100)/100,pct=(a,b)=>(a/b-1)*100;
 const existing=()=>fs.existsSync(OUT)?fs.readFileSync(OUT,'utf8'):null;
@@ -133,7 +133,9 @@ test('HTTP·종목·검증 실패는 기존 자료를 보존하고 CLI는 exitCo
 });
 
 test('새 파일은 검증 후에만 교체하고 쓰기 실패·같은 값·dry-run에는 기존 파일을 유지한다',async()=>{
-  const file=nextFile(null,summarize(parseChart(chart()).points,'2026-10-16'),now.toISOString()),original=JSON.stringify(file),files=new Map([[OUT,original]]),writes=[];
+  const points=parseChart(chart()).points;
+  const file=nextFile(null,{...summarize(points,'2026-10-16'),latest:points.at(-1)},now.toISOString());
+  const original=JSON.stringify(file),files=new Map([[OUT,original]]),writes=[];
   let fail=false;
   const fakeFs={readFileSync:p=>files.get(p),writeFileSync:(p,text)=>{writes.push(p);files.set(p,text);if(fail)throw Error('disk-full');},
     renameSync:(from,to)=>{files.set(to,files.get(from));files.delete(from);},rmSync:p=>files.delete(p)};
@@ -155,4 +157,160 @@ test('10월 31일 토요일처럼 그달 거래가 끝났으면 다음 달을 �
   assert.deepEqual((await run('2026-10-31T22:50:00Z')).monthEnd.at(-1),{ym:'2026-10',date:'2026-10-30',close:round(GOLD_ETF_YEAR_END[2025]*1.1)},'뉴욕 10월 31일 토요일');
   assert.equal((await run('2026-10-30T22:50:00Z')).monthEnd.at(-1).ym,'2026-10','마지막 금요일 장 마감 뒤');
   assert.equal((await run('2026-10-30T19:00:00Z')).monthEnd.at(-1).ym,'2026-09','장중인 마지막 금요일은 기다린다');
+});
+
+
+test('검증된 최신 GLDM 종가만 교체하고 수집 시각만 바뀌거나 공표치 검증이 실패하면 건드리지 않는다',async()=>{
+  const files=new Map(),writes=[];
+  const fakeFs={readFileSync:p=>files.get(p),writeFileSync:(p,data)=>{writes.push(p);files.set(p,data);},
+    renameSync:(from,to)=>{files.set(to,files.get(from));files.delete(from);},rmSync:p=>files.delete(p)};
+  const fakeRequire=name=>name==='node:fs'?fakeFs:name==='node:path'?path:name==='./month-close.cjs'?require('../scripts/month-close.cjs'):require('../js/ledger-benchmark.js');
+  const ctx=vm.createContext({require:fakeRequire,module:{exports:{}},__dirname:path.dirname(SCRIPT),console:{log(){}},AbortSignal,Date,Intl,process:{argv:[]}});
+  vm.runInContext(fs.readFileSync(SCRIPT,'utf8'),ctx);
+  const run=(iso,payload)=>ctx.module.exports.main([],new Date(iso),async()=>({ok:true,json:async()=>payload}));
+  const updated=chart('2020-12-01','2026-10-16',p=>{
+    const c=p.chart.result[0].indicators.quote[0].close;c[c.length-1]=75.987;return p;
+  });
+  await run('2026-10-16T20:59:59Z',updated);
+  const first=JSON.parse(files.get(OUT));
+  assert.equal(first.schemaVersion,1);assert.deepEqual(first.latest,{date:'2026-10-15',close:round(GOLD_ETF_YEAR_END[2025]*1.1)});
+  await run('2026-10-16T21:00:00Z',updated);
+  const after=JSON.parse(files.get(OUT));
+  assert.deepEqual(after.latest,{date:'2026-10-16',close:75.99});
+  for(const k of ['monthEnd','yearEnd','verified'])assert.deepEqual(after[k],first[k]);
+  await run('2026-10-16T22:50:00Z',updated);assert.equal(writes.length,2);
+  const invalid=structuredClone(updated),bad=invalid.chart.result[0].indicators.quote[0].close;
+  for(let i=0;i<bad.length;i++)if(bad[i]===GOLD_ETF_YEAR_END[2025])bad[i]*=2;
+  bad[bad.length-1]=76;
+  const before=files.get(OUT);
+  await assert.rejects(run('2026-10-16T23:00:00Z',invalid),/official-mismatch-close-2025/);
+  assert.equal(writes.length,2);assert.equal(files.get(OUT),before);
+});
+
+
+// 실제 수집기 main에 가짜 Yahoo 응답과 메모리 파일만 연결한다.
+function publicFileFixture(){
+  const script=path.join(__dirname,'../scripts/collect-gold.cjs'),files=new Map(),writes=[];
+  const fileSystem={readFileSync:p=>files.get(p),writeFileSync:(p,data)=>{writes.push(p);files.set(p,data);},
+    renameSync:(from,to)=>{files.set(to,files.get(from));files.delete(from);},rmSync:p=>files.delete(p)};
+  const requireFixture=name=>name==='node:fs'?fileSystem:name==='node:path'?path:name==='./month-close.cjs'?require('../scripts/month-close.cjs'):require('../js/ledger-benchmark.js');
+  const ctx=vm.createContext({require:requireFixture,module:{exports:{}},__dirname:path.dirname(script),console:{log(){}},AbortSignal,Date,Intl,process:{argv:[]}});
+  vm.runInContext(fs.readFileSync(script,'utf8'),ctx);
+  return {run:(iso,payload)=>ctx.module.exports.main([],new Date(iso),async()=>({ok:true,json:async()=>payload})),
+    text:()=>files.get(OUT),count:()=>writes.length,seed:data=>files.set(OUT,JSON.stringify(data))};
+}
+function omitCloses(payload, omit){
+  const r=payload.chart.result[0],q=r.indicators.quote[0];
+  q.close=q.close.map((v,i)=>omit(new Date(r.timestamp[i]*1000).toISOString().slice(0,10))?null:v);
+  return payload;
+}
+
+test('연말 경계의 11월 기준은 12월 종가 표시 동안만 남기고 1월 거래일에 평소대로 보관한다',async()=>{
+  const f=publicFileFixture();
+  const through=(date)=>chart('2020-12-01',date,p=>{
+    const r=p.chart.result[0],q=r.indicators.quote[0];
+    q.close=q.close.map((v,i)=>{const day=new Date(r.timestamp[i]*1000).toISOString().slice(0,7);return day==='2026-12'?v*1.04:v;});
+    return p;
+  });
+  const december=through('2026-12-31');
+  await f.run('2026-12-31T21:59:59Z',december);
+  assert.equal(JSON.parse(f.text()).latest.date,'2026-12-30','당일 종가 대기 중에는 기존 월말 보관 범위');
+  assert.equal(JSON.parse(f.text()).monthEnd.at(-1).ym,'2026-11');
+  await f.run('2026-12-31T22:50:00Z',december);
+  const last=JSON.parse(f.text());
+  assert.equal(last.latest.date,'2026-12-31');
+  assert.deepEqual(last.monthEnd.map(p=>p.ym),['2026-11'],'새해 기준일이어도 12월 대비에 필요한 전월만 남김');
+  const decRate=benchmarkDailyReturns(cleanGoldData(last),'gold');
+  assert.equal(decRate.monthly,(last.latest.close/last.monthEnd[0].close-1)*100);
+  const before=f.text();
+  await f.run('2027-01-01T22:50:00Z',december);
+  assert.equal(f.text(),before,'1월 휴장일의 동일 12월 종가와 기준의 파일 보존');
+  const january=omitCloses(through('2027-01-04'),d=>d==='2027-01-01');
+  await f.run('2027-01-04T22:50:00Z',january);
+  const first=JSON.parse(f.text());
+  assert.equal(first.latest.date,'2027-01-04');assert.deepEqual(first.monthEnd,[]);
+  const base=first.yearEnd.find(p=>p.year===2026);
+  assert.deepEqual([base.date,base.close],[last.latest.date,last.latest.close]);
+  assert.equal(benchmarkDailyReturns(cleanGoldData(first),'gold').monthly,(first.latest.close/base.close-1)*100);
+});
+
+test('최신 날짜 후퇴를 막으면서 같은 날 종가 정정은 받는다',async()=>{
+  const f=publicFileFixture(),original=chart();
+  await f.run('2026-10-15T22:50:00Z',original);
+  const old=f.text(),n=f.count();assert.equal(JSON.parse(old).latest.date,'2026-10-15');
+  const stale=omitCloses(chart('2020-12-01','2026-10-16'),d=>d>='2026-10-15');
+  await assert.rejects(f.run('2026-10-16T22:50:00Z',stale),/latest-date-regressed/);
+  assert.equal(f.text(),old);assert.equal(f.count(),n);
+  const corrected=structuredClone(original),closes=corrected.chart.result[0].indicators.quote[0].close;
+  closes[closes.length-1]+=1;
+  await f.run('2026-10-16T22:50:00Z',corrected);
+  assert.equal(JSON.parse(f.text()).latest.date,'2026-10-15');
+  assert.equal(JSON.parse(f.text()).latest.close,JSON.parse(old).latest.close+1);
+});
+
+test('완료된 월 통째 누락은 월말과 최신 종가 모두 갱신하지 않는다',async()=>{
+  const f=publicFileFixture();
+  await f.run('2026-10-15T22:50:00Z',chart());
+  const old=f.text(),n=f.count();
+  const complete=chart('2020-12-01','2026-10-16');
+  for(const month of ['2026-07','2026-09']){
+    const missing=omitCloses(structuredClone(complete),d=>d.startsWith(`${month}-`));
+    await assert.rejects(f.run('2026-10-16T22:50:00Z',missing),new RegExp(`incomplete-month-${month}`));
+    assert.equal(f.text(),old);assert.equal(f.count(),n);
+  }
+  assert.equal(JSON.parse(old).monthEnd.at(-1).ym,'2026-09');
+});
+
+
+function correctClose(payload, date){
+  const r=payload.chart.result[0], i=r.timestamp.findIndex(t=>new Date(t*1000).toISOString().startsWith(date));
+  r.indicators.quote[0].close[i]+=1;
+  return payload;
+}
+
+test('게시한 연말 날짜가 후퇴하면 새 1월 종가가 있어도 그대로 두고 같은 날 정정은 받는다',async()=>{
+  const f=publicFileFixture(), dec='2026-12-31',jan='2027-01-04',yearEnd=file=>file.yearEnd.find(p=>p.year===2026);
+  await f.run(`${dec}T22:50:00Z`,chart('2020-12-01',dec));
+  const legacy=JSON.parse(f.text());assert.equal(yearEnd(legacy).date,dec);delete legacy.latest;f.seed(legacy);
+  const old=f.text(),n=f.count();
+  const next=omitCloses(chart('2020-12-01',jan),d=>d==='2027-01-01');
+  const stale=omitCloses(structuredClone(next),d=>d===dec);
+  await assert.rejects(f.run(`${jan}T22:50:00Z`,stale),/year-end-date-regressed-2026/);
+  assert.equal(f.text(),old);assert.equal(f.count(),n);
+  await f.run(`${jan}T22:50:00Z`,correctClose(next,dec));
+  const first=JSON.parse(f.text());assert.equal(first.latest.date,jan);assert.deepEqual(first.monthEnd,[]);
+  assert.deepEqual(yearEnd(first),{year:2026,date:dec,close:yearEnd(legacy).close+1});
+  assert.equal(benchmarkDailyReturns(cleanGoldData(first),'gold').monthly,(first.latest.close/yearEnd(first).close-1)*100);
+});
+
+test('게시한 월말 날짜가 후퇴하면 새 11월 종가가 있어도 그대로 두고 같은 날 정정은 받는다',async()=>{
+  const f=publicFileFixture(),oct='2026-10-30',nov='2026-11-02',monthEnd=file=>file.monthEnd.find(p=>p.ym==='2026-10');
+  await f.run(`${oct}T22:50:00Z`,chart('2020-12-01',oct));
+  const legacy=JSON.parse(f.text());assert.equal(monthEnd(legacy).date,oct);delete legacy.latest;f.seed(legacy);
+  const old=f.text(),n=f.count(),next=chart('2020-12-01',nov);
+  const stale=omitCloses(structuredClone(next),d=>d===oct);
+  await assert.rejects(f.run(`${nov}T22:50:00Z`,stale),/month-end-date-regressed-2026-10/);
+  assert.equal(f.text(),old);assert.equal(f.count(),n);
+  await f.run(`${nov}T22:50:00Z`,correctClose(next,oct));
+  const first=JSON.parse(f.text());assert.equal(first.latest.date,nov);
+  assert.deepEqual(monthEnd(first),{ym:'2026-10',date:oct,close:monthEnd(legacy).close+1});
+  assert.equal(benchmarkDailyReturns(cleanGoldData(first),'gold').monthly,(first.latest.close/monthEnd(first).close-1)*100);
+});
+
+test('게시된 일별 종가가 증명한 같은 기간보다 이른 연·월말은 처음 확정할 때도 거부한다',async()=>{
+  for(const [last,next,limit,subject] of [
+    ['2026-12-31','2027-01-04','2026-12-30','year-end-date-regressed-2026'],
+    ['2026-10-30','2026-11-02','2026-10-29','month-end-date-regressed-2026-10']
+  ]){
+    const f=publicFileFixture();
+    const beforeClose=last.endsWith('12-31')?'21:59:59Z':'20:59:59Z';
+    await f.run(`${last}T${beforeClose}`,chart('2020-12-01',last));
+    const old=f.text(),n=f.count(),published=JSON.parse(old);
+    assert.equal(published.latest.date,limit);
+    if(last.endsWith('12-31'))assert.equal(published.yearEnd.some(p=>p.year===2026),false);
+    else assert.equal(published.monthEnd.some(p=>p.ym==='2026-10'),false);
+    const stale=omitCloses(chart('2020-12-01',next),d=>d===last||d===limit||d==='2027-01-01');
+    await assert.rejects(f.run(`${next}T22:50:00Z`,stale),new RegExp(subject));
+    assert.equal(f.text(),old);assert.equal(f.count(),n);
+  }
 });

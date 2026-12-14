@@ -38,9 +38,9 @@ function page(data, prices, hash = '#strategy', fixture = {}) {
     fixture.folds.forEach((open,i)=>node(`fold-${i}`).setAttribute('aria-expanded',open));
   }
   const beforePlanner=storage.get('etf-exit-planner-standalone-v1');
-  const document = {hidden: false, activeElement: null, getElementById: id => id==='allocGroupsEmpty'&&!node('allocView').innerHTML.includes('id="allocGroupsEmpty"')?null:node(id), querySelector: node, querySelectorAll: sel => fixture.folds&&sel==='[data-alloc-fold-all]'?[node('foldAll')]:[], addEventListener() {}};
+  const documentListeners={}, document = {hidden: false, activeElement: null, getElementById: id => id==='allocGroupsEmpty'&&!node('allocView').innerHTML.includes('id="allocGroupsEmpty"')?null:node(id), querySelector: node, querySelectorAll: sel => fixture.folds&&sel==='[data-alloc-fold-all]'?[node('foldAll')]:[], addEventListener(event,fn) {(documentListeners[event]??=[]).push(fn);}};
   const store = {doc: data, prices, status: {state: 'off'}, config: () => null, recovery: () => [], subscribe() {}, start() {}, saveSection() { throw Error('조회만으로 저장하면 안 된다'); }};
-  const DateForTest=fixture.futures?class extends Date {
+  const DateForTest=(fixture.futures||fixture.now)?class extends Date {
     static now(){return Date.parse(fixture.now||'2026-12-11T10:00:00Z');}
     constructor(...args){super(...(args.length?args:[DateForTest.now()]));}
   }:Date;
@@ -57,7 +57,7 @@ function page(data, prices, hash = '#strategy', fixture = {}) {
   for(const [key,value] of before)assert.equal(storage.get(key),value,'자산 조회는 플래너·시세 원본을 변경하지 않음');
   assert.equal(JSON.stringify(data),beforeDoc,'조회가 자산 문서를 수정하지 않음');
   assert.equal(storage.get('etf-exit-planner-standalone-v1'),beforePlanner);
-  if(fixture.capture)fixture.capture({node,ctx,store,storage,interval,listeners,calculations:()=>calculations});
+  if(fixture.capture)fixture.capture({node,ctx,store,storage,interval,listeners,documentListeners,calculations:()=>calculations});
   return node(hash.slice(1) + 'View').innerHTML;
 }
 // 요약 카드만: <section class="card alloc-summary"> … </section>
@@ -544,4 +544,157 @@ test('분류 라벨은 앞에 보이는 분류가 있을 때만 18px 간격을 �
     .flatMap(([,selectors])=>selectors.split(',').map(normalize));
   assert.deepEqual(gaps,['#allocItems>.alloc-class:not(.hidden)~.alloc-class:not(.hidden)>.class-label']);
   assert.match(css,/\.class-label:first-of-type\s*\{\s*margin-top\s*:\s*0\s*;?\s*\}/);
+});
+
+test('실제 자산 배분 렌더의 지수 칸은 자료 도착 후 나타나고 차이 토글은 로컬 UI만 저장한다',()=>{
+  const asset=alloc({groups:[{id:'g',classId:'kr',name:'가상 그룹',items:[{id:'it',name:'가상 종목',ticker:'111111',shares:100,averagePrice:15000}]}]});
+  const price={stocks:{'111111':{kind:'국내',asOf:'2026-12-11',close:17800}}};
+  let h;const initial=page(asset,price,'#alloc',{now:'2026-12-14T00:00:00Z',capture:x=>{h=x;}});
+  assert.match(profitCard(initial),/지수 자료 반영 전/);assert.doesNotMatch(profitCard(initial),/alloc-index-pill/);
+  const view=h.node('allocView'),button=h.node('test:benchmark'),value=h.node('test:benchmark:value');
+  view.querySelector=selector=>selector==='button.alloc-index-pill'&&view.innerHTML.includes('<button class="alloc-index-pill"')?button:null;
+  button.querySelector=()=>value;
+  vm.runInContext(`sp500Data=cleanSp500Data({symbol:"^SP500TR",currency:"USD",schemaVersion:1,latest:{date:"2026-12-11",close:105},
+    yearEnd:[{year:2025,date:"2025-12-31",close:90}],monthEnd:[{ym:"2026-11",date:"2026-11-30",close:100}]});
+    ledgerSp500Request.status="success";ledgerGoldRequest.status="failed";ledgerGoldRequest.failed=true;renderAlloc("alloc");`,h.ctx);
+  const card=()=>profitCard(view.innerHTML);
+  assert.match(card(),/aria-pressed="false" aria-label="S&amp;P 500 이번 달 \+5.00%/);
+  assert.match(card(),/class="alloc-index-piece behind"/);
+  assert.match(card(),/12\/1~12\/11 종가/);
+  button.onclick();
+  assert.equal(value.textContent,'−2.20%p');assert.match(value.className,/profit-loss/);assert.equal(button.getAttribute('aria-pressed'),'true');
+  assert.equal(JSON.parse(h.storage.get('etf-planner-assets-ui')).allocIndexGap,true);
+  vm.runInContext('renderAlloc("alloc")',h.ctx);
+  assert.match(card(),/aria-pressed="true"[^>]+−2.20%p/);
+  button.onclick();assert.equal(value.textContent,'+5.00%');assert.equal(button.getAttribute('aria-pressed'),'false');
+  assert.equal(JSON.parse(h.storage.get('etf-planner-assets-ui')).allocIndexGap,false);
+  vm.runInContext('renderAlloc("strategy")',h.ctx);
+  assert.doesNotMatch(h.node('strategyView').innerHTML,/alloc-index-pill/);
+  asset.allocation.groups[0].items[0].shares=0;
+  vm.runInContext('renderAlloc("alloc")',h.ctx);
+  assert.doesNotMatch(card(),/alloc-index-pill/);
+});
+
+test('환율 대기이면 실제 카드에서 지수 이름·값·트랙만 그리고 클릭을 제공하지 않는다',()=>{
+  const asset=alloc({groups:[{id:'g',classId:'us',name:'가상 그룹',items:[{id:'it',name:'가상 달러 종목',ticker:'FAKEA',shares:10,averagePrice:10}]}]});
+  const price={stocks:{FAKEA:{kind:'해외',asOf:'2026-12-11',close:13}}};
+  let h;page(asset,price,'#alloc',{now:'2026-12-14T00:00:00Z',capture:x=>{h=x;}});
+  vm.runInContext(`sp500Data={latest:{date:"2026-12-11",close:105},yearEnd:{},monthEnd:{"2026-11":{close:100}}};
+    ledgerSp500Request.status="success";ledgerGoldRequest.failed=true;renderAlloc("alloc");`,h.ctx);
+  const card=profitCard(h.node('allocView').innerHTML);
+  assert.match(card,/환율 대기/);
+  assert.match(card,/<div class="alloc-index-pill">[\s\S]*?\+5\.00%/);
+  assert.doesNotMatch(card,/aria-pressed|alloc-index-piece|alloc-index-zero|지수 칸을 누르면/);
+});
+
+test('자산 배분 복귀에서 성공한 옛 지수 자료도 갱신하고, 월별 손익 복귀는 기존 성공 캐시를 재사용한다',async()=>{
+  let h;page(alloc(),null,'#alloc',{now:'2026-12-14T00:00:00Z',capture:x=>{h=x;}});
+  const {ctx,documentListeners}=h;
+  let date,requests=[];
+  ctx.fetch=async url=>{
+    requests.push(url);
+    const format={schemaVersion:1,currency:'USD',symbol:url.includes('gold')?'GLDM':'^SP500TR'};
+    return {ok:true,json:async()=>({...format,latest:date&&{date,close:100}})};
+  };
+  const depart=()=>{for(const handler of documentListeners.visibilitychange)handler();};
+  const settle=()=>new Promise(resolve=>setImmediate(resolve));
+  await vm.runInContext('Promise.all([loadSp500(),loadGold()])',ctx);
+  assert.equal(vm.runInContext('sp500Data.latest',ctx),null);
+  assert.equal(requests.length,2);
+  date='2026-12-11';depart();await settle();
+  assert.equal(vm.runInContext('sp500Data.latest.date',ctx),date);
+  assert.equal(requests.length,4);
+  date='2026-12-14';depart();await settle();
+  assert.equal(vm.runInContext('goldData.latest.date',ctx),date);
+  assert.equal(requests.length,6);
+  vm.runInContext('ui.tab="ledger"',ctx);
+  depart();await settle();
+  assert.equal(requests.length,6,'월별 손익에서 성공한 자료를 다시 요청하지 않음');
+});
+
+test('지수 숫자의 표시와 폭을 미리 잡는 텍스트는 같은 칸과 글자 굵기를 쓴다',()=>{
+  const css=read('css/assets.css');
+  assert.match(css,/\.alloc-index-numbers\s*\{[^}]*font-weight:700/);
+  assert.match(css,/\.alloc-index-numbers>\*\s*\{[^}]*grid-area:1\/1;\s*font-weight:inherit/);
+});
+
+test('자산 배분 탭 복귀 요청은 60초를 기다리지 않고 반복 렌더 요청만 제한한다',async()=>{
+  let h;page(alloc(),null,'#alloc',{now:'2026-12-14T00:00:00Z',capture:x=>{h=x;}});
+  const {ctx}=h;
+  let date=null;
+  const requests=[];
+  ctx.fetch=async url=>{
+    requests.push(url);
+    return {ok:true,json:async()=>({schemaVersion:1,currency:'USD',symbol:url.includes('gold')?'GLDM':'^SP500TR',latest:date&&{date,close:100}})};
+  };
+  const code=s=>vm.runInContext(s,ctx), settle=()=>new Promise(resolve=>setImmediate(resolve));
+  await code('Promise.all([loadSp500(),loadGold()])');
+  assert.equal(requests.length,2);
+  assert.equal(code('sp500Data.latest'),null);
+  for(const current of ['2026-12-11','2026-12-14']){
+    const before=requests.length;date=current;
+    code('openTab("ledger");openTab("alloc");openTab("alloc");redrawIdle();');
+    await settle();
+    assert.equal(requests.length,before+2);
+    assert.equal(code('sp500Data.latest.date'),date);
+    assert.equal(code('goldData.latest.date'),date);
+  }
+});
+
+test('지수 버튼을 누르는 중 도착한 응답은 포인터가 끝난 뒤 화면에 반영한다',()=>{
+  const asset=alloc({groups:[{id:'g',classId:'kr',name:'가상 그룹',items:[{id:'it',name:'가상 종목',ticker:'111111',shares:100,averagePrice:15000}]}]});
+  let h;page(asset,{stocks:{'111111':{kind:'국내',asOf:'2026-12-11',close:17800}}},'#alloc',{now:'2026-12-14T00:00:00Z',capture:x=>{h=x;}});
+  const {ctx,node,documentListeners}=h;
+  const view=node('allocView'), button=node('index:test-press');
+  view.querySelector=selector=>selector==='button.alloc-index-pill'?button:null;
+  vm.runInContext(`sp500Data={latest:{date:"2026-12-11",close:105},yearEnd:{},monthEnd:{"2026-11":{close:100}}};
+    ledgerSp500Request.status="success";ledgerGoldRequest.failed=true;renderAlloc("alloc");`,ctx);
+  const card=()=>profitCard(view.innerHTML);
+  assert.match(card(),/12\/1~12\/11 종가/);
+  button.onpointerdown({button:0,isPrimary:true,pointerId:7,preventDefault(){}});
+  vm.runInContext('sp500Data.latest={date:"2026-12-14",close:110};redrawIdle();',ctx);
+  assert.match(card(),/12\/1~12\/11 종가/);
+  documentListeners.pointercancel[0]({type:'pointercancel',pointerId:7});
+  assert.match(card(),/12\/1~12\/14 종가/);
+});
+
+test('공개 자료의 옛 형식과 이전 일별 종가는 표시했던 최신 종가를 되돌리지 않는다',async()=>{
+  let h;page(alloc(),null,'#alloc',{now:'2026-12-14T00:00:00Z',capture:x=>{h=x;}});
+  const {ctx}=h;
+  const run=value=>vm.runInContext(value,ctx);
+  const raw=(symbol,latest)=>({schemaVersion:1,currency:'USD',symbol,latest,monthEnd:[{ym:'2026-11',date:'2026-11-30',close:100}]});
+  let latest={date:'2026-12-14',close:105};
+  ctx.fetch=async url=>({ok:true,json:async()=>raw(url.includes('gold')?'GLDM':'^SP500TR',latest)});
+  const refresh=()=>run('Promise.all([loadSp500(true),loadGold(true)])');
+  await refresh();
+  assert.equal(run('sp500Data.latest.close'),105);
+  for(const stale of [undefined,{date:'2026-12-11',close:103}]){
+    latest=stale;await refresh();assert.equal(run('sp500Data.latest.close'),105);assert.equal(run('goldData.latest.close'),105);
+  }
+  latest={date:'2026-12-14',close:106};await refresh();assert.equal(run('sp500Data.latest.close'),106);
+  latest={date:'2026-12-15',close:108};await refresh();assert.equal(run('goldData.latest.close'),108);
+});
+
+test('Space 대기 중 지수 응답은 버튼을 유지하고 영역 밖 터치의 뒤늦은 클릭은 누르지 않는다',()=>{
+  const asset=alloc({groups:[{id:'g',classId:'kr',name:'가상 그룹',items:[{id:'it',name:'가상 종목',ticker:'111111',shares:100,averagePrice:15000}]}]});
+  let h;page(asset,{stocks:{'111111':{kind:'국내',asOf:'2026-12-11',close:17800}}},'#alloc',{now:'2026-12-14T00:00:00Z',capture:x=>{h=x;}});
+  const {ctx,node,documentListeners,storage}=h;
+  const view=node('allocView'),button=node('keyed:index-button'),value=node('keyed:value');
+  view.querySelector=()=>button;button.querySelector=()=>value;button.contains=el=>el===button;
+  ctx.document.elementFromPoint=()=>null;
+  vm.runInContext(`sp500Data={latest:{date:"2026-12-11",close:105},yearEnd:{},monthEnd:{"2026-11":{close:100}}};
+    ledgerSp500Request.status="success";ledgerGoldRequest.failed=true;renderAlloc("alloc");`,ctx);
+  const saved=()=>JSON.parse(storage.get('etf-planner-assets-ui')).allocIndexGap;
+  button.onkeydown({key:' ',repeat:false});
+  vm.runInContext('sp500Data.latest={date:"2026-12-14",close:110};redrawIdle();',ctx);
+  assert.match(profitCard(view.innerHTML),/12\/1~12\/11 종가/);
+  button.onclick({detail:0});
+  assert.equal(saved(),true);
+  assert.match(profitCard(view.innerHTML),/12\/1~12\/14 종가/);
+  button.onpointerdown({button:0,isPrimary:true,pointerType:'touch',pointerId:7,preventDefault(){}});
+  documentListeners.pointerup[0]({type:'pointerup',pointerId:7,clientX:400,clientY:100});
+  button.onclick({detail:1});
+  assert.equal(saved(),true,'늦은 터치 클릭을 취소해도 화면 설정은 그대로');
+  button.onclick({detail:0});
+  assert.equal(saved(),false,'키보드·보조기기 클릭은 취소 대상이 아님');
 });

@@ -1,12 +1,12 @@
-// S&P 500 Total Return(^SP500TR, S&P Dow Jones Indices 산출) 일별 종가에서 연말·월말 종가만 공개 자료 data/sp500-tr.json에 기록한다.
+// S&P 500 Total Return(^SP500TR, S&P Dow Jones Indices 산출) 일별 종가에서 연말·월말 종가와 최근 거래일 종가를 공개 자료 data/sp500-tr.json에 기록한다.
 // 월별 손익의 올해 누적 비교(js/ledger-benchmark.js)가 ‘기록한 달 말’까지 같은 기간으로 계산하도록 끝난 달의 마지막 종가만 남긴다.
 // 지수 확인: 수집 종가로 계산한 최근 확정 연도의 연간 수익률과 범위 안 월말 누적 수익률이 S&P DJI 공표치(SP500_TR_RETURNS·SP500_TR_YTD)와
 // ±0.02%p 안이어야 기록한다(가격지수·다른 계열·빠진 종가 차단). 하나라도 다르면 기존 자료를 그대로 둔다.
 // 개인 기록·토큰·Secrets를 읽지 않는다. 사용: node scripts/collect-sp500.cjs [--dry-run]
 const fs=require('node:fs');
 const path=require('node:path');
-const {SP500_TR_RETURNS,SP500_TR_YTD}=require('../js/ledger-benchmark.js');
-const {closedMonthCutoff}=require('./month-close.cjs');
+const {SP500_TR_RETURNS,SP500_TR_YTD,cleanSp500Data}=require('../js/ledger-benchmark.js');
+const {CLOSE_HOUR,closedMonthCutoff}=require('./month-close.cjs');
 
 const OUT=path.join(__dirname,'../data/sp500-tr.json');
 const SYMBOL='^SP500TR';
@@ -24,21 +24,38 @@ function parseChart(payload){
   const times=result.timestamp, closes=result.indicators?.quote?.[0]?.close;
   if(!Array.isArray(times)||!Array.isArray(closes)||times.length!==closes.length||!times.length)throw Error('invalid-response');
   const byDate=new Map();
-  times.forEach((t,i)=>{const v=closes[i];if(Number.isFinite(t)&&typeof v==='number'&&Number.isFinite(v)&&v>0)byDate.set(dateIn(t,zone),Math.round(v*100)/100);});
+  times.forEach((t,i)=>{const v=closes[i];if(!Number.isFinite(t)||typeof v!=='number'||!Number.isFinite(v)||v<=0)return;
+    const close=Math.round(v*100)/100;
+    if(Number.isFinite(close)&&close>0)byDate.set(dateIn(t,zone),close);});
   return {zone,points:[...byDate].sort(([a],[b])=>a.localeCompare(b)).map(([date,close])=>({date,close}))};
+}
+// 최근 일별 종가는 대조할 공표치가 없다(계열·통화·양수만 확인). Yahoo의 장중 당일 봉은
+// 종가가 아니므로 기존 월말 판정과 같은 장 마감 후 여유를 지난 뒤에만 당일 값을 쓴다.
+function latestTradingClose(points, now, zone){
+  const date=dateIn(now.getTime()/1000,zone);
+  const hour=Number(new Intl.DateTimeFormat('en-CA',{timeZone:zone,hour:'2-digit',hourCycle:'h23'}).format(now));
+  return points.findLast(p=>p.date<date||(p.date===date&&hour>=CLOSE_HOUR));
 }
 const lastDay=(y,m)=>new Date(Date.UTC(y,m,0)).getUTCDate();
 // today는 main이 month-close.cjs의 closedMonthCutoff로 정한 기준일이다(그달 거래가 모두 끝났으면 다음 달 1일).
 // 연말·월말 종가: 끝난 해의 마지막 종가, 올해 끝난 달의 마지막 종가. 마지막 종가가 그 달 마지막 4일보다 이르면 자료가 빠진 것으로 보고 멈춘다.
 // verified: 연간 공표치가 있는 가장 최근 해와 범위 안 월말 공표치를 수집 종가로 다시 계산한 값. 연간 검증이 없거나 공표치와 다르면 기록하지 않는다.
-function summarize(points, today){
+function summarize(points, today, latest){
   const thisYear=Number(today.slice(0,4)), thisMonth=today.slice(0,7), last=new Map();
   for(const p of points){last.set(p.date.slice(0,4),p);last.set(p.date.slice(0,7),p);}
-  const complete=(p,y,m)=>Number(p.date.slice(8,10))>=lastDay(y,m)-4;
+  const complete=(p,y,m)=>p.date.startsWith(`${y}-${String(m).padStart(2,'0')}-`)&&Number(p.date.slice(8,10))>=lastDay(y,m)-4;
   const yearEnd=[], monthEnd=[];
+  const requireMonth=ym=>{
+    const p=last.get(ym), [year,month]=ym.split('-').map(Number);
+    if(!p||!complete(p,year,month))throw Error(`incomplete-month-${ym}`);
+    return {ym,...p};
+  };
+  // 수집 범위는 올해 1월보다 앞서 시작한다. 끝난 달이 통째로 빠져도 건너뛰지 않는다.
+  // 12월 마지막 거래 뒤 기준일이 1월로 넘어가도, latest가 12월인 동안은 11월 종가가 필요하다.
+  if(latest?.date.startsWith(`${thisYear-1}-12-`))monthEnd.push(requireMonth(`${thisYear-1}-11`));
+  for(let m=1;m<Number(thisMonth.slice(5));m++)monthEnd.push(requireMonth(`${thisYear}-${String(m).padStart(2,'0')}`));
   for(const [key,p] of last){
     if(key.length===4&&Number(key)<thisYear){if(!complete(p,Number(key),12))throw Error(`incomplete-year-${key}`);yearEnd.push({year:Number(key),...p});}
-    if(key.length===7&&key.startsWith(`${thisYear}-`)&&key<thisMonth){if(!complete(p,thisYear,Number(key.slice(5))))throw Error(`incomplete-month-${key}`);monthEnd.push({ym:key,...p});}
   }
   yearEnd.sort((a,b)=>a.year-b.year);monthEnd.sort((a,b)=>a.ym.localeCompare(b.ym));
   // 범위 첫해는 12월 일부만 받으므로 연말 종가로만 쓰고 그해 수익률은 계산하지 않는다.
@@ -47,11 +64,10 @@ function summarize(points, today){
   const year=Object.keys(SP500_TR_RETURNS).map(Number).filter(y=>close(y)&&close(y-1)).sort((a,b)=>b-a)[0];
   if(!year)throw Error('no-verification');
   const verified=[{period:String(year),returnPct:pct(close(year),close(year-1)),official:SP500_TR_RETURNS[year]}];
-  // 월말 공표치: 수집 범위의 끝난 달이며 전년 말 종가가 있는 달만 확인한다.
-  const months=new Map([...last].filter(([key])=>key.length===7));
+  // 월말 공표치: 수집 범위의 끝난 달이며 전년 말 종가가 있는 달은 원자료가 빠졌을 때도 실패한다.
   for(const [ym,official] of Object.entries(SP500_TR_YTD)){
-    const end=months.get(ym), base=close(Number(ym.slice(0,4))-1);
-    if(end&&base&&ym<thisMonth)verified.push({period:ym,returnPct:pct(end.close,base),official});
+    const base=close(Number(ym.slice(0,4))-1);
+    if(base&&ym<thisMonth)verified.push({period:ym,returnPct:pct(requireMonth(ym).close,base),official});
   }
   const wrong=verified.find(v=>Math.abs(v.returnPct-v.official)>TOLERANCE);
   if(wrong)throw Error(`official-mismatch-${wrong.period}`);
@@ -73,14 +89,26 @@ async function fetchChart(start, now, fetcher=fetch){
 }
 // 같은 종가면 파일을 다시 쓰지 않는다(수집 시각만 바뀌는 커밋을 만들지 않음).
 function nextFile(previous, summary, fetchedAt){
-  const body={...META,verified:summary.verified,yearEnd:summary.yearEnd,monthEnd:summary.monthEnd};
+  // 늦거나 빠진 응답으로 이미 확인한 날짜를 되돌리지 않는다. 날짜가 같은 종가 정정은 허용한다.
+  const old=cleanSp500Data(previous), oldLatest=old?.latest;
+  if(oldLatest&&(!summary.latest||summary.latest.date<oldLatest.date))throw Error('latest-date-regressed');
+  const earlier=(date,known)=>known&&date<known&&new Date(`${known}T00:00:00Z`).toJSON()?.slice(0,10)===known;
+  // 새 요약에 있는 기간만 대조해 정상적인 보관 범위 변경을 허용한다.
+  // 같은 기간에 이미 공개한 일별 종가도 연·월말이 그날보다 빠를 수 없다는 근거다.
+  for(const {year,date} of summary.yearEnd)
+    if(earlier(date,old?.yearEnd[year]?.date)||(oldLatest?.date.startsWith(`${year}-12-`)&&date<oldLatest.date))throw Error(`year-end-date-regressed-${year}`);
+  for(const {ym,date} of summary.monthEnd)
+    if(earlier(date,old?.monthEnd[ym]?.date)||(oldLatest?.date.startsWith(`${ym}-`)&&date<oldLatest.date))throw Error(`month-end-date-regressed-${ym}`);
+  const body={...META,fetchedAt,verified:summary.verified,yearEnd:summary.yearEnd,monthEnd:summary.monthEnd,
+    ...(summary.latest?{latest:summary.latest}:{})};
   const same=previous&&JSON.stringify({...previous,fetchedAt:undefined})===JSON.stringify({...body,fetchedAt:undefined});
-  return same?null:{...META,fetchedAt,verified:body.verified,yearEnd:body.yearEnd,monthEnd:body.monthEnd};
+  return same?null:body;
 }
 async function main(argv=process.argv.slice(2), now=new Date(), fetcher=fetch){
   const dry=argv.includes('--dry-run'), thisYear=Number(dateIn(now.getTime()/1000,'America/New_York').slice(0,4));
   const {zone,points}=parseChart(await fetchChart(rangeStart(thisYear),now,fetcher));
-  const summary=summarize(points,closedMonthCutoff(now,zone,points));
+  const latest=latestTradingClose(points,now,zone);
+  const summary={...summarize(points,closedMonthCutoff(now,zone,points),latest),latest};
   let previous=null;try{previous=JSON.parse(fs.readFileSync(OUT,'utf8'));}catch{}
   const file=nextFile(previous,summary,now.toISOString());
   console.log(JSON.stringify({dryRun:dry,changed:!!file,points:points.length,first:points[0]?.date,last:points[points.length-1]?.date,...summary},null,1));
