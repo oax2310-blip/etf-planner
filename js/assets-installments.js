@@ -35,16 +35,18 @@ function saveInstallmentLocal(){
 }
 function installmentEditorSession(editor){
   if(!installmentEditors.has(editor)){
-    const session={revision:0};
-    editor.addEventListener("input",()=>{session.revision++;updateInstallmentSaveLabel();});
-    editor.addEventListener("beforetoggle",e=>{if(e.newState==="closed")session.revision++;});
-    editor.addEventListener("close",()=>{if(!editor.open)session.revision++;});
+    const session={revision:0,cancelIdle:null};
+    const invalidate=()=>{session.revision++;session.cancelIdle?.();session.cancelIdle=null;};
+    editor.addEventListener("input",()=>{invalidate();updateInstallmentSaveLabel();});
+    editor.addEventListener("beforetoggle",e=>{if(e.newState==="closed")invalidate();});
+    editor.addEventListener("close",()=>{if(!editor.open)invalidate();});
     installmentEditors.set(editor,session);
   }
   return installmentEditors.get(editor);
 }
 function finishInstallmentEditor(editor,event){
   const session=installmentEditorSession(editor),revision=++session.revision;
+  session.cancelIdle?.();session.cancelIdle=null;
   if(!installmentWrite?.pending&&typeof assetStore==="object"&&assetStore.installmentUnpersisted?.())
     saveInstallmentLocal(); // 직전 실패로 메모리에만 남은 조건도 완료에서 재시도할 수 있다.
   const job=installmentWrite;
@@ -54,7 +56,15 @@ function finishInstallmentEditor(editor,event){
     if(store?.installmentInputDraft?.())return;
     // 이미 기기에 있는 값으로 원복했다면 불필요한 재쓰기의 실패로 창을 막지 않는다.
     if(store?.installmentUnpersisted ? store.installmentUnpersisted() : !ok)return;
-    if(typeof pageLeave==="object"&&pageLeave.blockLocalClose?.(event,editor))return;
+    if(typeof pageLeave==="object"&&pageLeave.blockLocalClose?.(event,editor)){
+      // 다른 탭의 변경을 합치는 작업도 끝난 뒤, 같은 완료 요청만 다시 확인한다.
+      session.cancelIdle=pageLeave.onLocalSavesIdle?.(()=>{
+        if(session.revision!==revision)return;
+        session.cancelIdle=null;
+        finish(ok);
+      });
+      return;
+    }
     editor.close();
   };
   return job?.pending?job.result.then(finish):finish(true);

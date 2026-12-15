@@ -658,3 +658,20 @@ test('창의 전용 안내 자리에 배치하고 완료 제출의 닫기만 기
   work.resolve();await save;
   assert.equal(h.leave.blockLocalClose(submit(),dlg),false);
 });
+
+test('로컬 저장이 모두 끝날 때만 유효한 완료 요청을 한 번 다시 확인한다',async()=>{
+  const h=page(),a=deferred(),b=deferred();
+  const first=h.leave.trackLocalSave(a.promise);
+  const second=h.leave.trackLocalSave(b.promise).catch(()=>false);
+  const seen=[];
+  h.leave.onLocalSavesIdle(()=>seen.push('ready'));
+  const cancel=h.leave.onLocalSavesIdle(()=>seen.push('cancelled'));
+  cancel();
+  a.resolve(true);await first;await turn();
+  assert.deepEqual(seen,[]);
+  b.reject(Error('synthetic failure'));await second;await turn();
+  assert.deepEqual(seen,['ready']);
+  const cancelImmediate=h.leave.onLocalSavesIdle(()=>seen.push('cancelled while idle'));
+  cancelImmediate();await turn();
+  assert.deepEqual(seen,['ready']);
+});
