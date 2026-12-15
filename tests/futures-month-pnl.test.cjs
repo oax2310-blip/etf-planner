@@ -677,3 +677,67 @@ test('저장한 당월 귀속은 입력 없이도 해당 기준일까지의 개�
   assert.equal(direct.baselinePnlWindow.adjustment,350);
   assert.equal(actual(direct,resolved,d6),90000);
 });
+
+test('여러 차례 당월 입력 뒤 달력 정정은 최초 귀속 날짜를 나중 개장으로 대체할 수 없다',()=>{
+  const {d6,first,initial,resolved,ledger,update}=disputeFirstFixture();
+  const d7=at('2027-05-07T04:00:00Z');
+  const twoOpen=update(initial,{'2027-05-06':true},d6);
+  const second=capture(first,saveWindow(first,1250,ledger,d6,twoOpen),d6,twoOpen);
+  const third=capture(second,saveWindow(second,1300,ledger,d7,twoOpen),d7,twoOpen);
+  const disputed=update(twoOpen,{},d7,['2027-05-05']);
+  const closed=update(disputed,{'2027-05-05':false},d7+1000);
+  assert.equal(third.baselinePnl,1400);
+  assert.equal(actual(third,twoOpen,d7),90100);
+  for(const prices of [disputed,closed]){
+    assert.equal(profit(third,prices,d7).reason,'월 경계 정산손익 확인 필요');
+  }
+  assert.equal(third.baselinePnlWindow.beforeFirstSession.attributedThrough,'2027-05-05');
+  assert.equal(third.baselinePnlWindow.asOf,'2027-05-06');
+  const correctedSecond=capture(first,saveWindow(first,1250,ledger,d6,resolved),d6,resolved);
+  const correctedThird=capture(correctedSecond,saveWindow(correctedSecond,1300,ledger,d7,closed),d7,closed);
+  assert.equal(correctedThird.baselinePnl,1400);
+  assert.equal(correctedThird.baselinePnlWindow.adjustment,350);
+  assert.equal(actual(correctedThird,closed,d7),90050);
+});
+
+test('유효한 대체 개장이 있을 때는 저장된 당월 귀속과 같은 기준일 재입력이 일치한다',()=>{
+  const {first,initial,ledger,update}=disputeFirstFixture(),d7=at('2027-05-07T04:00:00Z');
+  const twoOpen=update(initial,{'2027-05-06':true},d7);
+  const previous=capture(first,saveWindow(first,1250,ledger,d7,twoOpen),d7,twoOpen);
+  const disputed=update(twoOpen,{},d7,['2027-05-05']);
+  assert.equal(actual(previous,disputed,d7),90050);
+  const next=capture(previous,saveWindow(previous,1300,ledger,d7,disputed),d7,disputed);
+  assert.equal(next.baselinePnl,1400);
+  assert.equal(next.baselinePnlWindow.adjustment,300);
+  assert.equal(next.baselinePnlWindow.unresolvedMonth,undefined);
+  assert.equal(actual(next,disputed,d7),90100);
+  const closed=update(disputed,{'2027-05-05':false},d7+1000);
+  assert.equal(actual(next,closed,d7),90100);
+});
+
+test('귀속 기준일은 반복 입력에서 움직이지 않고 형식 또는 인과관계가 맞지 않는 날짜는 검증에서 거부한다',()=>{
+  const {first,initial,ledger,update}=disputeFirstFixture(),d7=at('2027-05-07T04:00:00Z');
+  const q=update(initial,{'2027-05-06':true},d7);
+  let next=capture(first,saveWindow(first,1250,ledger,d7,q),d7,q);
+  assert.equal(next.baselinePnlWindow.beforeFirstSession.attributedThrough,'2027-05-06');
+  for(const [i,amount] of [1300,1350,1400].entries()){
+    const clock=d7+(i+1)*864e5;
+    const reread=JSON.parse(JSON.stringify(next));
+    next=capture(reread,saveWindow(reread,amount,ledger,clock,q),clock,q);
+    assert.equal(next.baselinePnlWindow.beforeFirstSession.attributedThrough,'2027-05-06');
+    assert.equal(next.baselinePnl,amount+100);
+  }
+  const legacy=JSON.parse(JSON.stringify(next));
+  delete legacy.baselinePnlWindow.beforeFirstSession.attributedThrough;
+  externalData.planner({plans:[],futures:legacy});
+  const historical=JSON.stringify(legacy);
+  assert.equal(actual(legacy,q,d7),90200);
+  assert.equal(JSON.stringify(legacy),historical,'읽기·검증에서 옛 기록을 변경하지 않는다');
+  const lostOpening=update(q,{},d7,['2027-05-05']);
+  assert.equal(profit(legacy,lostOpening,d7).reason,'월 경계 정산손익 확인 필요','옛 기록의 상한을 최신 입력일로 추정하지 않는다');
+  for(const dates of [{attributedThrough:'2027-05-04'},{attributedThrough:'2027-05-11'},
+    {attributedThrough:'2027-06-06'},{attributedThrough:null},{first:undefined}]){
+    const bad=structuredClone(next);Object.assign(bad.baselinePnlWindow.beforeFirstSession,dates);
+    assert.throws(()=>externalData.planner({plans:[],futures:bad}),/baselinePnlWindow/);
+  }
+});

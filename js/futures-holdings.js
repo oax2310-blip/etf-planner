@@ -211,21 +211,25 @@ function futuresWindowCalendarEvidence(prices){
   const dayOf=day=>disputed.has(day)?"disputed":days[day]===true?"open":days[day]===false?"closed":"missing";
   return {observed,dayOf};
 }
+// 예전 표식은 최초 당월 입력의 기준일을 남기지 않았다. 최신 입력일로
+// 소급 확대하지 않고, 당시 확인한 개장일 자체까지만 근거로 인정한다.
+function futuresWindowAttributionBound(window,proof){
+  return proof?.attributedThrough??(proof?.first&&proof.first<=window.asOf?proof.first:null);
+}
 function futuresWindowUncertain(f,month,prices){
   const w=f?.baselinePnlWindow,proof=futuresWindowSessionProof(w,month);
   if(w?.unresolvedMonth===month)return true;
   if(!proof)return false;
   const {observed,dayOf}=futuresWindowCalendarEvidence(prices);
-  const storedAfterFirst=proof.first&&proof.first<=w.asOf;
+  const bound=futuresWindowAttributionBound(w,proof);
   // 단순 누락은 저장 당시 개장을 무효로 하지 않는다. 휴장 정정·분쟁이면
-  // 저장 기준일까지 확인된 다른 개장만 당월 귀속을 뒷받침할 수 있다.
-  const firstState=storedAfterFirst?dayOf(proof.first):null;
-  let hasOpening=!storedAfterFirst||firstState==="missing";
+  // 최초 당월 귀속 기준일까지의 다른 개장만 그 귀속을 뒷받침할 수 있다.
+  let hasOpening=!bound||dayOf(proof.first)==="missing";
   for(const day of observed){
     if(typeof day!=="string"||day.slice(0,7)!==month)continue;
     const state=dayOf(day);
     if(day<=proof.through&&(state==="open"||state==="disputed"))return true;
-    if(day>proof.through&&day<=w.asOf&&state==="open")hasOpening=true;
+    if(bound&&day>proof.through&&day<=bound&&state==="open")hasOpening=true;
   }
   return !hasOpening;
 }
@@ -260,13 +264,16 @@ function futuresLateWindowOpening(f,range,ledger,prices,cashDelta,add){
   const crossed=old.asOf.slice(0,7)<range.month;
   const calendar=prices?.usdFuturesCalendar;
   const proof=futuresWindowSessionProof(old,range.month);
+  const bound=futuresWindowAttributionBound(old,proof);
+  // 이미 당월로 귀속한 경우 위의 조회 검증을 통과한 같은 근거를 쓴다.
+  // 이후 입력이 최초 상한을 밀거나 앞선 분쟁을 다시 확정할 필요는 없다.
+  if(bound)return {proof:{...proof,attributedThrough:bound}};
   const session=futuresWindowInputSession(range,prices,proof);
   const beforeFirst=session.state==="before";
   if(!crossed&&!beforeFirst){
     if(proof&&session.state==="unknown")return {unresolved:true};
-    return {proof:proof?{through:proof.through,first:session.first}:null};
+    return {proof:proof?{through:proof.through,first:session.first,attributedThrough:range.asOf}:null};
   }
-  if(beforeFirst&&proof?.first&&old.asOf>=proof.first)return {unresolved:true};
   const sameHoldings=JSON.stringify(futuresWindowAverages(f))===JSON.stringify(old.averages);
   const noLocalSettlement=f.baselinePnl===add(old.amount,old.carry);
   if(beforeFirst&&sameHoldings&&noLocalSettlement){

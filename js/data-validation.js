@@ -178,10 +178,12 @@ const externalData = (()=>{
          !futuresPnlContract(row[0])||!Number.isSafeInteger(row[1])||row[1]<1||!futuresWindowAmount(row[2])||row[2]<=0))fail(path);
     if(beforeFirstSession!==undefined&&beforeFirstSession!==true){
       record(beforeFirstSession,path);
-      const {through,first}=beforeFirstSession,month=asOf.slice(0,7);
-      if(Object.keys(beforeFirstSession).some(k=>k!=="through"&&k!=="first")||
+      const {through,first,attributedThrough}=beforeFirstSession,month=asOf.slice(0,7);
+      if(Object.keys(beforeFirstSession).some(k=>!["through","first","attributedThrough"].includes(k))||
          !futuresWindowDay(through)||through.slice(0,7)!==month||through>asOf||
-         (first!==undefined&&(!futuresWindowDay(first)||first.slice(0,7)!==month||first<=through)))fail(path);
+         (first!==undefined&&(!futuresWindowDay(first)||first.slice(0,7)!==month||first<=through))||
+         (attributedThrough!==undefined&&(!first||!futuresWindowDay(attributedThrough)||
+            attributedThrough.slice(0,7)!==month||attributedThrough<first||attributedThrough>asOf)))fail(path);
     }
     if(opening!==undefined){
       record(opening,path);
