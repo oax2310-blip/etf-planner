@@ -216,8 +216,18 @@ function futuresWindowUncertain(f,month,prices){
   if(w?.unresolvedMonth===month)return true;
   if(!proof)return false;
   const {observed,dayOf}=futuresWindowCalendarEvidence(prices);
-  return [...observed].some(day=>typeof day==="string"&&day.slice(0,7)===month&&day<=proof.through&&
-    ["open","disputed"].includes(dayOf(day)));
+  const storedAfterFirst=proof.first&&proof.first<=w.asOf;
+  // 단순 누락은 저장 당시 개장을 무효로 하지 않는다. 휴장 정정·분쟁이면
+  // 저장 기준일까지 확인된 다른 개장만 당월 귀속을 뒷받침할 수 있다.
+  const firstState=storedAfterFirst?dayOf(proof.first):null;
+  let hasOpening=!storedAfterFirst||firstState==="missing";
+  for(const day of observed){
+    if(typeof day!=="string"||day.slice(0,7)!==month)continue;
+    const state=dayOf(day);
+    if(day<=proof.through&&(state==="open"||state==="disputed"))return true;
+    if(day>proof.through&&day<=w.asOf&&state==="open")hasOpening=true;
+  }
+  return !hasOpening;
 }
 // 날짜를 순서대로 확인해 기준일까지 거래가 있었는지 판정한다. 기준일 뒤의
 // 빈 날짜·분쟁은 이미 확인한 휴장 범위를 깨지 않지만, 첫 거래일 근거로 남기지도 않는다.

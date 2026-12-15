@@ -570,8 +570,9 @@ test('월중 정상 입력 뒤에도 이미 보정한 날짜만 달력 정정과
   assert.equal(actual(normal,known,day6),90050);
   const disputed={...known,usdCalendarDisputedDays:['2027-05-03']};
   assert.equal(profit(normal,disputed,day6).reason,'월 경계 정산손익 확인 필요');
-  assert.equal(actual(normal,{...known,usdCalendarDisputedDays:['2027-05-04']},day6),90050,
-    '보정했던 범위 이후의 분쟁은 그 보정을 무효로 하지 않는다');
+  const anotherOpening={...known,usdFuturesCalendar:{days:{...known.usdFuturesCalendar.days,'2027-05-05':true}},
+    usdCalendarDisputedDays:['2027-05-04']};
+  assert.equal(actual(normal,anotherOpening,day6),90050,'저장 기준일까지 다른 개장이 확인되면 귀속이 유지된다');
   const legacy={...first,baselinePnlWindow:{...first.baselinePnlWindow,beforeFirstSession:true}};
   externalData.planner({plans:[],futures:legacy});
   const lost={...known,usdFuturesCalendar:null};
@@ -649,4 +650,30 @@ test('신규 귀속은 첫 거래일의 단순 누락·명시 휴장·분쟁을 
   const confirmedOther=update(initial,{'2027-05-06':true},d6,['2027-05-06']);
   assert.equal(saveWindow(first,1250,ledger,d6,confirmedOther).baselinePnlWindow.adjustment,300);
   assert.equal(saveWindow(first,1250,ledger,d6,confirmedOther).baselinePnlWindow.unresolvedMonth,undefined,'이미 확인된 개장이 있으면 그 뒤 분쟁은 무관하다');
+});
+
+test('저장한 당월 귀속은 입력 없이도 해당 기준일까지의 개장 근거가 사라지면 제외한다',()=>{
+  const {d6,first,initial,disputed,resolved,ledger,update}=disputeFirstFixture();
+  const saved=capture(first,saveWindow(first,1250,ledger,d6,initial),d6,initial);
+  assert.equal(saved.baselinePnl,1350);
+  assert.equal(saved.baselinePnlWindow.adjustment,300);
+  assert.equal(actual(saved,initial,d6),90050);
+  const bytes=JSON.stringify(saved);
+  for(const prices of [disputed,resolved]){
+    assert.equal(profit(saved,prices,d6).reason,'월 경계 정산손익 확인 필요');
+    assert.equal(JSON.stringify(saved),bytes,'시세 갱신에서 플래너 기록은 변경하지 않는다');
+  }
+  const partial={...initial,usdFuturesCalendar:{days:{'2027-04-30':true,'2027-05-04':false}}};
+  assert.equal(actual(saved,partial,d6),90050,'단순 누락은 저장한 개장 기록을 지우지 않는다');
+  const unrelated=update(initial,{},d6,['2027-05-06']);
+  assert.equal(actual(saved,unrelated,d6),90050,'저장 기준일 이후 분쟁은 기존 당월 귀속에 무관하다');
+  const next=capture(saved,saveWindow(saved,1300,ledger,d6,resolved),d6,resolved);
+  assert.equal(next.baselinePnl,1400);
+  assert.equal(next.baselinePnlWindow.unresolvedMonth,'2027-05','확인할 수 없는 상태에서 다시 입력해도 월별 숫자를 추정하지 않는다');
+  const restored=update(disputed,{'2027-05-05':true},d6+60e3);
+  assert.equal(actual(saved,restored,d6),90050,'같은 기준일까지 개장이 복구되면 월간 손익도 복구');
+  assert.equal(profit(next,restored,d6).reason,'월 경계 정산손익 확인 필요','새 원값을 섞어 저장한 뒤에는 복구된 달력만으로 역추정하지 않는다');
+  const direct=saveWindow(first,1250,ledger,d6,resolved);
+  assert.equal(direct.baselinePnlWindow.adjustment,350);
+  assert.equal(actual(direct,resolved,d6),90000);
 });
