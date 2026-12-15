@@ -90,18 +90,24 @@ function bindFuturePositions(){
     el.oninput=()=>{clear();if(el.dataset.key==="settlementPrice")moneyInputValidate(el);};
     el.onchange=()=>{
       if(el.dataset.key==="settlementPrice"&&!moneyInputValidate(el)){el.reportValidity();return;}
-      const f=state.futures,i=Number(el.dataset.pos),isAverage=el.dataset.key==="settlementPrice";
-      const guarded=isAverage&&!!f.baselinePnlWindow;
+      const f=state.futures,i=Number(el.dataset.pos),key=el.dataset.key,isAverage=key==="settlementPrice";
+      // 정산 추적 중에는 저장에 실패한 월물·수량이 다음 평균가 입력의 보유 근거가 되면 안 된다.
+      const guarded=!!f.baselinePnlWindow;
       const draft=guarded?{...f,positions:f.positions.map(p=>({...p}))}:f;
       const fail=message=>{el.setAttribute("aria-invalid","true");el.setCustomValidity(message);$(el.getAttribute("aria-describedby")).textContent=message;};
-      const result=futurePositionEdit(draft,i,el.dataset.key,isAverage?moneyInputNumber(el.value):el.value);
+      const result=futurePositionEdit(draft,i,key,isAverage?moneyInputNumber(el.value):el.value);
       if(!result.ok){fail(result.error);return;}
       if(guarded){
-        const restore=message=>{el.value=futureShown(state.futures.positions[i]?.settlementPrice);fail(message);};
-        const prepared=prepareFuturesWindowAverage(f,draft,futureBrokerPrices());
+        const restore=message=>{
+          const value=state.futures.positions[i]?.[key];
+          el.value=isAverage?futureShown(value):String(value??"");
+          fail(message);
+        };
+        const prepared=isAverage?prepareFuturesWindowAverage(f,draft,futureBrokerPrices()):{next:draft};
         if(prepared.error){restore(prepared.error);return;}
         const evidence=JSON.stringify(f);
-        saveFutureBrokerDraft(prepared.next,()=>state.futures===f&&JSON.stringify(f)===evidence,restore);
+        saveFutureBrokerDraft(prepared.next,()=>state.futures===f&&JSON.stringify(f)===evidence,
+          ()=>restore("보유 월물을 저장하지 못했습니다. 기록을 확인한 뒤 다시 입력해 주세요."));
         return;
       }
       clear();save(undefined,"futures");renderFutures();

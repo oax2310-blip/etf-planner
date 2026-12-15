@@ -1694,6 +1694,19 @@ test('월초 새 월물의 평균가·수량 입력 순서에서 기존 #fpnl �
     r.c.renderFutures();
     if(timing==='입력 후')settle();
     r.el('addPosition').onclick();
+    if(timing==='입력 전'&&order[0]==='contracts'){
+      const persist=r.c.save,before=plain(r.saved());
+      r.c.save=()=>false;
+      for(const [key,value,expected] of [['month','202703','202702'],['contracts','1','0']]){
+        const sel=`[data-pos="1"][data-key="${key}"]`;
+        change(sel,value);
+        assert.equal(r.input(sel).value,expected,'쓰기 실패 후 입력 원복');
+        assert.match(r.input(sel).validationMessage,/보유 월물을 저장하지 못했습니다/);
+        assert.deepEqual(plain(r.c.state),before,'저장 실패로 월초 보유 근거가 오염되면 안 된다');
+        assert.deepEqual(r.saved(),before);
+      }
+      r.c.save=persist;
+    }
     for(const key of order)change(`[data-pos="1"][data-key="${key}"]`,key==='contracts'?'1':'1020');
     if(timing==='입력 전')settle();
     assert.equal(r.c.state.futures.positions[1].contracts,1);
