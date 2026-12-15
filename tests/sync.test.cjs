@@ -161,6 +161,19 @@ test('플래너·자산 경고는 각각 표시하고 두 실패가 겹치면 �
   vm.runInContext('save()',h.context);assert.equal(h.elements.get('plannerLocalSaveWarning').hidden,true);assert.equal(h.elements.get('localSaveWarning').hidden,false);
   h.context.assetStore.localSaveFailed=false;h.context.renderLocalSaveWarning();assert.equal(h.elements.get('localSaveWarning').hidden,true);
 });
+test('기기에 이미 있는 자산으로 원복하면 플래너의 경고와 독립적으로 자산 백업 조언을 거둔다',async()=>{
+  const h=harness({connect:false});await h.restored();
+  h.context.assetStore={localSaveFailed:true,localBackupNeeded:true};
+  const visible=id=>!h.elements.get(id).hidden;
+  for(const [planner,asset] of [[false,true],[false,false],[true,true],[true,false]]){
+    h.context.assetStore.localBackupNeeded=asset;
+    h.context.setLocalSaveFailed(planner);
+    assert.equal(visible('assetLocalSaveWarning'),asset);
+    assert.equal(visible('plannerLocalSaveWarning'),planner);
+    assert.equal(visible('localSaveWarning'),asset||planner);
+    assert.equal(h.context.assetStore.localSaveFailed,true);
+  }
+});
 const waitFor = async (check) => { for (let i = 0; i < 200 && !check(); i++) await Promise.resolve(); };
 const timeoutMessage='GitHub 응답이 늦어 동기화를 멈췄습니다. 네트워크를 확인한 뒤 다시 시도해 주세요.';
 const abortPending=signal=>new Promise((resolve,reject)=>{

@@ -775,7 +775,7 @@ function assetMemoryOnly(){
   // 구역 바로 아래의 메타 필드만 빼며 중첩된 기록 자체는 그대로 비교한다.
   const content=value=>{
     const copy={...value};
-    for(const key of ["installments","allocation","savings"]){
+    for(const key of ASSET_SECTIONS){
       if(copy[key])copy[key]=withoutAssetSectionStamp(copy[key]);
     }
     return copy;
@@ -866,7 +866,7 @@ function start(readPlannerPrices=null){
   if(doc.allocation&&quotes&&fillBases(doc.allocation,quotes))saveSection("allocation");
   if(assetOnline())syncAssets();
 }
-return {get doc(){return doc;},get localSaveFailed(){return localSaveFailed;},get prices(){return visiblePrices();},get futuresPriceCache(){return prices;},get priceRepo(){return priceRepo();},get corporateActions(){return corporateActions();},get priceMessage(){return priceMessage;},get missingPriceMessage(){return missingPriceMessage();},get priceRefreshing(){return priceRefreshBusy;},get status(){return {...aSync};},
+return {get doc(){return doc;},get localSaveFailed(){return localSaveFailed;},get localBackupNeeded(){return assetMemoryOnly();},get prices(){return visiblePrices();},get futuresPriceCache(){return prices;},get priceRepo(){return priceRepo();},get corporateActions(){return corporateActions();},get priceMessage(){return priceMessage;},get missingPriceMessage(){return missingPriceMessage();},get priceRefreshing(){return priceRefreshBusy;},get status(){return {...aSync};},
   get notice(){return notice();},leavePending:assetLeavePending,resumePending:assetResumePending,config:assetConfig,trackInputDraft,installmentInputDraft,installmentUnpersisted,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,dispatchPriceRead,finishPriceRead,discardPriceRead,priceReadUnclear,priceReadStamp,withPriceCache,latestPriceRequest,latestPriceFile,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
   stageTrade,acceptTrade,tradeStamp:()=>JSON.stringify([lastRaw,doc]),leaveSnapshot:assetRaw,saveAllocationTrade,afterAllocationSave,tradeCurrent:()=>lastRaw===assetRaw(),tradeSaveFailed:()=>setLocalSaveFailed(true),
   recordsStatus:setAssetSync,acceptRecords,keepMerged,

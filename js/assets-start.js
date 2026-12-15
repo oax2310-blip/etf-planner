@@ -16,7 +16,7 @@ function setAssetSync(){
   el("syncOff").hidden=!!cfg;el("syncOn").hidden=!cfg;el("syncRepo").textContent=cfg?.repo||"";el("syncNowBtn").hidden=!cfg;
   el("downloadRecovery").hidden=!assetStore.recovery().length;
   assetStore.renderNotice?.(el("assetSyncNotice"),()=>el("downloadRecovery").click());
-  el("localSaveWarning").hidden=!assetStore.localSaveFailed;
+  el("localSaveWarning").hidden=!assetStore.localBackupNeeded;
   el("assetLocalSaveMessage").textContent="자산 기록을 이 기기 브라우저에 저장하지 못했습니다(저장 공간 부족 등). 페이지를 닫기 전에 JSON 백업을 받아 두세요.";
   el("assetLocalSaveExport").textContent="JSON 백업";
 }

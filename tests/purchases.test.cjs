@@ -306,13 +306,16 @@ test('분할매수는 첫 로딩·저장 실패/회복 알림에 경고를 갱�
   assert.match(r.element('purchaseSyncDialogStatus').textContent,/이 기기에만 저장 중/);
   r.store.localSaveFailed=true;r.emit('local-save');
   assert.equal(r.warningRenders(),2);assert.equal(r.element('purchaseSaveStatus').textContent,'이 기기 저장 실패');
+  // 저장 실패 플래그가 그대로면 별도 local-save 이벤트 없이 change만 전달된다.
+  r.emit('change');
+  assert.equal(r.warningRenders(),3);assert.equal(r.element('purchaseSaveStatus').textContent,'이 기기 저장 실패');
   assert.equal(r.element('purchaseSyncDialogStatus').textContent,'분할매수·자산: 이 기기 저장 실패');
   for(const state of ['off','error','choose','pending','busy','done']){
     r.store.status={state,at:'가상 시각',message:'가상 오류'};r.emit('status');
     assert.equal(r.element('purchaseSaveStatus').textContent,'이 기기 저장 실패');
   }
   r.store.localSaveFailed=false;r.emit('local-save');
-  assert.equal(r.warningRenders(),3);assert.equal(r.element('purchaseSaveStatus').textContent,'동기화 완료 · 가상 시각');
+  assert.equal(r.warningRenders(),4);assert.equal(r.element('purchaseSaveStatus').textContent,'동기화 완료 · 가상 시각');
 });
 
 // 회차표 부분 체결 줄: 회차 칸 아래 남은 수량과 같은 줄의 누적 체결 입력값

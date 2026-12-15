@@ -333,16 +333,16 @@ function setLocalSaveFailed(failed){
   sync.localFailed=failed;
   renderLocalSaveWarning();
 }
-// 플래너와 공유 자산의 실패는 독립적으로 표시한다. 백업은 기존 버튼과 같은 메모리 기록을 내려받는다.
+// 플래너 저장 실패와 공유 자산 백업 권고는 독립적이다. 백업은 기존 버튼과 같은 메모리 기록을 내려받는다.
 function renderLocalSaveWarning(){
   const box=$("localSaveWarning");if(!box)return;
-  const assetsFailed=typeof assetStore!=="undefined"&&assetStore.localSaveFailed;
-  $("plannerLocalSaveWarning").hidden=!sync.localFailed;$("assetLocalSaveWarning").hidden=!assetsFailed;
+  const assetsNeedBackup=typeof assetStore!=="undefined"&&(assetStore.localBackupNeeded??assetStore.localSaveFailed);
+  $("plannerLocalSaveWarning").hidden=!sync.localFailed;$("assetLocalSaveWarning").hidden=!assetsNeedBackup;
   $("plannerLocalSaveMessage").textContent="이 기기 브라우저에 기록을 저장하지 못했습니다(저장 공간 부족 등). 페이지를 닫기 전에 JSON 백업을 받아 두세요.";
   $("assetLocalSaveMessage").textContent="분할매수·자산 기록을 이 기기 브라우저에 저장하지 못했습니다. JSON 백업을 받아 두세요.";
   $("plannerLocalSaveExport").textContent="JSON 백업";$("assetLocalSaveExport").textContent="분할매수·자산 JSON 백업";
   $("plannerLocalSaveExport").onclick=()=>$("exportBtn").click();$("assetLocalSaveExport").onclick=()=>$("purchaseExport").click();
-  box.hidden=!sync.localFailed&&!assetsFailed;
+  box.hidden=!sync.localFailed&&!assetsNeedBackup;
 }
 // 월초 확정은 시세 파일 수집 시각(실제 시각의 하한)을 근거로 쓴다. 자산 화면이 같은 저장소의
 // 시세 파일을 더 최근에 받았으면 그 수집 시각을 쓴다. 둘 다 같은 파일의 수집 시각이라 하한이다.

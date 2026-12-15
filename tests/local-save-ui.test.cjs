@@ -12,17 +12,17 @@ function assetsPage(failed=false,extra={}){
     if(!nodes.has(id))nodes.set(id,{hidden:false,textContent:'',className:'',click(){return this.onclick?.();},showModal(){this.open=true;}});
     return nodes.get(id);
   };
-  const store={doc:{version:1},prices:null,status:{state:'off'},localSaveFailed:failed,priceRefreshing:false,
+  const store={doc:{version:1},prices:null,status:{state:'off'},localSaveFailed:failed,localBackupNeeded:failed,priceRefreshing:false,
     config:()=>null,recovery:()=>[],subscribe:fn=>listeners.push(fn),start(){}};
   const context=vm.createContext({assetStore:store,splitNotices:{initialize(){}},el:node,all:()=>[],doc:store.doc,prices:null,nf2:new Intl.NumberFormat('ko-KR'),
-    location:{hash:'#alloc'},history:{replaceState(){}},openTab(){},addEventListener(){},setInterval(){},refreshAssetMarginHint(){},scrollTo(){},priceCollectionLate:()=>false,...extra});
+    location:{hash:'#alloc'},history:{replaceState(){}},openTab(){},updateLedgerDividendFx(){},redrawIdle(){},addEventListener(){},setInterval(){},refreshAssetMarginHint(){},scrollTo(){},priceCollectionLate:()=>false,...extra});
   for(const file of ['js/data-validation.js','js/assets-start.js'])vm.runInContext(read(file),context);
   return {store,node,emit:type=>listeners.forEach(fn=>fn(type))};
 }
 
 test('자산 경고는 첫 로딩·저장 실패·회복에 맞춰 바뀌며 기존 JSON 백업 버튼을 실행한다',()=>{
   const h=assetsPage();assert.equal(h.node('localSaveWarning').hidden,true);
-  h.store.localSaveFailed=true;h.emit('local-save');
+  h.store.localSaveFailed=true;h.store.localBackupNeeded=true;h.emit('local-save');
   assert.equal(h.node('localSaveWarning').hidden,false);
   assert.equal(h.node('assetLocalSaveMessage').textContent,'자산 기록을 이 기기 브라우저에 저장하지 못했습니다(저장 공간 부족 등). 페이지를 닫기 전에 JSON 백업을 받아 두세요.');
   assert.equal(h.node('assetLocalSaveExport').textContent,'JSON 백업');
@@ -32,6 +32,9 @@ test('자산 경고는 첫 로딩·저장 실패·회복에 맞춰 바뀌며 기
     assert.equal(h.node('localSaveWarning').hidden,false,'동기화 성공은 저장 경고를 지우지 않음');
     assert.equal(h.node('syncStatus').textContent,'이 기기 저장 실패');assert.equal(h.node('syncDialogStatus').textContent,'이 기기 저장 실패');
   }
+  h.store.localBackupNeeded=false;h.emit('change');
+  assert.equal(h.node('localSaveWarning').hidden,true,'기기에 남은 값으로 원복하면 백업 권고만 해제');
+  assert.equal(h.node('syncStatus').textContent,'이 기기 저장 실패');
   h.store.localSaveFailed=false;h.emit('local-save');
   assert.equal(h.node('localSaveWarning').hidden,true);assert.equal(h.node('syncStatus').textContent,'동기화 완료 · 가상 시각');
   assert.equal(assetsPage(true).node('localSaveWarning').hidden,false,'이미 실패한 상태로 초기화해도 표시');

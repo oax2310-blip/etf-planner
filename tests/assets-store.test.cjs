@@ -1558,3 +1558,50 @@ test('할부의 앞선 쓰기가 끝나도 아직 change하지 않은 다른 입
   const retry=run.finishInstallmentEditor(dialog,{});release();await retry;
   assert.equal(dialog.open,false);assert.equal(JSON.parse(h.storage.get(KEY)).installments.returnRate,4);
 });
+
+test('백업 권고는 실패 여부가 아니라 기기 기록과 다른 내용이 남아 있는지 따른다',()=>{
+  const initial={...fake(),installments:{price:100000,returnRate:3}};
+  const h=setup(initial),put=h.context.localStorage.setItem;
+  h.context.localStorage.setItem=(k,v)=>{if(k===KEY)throw Error('synthetic quota');return put(k,v);};
+  const elements=new Map();
+  h.context.el=id=>{
+    if(!elements.has(id))elements.set(id,{});
+    return elements.get(id);
+  };
+  const view=fs.readFileSync(path.join(root,'js/assets-start.js'),'utf8');
+  h.context.testAssetStore=h.store;
+  const draw=vm.runInContext('((assetStore)=>{const assetConfig=()=>assetStore.config();\n'+
+    view.slice(view.indexOf('function setAssetSync(){'),view.indexOf('assetStore.subscribe('))+
+    '\nreturn setAssetSync;})(testAssetStore)',h.context);
+  const observed=[];h.store.subscribe(type=>{
+    draw();if(type==='change')observed.push([h.store.localBackupNeeded,h.context.el('localSaveWarning').hidden]);
+  });
+  h.store.doc.installments.returnRate=8;assert.equal(h.store.saveSection('installments'),false);
+  assert.equal(h.store.localBackupNeeded,true);
+  h.store.doc.installments.returnRate=3;assert.equal(h.store.saveSection('installments'),false);
+  assert.equal(h.store.localSaveFailed,true);
+  assert.equal(h.store.localBackupNeeded,false);
+  assert.equal(h.leave[0].unpersisted(),false);
+  assert.equal(JSON.parse(h.storage.get(KEY)).installments.returnRate,3);
+  assert.deepEqual(observed,[[true,false],[false,true]]);
+  h.store.doc.allocation.memo='다른 미저장 변경';
+  assert.equal(h.store.saveSection('allocation'),false);
+  assert.equal(h.store.localBackupNeeded,true,'다른 구역에 저장 안 된 내용이 있으면 계속 권고');
+});
+
+test('월별 손익 원복은 저장 실패 상태를 유지하지만 저장 시각만 다르면 백업 권고와 이탈 보호를 해제한다',()=>{
+  const initial=fake();
+  initial.ledger.years=[{year:2026,accounts:[],months:[{m:1,total:120}]}];
+  const h=setup(initial),handler=h.leave[0],put=h.context.localStorage.setItem;
+  h.context.localStorage.setItem=(k,v)=>{if(k===KEY)throw Error('synthetic quota');return put(k,v);};
+  for(const [total,dirty] of [[130,true],[120,false],[0,true]]){
+    h.store.doc.ledger.years[0].months[0].total=total;
+    assert.equal(h.store.saveSection('ledger'),false);
+    assert.notEqual(h.store.doc.ledger.savedAt,initial.ledger.savedAt);
+    assert.equal(h.store.localSaveFailed,true);
+    assert.equal(h.store.localBackupNeeded,dirty);
+    assert.equal(handler.unpersisted(),dirty);
+    assert.equal(handler.dirty(),dirty);
+    assert.deepEqual(JSON.parse(h.storage.get(KEY)).ledger,initial.ledger);
+  }
+});

@@ -6,6 +6,7 @@ const code=fs.readFileSync(require('node:path').join(__dirname,'../js/assets-ins
 
 function fixture(){
   let durable=10,opened,draft=false,anotherWriting=false;
+  const idle=new Set();
   const doc={installments:{price:10}},writes=[];
   const assetStore={installmentUnpersisted:()=>doc.installments.price!==durable,installmentInputDraft:()=>draft};
   function editor(){
@@ -18,7 +19,8 @@ function fixture(){
     return dialog;
   }
   opened=editor();
-  const context=vm.createContext({doc,assetStore,el:()=>opened,pageLeave:{blockLocalClose:()=>anotherWriting},
+  const context=vm.createContext({doc,assetStore,el:()=>opened,pageLeave:{blockLocalClose:()=>anotherWriting,
+      onLocalSavesIdle(fn){idle.add(fn);return ()=>idle.delete(fn);}},
     saveSection(section){
       assert.equal(section,'installments');
       const intended=doc.installments.price;
@@ -27,7 +29,8 @@ function fixture(){
   const f=vm.runInContext(code+'\n({saveInstallmentLocal,finishInstallmentEditor,installmentSaveLabel})',context);
   return {...f,opened,writes,doc,openAnother:()=>opened=editor(),replaceDraft:value=>{doc.installments.price=value;},
     done:(node=opened)=>f.finishInstallmentEditor(node,{}),durable:()=>durable,
-    draft:value=>{draft=value;},anotherWriting:value=>{anotherWriting=value;}};
+    draft:value=>{draft=value;},anotherWriting:value=>{anotherWriting=value;if(!value){const waiting=[...idle];idle.clear();waiting.forEach(fn=>fn());}},
+    idleCount:()=>idle.size};
 }
 test('할부 저장과 완료: 저장 성공 뒤 처음 요청으로 닫고 성공 전에는 저장됐다고 표시하지 않는다',async()=>{
   const h=fixture();h.replaceDraft(12);
@@ -85,5 +88,23 @@ for(const block of ['없음','다른 초안','다른 로컬 쓰기']){
     assert.equal(h.durable(),10);
     assert.equal(h.opened.open,block!=='없음');
     if(block==='없음')assert.equal(h.opened.label.textContent,'이 기기에 저장됨');
+  });
+}
+
+for(const variant of ['완료','새 초안','다시 연 창','기기 기록과 달라짐']){
+  test('다른 탭 반영 쓰기 종료 뒤 할부 완료의 유효성을 다시 확인한다: '+variant,async()=>{
+    const h=fixture();h.replaceDraft(12);h.anotherWriting(true);
+    const pending=h.saveInstallmentLocal(),done=h.done();
+    h.writes[0].finish(true);await pending;await done;
+    assert.equal(h.opened.open,true);
+    assert.equal(h.idleCount(),1);
+    const editor=h.opened;
+    if(variant==='새 초안'){h.draft(true);editor.emit('input');assert.equal(h.idleCount(),0);}
+    else if(variant==='다시 연 창'){editor.close();editor.open=true;assert.equal(h.idleCount(),0);}
+    else if(variant==='기기 기록과 달라짐')h.replaceDraft(13);
+    h.anotherWriting(false);
+    assert.equal(h.durable(),12);
+    assert.equal(editor.open,variant!=='완료');
+    assert.equal(h.idleCount(),0);
   });
 }

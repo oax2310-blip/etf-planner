@@ -3,6 +3,13 @@ const pageLeave = (()=>{
   const handlers=[];
   let leaving=false,waiting=null,waitId=0,waitingDialog=null,stopDialogWatch=null;
   let internalAssign=false,assignEpoch=0,localSaves=0;
+  const localIdleCallbacks=new Set();
+  function onLocalSavesIdle(callback){
+    let active=true;
+    const run=()=>{if(active){active=false;callback();}};
+    if(localSaves)localIdleCallbacks.add(run);else queueMicrotask(run);
+    return ()=>{active=false;localIdleCallbacks.delete(run);};
+  }
   const queueKey="etf-planner-sync-queue-v1",memoryQueue=new Map();
   const scopes=new Set(["planner","assets","scenarios"]);
   function queueId(scope,repo){
@@ -42,7 +49,15 @@ const pageLeave = (()=>{
     if(typeof result?.then!=="function")return result;
     localSaves++;
     notifySyncState();
-    return Promise.resolve(result).finally(()=>{localSaves--;notifySyncState();});
+    return Promise.resolve(result).finally(()=>{
+      localSaves--;
+      notifySyncState();
+      if(!localSaves){
+        const callbacks=[...localIdleCallbacks];
+        localIdleCallbacks.clear();
+        for(const callback of callbacks)queueMicrotask(callback);
+      }
+    });
   }
   function assign(url){
     const epoch=++assignEpoch;internalAssign=!localSaves&&!handlers.some(h=>h.unpersisted?.());
@@ -252,6 +267,6 @@ const pageLeave = (()=>{
   addEventListener("pageshow",event=>{if(event.persisted){waitId++;clearWaiting();assignEpoch++;internalAssign=false;clearGuard();expiredDialogs=new WeakSet();}});
   return {register:handler=>{handlers.push(handler);notifySyncState();},wait:runWaiting,
     markPending:(scope,repo)=>writePending(scope,repo,true),
-    clearPending:(scope,repo)=>writePending(scope,repo,false),hasPending,notifySyncState,trackLocalSave,
+    clearPending:(scope,repo)=>writePending(scope,repo,false),hasPending,notifySyncState,trackLocalSave,onLocalSavesIdle,
     blockLocalClose:(event,dialog)=>localSaves>0&&blockClose(event,dialog)};
 })();
