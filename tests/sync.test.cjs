@@ -4268,17 +4268,22 @@ test('월초 월물 삭제의 저장과 복구는 같은 보정 근거를 유지
   }
 });
 
-function settlementRestartFixtures(both=false){
-  const {base,local:restarted,changed:other}=restartSyncFixtures(both?'both':'restart-only');
+function settlementRestartFixtures(kind){
+  const {base,local:restarted,changed:other}=restartSyncFixtures(kind==="different-restarts"?'both':'restart-only');
   base.futures.buyPlanEpoch='base-epoch';
   base.futures.buyPlanArchive=[{...structuredClone(restarted.futures.buyPlanArchive[0]),id:'base-epoch',archivedAt:'2026-12-01T08:30:00Z'}];
   restarted.futures.buyPlanArchive.unshift(...structuredClone(base.futures.buyPlanArchive));
   base.futures.baselinePnlWindow={start:'2026-01',asOf:'2026-12-15',amount:5000,carry:0,averages:[]};
   restarted.futures.baselinePnlWindow=structuredClone(base.futures.baselinePnlWindow);
-  if(!both)other.futures.buyPlanEpoch=base.futures.buyPlanEpoch;
+  if(kind!=="different-restarts")other.futures.buyPlanEpoch=base.futures.buyPlanEpoch;
   other.futures.buyPlanArchive=[...structuredClone(base.futures.buyPlanArchive),...(other.futures.buyPlanArchive||[])];
   other.futures.baselinePnl=8000;
   other.futures.baselinePnlWindow={...base.futures.baselinePnlWindow,amount:8000};
+  if(kind==="shared-restart"){
+    // 두 기기가 같은 재시작을 이미 갖고 있지만 병합 기준은 그 재시작 전이다.
+    for(const key of ['buyPlan','buyPlanEpoch','buyPlanArchive','levels'])other.futures[key]=structuredClone(restarted.futures[key]);
+    restarted.futures.positions[0].contracts=2;
+  }
   return {base,restarted,other};
 }
 function assertSettlementRestartRecovery(h,discarded){
@@ -4291,8 +4296,8 @@ function assertSettlementRestartRecovery(h,discarded){
 }
 
 test('정산·달러선물 재시작 동기화는 충돌 선택으로 실제 버린 재시작만 백업·안내한다',async t=>{
-  for(const both of [false,true])for(const reverse of [false,true])for(const side of ['local','remote'])await t.test(`${both} ${reverse} ${side}`,async()=>{
-    const {base,restarted,other}=settlementRestartFixtures(both);
+  for(const kind of ['one-restart','different-restarts','shared-restart'])for(const reverse of [false,true])for(const side of ['local','remote'])await t.test(`${kind} ${reverse} ${side}`,async()=>{
+    const {base,restarted,other}=settlementRestartFixtures(kind);
     const [local,remote]=reverse?[other,restarted]:[restarted,other];
     const [chosen,loser]=side==='local'?[local,remote]:[remote,local];
     const h=harness({local,remote,base:snap(base),stored:{'test-state':JSON.stringify(local)}});
@@ -4303,20 +4308,36 @@ test('정산·달러선물 재시작 동기화는 충돌 선택으로 실제 버
     assert.match(h.status(),/^동기화 완료/);
     assert.deepEqual(h.remoteData().futures,chosen.futures);
     assert.deepEqual(JSON.parse(h.items.get('test-state')).futures,chosen.futures);
-    assertSettlementRestartRecovery(h,loser.futures.buyPlanEpoch!==base.futures.buyPlanEpoch?loser:null);
+    assertSettlementRestartRecovery(h,kind!=="shared-restart"&&loser.futures.buyPlanEpoch!==base.futures.buyPlanEpoch?loser:null);
   });
 });
 
 test('정산·달러선물 재시작 두 탭 저장은 채택 결과와 재시작 복구 기록이 일치한다',async t=>{
-  for(const both of [false,true])for(const reverse of [false,true])for(const preferMine of [false,true])await t.test(`${both} ${reverse} ${preferMine}`,()=>{
-    const {base,restarted,other}=settlementRestartFixtures(both);
+  for(const kind of ['one-restart','different-restarts','shared-restart'])for(const reverse of [false,true])for(const preferMine of [false,true])await t.test(`${kind} ${reverse} ${preferMine}`,()=>{
+    const {base,restarted,other}=settlementRestartFixtures(kind);
     const [mine,theirs]=reverse?[other,restarted]:[restarted,other];
     const [chosen,loser]=preferMine?[mine,theirs]:[theirs,mine];
     const h=harness({local:base,connect:false,stored:{'test-state':JSON.stringify(base)}});
     h.context.fixture={mine,preferMine};
     h.items.set('test-state',JSON.stringify(theirs));
     assert.equal(vm.runInContext('storePlannerNow(fixture.mine,fixture.preferMine)',h.context),true);
+    assert.deepEqual(restartSyncRead(h.context.state.futures),chosen.futures);
     assert.deepEqual(JSON.parse(h.items.get('test-state')).futures,chosen.futures);
-    assertSettlementRestartRecovery(h,loser.futures.buyPlanEpoch!==base.futures.buyPlanEpoch?loser:null);
+    assertSettlementRestartRecovery(h,kind!=="shared-restart"&&loser.futures.buyPlanEpoch!==base.futures.buyPlanEpoch?loser:null);
+  });
+});
+
+
+test('정산·달러선물 재시작 두 탭 수신은 공유 세대의 재시작을 취소하지 않는다',async t=>{
+  for(const reverse of [false,true])await t.test(reverse?'다른 탭의 보유':'다른 탭의 정산',()=>{
+    const {base,restarted,other}=settlementRestartFixtures('shared-restart');
+    const [mine,theirs]=reverse?[other,restarted]:[restarted,other];
+    const h=harness({local:base,connect:false,stored:{'test-state':JSON.stringify(base)}});
+    h.context.state=structuredClone(mine);
+    h.items.set('test-state',JSON.stringify(theirs));
+    assert.equal(vm.runInContext('absorbPlanner()',h.context),true);
+    assert.deepEqual(restartSyncRead(h.context.state.futures),theirs.futures);
+    assert.deepEqual(JSON.parse(h.items.get('test-state')).futures,theirs.futures);
+    assertSettlementRestartRecovery(h,null);
   });
 });
