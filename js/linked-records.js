@@ -1429,7 +1429,8 @@ const linkedRecords=(()=>{
       const beforeSource=archivedSource(base,key,id);
       if(base?.planner&&!hadReceipt&&(!beforeSource||beforeSource[0]==="direct"))return null;
       const recorded=trades(current)[key];
-      if(sameReceipt&&(!paired||same(beforeSource,archivedSource(current,key,id))))return "kept";
+      // 분할매도 계획 자체를 지운 쪽은 원본 없이 같은 반영만 남긴다(overlap.select와 같은 판단).
+      if(sameReceipt&&(!paired||same(beforeSource,archivedSource(current,key,id))||!target(current.planner,key)))return "kept";
       if(!recorded&&(!paired||!target(current.planner,key)?.value.some(Boolean)))return "cancelled";
       if(!paired)return null;
       const before=projection(base,key,id), after=projection(current,key,id);
@@ -1478,6 +1479,13 @@ const linkedRecords=(()=>{
               if(winner.record&&(!dest||!winner.original||dest.ticker!==winner.original.ticker))throw Error("재매수 계획의 계좌 반영 대상을 찾을 수 없어 동기화를 보류했습니다.");
               choices.set(key,winner.record);continue;
             }
+          }
+          // 계획을 지우면 체결 원본은 없어지고 이미 반영한 계좌 기록만 남는다(기기 저장의 assertPaired도 허용).
+          // 병합 결과에도 그 계획이 없으면 원본 없이 반영 기록을 유지하고, 다른 쪽 수정으로 계획이 남았으면 남긴 쪽의 원본·반영을 함께 쓴다.
+          if(selected.record&&!selected.original){
+            if(!dest){choices.set(key,selected.record);continue;}
+            const kept=[l,r].find(side=>side!==selected&&side.original&&side.original.ticker===dest.ticker);
+            if(kept){apply(dest,kept.original);choices.set(key,kept.record);continue;}
           }
           if(selected.record&&(!selected.original||!dest||selected.original.ticker!==dest.ticker))throw Error("체결 원본과 계좌 반영을 함께 선택할 수 없어 동기화를 보류했습니다.");
           apply(dest,selected.original);choices.set(key,selected.record);
