@@ -87,7 +87,10 @@ function futuresWindowOpening(f,range){
 function withFuturesWindowOpening(f,opening){
   const previous=f.baselinePnlWindow,window={...previous,opening};
   // 지난 달의 확정 표식은 새 월의 (미확정) 직접 입력·체결에 따라오지 않는다.
-  if(previous.opening?.month!==opening.month)delete window.preserveMonth;
+  if(previous.opening?.month!==opening.month){
+    delete window.preserveMonth;
+    delete window.beforeFirstSession;
+  }
   return {...f,baselinePnlWindow:window};
 }
 function futuresOpeningQuantities(f){
@@ -192,30 +195,49 @@ function prepareFuturesWindowAverage(f,next,prices,now=Date.now()){
   const draft=withFuturesWindowOpening(next,{...opening,lots});
   return applied?futuresOpeningAdjustment(draft,total,months,prices,range.month):{next:draft};
 }
-// 2일 이후 입력은 달력으로 당월 거래 전임을 확인하거나, 직전 조회 시작 달부터
-// 지난달까지 확인된 원장으로 나눈다. 여러 달 건너뛰었어도 중간 달은 모두 전월 몫이다.
-// 당월 거래 전이라는 표식은 확인한 기준일의 재입력에만 재사용한다.
+// 달력 근거는 누적 입력일과 별개다. through는 이미 이월 보정한 기준일,
+// first는 당시 확인한 당월 첫 거래일이다. 옛 표식은 저장한 기준일까지의 증거만 있다.
+function futuresWindowSessionProof(window,month){
+  const saved=window?.beforeFirstSession;
+  const proof=saved===true?{through:window.asOf}:saved;
+  return typeof proof?.through==="string"&&proof.through.slice(0,7)===month?proof:null;
+}
+function futuresWindowCalendarConflict(prices,month,through){
+  const inRange=day=>typeof day==="string"&&day.slice(0,7)===month&&day<=through;
+  const days=prices?.usdFuturesCalendar?.days||{};
+  const disputed=Array.isArray(prices?.usdCalendarDisputedDays)?prices.usdCalendarDisputedDays:[];
+  return Object.entries(days).some(([day,open])=>open===true&&inRange(day))||disputed.some(inRange);
+}
+function futuresWindowUncertain(f,month,prices){
+  const w=f?.baselinePnlWindow,proof=futuresWindowSessionProof(w,month);
+  return w?.unresolvedMonth===month||!!proof&&futuresWindowCalendarConflict(prices,month,proof.through);
+}
+// 과거 보정 근거의 유효성을 먼저 확인한 뒤 신규 입력의 범위를 따로 판정한다.
+// 새 달 거래 전까지는 전월 몫만 있고, 거래 뒤에는 완전한 원장으로만 분리한다.
 function futuresLateWindowOpening(f,range,ledger,prices,cashDelta,add){
   const old=f.baselinePnlWindow;
   if(!old)return {};
-  if(old.unresolvedMonth===range.month)return {unresolved:true};
+  if(futuresWindowUncertain(f,range.month,prices))return {unresolved:true};
   const prev=futuresWindowMonthOf(externalData.futuresWindowIndex(range.month)-1);
   const crossed=old.asOf.slice(0,7)<range.month;
   const calendar=prices?.usdFuturesCalendar;
-  const first=futuresPnlMonthSession(range.month,calendar,1);
-  const confirmed=range.asOf.slice(0,7)===range.month&&first&&range.asOf<first;
-  const sameCutoff=old.beforeFirstSession===true&&old.asOf===range.asOf;
-  const inRange=day=>typeof day==="string"&&day.slice(0,7)===range.month&&day<=range.asOf;
-  const disputed=Array.isArray(prices?.usdCalendarDisputedDays)?prices.usdCalendarDisputedDays:[];
-  // 날짜 누락과 새로 확인된 개장·분쟁은 다르다. 저장 당시 근거와 충돌하면
-  // 앞서 적용한 보정도 당월 계산 근거가 될 수 없으므로 이번 달만 제외한다.
-  if(sameCutoff&&(Object.entries(calendar?.days||{}).some(([day,open])=>open===true&&inRange(day))||
-     disputed.some(inRange)))return {unresolved:true};
-  const beforeFirst=confirmed||sameCutoff;
-  if(!crossed&&!beforeFirst)return {};
+  const freshFirst=futuresPnlMonthSession(range.month,calendar,1);
+  const proof=futuresWindowSessionProof(old,range.month);
+  const first=freshFirst??proof?.first;
+  const beforeFirst=range.asOf.slice(0,7)===range.month&&
+    (first?range.asOf<first:range.asOf===proof?.through);
+  if(!crossed&&!beforeFirst){
+    // 첫 거래일 경계가 없는 옛 표식만으로 다음 날 입력의 범위를 단정하지 않는다.
+    if(proof&&!first)return {unresolved:true};
+    return {proof};
+  }
+  if(beforeFirst&&(futuresWindowCalendarConflict(prices,range.month,range.asOf)||
+      proof?.first&&old.asOf>=proof.first))return {unresolved:true};
   const sameHoldings=JSON.stringify(futuresWindowAverages(f))===JSON.stringify(old.averages);
   const noLocalSettlement=f.baselinePnl===add(old.amount,old.carry);
-  if(beforeFirst&&sameHoldings&&noLocalSettlement)return {adjustment:cashDelta(),beforeFirstSession:true};
+  if(beforeFirst&&sameHoldings&&noLocalSettlement){
+    return {adjustment:cashDelta(),proof:{through:range.asOf,...(first?{first}:{})}};
+  }
   if(!crossed)return {unresolved:true};
   const last=futuresPnlMonthSession(range.month,calendar,-1);
   const previousEnd=futuresUtcDay(Date.parse(range.month+"-01")-FUTURE_DAY_MS);
@@ -269,7 +291,7 @@ function prepareFuturesWindow(f,amount,ledger,prices,now=Date.now()){
     }
     const late=futuresLateWindowOpening(f,range,ledger,prices,cashDelta,add);
     if(late.unresolved)next.baselinePnlWindow.unresolvedMonth=range.month;
-    if(late.beforeFirstSession)next.baselinePnlWindow.beforeFirstSession=true;
+    if(late.proof)next.baselinePnlWindow.beforeFirstSession=late.proof;
     return futuresOpeningAdjustment(next,late.adjustment??0,[],prices,range.month);
   }catch(error){return {error:error.message};}
 }
@@ -494,7 +516,7 @@ function futuresPnlManualMonths(f,prices,now=Date.now()){
   const first=futuresPnlMonthSession(month,prices?.usdFuturesCalendar,1);
   const prior=futuresPnlMonthSession(month,prices?.usdFuturesCalendar,-1);
   const closed=first?Date.parse(first+"T16:30:00+09:00"):NaN;
-  if(!view||month<=FUTURES_PNL_FIRST_MONTH||!first||!prior||now<closed)return [];
+  if(futuresWindowUncertain(f,month,prices)||!view||month<=FUTURES_PNL_FIRST_MONTH||!first||!prior||now<closed)return [];
   if(!view.start&&!(futuresPnlProvenMonth(prices)===month&&futuresPnlProvenAt(prices)>=closed))return [];
   const official=futuresPnlSettlements(prices?.usdFuturesSettlements)[prior]||{};
   return [...new Set(view.basis.lots.map(l=>l.month))].filter(m=>!Object.hasOwn(official,m)).sort();
@@ -514,7 +536,7 @@ function setFuturesPnlManual(f,prices,contract,value,now=Date.now()){
 }
 function futuresPnlAtStart(f,prices,now){
   const month=futuresPnlMonthNow(now),view=futuresPnlBasis(f,month);
-  if(f?.baselinePnlWindow?.unresolvedMonth===month)return {reason:"월 경계 정산손익 확인 필요"};
+  if(futuresWindowUncertain(f,month,prices))return {reason:"월 경계 정산손익 확인 필요"};
   if(!view)return {reason:"이번 달 기준 없음"};
   return futuresPnlRawAtSettlement(view.basis,f,prices,month,view.start);
 }

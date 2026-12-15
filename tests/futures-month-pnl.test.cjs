@@ -483,11 +483,11 @@ test('한 달 이상 입력을 건너뛰어도 당월 거래 전 정산은 당�
 test('재입력 근거는 같은 기준일에만 쓰며 새 개장 증거·분쟁·보유 변경으로 확정할 수 없으면 제외한다',()=>{
   const {time,q,before,ledger}=lateWindowFixture();
   const first=capture(before,saveWindow(before,1200,ledger,time,q),time,q);
-  assert.equal(first.baselinePnlWindow.beforeFirstSession,true);
+  assert.equal(first.baselinePnlWindow.beforeFirstSession.first,'2027-05-03');
   const after=at('2027-05-04T04:00:00Z');
   const normal=capture(first,saveWindow(first,1250,ledger,after,{...q,usdFuturesCalendar:null}),after,q);
   assert.equal(normal.baselinePnlWindow.adjustment,300);
-  assert.equal(normal.baselinePnlWindow.beforeFirstSession,undefined);
+  assert.equal(normal.baselinePnlWindow.beforeFirstSession?.through,'2027-05-02');
   assert.equal(actual(normal,q,after),90050);
   for(const [record,prices] of [
     [first,{...q,usdFuturesCalendar:{days:{'2027-05-02':true}}}],
@@ -523,4 +523,69 @@ test('여러 달 뒤 새 달 거래분은 중간 달 원장까지 모두 확인�
   const unknown=capture(march,saveWindow(march,1150,ledger,time,q),time,q);
   assert.equal(unknown.baselinePnl,1450);
   assert.equal(profit(unknown,q,time).reason,'월 경계 정산손익 확인 필요');
+});
+
+test('확인된 첫 거래일까지 날짜가 하루 지나고 달력이 빠져도 이전 달 몫을 유지한다',()=>{
+  const {before,ledger,q}=lateWindowFixture();
+  const scheduled={...q,usdFuturesCalendar:{days:{'2027-04-30':true,'2027-05-03':false,'2027-05-04':false,'2027-05-05':true}}};
+  const day4=at('2027-05-04T04:00:00Z'),day5=at('2027-05-05T04:00:00Z');
+  const first=capture(before,saveWindow(before,1200,ledger,day4,scheduled),day4,scheduled);
+  const lost={...scheduled,usdFuturesCalendar:null};
+  const second=capture(first,saveWindow(first,1250,ledger,day5,lost),day5,lost);
+  assert.equal(second.baselinePnl,1350);
+  assert.equal(second.baselinePnlWindow.adjustment,350);
+  assert.equal(actual(second,scheduled,day5),90000);
+});
+
+test('이전 기준일까지의 개장 정정·분쟁은 입력 없이도, 기준일이 달라진 재입력에도 월 손익을 제외한다',()=>{
+  const {before,ledger,q}=lateWindowFixture(),day4=at('2027-05-04T04:00:00Z'),day5=at('2027-05-05T04:00:00Z');
+  const closed={...q,usdFuturesCalendar:{days:{'2027-04-30':true,'2027-05-03':false,'2027-05-04':true}}};
+  const first=capture(before,saveWindow(before,1200,ledger,day4,closed),day4,closed);
+  assert.equal(actual(first,closed,day4),90000);
+  const afternoon=at('2027-05-05T08:00:00Z');
+  const withoutSettlement={...closed,updatedAt:new Date(afternoon).toISOString(),usdFuturesSettlements:{}};
+  assert.equal(manual(first,withoutSettlement,afternoon).length,1);
+  for(const restored of [
+    {...closed,usdFuturesCalendar:{days:{...closed.usdFuturesCalendar.days,'2027-05-03':true}}},
+    {...closed,usdCalendarDisputedDays:['2027-05-03']}
+  ]){
+    assert.equal(profit(first,restored,day5).reason,'월 경계 정산손익 확인 필요','시세 갱신만으로 제외');
+    assert.equal(manual(first,{...withoutSettlement,usdFuturesCalendar:restored.usdFuturesCalendar,
+      usdCalendarDisputedDays:restored.usdCalendarDisputedDays},afternoon).length,0);
+    const second=capture(first,saveWindow(first,1250,ledger,day5,restored),day5,restored);
+    assert.equal(second.baselinePnl,1350);
+    assert.equal(second.baselinePnlWindow.unresolvedMonth,'2027-05');
+    assert.equal(profit(second,closed,day5).reason,'월 경계 정산손익 확인 필요');
+  }
+});
+
+test('월중 정상 입력 뒤에도 이미 보정한 날짜만 달력 정정과 대조하고 옛 표식의 범위를 확대하지 않는다',()=>{
+  const {before,ledger,q}=lateWindowFixture(),day4=at('2027-05-04T04:00:00Z'),day6=at('2027-05-06T04:00:00Z');
+  const known={...q,usdFuturesCalendar:{days:{'2027-04-30':true,'2027-05-03':false,'2027-05-04':true}}};
+  const first=capture(before,saveWindow(before,1200,ledger,day4,known),day4,known);
+  const normal=capture(first,saveWindow(first,1250,ledger,day6,known),day6,known);
+  assert.equal(normal.baselinePnl,1350);
+  assert.equal(normal.baselinePnlWindow.adjustment,300);
+  assert.equal(normal.baselinePnlWindow.beforeFirstSession?.through,'2027-05-03');
+  assert.equal(actual(normal,known,day6),90050);
+  const disputed={...known,usdCalendarDisputedDays:['2027-05-03']};
+  assert.equal(profit(normal,disputed,day6).reason,'월 경계 정산손익 확인 필요');
+  assert.equal(actual(normal,{...known,usdCalendarDisputedDays:['2027-05-04']},day6),90050,
+    '보정했던 범위 이후의 분쟁은 그 보정을 무효로 하지 않는다');
+  const legacy={...first,baselinePnlWindow:{...first.baselinePnlWindow,beforeFirstSession:true}};
+  externalData.planner({plans:[],futures:legacy});
+  const lost={...known,usdFuturesCalendar:null};
+  const unknown=saveWindow(legacy,1250,ledger,day6,lost);
+  assert.equal(unknown.baselinePnl,1350);
+  assert.equal(unknown.baselinePnlWindow.unresolvedMonth,'2027-05');
+  for(const beforeFirstSession of [
+    {through:'2027-05-07',first:'2027-05-08'},
+    {through:'2027-05-03',first:'2027-05-03'},
+    {through:'2027-05-03',first:'2027-06-01'},
+    {through:'2027-04-30',first:'2027-05-04'},
+    {through:'2027-05-03',extra:true},{first:'2027-05-04'},null
+  ]){
+    const bad={...normal,baselinePnlWindow:{...normal.baselinePnlWindow,beforeFirstSession}};
+    assert.throws(()=>externalData.planner({plans:[],futures:bad}),/baselinePnlWindow/);
+  }
 });

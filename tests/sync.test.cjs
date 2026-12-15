@@ -4386,7 +4386,7 @@ test('같은 날 달력 누락 재입력의 보정과 확인 범위가 양쪽 �
   })()`,h0.context);
   assert.equal(settlement.baselinePnl,1350);
   assert.equal(settlement.baselinePnlWindow.adjustment,350);
-  assert.equal(settlement.baselinePnlWindow.beforeFirstSession,true);
+  assert.equal(settlement.baselinePnlWindow.beforeFirstSession.first,'2027-05-03');
   const edit={...base,futures:structuredClone(settlement)},memo=structuredClone(base);
   memo.futures.note='가상 메모';
   for(const reverse of [false,true]){
@@ -4403,4 +4403,65 @@ test('같은 날 달력 누락 재입력의 보정과 확인 범위가 양쪽 �
   h.context.confirm=()=>true;h.context.alert=msg=>assert.equal(msg,'백업을 복원했습니다.');
   await h.elements.get('importInput').onchange({target:{files:[{text:async()=>JSON.stringify(edit)}],value:'backup.json'}});
   assert.deepEqual(JSON.parse(h.items.get('test-state')).futures.baselinePnlWindow,edit.futures.baselinePnlWindow);
+});
+
+test('이전 달 첫 거래일 근거가 다음 달 실제 보유·체결 저장으로 넘어가면 검증 가능한 새 월초만 남긴다',async()=>{
+  const date=Date.parse('2027-06-01T03:00:00Z');
+  const initial=empty();
+  initial.futures={baselinePnl:1300,positions:[{month:'202706',contracts:3,settlementPrice:1020},{month:'202707',contracts:2,settlementPrice:1020}],
+    levels:[{days:25,unit:'일선',price:1020,contracts:1,tranches:[{price:1020,completed:true,executionPrice:1020,mergedMonth:'202706'}]}],
+    baselinePnlWindow:{start:'2026-06',asOf:'2027-05-02',amount:1200,carry:100,adjustment:300,months:{'2026-05':100},
+      averages:[['202706',3,1020],['202707',2,1020]],beforeFirstSession:true}};
+  for(const kind of ['quantity','average','delete','execution']){
+    const h=harness({local:structuredClone(initial),connect:false,stored:{'test-state':JSON.stringify(initial)}});
+    h.context.Date=class extends Date {static now(){return date;}};
+    vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../js/futures.js'),'utf8'),h.context);
+    const go=src=>vm.runInContext(src,h.context);
+    const disk=()=>JSON.parse(h.items.get('test-state'));
+    go('renderFutures=()=>{};$("addPosition").focus=$("undoFuturePosition").focus=()=>{}');
+    const save={
+      quantity:'save({...state,futures:{...state.futures,positions:state.futures.positions.map((p,i)=>i?p:{...p,contracts:2})}},"futures")',
+      average:'save({...state,futures:prepareFuturesWindowAverage(state.futures,{...state.futures,positions:state.futures.positions.map((p,i)=>i?p:{...p,settlementPrice:1021})},null).next},"futures")',
+      delete:'openFuturePositionDelete(0);$("confirmFuturePositionDelete").click()',
+      execution:'setFutureTrancheExec(state.futures,0,0,1023);save(undefined,"futures")'
+    }[kind];
+    const write=h.context.localStorage.setItem;
+    h.context.localStorage.setItem=(k,v)=>{if(k==='test-state')throw Error('test write failure');return write(k,v);};
+    await go(save);
+    assert.deepEqual(disk(),initial);
+    h.context.localStorage.setItem=write;
+    if(kind==='delete')await go('$("confirmFuturePositionDelete").click()');
+    else await go(save);
+    h.context.persisted=disk();
+    assert.doesNotThrow(()=>go('externalData.planner(persisted)'),kind);
+    const {baselinePnl,baselinePnlWindow:w}=disk().futures;
+    assert.equal(baselinePnl,1300);
+    assert.equal(w.adjustment,300);
+    assert.equal(w.opening.month,'2027-06');
+    assert.deepEqual(w.opening.lots['202706'],kind==='average'?[3,-30000]:[0,0]);
+    assert.equal(w.beforeFirstSession,undefined);
+    if(kind==='quantity'){
+      const changed=disk(),memo=structuredClone(initial);
+      memo.futures.note='다른 기기 메모';
+      for(const reverse of [false,true]){
+        const [local,remote]=reverse?[memo,changed]:[changed,memo];
+        const pair=harness({local,remote,base:snap(initial),stored:{'test-state':JSON.stringify(local)}});
+        await pair.restored();
+        for(const doc of [pair.remoteData(),JSON.parse(pair.items.get('test-state'))]){
+          assert.equal(doc.futures.note,'다른 기기 메모');
+          assert.deepEqual(doc.futures.baselinePnlWindow,w);
+        }
+      }
+      const backup=harness({local:initial,connect:false,stored:{'test-state':JSON.stringify(initial)}});
+      backup.context.confirm=()=>true;backup.context.alert=msg=>assert.equal(msg,'백업을 복원했습니다.');
+      await backup.elements.get('importInput').onchange({target:{files:[{text:async()=>JSON.stringify(changed)}],value:'backup.json'}});
+      assert.deepEqual(JSON.parse(backup.items.get('test-state')).futures.baselinePnlWindow,w);
+    }
+    if(kind==='delete'){
+      await go('undoFuturePositionDeletion()');
+      h.context.persisted=disk();assert.doesNotThrow(()=>go('externalData.planner(persisted)'));
+      assert.deepEqual(disk().futures.positions,initial.futures.positions);
+      assert.deepEqual(disk().futures.baselinePnlWindow.opening.lots['202706'],[3,0]);
+    }
+  }
 });
