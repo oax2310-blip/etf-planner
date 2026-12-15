@@ -152,7 +152,7 @@ function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null,
   nodes.linkDialog.querySelectorAll = () => [];
 
   // Parse planList buttons and rebuyList / card switch buttons dynamically
-  let planButtons = [], planRenameButtons = [], tradeSwitchButtons = [], linkPickInputs = [], rebuyPrices = [];
+  let planButtons = [], planRenameButtons = [], tradeSwitchButtons = [], linkPickInputs = [], rebuyPrices = [], saleFillInputs = [];
   Object.defineProperty(nodes.planList, 'innerHTML', {
     get() { return this._html || ''; },
     set(v) {
@@ -199,6 +199,11 @@ function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null,
     Object.defineProperty(nodes[id], 'innerHTML', {
       get() { return this._html || ''; },
       set(v) { this._html = String(v); updateTradeSwitches(this._html);
+        if(id==='planMain')saleFillInputs=[...this._html.matchAll(/<input[^>]*data-sale-filled="([^"]+)"[^>]*>/g)].map(([tag,stage])=>{
+          const input=makeEl('', 'input');input.dataset.saleFilled=stage;
+          input.value=parseAttr(tag,'value')??'';input.disabled=/\bdisabled\b/.test(tag);
+          return input;
+        });
         if(id==='rebuyMain')rebuyPrices=[...this._html.matchAll(/<input[^>]*data-tranche-exec="([^"]+)"[^>]*>/g)].map(m=>{
           const input=makeEl('rebuy-price','input');input.dataset.trancheExec=m[1];return input;
         }); },
@@ -286,6 +291,7 @@ function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null,
         }
         if (sel === '[data-link-n]') return linkPickInputs;
         if (sel === '[data-tranche-exec]') return rebuyPrices;
+        if (sel === '#planMain [data-sale-filled]') return saleFillInputs;
         return [];
       },
       addEventListener(type,fn){if(!documentListeners.has(type))documentListeners.set(type,[]);documentListeners.get(type).push(fn);},
@@ -1673,6 +1679,54 @@ test('한 기기가 지운 분할매도 계획을 다른 기기가 고쳐 병합
     assert.equal(assets.allocation.groups[0].items[0].shares,10,keep);
   }
 });
+
+for(const first of ['정정','삭제'])for(const keep of ['local','remote']){
+  test(`분할매도 계획 삭제 대 화면 체결 정정: ${first} 먼저 게시, ${keep} 선택`,async()=>{
+    const deleted=makeStorageSale(),edited=makeStorageSale(),base=readPair(deleted),server=gitRecords(base);
+    connectRecords(deleted,server,base);connectRecords(edited,server,base);
+
+    deleted.ctx.openPlanDialog(deleted.ctx.state.plans[0]);
+    deleted.nodes.deletePlanBtn.dispatch('click');
+    assert.equal(readPair(deleted)[0].plans.length,0);
+    assert.deepEqual(readPair(deleted)[1].allocation,base[1].allocation);
+
+    edited.ctx.renderPlans();
+    const input=edited.ctx.document.querySelectorAll('#planMain [data-sale-filled]').find(el=>el.dataset.saleFilled==='0');
+    assert.ok(input && !input.disabled && typeof input.onchange==='function');
+    assert.equal(input.value,'10');
+    input.value='5';
+    input.dispatch('change');
+    const [editedPlan,editedAssets]=readPair(edited);
+    const fills=editedPlan.plans[0].fills;
+    const receipt=editedAssets.allocation.trades[saleKey];
+    assert.equal(fills[0].qty,5);
+    assert.equal(receipt.qty,5);
+    assert.equal(receipt.items[0].shares,-5);
+    assert.equal(editedAssets.allocation.groups[0].items[0].shares,15);
+
+    const [publisher,chooser]=first==='정정'?[edited,deleted]:[deleted,edited];
+    await publisher.ctx.syncNow();
+    assert.doesNotMatch(publisher.nodes.syncStatus.textContent,/보류/);
+    const published=server.published.length;
+    assert.equal(published,1);
+
+    const wait=chooser.ctx.syncNow();
+    await eventually(()=>chooser.nodes.conflictDialog?.open);
+    chooser.nodes[keep==='local'?'keepLocal':'keepRemote'].dispatch('click');
+    await wait;
+    assert.doesNotMatch(chooser.nodes.syncStatus.textContent,/보류/);
+    const [planner,assets]=recordsFiles.map(server.record);
+    assert.equal(planner.plans.length,1);
+    assert.deepEqual(planner.plans[0].fills,fills);
+    assert.deepEqual(assets.allocation.trades[saleKey],receipt);
+    assert.equal(assets.allocation.groups[0].items[0].shares,15);
+    assert.deepEqual(saleStorageOutcome(chooser),[5,15,true]);
+
+    await publisher.ctx.syncNow();
+    assert.deepEqual(saleStorageOutcome(publisher),[5,15,true]);
+    assert.equal(publisher.nodes.conflictDialog.open,false);
+  });
+}
 
 async function syncTradePair(pair,base,setup,remotePair=base){
   const h=makeStorageSale(true,makeStorage({
