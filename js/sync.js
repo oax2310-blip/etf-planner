@@ -244,7 +244,10 @@ function mergePlannerFields(local,remote,base,preferLocal,prices,pair=plannerSet
     if(b.conflicts.length){
       result.conflicts.push(["futures","baselinePnl"]);
       if(pair)result.futureSettlementPaired=true;
-      if(pair&&local.futures.buyPlanEpoch!==remote.futures.buyPlanEpoch)result.futureRestartDiscarded=side===local?remote:local;
+      // 정산을 선택하지 않은 것과 분할매수 재시작을 버린 것은 다르다.
+      const loser=side===local?remote:local;
+      if(pair&&loser.futures.buyPlanEpoch!==winner.buyPlanEpoch&&
+        (loser.futures.buyPlanEpoch??null)!==(base.futures.buyPlanEpoch??null))result.futureRestartDiscarded=loser;
     }
   }
   if(result.value.futures.marginRateRecord===null){
@@ -904,9 +907,9 @@ function syncPlannerRecords(beforePriceCollection=false,skipPrices=false,options
         backupRecord(side==="local"?r||l:l,side==="local"?"이 기기 기록을 선택하기 전 저장소 기록":"저장소 기록을 선택하기 전 이 기기 기록");
       }
       if(!same())return null;
-      const source=!R.planner?L.planner:!B.planner&&side?(side==="local"?L.planner:R.planner):
-        merged?(side==="remote"?mergePlannerFutures(L.planner,R.planner,B.planner,false,prices).value:merged.value):R.planner;
-      restartDiscarded=merged?.futureRestartDiscarded;
+      const selectedMerge=merged&&side==="remote"?mergePlannerFutures(L.planner,R.planner,B.planner,false,prices):merged;
+      const source=!R.planner?L.planner:!B.planner&&side?(side==="local"?L.planner:R.planner):selectedMerge?.value??R.planner;
+      restartDiscarded=selectedMerge?.futureRestartDiscarded;
       const chosen=R.planner&&!B.planner?withPlannerMonthPnl(source,L.planner,R.planner,B.planner,side==="local"):source;
       const planner=JSON.parse(JSON.stringify(chosen)), choices=units.select(planner,side);
       const assetBasis=initialAssets?(side==="local"?R.assets:L.assets):B.assets;
@@ -1011,25 +1014,26 @@ async function syncNow(beforePriceCollection=false,options){
       if(choice==="local"||choice==="remote")sync.blocked=false;
       verify();
       const selectSettlement=merged?.futureRestartDiscarded||merged?.futureSettlementPaired;
-      const chosenFutures=choice==="remote"&&selectSettlement
-        ?mergePlannerFutures(JSON.parse(local),JSON.parse(remote),JSON.parse(base),false,prices).value.futures:merged?.value.futures;
+      const selectedMerge=choice==="remote"&&selectSettlement
+        ?mergePlannerFutures(JSON.parse(local),JSON.parse(remote),JSON.parse(base),false,prices):merged;
+      const restartDiscarded=selectedMerge?.futureRestartDiscarded;
       const selectFutures=json=>{
         const selected=JSON.parse(json);
-        if(selectSettlement)selected.futures=chosenFutures;
+        if(selectSettlement)selected.futures=selectedMerge.value.futures;
         return snapshotOf(withPlannerMonthPnl(selected,JSON.parse(local),JSON.parse(remote),base?JSON.parse(base):null,choice==="local"));
       };
-      if(choice==="remote"){backupRecord(dataSnapshot(),"저장소 기록을 선택하기 전 이 기기 기록");backupFutureBuyRestart(merged?.futureRestartDiscarded);const chosen=selectFutures(remote);await applyRemote(chosen,expected);await settle(chosen);}
+      if(choice==="remote"){backupRecord(dataSnapshot(),"저장소 기록을 선택하기 전 이 기기 기록");backupFutureBuyRestart(restartDiscarded);const chosen=selectFutures(remote);await applyRemote(chosen,expected);await settle(chosen);}
       else if(choice==="local"){
         const latest=await readRemote(expected);if(latest.snapshot!==raw)throw Error("선택하는 동안 저장소 기록이 바뀌었습니다. 다시 동기화해 주세요.");
         if(!same())return;
         backupRecord(raw,"이 기기 기록을 선택하기 전 저장소 기록");
-        const current=selectFutures(dataSnapshot());backupFutureBuyRestart(merged?.futureRestartDiscarded);
+        const current=selectFutures(dataSnapshot());backupFutureBuyRestart(restartDiscarded);
         await writeRemote(current,latest.sha,expected,options);if(!same())return;
         if(current!==dataSnapshot())await applyRemote(current,expected);
         markSynced(current);sync.blocked=false;
       }
       else syncStatus("기록 차이 확인 전 · 이 기기에만 저장 중");
-      if(merged?.futureRestartDiscarded&&["local","remote"].includes(choice)){announceFutureBuyRestart(merged.futureRestartDiscarded);sync.redraw=true;}
+      if(restartDiscarded&&["local","remote"].includes(choice)){announceFutureBuyRestart(restartDiscarded);sync.redraw=true;}
     }
   }catch(error){if(error.stale){sync.again=true;syncStatus("다른 기기 저장 확인 중…");}else{sync.failed=true;syncStatus(`${sync.localFailed?"이 기기 저장 실패":"이 기기 저장됨"} · ${error.message}`);}}
   finally{sync.running=null;finish();sync.busy=false;syncBadge();plannerLeaveState();if(sync.redraw)redrawIdle();if(typeof renderPushSetup==="function")renderPushSetup();if(sync.failed||sync.waitTyping)return;if(sync.again&&!sync.blocked)scheduleSync(300);else if(connected()&&!sync.blocked&&dataSnapshot()!==sync.base)scheduleSync();}
