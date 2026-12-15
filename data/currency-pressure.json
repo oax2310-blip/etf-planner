@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-14T10:01:56.950Z",
+  "generatedAt": "2026-12-15T16:04:26.543Z",
   "series": {
     "usGdp": {
       "code": "GDPC1",
@@ -251,8 +251,8 @@
       "sourceUpdatedAt": null,
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-14T10:01:56.950Z",
-      "lastAttemptAt": "2026-12-14T10:01:56.950Z",
+      "fetchedAt": "2026-12-15T16:04:26.543Z",
+      "lastAttemptAt": "2026-12-15T16:04:26.543Z",
       "revisedPeriods": [],
       "lastRevisionAt": "2026-11-26T04:12:21.742Z"
     },
@@ -981,8 +981,8 @@
       "sourceUpdatedAt": null,
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-14T10:01:56.950Z",
-      "lastAttemptAt": "2026-12-14T10:01:56.950Z",
+      "fetchedAt": "2026-12-15T16:04:26.543Z",
+      "lastAttemptAt": "2026-12-15T16:04:26.543Z",
       "revisedPeriods": [],
       "lastRevisionAt": "2026-11-25T04:56:14.662Z"
     },
@@ -1716,8 +1716,8 @@
       "sourceUpdatedAt": null,
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-14T10:01:56.950Z",
-      "lastAttemptAt": "2026-12-14T10:01:56.950Z",
+      "fetchedAt": "2026-12-15T16:04:26.543Z",
+      "lastAttemptAt": "2026-12-15T16:04:26.543Z",
       "revisedPeriods": [],
       "lastRevisionAt": null
     },
@@ -2451,8 +2451,8 @@
       "sourceUpdatedAt": null,
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-14T10:01:56.950Z",
-      "lastAttemptAt": "2026-12-14T10:01:56.950Z",
+      "fetchedAt": "2026-12-15T16:04:26.543Z",
+      "lastAttemptAt": "2026-12-15T16:04:26.543Z",
       "revisedPeriods": [],
       "lastRevisionAt": null
     },
@@ -3176,17 +3176,24 @@
         },
         {
           "period": "2026-09",
-          "value": 4283907.8,
+          "value": 4283985.1,
           "firstSeenAt": "2026-11-16T02:14:45.003Z"
+        },
+        {
+          "period": "2026-10",
+          "value": 4288337.8,
+          "firstSeenAt": "2026-12-15T16:04:26.543Z"
         }
       ],
       "sourceUpdatedAt": null,
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-14T10:01:56.950Z",
-      "lastAttemptAt": "2026-12-14T10:01:56.950Z",
-      "revisedPeriods": [],
-      "lastRevisionAt": "2026-10-15T22:48:51.833Z"
+      "fetchedAt": "2026-12-15T16:04:26.543Z",
+      "lastAttemptAt": "2026-12-15T16:04:26.543Z",
+      "revisedPeriods": [
+        "2026-09"
+      ],
+      "lastRevisionAt": "2026-12-15T16:04:26.543Z"
     },
     "krRate": {
       "table": "722Y001",
@@ -3924,8 +3931,8 @@
       "sourceUpdatedAt": null,
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-14T10:01:56.950Z",
-      "lastAttemptAt": "2026-12-14T10:01:56.950Z",
+      "fetchedAt": "2026-12-15T16:04:26.543Z",
+      "lastAttemptAt": "2026-12-15T16:04:26.543Z",
       "revisedPeriods": [],
       "lastRevisionAt": null
     },
@@ -4184,8 +4191,8 @@
       "sourceUpdatedAt": null,
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-14T10:01:56.950Z",
-      "lastAttemptAt": "2026-12-14T10:01:56.950Z",
+      "fetchedAt": "2026-12-15T16:04:26.543Z",
+      "lastAttemptAt": "2026-12-15T16:04:26.543Z",
       "revisedPeriods": [],
       "lastRevisionAt": "2026-12-09T06:50:23.103Z"
     }
