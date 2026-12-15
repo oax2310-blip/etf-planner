@@ -95,3 +95,24 @@ test('아래 줄 손익은 회차 가격 소수로 흩어진 끝자리를 100원
   assert.ok(html.includes(`분할매수 2계약 +${new Intl.NumberFormat('ko-KR').format(Math.round(exact/100)*100)}`));
   assert.match(html,/--axis-top:26px;--axis-bottom:26px/);
 });
+
+test('여러 해의 정산손익은 장기 예상과 사다리에 있지만 보유분 수익률에는 없다',()=>{
+  const c=load();c.money=n=>String(n);
+  const old=futures({baselinePnl:-2800000,positions:[{month:'202701',contracts:3,settlementPrice:1420}],
+    rebuy:{lowPrice:1390,floorPrice:1370,steps:2},rollSpread:-1,lossPrice:1350});
+  const yearly={...old,baselinePnl:200000,baselinePnlYear:2027,priorBaselinePnl:{'2025':-2000000,'2026':-1000000},
+    baselinePnlRollover:{year:2027,amount:111}};
+  assert.equal(c.futuresSummary(yearly,1425).current,-2650000);
+  const ladder=c.futureLadder(yearly,1425);
+  assert.equal(ladder.beHeld,1513.4);
+  assert.deepEqual(plain(ladder),plain(c.futureLadder(old,1425)));
+  assert.deepEqual(plain(c.lossCheck(yearly)),plain(c.lossCheck(old)));
+  assert.equal(c.lossCheck(yearly).held,-2100000);
+  assert.equal(c.lossCheck(yearly).rate,-2100000/42600000);
+  assert.match(c.futureLadderHtml(yearly,null),/2025~2027년[^"]+">전체 누적 정산 포함/);
+  assert.match(c.futureLadderHtml({...yearly,priorBaselinePnl:{}},null),/2027년 누적 정산 포함/);
+  assert.match(c.futureLadderHtml(old,null),/>누적 정산 포함</);
+  const edited={...yearly,priorBaselinePnl:{'2026':-1000000}};
+  assert.equal(c.futureLadder(edited,1425).beHeld,1446.7);
+  assert.equal(c.futuresHeldProfit(edited,c.futuresSummary(edited,1425)),150000);
+});

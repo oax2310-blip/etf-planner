@@ -106,7 +106,7 @@ function resumePlanner(){
 }
 // 빈 기기만 처음 연결 때 자동 수신. rebuy·alerts가 있으면 비어 있지 않다.
 // 옛 futures.rolls·targetProfit·actions도 이 판정에 보존한다(화면·계산에 다시 넣지 않음).
-const isBlank = json => {const d=JSON.parse(json),f=d.futures||{},a=d.actions||{},al=a.allocation||{};return !(d.plans||[]).length&&!(f.positions||[]).length&&!(f.rolls||[]).length&&!Number(f.baselinePnl)&&!Number(f.targetProfit)&&!f.note&&!f.rebuy&&!f.buyPlan&&!f.marginRateRecord&&!(f.buyPlanArchive||[]).length&&!(f.levels||[]).some(l=>Number(l.contracts)>0||Number(l.price)>0)&&!(a.buys||[]).some(b=>b.completed||b.actualKrw)&&!(a.adobeSales||[]).some(s=>s.completed||s.plannedShares||s.soldShares||s.priceUsd)&&!a.buyNote&&!a.adobeNote&&!al.completed&&!al.note&&!al.targetNasdaqPct&&!al.targetCoveredCallPct&&!d.rebuy&&!d.alerts&&!(d.splitLog||[]).length;};
+const isBlank = json => {const d=JSON.parse(json),f=d.futures||{},a=d.actions||{},al=a.allocation||{};return !(d.plans||[]).length&&!(f.positions||[]).length&&!(f.rolls||[]).length&&!Number(f.baselinePnl)&&f.baselinePnlYear===undefined&&f.baselinePnlRollover===undefined&&!Object.keys(f.priorBaselinePnl||{}).length&&!Number(f.targetProfit)&&!f.note&&!f.rebuy&&!f.buyPlan&&!f.marginRateRecord&&!(f.buyPlanArchive||[]).length&&!(f.levels||[]).some(l=>Number(l.contracts)>0||Number(l.price)>0)&&!(a.buys||[]).some(b=>b.completed||b.actualKrw)&&!(a.adobeSales||[]).some(s=>s.completed||s.plannedShares||s.soldShares||s.priceUsd)&&!a.buyNote&&!a.adobeNote&&!al.completed&&!al.note&&!al.targetNasdaqPct&&!al.targetCoveredCallPct&&!d.rebuy&&!d.alerts&&!(d.splitLog||[]).length;};
 function syncStatus(message){plannerStatus=message;renderSyncStatus();syncBadge();plannerLeaveState();}
 function renderSyncStatus(){
   const message=tradeWaiting?"체결 저장 대기 중…":plannerStatus;
@@ -192,12 +192,47 @@ function replayPlannerFuturesQuotes(source,observed){
 // 증거금률 삭제도 수정과 같은 선택지다. 공용 병합은 보통 삭제보다 수정을 남기므로
 // 이 선택 필드만 병합 중 null로 대조하고, 결과·백업에는 기존대로 필드 없이 남긴다.
 function mergePlannerFields(local,remote,base,preferLocal){
-  const withMargin=doc=>({...doc,futures:{...doc.futures,marginRateRecord:doc.futures.marginRateRecord??null}});
-  const result=mergeThreeWay(withMargin(local),withMargin(remote),withMargin(base),preferLocal);
-  if(result.value.futures.marginRateRecord===null){
+  const keys=["baselinePnl","baselinePnlYear","priorBaselinePnl","baselinePnlRollover"];
+  const sources=[local,remote,base];
+  const annual=sources.some(doc=>keys.slice(1).some(k=>Object.hasOwn(doc?.futures||{},k)));
+  const withMargin=doc=>!doc?.futures?doc:{...doc,futures:{...doc.futures,marginRateRecord:doc.futures.marginRateRecord??null}};
+  const stripMargin=result=>{
+    if(result.value?.futures?.marginRateRecord!==null)return result;
     const futures={...result.value.futures};delete futures.marginRateRecord;
-    result.value={...result.value,futures};
-  }
+    return {...result,value:{...result.value,futures}};
+  };
+  // 옛 기록은 필드 순서까지 그대로 두어 JSON 문자열에 기반한 기존 게시·충돌 판정을 유지한다.
+  if(!annual)return sources.some(doc=>!doc?.futures)?mergeThreeWay(local,remote,base,preferLocal):
+    stripMargin(mergeThreeWay(withMargin(local),withMargin(remote),withMargin(base),preferLocal));
+  // 문자열 하나로 병합해야 공용 병합기가 연도 마감과 다른 기기의 손절을 재귀적으로 섞지 않는다.
+  let bundle="annualBaselineBundle";
+  while(sources.some(doc=>Object.hasOwn(doc?.futures||{},bundle)))bundle+="_";
+  const pack=doc=>{
+    if(!doc?.futures)return doc;
+    const futures=withMargin(doc).futures;
+    const fields=Object.fromEntries(keys.filter(k=>Object.hasOwn(futures,k)).map(k=>[k,futures[k]]));
+    if(fields.baselinePnlRollover){
+      const {year,amount,...rest}=fields.baselinePnlRollover;
+      fields.baselinePnlRollover={year,amount,...rest};
+    }
+    for(const k of keys)delete futures[k];
+    futures[bundle]=JSON.stringify(fields);
+    return {...doc,futures};
+  };
+  const result=mergeThreeWay(pack(local),pack(remote),pack(base),preferLocal);
+  if(!result.value?.futures)return result;
+  const futures={...result.value.futures,...JSON.parse(result.value.futures[bundle])};
+  delete futures[bundle];
+  if(futures.marginRateRecord===null)delete futures.marginRateRecord;
+  // 이미 어느 기기에 그대로 있는 기록이라면 그 원본 순서를 복원한다.
+  // 맵의 비교 순서 정규화 때문에 저장 내용이 바뀌었다고 판단하지 않는다.
+  const sameValue=(k,a,b)=>k==="baselinePnlRollover"&&a&&b?
+    Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(key=>Object.hasOwn(b,key)&&JSON.stringify(a[key])===JSON.stringify(b[key])):
+    JSON.stringify(a)===JSON.stringify(b);
+  const unchanged=sources.map(doc=>doc?.futures).find(f=>f&&Object.keys(f).length===Object.keys(futures).length&&
+    Object.keys(f).every(k=>Object.hasOwn(futures,k)&&sameValue(k,f[k],futures[k])));
+  result.value={...result.value,futures:unchanged||futures};
+  result.conflicts=result.conflicts.map(path=>path[0]==="futures"&&path[1]===bundle?["futures","baselinePnl"]:path);
   return result;
 }
 function withPlannerMonthPnl(next,local,remote,base,preferLocal){
@@ -217,7 +252,7 @@ function mergePlannerFutures(local,remote,base,preferLocal,prices=plannerPricesF
 }
 function mergePlannerFuturesCore(local,remote,base,preferLocal,prices){
   const l=local?.futures,r=remote?.futures,b=base?.futures,epoch=f=>f?.buyPlanEpoch??null;
-  if(!l||!r||!b)return mergeThreeWay(local,remote,base,preferLocal);
+  if(!l||!r||!b)return mergePlannerFields(local,remote,base,preferLocal);
   if(epoch(l)===epoch(r))return mergePlannerFields(local,remote,base,preferLocal);
   // 기본 기준선 추가 또는 같은 시세 반영만으로는 오래된 탭이 거래를 편집한 것으로 보지 않는다.
   const comparable=f=>{

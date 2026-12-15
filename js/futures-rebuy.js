@@ -711,9 +711,11 @@ function renderFutureRebuy(f){
     const rec=futureRebuyOf(f).cuts?.[i],back=futureRebuyQty(rec?.contracts)-qty;if(!rec?.month||back<=0)return false;
     const legs=futureCutBack(rec,back),sell=Number(rec.price)||Number(rec.targetPrice),pnl=money(Math.round(legs.reduce((n,l)=>n+(sell-l.settlementPrice)*l.contracts,0)*contractSize));
     const list=legs.map(l=>`${l.month} ${l.contracts}계약(단순평균가 ${fmtPrice(l.settlementPrice)}원)`).join(", "),gone=legs.filter(l=>!heldMonth(l.month)).map(l=>l.month).join("·");
-    if(!gone)return qty>0||confirm(`${list}을 보유분에 되돌리고 누적 정산손익에서 이 손절 손익 ${pnl}을 뺄까요?\n그 사이 보유 월물·누적 정산손익을 직접 고쳤다면 되돌린 뒤 값을 확인하세요.`)?false:null;
-    if(confirm(`${gone} 월물이 지금 보유에 없습니다.\n손절로 이 월물을 모두 팔았다면 확인을 누르세요. ${list}을 보유에 되돌리고(없는 월물은 다시 만들고) 누적 정산손익에서 이 손절 손익 ${pnl}을 뺍니다.`))return false;
-    return confirm(`월물을 교체했다면 확인을 누르세요. 보유에 없는 ${gone}은 그대로 두고 손절 기록과 누적 정산손익(이 손절 손익 ${pnl}을 뺌)만 고칩니다.\n교체한 월물의 계약 수·단순평균가는 계좌를 보고 직접 고치세요.`)?true:null;
+    const annual=f.baselinePnlYear!==undefined||Object.keys(f.priorBaselinePnl||{}).length?
+      `\n지난해 손절을 되돌리는 경우에도 현재 연도(${futuresActiveBaselineYear(f)}년)의 정산손익에 반영됩니다. 증권사 계좌와 대조하세요.`:"";
+    if(!gone)return (qty>0&&!annual)||confirm(`${list}을 보유분에 되돌리고 누적 정산손익에서 이 손절 손익 ${pnl}을 뺄까요?\n그 사이 보유 월물·누적 정산손익을 직접 고쳤다면 되돌린 뒤 값을 확인하세요.${annual}`)?false:null;
+    if(confirm(`${gone} 월물이 지금 보유에 없습니다.\n손절로 이 월물을 모두 팔았다면 확인을 누르세요. ${list}을 보유에 되돌리고(없는 월물은 다시 만들고) 누적 정산손익에서 이 손절 손익 ${pnl}을 뺍니다.${annual}`))return false;
+    return confirm(`월물을 교체했다면 확인을 누르세요. 보유에 없는 ${gone}은 그대로 두고 손절 기록과 누적 정산손익(이 손절 손익 ${pnl}을 뺌)만 고칩니다.\n교체한 월물의 계약 수·단순평균가는 계좌를 보고 직접 고치세요.${annual}`)?true:null;
   };
   const cutFail="계약 수는 0 이상 정수로, 손절 목표와 재매수 기록 사이에서 입력하세요. 재매수 후에도 남은 손절을 기록할 수 있으며, 보유 월물에 더 뺄 계약이 없으면 늘릴 수 없습니다.";
   // 손절 기록의 손익을 계산할 수 없어 거절했으면(futureCutPnlOk) 계약 수 안내 대신 손절 기록 안내를 보인다.

@@ -4018,3 +4018,52 @@ test('분할매도·재매수·분할매수의 별도 메모 초안은 포커스
   fields.delete('purchaseMemo');otherCard=true;assert.equal(guard.unpersisted(),true);
   otherCard=false;assert.equal(guard.unpersisted(),false);
 });
+
+test('연도 마감과 다른 기기의 연도 정산 수정은 원자 충돌이며 무엇을 선택해도 이중 합산하지 않는다',async()=>{
+  const f={baselinePnl:5000000,baselinePnlYear:2026,levels:[],positions:[{month:'202701',contracts:3,settlementPrice:1400}]};
+  const base={...empty(),futures:f};
+  const h=harness({local:base,connect:false});await h.restored();
+  const v=run=>vm.runInContext(run,h.context);
+  h.context.annualBase=base;
+  const state=v(`(()=>{
+    const base=annualBase,old=base.futures,raw=futuresPnlRaw(old);
+    old.monthPnlCheck={month:"2026-12",raw};
+    const closed={...base,futures:closeFuturesBaselineYear(old,2027)};
+    const untouched={...base,futures:{...old,note:"합성 메모"}};
+    const adjusted={...base,futures:{...old,baselinePnl:4900000}};
+    const both=mergePlannerFutures(closed,untouched,base,true);
+    return {auto:both,local:mergePlannerFutures(closed,adjusted,base,true),remote:mergePlannerFutures(closed,adjusted,base,false),
+      noBase:mergePlannerFutures(closed,adjusted,undefined,false),
+      blank:[closed.futures.priorBaselinePnl,closed.futures.baselinePnlYear,closed.futures.baselinePnlRollover].map((value,i)=>
+        isBlank(JSON.stringify({plans:[],futures:{positions:[],baselinePnl:0,[["priorBaselinePnl","baselinePnlYear","baselinePnlRollover"][i]]:value}})))};
+  })()`);
+  assert.equal(state.auto.conflicts.length,0);
+  assert.equal(state.auto.value.futures.note,'합성 메모');
+  assert.equal(state.auto.value.futures.monthPnlCheck.raw.baselinePnl,5000000);
+  assert.equal(Object.values(state.auto.value.futures.monthPnlStarts||{}).some(m=>m.disputed),false);
+  for(const side of [state.local,state.remote,state.noBase]){
+    assert.ok(side.conflicts.some(k=>k.join('.')==='futures.baselinePnl'));
+    assert.equal(Object.keys(side.value.futures).some(k=>k.startsWith('annualBaselineBundle')),false);
+  }
+  assert.equal(state.local.value.futures.baselinePnl,0);
+  assert.equal(state.local.value.futures.priorBaselinePnl['2026'],5000000);
+  assert.equal(state.remote.value.futures.baselinePnl,4900000);
+  assert.equal(Object.hasOwn(state.remote.value.futures,'priorBaselinePnl'),false);
+  assert.equal(Object.hasOwn(state.remote.value.futures,'baselinePnlRollover'),false);
+  assert.equal(Object.hasOwn(state.noBase.value.futures,'baselinePnlRollover'),false);
+  assert.equal(state.blank.every(value=>value===false),true);
+});
+
+test('같은 연도 장부는 병합 비교 후 순서만 달라져 재게시하지 않는다',async()=>{
+  const f={baselinePnl:100,positions:[],levels:[],note:'합성 레거시'};
+  const h=harness({local:{...empty(),futures:f},connect:false});await h.restored();
+  h.context.orderFixture={...empty(),futures:f};
+  const result=vm.runInContext(`(()=>{
+    const legacy=orderFixture;
+    const annual={...legacy,futures:{...legacy.futures,baselinePnl:0,baselinePnlYear:2027,
+      priorBaselinePnl:{"2026":100},baselinePnlRollover:{amount:100,year:2027}}};
+    const roundTrip=doc=>JSON.stringify(mergePlannerFutures(doc,JSON.parse(JSON.stringify(doc)),legacy,true).value.futures);
+    return [roundTrip(legacy)===JSON.stringify(legacy.futures),roundTrip(annual)===JSON.stringify(annual.futures)];
+  })()`,h.context);
+  assert.deepEqual(Array.from(result),[true,true]);
+});

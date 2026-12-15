@@ -41,7 +41,7 @@ function futurePositionFingerprint(f){
   const fill=x=>x?{contracts:x.contracts,price:x.price,targetPrice:x.targetPrice,execPrice:x.execPrice,month:x.month,settlementPrice:x.settlementPrice,legs:x.legs,manual:x.manual,done:x.done}:null;
   const completed=(f.levels||[]).flatMap((l,li)=>(l.tranches||[]).flatMap((t,ti)=>t.completed?[{li,ti,price:t.price,executionPrice:t.executionPrice,mergedMonth:t.mergedMonth,month:t.month}]:[]));
   const r=f.rebuy||{},buys=(r.stages||[]).flatMap((s,i)=>s.done?[{i,whole:fill(s)}]:s.buys?.some(Boolean)?[{i,buys:s.buys.map(fill)}]:[]);
-  return JSON.stringify({positions:f.positions,baselinePnl:f.baselinePnl,completed,buyPlanEpoch:f.buyPlanEpoch,buyPlanArchive:f.buyPlanArchive,cuts:(r.cuts||[]).map(fill),buys,returns:(r.returns||[]).filter(x=>x?.done).map(fill)});
+  return JSON.stringify({positions:f.positions,baselinePnl:f.baselinePnl,baselinePnlYear:f.baselinePnlYear,priorBaselinePnl:f.priorBaselinePnl,baselinePnlRollover:f.baselinePnlRollover,completed,buyPlanEpoch:f.buyPlanEpoch,buyPlanArchive:f.buyPlanArchive,cuts:(r.cuts||[]).map(fill),buys,returns:(r.returns||[]).filter(x=>x?.done).map(fill)});
 }
 function deleteFuturePosition(f,index){
   if(!Number.isInteger(index)||index<0||!f.positions[index])return null;
@@ -252,6 +252,15 @@ function futureLadder(f,now=null){
 // 아래 줄 손익은 회차 가격의 소수 때문에 끝자리가 흩어져 100원 단위로 반올림해 보인다(큰 숫자는 그대로).
 // 확인 환율은 가격을 눌러 그 자리에서 고친다(#flossPrice 저장은 renderFutures). 시세가 없으면 지금 행 대신 futureQuote 안내를 보인다.
 // 세로선은 목록 전체에 한 줄로 긋고, 첫·끝 행 점 중심(행 종류별 높이의 절반, CSS와 맞춤)에서 시작·끝낸다.
+function futureBaselineCaption(f){
+  const years=Object.keys(f.priorBaselinePnl||{}).map(Number).sort((a,b)=>a-b);
+  if(years.length){
+    const active=futuresActiveBaselineYear(f);
+    return {label:"전체 누적 정산 포함",title:`${years[0]}~${active}년 · 올해와 기록된 이전 연도 정산손익 합계 ${money(futuresTotalBaselinePnl(f))}`};
+  }
+  const label=futuresBaselineYearValid(f.baselinePnlYear)?`${f.baselinePnlYear}년 누적 정산 포함`:"누적 정산 포함";
+  return {label,title:label};
+}
 function futureLadderHtml(f,fe){
   const now=Number(fe?.close)>0?Number(fe.close):null,{rows,unpriced}=futureLadder(f,now);
   const sign=v=>`${Math.round(v)>0?"+":""}${won.format(Math.round(v))}`,half=r=>r?r.kind.startsWith("be-")?15:r.kind==="now"?30:26:0;
@@ -262,7 +271,8 @@ function futureLadderHtml(f,fe){
   const sub=x=>x?`<small>${x.type==="buy"?"분할매수":"손절"} ${x.count}계약 ${sign(Math.round(x.pnl/100)*100)}</small>`:"";
   const row=r=>r.kind.startsWith("be-")?`<div class="future-ladder-mark is-${r.kind}"><i></i><span><b>${fmtPrice(r.price)}원</b>손익분기 · ${r.kind==="be-held"?"보유만":"분할매수"}</span>${now?`<em>${r.price>now?"+":""}${(r.price-now).toFixed(1)}원</em>`:""}</div>`
     :`<div class="future-ladder-row is-${r.kind}"><i></i><div class="future-ladder-l"><b>${price(r)}</b><small>${label(r)}</small></div><div class="future-ladder-r"><strong${Math.round(r.pnl)<0?' class="neg"':""}>${sign(r.pnl)}원</strong>${sub(r.sub)}</div></div>`;
-  return `<section class="card future-ladder" id="futureLadder"><div class="future-ladder-head"><h2>환율별 총손익</h2><span>누적 정산 포함</span></div>${futureQuote(f,fe)}<div class="future-ladder-rows" style="--axis-top:${half(rows[0])}px;--axis-bottom:${half(rows.at(-1))}px">${rows.map(row).join("")}</div>${unpriced?`<p class="future-ladder-hint">가격 미입력 ${unpriced}계약은 분할매수 계산에서 뺍니다.</p>`:""}</section>`;
+  const basis=futureBaselineCaption(f);
+  return `<section class="card future-ladder" id="futureLadder"><div class="future-ladder-head"><h2>환율별 총손익</h2><span title="${esc(basis.title)}">${esc(basis.label)}</span></div>${futureQuote(f,fe)}<div class="future-ladder-rows" style="--axis-top:${half(rows[0])}px;--axis-bottom:${half(rows.at(-1))}px">${rows.map(row).join("")}</div>${unpriced?`<p class="future-ladder-hint">가격 미입력 ${unpriced}계약은 분할매수 계산에서 뺍니다.</p>`:""}</section>`;
 }
 // 매수 완료는 기본 접기하되 정렬한 표 순서의 마지막 완료 1개(last-done)는 그릴 때마다 골라 남긴다. 펼침 상태도 저장·동기화하지 않는다.
 let futureCompletedOpen=false;
@@ -402,9 +412,105 @@ function futureMonthPnlSetting(f,prices,now=Date.now()){
   if(!months.length)return "";
   return `<div class="future-month-pnl"><p class="hint">첫 거래일 자동 수집에 실패했습니다. 해당 월물의 첫 거래일 증권사 기준가 또는 전월 마지막 거래일 정산가를 입력하세요.</p>${months.map(m=>`<label class="field"><span>월초 정산가 입력 · ${esc(m)}</span><input data-month-settlement="${esc(m)}" type="text" inputmode="decimal" data-money data-money-min="0" data-money-max="1000000" data-money-step="any" value="${esc(moneyInputText(start?.settlements?.[m]))}"></label>`).join("")}</div>`;
 }
+let futureBaselineSaving=false,futureBaselineError="";
+function futureBaselineSettings(f,activeYear,currentYear,open){
+  const close=currentYear>activeYear&&((Number(f.baselinePnl)||0)!==0||f.baselinePnlYear<currentYear)?
+    `<p class="hint">기존 연도를 마감해도 월간 손익 기준은 그대로 유지됩니다.</p><button class="btn mini" id="closeFutureBaselineYear" type="button">${activeYear}년 마감 → ${currentYear}년 시작</button>`:"";
+  const rows=Object.entries(f.priorBaselinePnl||{}).sort(([a],[b])=>Number(b)-Number(a)).map(([year,amount])=>
+    `<li>${esc(year)}년 · ${esc(money(amount))} <button class="btn mini" type="button" data-prior-baseline-year="${esc(year)}" aria-label="${esc(year)}년 정산손익 편집">편집</button> <button class="btn mini" type="button" data-prior-baseline-delete="${esc(year)}" aria-label="${esc(year)}년 정산손익 삭제">삭제</button></li>`).join("");
+  return `${close}<details id="priorFutureBaseline"${open}><summary>이전 연도 정산손익</summary>
+    <p class="hint">환율별 총손익과 월물교체 예상에만 반영합니다. 자산 배분의 이번 달 손익은 바뀌지 않습니다.</p>
+    ${rows?`<ul>${rows}</ul>`:""}
+    <form id="priorFutureBaselineForm" class="inline-fields">
+      <label class="field"><span>연도</span><input id="priorFutureYear" type="text" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required autocomplete="off"></label>
+      <label class="field"><span>정산손익 (원)</span><input id="priorFutureAmount" type="text" inputmode="numeric" data-money data-money-step="any" autocomplete="off"></label>
+      <button class="btn mini" type="submit">이전 연도 저장</button>
+    </form><p class="hint">금액을 비워 저장하면 해당 연도를 지웁니다.</p></details>
+    <p id="futureBaselineError" class="future-position-error" role="alert">${esc(futureBaselineError)}</p>`;
+}
+function saveFutureBaselineEdit(before,edit){
+  if(futureBaselineSaving)return false;
+  futureBaselineError="";
+  const finish=(ok,error)=>{
+    futureBaselineSaving=false;
+    if(ok===false)futureBaselineError=error||"이 기기에 정산손익을 저장하지 못했습니다. 기존 기록을 유지했습니다.";
+    renderFutures();
+    return ok!==false;
+  };
+  try{
+    // 같은 탭의 교체된 화면이 오래된 값을 제출하지 않게 한다. 다른 탭은 저장 잠금과 연도 묶음 병합을 거친다.
+    if(state.futures!==before)return finish(false,"기록이 갱신되었습니다. 값을 확인한 뒤 다시 입력하세요.");
+    const snapshot=JSON.stringify(before);
+    let editError;
+    const write=()=>{
+      if(state.futures!==before||JSON.stringify(before)!==snapshot){
+        editError="기록이 갱신되었습니다. 값을 확인한 뒤 다시 입력하세요.";
+        return false;
+      }
+      const draft=JSON.parse(snapshot),changed=edit(draft);
+      if(changed?.ok===false){editError=changed.error;return false;}
+      const next={...state,futures:changed||draft};
+      try{externalData.planner(next);}catch(error){editError=error.message;return false;}
+      return save(next,"futures");
+    };
+    futureBaselineSaving=true;
+    // 잠금을 기다리는 사이 이 탭의 보유·정산 기록이 달라졌는지도 확인한다.
+    const saved=typeof withPlannerStorage==="function"?withPlannerStorage(write):write();
+    return typeof saved?.then==="function"?saved.then(ok=>finish(ok,editError),()=>finish(false)):finish(saved,editError);
+  }catch{return finish(false);}
+}
+function bindFutureBaselineSettings(f,activeYear,currentYear){
+  const annual=$("fpnl");
+  if(annual)annual.onchange=()=>{
+    if(futureBaselineSaving){annual.value=moneyInputText(f.baselinePnl);return false;}
+    if(!moneyInputValidate(annual)){annual.reportValidity();annual.value=moneyInputText(f.baselinePnl);return false;}
+    const value=moneyInputNumber(annual.value)??0,prev=Number(f.baselinePnl)||0;
+    if(value===prev)return false;
+    if(!futuresBaselineAmountValid(value)){annual.setCustomValidity("정산손익 금액 범위를 확인하세요.");annual.reportValidity();annual.value=moneyInputText(prev);return false;}
+    const close=currentYear>activeYear&&prev!==0&&confirm(`${activeYear}년 기준(${money(prev)})을 마감·이월하고 ${currentYear}년 값(${money(value)})으로 기록할까요?`);
+    return saveFutureBaselineEdit(f,draft=>{if(close)return closeFuturesBaselineYear(draft,currentYear,value);draft.baselinePnl=value;});
+  };
+  const close=$("closeFutureBaselineYear");
+  if(close)close.onclick=()=>{
+    if(!futureBaselineSaving&&confirm(`${activeYear}년 누적 정산손익 ${money(Number(f.baselinePnl)||0)}을 이전 연도로 마감·이월하고 ${currentYear}년 기준을 0원으로 시작할까요?`))
+      return saveFutureBaselineEdit(f,draft=>closeFuturesBaselineYear(draft,currentYear));
+  };
+  const year=$("priorFutureYear"),amount=$("priorFutureAmount"),form=$("priorFutureBaselineForm");
+  if(!year||!amount||!form)return;
+  const update=(key,value)=>saveFutureBaselineEdit(f,draft=>{
+    const prior={...draft.priorBaselinePnl};
+    if(value===null)delete prior[key];else prior[key]=value;
+    if(Object.keys(prior).length)draft.priorBaselinePnl=prior;else delete draft.priorBaselinePnl;
+  });
+  year.oninput=()=>year.setCustomValidity("");
+  form.onsubmit=event=>{
+    event.preventDefault();
+    if(futureBaselineSaving)return false;
+    const key=year.value.trim(),n=Number(key);
+    if(!/^[0-9]{4}$/.test(key)||!futuresBaselineYearValid(n)||n>=activeYear){
+      year.setCustomValidity(`1990년부터 ${activeYear-1}년까지 입력하세요.`);year.reportValidity();return false;
+    }
+    if(!moneyInputValidate(amount)){amount.reportValidity();return false;}
+    const value=moneyInputNumber(amount.value);
+    if(value!==null&&!futuresBaselineAmountValid(value)){
+      amount.setCustomValidity("정산손익 금액 범위를 확인하세요.");amount.reportValidity();return false;
+    }
+    return update(key,value);
+  };
+  $$("[data-prior-baseline-year]").forEach(button=>button.onclick=()=>{
+    const key=button.dataset.priorBaselineYear;
+    year.value=key;year.setCustomValidity("");amount.value=moneyInputText(f.priorBaselinePnl[key]);moneyInputValidate(amount);amount.focus();
+  });
+  $$("[data-prior-baseline-delete]").forEach(button=>button.onclick=()=>{
+    const key=button.dataset.priorBaselineDelete;
+    if(!futureBaselineSaving&&confirm(`${key}년 정산손익을 삭제할까요?`))return update(key,null);
+  });
+}
 function renderFutures(){
   const f=state.futures;refreshFutureBuyPrices(f);const s=futuresSummary(f),target=decimal.format(futureTargetOf(f)),near=nearestMonth(f),months=[...new Set(f.positions.map(p=>String(p.month)).filter(monthOk))].sort();
   const open=id=>$(id)?.open?' open':"",positionOpen=open("futurePositions"),archivePlans=futureArchivedBuyPlans(f);
+  const activeYear=futuresActiveBaselineYear(f),currentYear=Number(futuresKstDay(Date.now()).slice(0,4));
+  const baselineLabel=f.baselinePnlYear!==undefined||f.monthPnlCheck||Object.keys(f.priorBaselinePnl||{}).length?`${activeYear}년 누적 정산손익 (원)`:"누적 정산손익 (원)";
   const restartNotice=typeof futureBuyRestartNotice==="string"?futureBuyRestartNotice:"";
   // 월물교체 장기 예상: 마우스 PC에서만 접기 없는 카드, 터치 기기는 접어 두고 펼침 상태를 유지한다(theme.js와 같은 기기 구분).
   // 목표 환율 기대수익(rollEstimate)과 확인 환율 손익(lossCheck, 손실 상쇄 비율)에 교체 이득을 더한 총손익을 연도별로 보인다.
@@ -412,9 +518,9 @@ function renderFutures(){
   const roll=rollEstimate(f,s.posContracts+s.legacyCount,s.current),fe=futuresEntry(priceData,f),loss=lossCheck(f),offsetText=o=>o==null?"":` · ${o>=1?"손실 전부 상쇄":`${Math.round(o*100)}% 상쇄`}`,extraText=y=>y.investedExtra==null?"":` · +${(y.investedExtra*100).toFixed(1)}%`;
   const years=(title,list,extra)=>`<p class="future-roll-title">${title}</p><div class="roll-est-years">${list.map(y=>`<div><small>${y.years}년 후${extra(y)}</small><strong>${money(y.total)}</strong></div>`).join("")}</div>`;
   const rollBody=`<div class="roll-est"><div class="roll-est-head"><label>스프레드<input id="frollSpread" type="text" inputmode="numeric" autocomplete="off" data-money data-money-step="any" value="${moneyInputText(shown(roll.spread))}" title="원월물 − 근월물 (원)">원</label><span>원월물 − 근월물</span></div>${years(`목표 ${target}원 기대수익 + 교체 이득`,roll.years,extraText)}${years(`확인 ${decimal.format(loss.price)}원 손익 + 교체 이득`,loss.years,y=>offsetText(y.offset))}</div>`;
-  const rollHead=`<strong>월물교체 장기 예상</strong><span>스프레드 ${shown(roll.spread)}원 · 1년 ${roll.years[0].gain>0?"+":""}${money(roll.years[0].gain)}</span>`;
+  const rollHead=`<strong title="${esc(futureBaselineCaption(f).title)}">월물교체 장기 예상</strong><span>스프레드 ${shown(roll.spread)}원 · 1년 ${roll.years[0].gain>0?"+":""}${money(roll.years[0].gain)}</span>`;
   const rollCard=desktop?`<section class="card future-roll" id="futureRollDetails"><div class="future-roll-head">${rollHead}</div>${rollBody}</section>`:`<details class="card future-roll" id="futureRollDetails"${open("futureRollDetails")}><summary class="future-roll-head">${rollHead}</summary>${rollBody}</details>`;
-  const positions=`<details class="card future-position-settings" id="futurePositions"${positionOpen}><summary><strong>보유·계산 기준</strong><span>${s.posContracts}계약${near?` · 근월물 ${esc(near)}`:""}</span></summary><div class="panel future-panel"><div class="inline-fields future-target-fields"><label class="field"><span>목표 환율</span><input id="ftarget" type="text" inputmode="decimal" autocomplete="off" data-money data-money-step="0.1" value="${esc(moneyInputText(futureTargetOf(f)))}"></label><label class="field"><span>누적 정산손익 (원)</span><input id="fpnl" type="text" inputmode="numeric" autocomplete="off" data-money data-money-step="any" value="${esc(moneyInputText(f.baselinePnl))}"></label><label class="field future-target-line"><span>목표 환율 기준</span>${futureTargetSelect(f,fe)}</label></div>${futureMarginSetting(f,priceData)}${futureMonthPnlSetting(f,typeof plannerEditPrices==="function"?plannerEditPrices():priceData)}<div class="future-panel-head" style="margin-top:18px"><h2>보유 월물</h2><button class="btn mini" id="addPosition" type="button">＋ 월물 추가</button></div><div class="positions">${f.positions.map((p,i)=>`<div class="position-row"><label>월물<input data-pos="${i}" data-key="month" value="${esc(p.month)}" inputmode="numeric" maxlength="6" required aria-describedby="futurePositionError${i}month"></label><label>계약 수<input data-pos="${i}" data-key="contracts" type="number" min="0" step="1" inputmode="numeric" required value="${esc(p.contracts)}" aria-describedby="futurePositionError${i}contracts"></label><label>단순평균가<input data-pos="${i}" data-key="settlementPrice" type="text" inputmode="decimal" autocomplete="off" data-money data-money-min="0" data-money-step="any" required value="${futureShown(p.settlementPrice)}" aria-describedby="futurePositionError${i}settlementPrice"></label><button class="remove" data-remove-pos="${i}" type="button" aria-label="${esc(p.month)} 보유 월물 삭제">삭제</button>${["month","contracts","settlementPrice"].map(key=>`<p class="future-position-error" id="futurePositionError${i}${key}" role="alert"></p>`).join("")}</div>`).join("")}</div></div></details>`;
+  const positions=`<details class="card future-position-settings" id="futurePositions"${positionOpen}><summary><strong>보유·계산 기준</strong><span>${s.posContracts}계약${near?` · 근월물 ${esc(near)}`:""}</span></summary><div class="panel future-panel"><div class="inline-fields future-target-fields"><label class="field"><span>목표 환율</span><input id="ftarget" type="text" inputmode="decimal" autocomplete="off" data-money data-money-step="0.1" value="${esc(moneyInputText(futureTargetOf(f)))}"></label><label class="field"><span>${baselineLabel}</span><input id="fpnl" type="text" inputmode="numeric" autocomplete="off" data-money data-money-step="any" value="${esc(moneyInputText(f.baselinePnl))}"></label><label class="field future-target-line"><span>목표 환율 기준</span>${futureTargetSelect(f,fe)}</label></div>${futureBaselineSettings(f,activeYear,currentYear,open("priorFutureBaseline"))}${futureMarginSetting(f,priceData)}${futureMonthPnlSetting(f,typeof plannerEditPrices==="function"?plannerEditPrices():priceData)}<div class="future-panel-head" style="margin-top:18px"><h2>보유 월물</h2><button class="btn mini" id="addPosition" type="button">＋ 월물 추가</button></div><div class="positions">${f.positions.map((p,i)=>`<div class="position-row"><label>월물<input data-pos="${i}" data-key="month" value="${esc(p.month)}" inputmode="numeric" maxlength="6" required aria-describedby="futurePositionError${i}month"></label><label>계약 수<input data-pos="${i}" data-key="contracts" type="number" min="0" step="1" inputmode="numeric" required value="${esc(p.contracts)}" aria-describedby="futurePositionError${i}contracts"></label><label>단순평균가<input data-pos="${i}" data-key="settlementPrice" type="text" inputmode="decimal" autocomplete="off" data-money data-money-min="0" data-money-step="any" required value="${futureShown(p.settlementPrice)}" aria-describedby="futurePositionError${i}settlementPrice"></label><button class="remove" data-remove-pos="${i}" type="button" aria-label="${esc(p.month)} 보유 월물 삭제">삭제</button>${["month","contracts","settlementPrice"].map(key=>`<p class="future-position-error" id="futurePositionError${i}${key}" role="alert"></p>`).join("")}</div>`).join("")}</div></div></details>`;
   $("futuresView").innerHTML=`${restartNotice?`<div class="warning" id="futureBuyRestartNotice" role="status">${esc(restartNotice)}</div>`:""}<div class="future-top">${futureLadderHtml(f,fe)}${rollCard}</div>${futurePositionUndoNotice(f)}${positions}<div id="futureRebuyPanel" class="rebuy"></div>${s.legacyCount?`<div class="warning">월물 밖 매수 ${s.legacyCount}계약이 있습니다. 완료 회차를 펼쳐 체크를 풀고 월물을 지정한 뒤 다시 체크하면 보유 월물에 편입합니다. 이미 보유 월물에 직접 입력한 계약은 중복되지 않았는지 확인하세요.</div>`:""}${fe?priceWarning(fe,`달러선물 ${esc(near)}`):""}<datalist id="posMonths">${months.map(m=>`<option value="${m}">`).join("")}</datalist>${futureBuyTable(f)}${futureBuyArchiveCard(archivePlans,open("futureBuyArchive"))}<section class="card panel memo"><div class="memo-head"><h2>달러선물 메모</h2><span class="memo-count">${memoCount(f.note)}</span><button class="btn mini" id="fSave" type="button">저장</button></div><textarea id="fNote" maxlength="4000" aria-label="달러선물 메모">${esc(f.note||"")}</textarea></section>`;
   onEdit("[data-month-settlement]",(v,input)=>{
     if(!moneyInputValidate(input)){input.reportValidity();return false;}
@@ -432,7 +538,8 @@ function renderFutures(){
   $("editFuturePlan").onclick=openFuturePlanDialog;if($("startFuturePlan"))$("startFuturePlan").onclick=openFuturePlanDialog;
   const completedToggle=$("toggleCompletedFutureBuys");if(completedToggle)completedToggle.onclick=()=>{futureCompletedOpen=!futureCompletedOpen;$("futureBuyTable").classList.toggle("hide-completed",!futureCompletedOpen);completedToggle.setAttribute("aria-expanded",String(futureCompletedOpen));completedToggle.querySelector("[data-completed-action]").textContent=futureCompletedOpen?"접기":"펼치기";};
   $$("#futuresView input[data-money]").forEach(el=>moneyInputValidate(el));
-  onEdit("#ftarget",(v,el)=>{if(!moneyInputValidate(el)){el.reportValidity();return false;}v=moneyInputNumber(v);if(!(v>0))return false;f.targetPrice=v;delete f.targetLine;},renderFutures,()=>save(undefined,"futures"));onEdit("#fpnl",(v,el)=>{if(!moneyInputValidate(el)){el.reportValidity();return false;}f.baselinePnl=moneyInputNumber(v)??0;},renderFutures,()=>save(undefined,"futures"));
+  onEdit("#ftarget",(v,el)=>{if(!moneyInputValidate(el)){el.reportValidity();return false;}v=moneyInputNumber(v);if(!(v>0))return false;f.targetPrice=v;delete f.targetLine;},renderFutures,()=>save(undefined,"futures"));
+  bindFutureBaselineSettings(f,activeYear,currentYear);
   onEdit("#fmarginRate",(_v,el)=>setFutureMarginRate(f,el),renderFutures);
   const marginConfirm=$("fmarginConfirm");
   if(marginConfirm)marginConfirm.onclick=()=>{if(setFutureMarginRate(f,$("fmarginRate")))save(undefined,"futures");renderFutures();};

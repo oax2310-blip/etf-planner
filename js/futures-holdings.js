@@ -1,12 +1,49 @@
 // 플래너와 자산 배분의 달러선물 보유 계산(화면·저장 없음).
 const FUTURE_CONTRACT_SIZE = 10000;
-// 현재 기대손익 = (price−단순평균가)×계약×1만 + baselinePnl(누적 정산손익: 직접 입력 + 손절 체크 실현손익, futures-rebuy.js) + 월물 밖 옛 매수.
+const futuresBaselineYearValid=y=>Number.isInteger(y)&&y>=1990&&y<=9999;
+const futuresBaselineAmountValid=n=>typeof n==="number"&&Number.isFinite(n)&&Math.abs(n)<=Number.MAX_SAFE_INTEGER;
+function futuresPriorBaselinePnl(f){
+  const prior=f?.priorBaselinePnl;
+  if(!prior||typeof prior!=="object"||Array.isArray(prior))return 0;
+  const active=f.baselinePnlYear;
+  const total=Object.entries(prior).reduce((sum,[year,n])=>
+    /^(?:199\d|[2-9]\d{3})$/.test(year)&&(!futuresBaselineYearValid(active)||Number(year)<active)&&futuresBaselineAmountValid(n)?sum+n:sum,0);
+  return futuresBaselineAmountValid(total)?total:NaN;
+}
+function futuresTotalBaselinePnl(f){
+  const total=(Number(f?.baselinePnl)||0)+futuresPriorBaselinePnl(f);
+  return futuresBaselineAmountValid(total)?total:NaN;
+}
+// 과거 연도 장부를 정정해도 월초 기준은 변하지 않는다. 마감 때 이관한 금액만 더한다.
+function futuresMonthPnlBaseline(f){
+  return (Number(f?.baselinePnl)||0)+(Number(f?.baselinePnlRollover?.amount)||0);
+}
+function futuresActiveBaselineYear(f,now=Date.now()){
+  if(futuresBaselineYearValid(f?.baselinePnlYear))return f.baselinePnlYear;
+  const month=f?.monthPnlCheck?.month;
+  const year=typeof month==="string"&&/^\d{4}-(0[1-9]|1[0-2])$/.test(month)?Number(month.slice(0,4)):NaN;
+  return futuresBaselineYearValid(year)?year:Number(futuresKstDay(now).slice(0,4));
+}
+function closeFuturesBaselineYear(f,targetYear,nextBaseline=0){
+  const fromYear=futuresActiveBaselineYear(f),closed=Number(f?.baselinePnl)||0;
+  const invalid=error=>({ok:false,error});
+  if(!futuresBaselineYearValid(targetYear)||targetYear<=fromYear)return invalid("마감할 연도보다 뒤의 연도를 선택하세요.");
+  if(Object.hasOwn(f.priorBaselinePnl||{},fromYear))return invalid("이미 마감된 연도입니다.");
+  const amount=(Number(f.baselinePnlRollover?.amount)||0)+closed;
+  if(!futuresBaselineAmountValid(closed)||!futuresBaselineAmountValid(amount)||!futuresBaselineAmountValid(nextBaseline))
+    return invalid("정산손익 금액 범위를 확인하세요.");
+  const next={...f,baselinePnl:nextBaseline,baselinePnlYear:targetYear,priorBaselinePnl:{...f.priorBaselinePnl,[fromYear]:closed}};
+  if(amount!==0)next.baselinePnlRollover={year:targetYear,amount};else delete next.baselinePnlRollover;
+  try{externalData.futuresAnnualPnlFields(next);}catch(error){return invalid(error.message);}
+  return next;
+}
+// 현재 기대손익 = (price−단순평균가)×계약×1만 + 전체 연도 누적 정산손익(직접 입력 + 손절 체크 실현손익, futures-rebuy.js) + 월물 밖 옛 매수.
 // 편입 매수는 월물에 이미 포함; 미매수 유효 가격만 projected에 추가. price 기본은 목표 환율, invested는 보유 매수금액.
 function futuresSummary(f, price=futureTargetOf(f)){
   const tr=f.levels.flatMap((l,li)=>(l.tranches||[]).map((t,ti)=>({...t,price:f.buyPlan?.endLine?Number(t.price)||0:futureTranchePrice(f.levels,li,t,ti)}))), gainAt=p=>(price-Number(p))*FUTURE_CONTRACT_SIZE;
   const positions=f.positions.filter(p=>Number(p.contracts));
   const posContracts=positions.reduce((s,p)=>s+(Number(p.contracts)||0),0);
-  const existing=(Number(f.baselinePnl)||0)+positions.reduce((s,p)=>s+gainAt(p.settlementPrice)*(Number(p.contracts)||0),0);
+  const existing=futuresTotalBaselinePnl(f)+positions.reduce((s,p)=>s+gainAt(p.settlementPrice)*(Number(p.contracts)||0),0);
   const legacy=tr.filter(t=>t.completed&&!t.mergedMonth); // 이 기능 이전에 체크된 계약: 보유 월물 밖에서 따로 계산
   const legacyGain=legacy.reduce((s,t)=>s+gainAt(t.executionPrice??t.price),0);
   const open=tr.filter(t=>!t.completed&&Number(t.price)>0), unpriced=tr.filter(t=>!t.completed&&!(Number(t.price)>0)).length;
@@ -19,7 +56,7 @@ function futuresSummary(f, price=futureTargetOf(f)){
   return {existing,current,remaining,projected:current+remaining,posContracts,invested,validHoldings,legacyCount:legacy.length,openCount:open.length,unpriced,avg:priced.length?priced.reduce((a,b)=>a+b,0)/priced.length:null,total:tr.length};
 }
 // 실현한 정산손익은 계좌 예수금에 이미 반영되므로 보유분에서 제외한다.
-function futuresHeldProfit(f,s){return s.current-(Number(f.baselinePnl)||0);}
+function futuresHeldProfit(f,s){return s.current-futuresTotalBaselinePnl(f);}
 
 // 수집 시각은 서로 다른 수집본을 비교하고, 같은 수집 시각의 파일 교체와 404는
 // 로컬 반영 순서로 판정한다. 조회 발행 순서는 늦은 응답을 막는 데 별도로 쓴다.
@@ -63,7 +100,7 @@ function futuresPnlRaw(f){
     const price=f.buyPlan?.endLine?Number(t.price)||0:futureTranchePrice(f.levels,li,t,ti);
     lots.push(lot(t.month,1,t.executionPrice??price));
   }));
-  const raw={baselinePnl:Number(f.baselinePnl)||0,lots};
+  const raw={baselinePnl:futuresMonthPnlBaseline(f),lots};
   return externalData.futuresPnlRawValid(raw)?raw:null;
 }
 function futuresPnlKey(raw){
@@ -320,9 +357,12 @@ function futuresMarginContribution(f,prices,now=Date.now()){
       const month=externalData.futuresPnlContract(String(p.month))?String(p.month):"";
       byMonth.set(month,(byMonth.get(month)||0)+n);knownContracts+=n;
     }
+    // 월간 T = 월간용 정산 기준 + 보유 손익. 다개년 누적을 더했다 다시 빼면
+    // 큰 과거 정산액 때문에 소수 정밀도가 달라질 수 있어 처음부터 월간 기준으로 계산한다.
+    const monthlyBaseline=futuresMonthPnlBaseline(view);
     // 월물 밖 옛 매수 기록이 깨지면 손익을 추측하지 않는다. 확인되는 보유 월물만 표시한다.
     let s=null;
-    try{s=futuresSummary(view,hasPrice?price:0);}catch{}
+    try{s=futuresSummary({...view,baselinePnl:monthlyBaseline,priorBaselinePnl:undefined},hasPrice?price:0);}catch{}
     const contracts=s?s.posContracts+s.legacyCount:knownContracts;
     if(!(contracts>0))return null;
     const result={contracts,byMonth,legacyCount:s?.legacyCount??0,price:hasPrice?price:null,
@@ -344,7 +384,7 @@ function futuresMarginContribution(f,prices,now=Date.now()){
       return {...known,reason:"보유 단순평균가 확인 필요"};
     }
     if(start.reason)return {...result,reason:start.reason};
-    const profit=s.current-start.value;
+    const profit=futuresBaselineAmountValid(monthlyBaseline)?s.current-start.value:NaN;
     if(!Number.isFinite(profit))return {...result,reason:"보유 단순평균가 확인 필요"};
     return {...result,profit};
   }catch{return null;}

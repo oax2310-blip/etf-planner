@@ -69,7 +69,7 @@ test('달러선물 빈 선택값은 삭제하고 누적 손익·미매수가는 
   const r=setup();r.f.lossPrice=1400;r.f.rollSpread=-0.5;r.c.renderFutures();
   for(const selector of ['#flossPrice','#frollSpread','#fpnl','[data-tranche-price="0:0"]','#ftarget']){r.type(selector,'');r.change(selector);}
   assert.equal(Object.hasOwn(r.f,'lossPrice'),false);assert.equal(Object.hasOwn(r.f,'rollSpread'),false);
-  assert.equal(r.f.baselinePnl,0);assert.equal(r.f.levels[0].tranches[0].price,0);assert.equal(r.f.targetPrice,1480);
+  assert.equal(r.c.state.futures.baselinePnl,0);assert.equal(r.c.state.futures.levels[0].tranches[0].price,0);assert.equal(r.c.state.futures.targetPrice,1480);
 });
 
 test('달러선물 계획의 수동 기준가·자동 종료가는 숫자로 저장·재표시하고 숨긴 가격은 검사하지 않는다',()=>{
@@ -1582,4 +1582,51 @@ test('플래너에서 1% 미만 증거금률은 저장되고 재확인 후에도
   assert.equal(r.el('fmarginConfirm').hidden,true);
   assert.match(r.el('fmarginHint').textContent,warning);
   assert.doesNotMatch(r.el('fmarginHint').textContent,/정기조정/);
+});
+
+test('연도 마감·직접 수정·이전 연도 편집은 실제 UI에서 초안만 저장하며 실패는 원복한다',async()=>{
+  let r=setup({...future(),baselinePnlYear:2025});
+  r.c.renderFutures();
+  const orig=r.c.state.futures;
+  r.el('closeFutureBaselineYear').onclick();
+  assert.equal(r.c.state.futures.baselinePnl,0);
+  assert.equal(r.c.state.futures.priorBaselinePnl['2025'],-12345);
+  assert.equal(r.c.state.futures.baselinePnlRollover.amount,-12345);
+  assert.equal(orig.baselinePnl,-12345);
+  assert.equal(Object.hasOwn(orig,'priorBaselinePnl'),false);
+  r.el('priorFutureYear').value='2024';r.el('priorFutureAmount').value='-100';
+  r.submit('priorFutureBaselineForm');
+  assert.equal(r.c.state.futures.priorBaselinePnl['2024'],-100);
+  r.el('priorFutureYear').value='2024';r.el('priorFutureAmount').value='';
+  r.submit('priorFutureBaselineForm');
+  assert.equal(Object.hasOwn(r.c.state.futures.priorBaselinePnl,'2024'),false);
+  r.el('priorFutureYear').value=String(r.c.state.futures.baselinePnlYear);r.el('priorFutureAmount').value='1';
+  assert.equal(r.submit('priorFutureBaselineForm'),false);
+  assert.ok(r.el('priorFutureYear').validationMessage);
+
+  r=setup({...future(),baselinePnlYear:2025});r.c.renderFutures();
+  const same=r.c.state.futures;
+  r.c.save=()=>Promise.resolve(false);
+  assert.equal(await r.el('closeFutureBaselineYear').onclick(),false);
+  assert.equal(r.c.state.futures,same);
+  assert.match(r.el('futureBaselineError').textContent||r.el('futuresView').innerHTML,/정산손익을 저장하지 못했습니다/);
+  r.c.save=()=>{throw Error('synthetic quota');};
+  r.el('priorFutureYear').value='2024';r.el('priorFutureAmount').value='100';
+  assert.equal(r.submit('priorFutureBaselineForm'),false);
+  assert.equal(r.c.state.futures,same);
+  assert.equal(Object.hasOwn(same,'priorBaselinePnl'),false);
+});
+
+test('새해 손익을 바로 쓰면 확인은 이월, 취소는 이전 연도 수정만 적용한다',()=>{
+  for(const yes of [true,false]){
+    const r=setup({...future(),baselinePnlYear:2025});
+    const before=r.c.state.futures;
+    r.c.renderFutures();
+    r.c.confirm=message=>{assert.match(message,/2025년 기준/);return yes;};
+    r.change('#fpnl','456');
+    const next=r.c.state.futures;
+    assert.equal(next.baselinePnl,456);assert.equal(before.baselinePnl,-12345);
+    assert.equal(next.priorBaselinePnl?.['2025'],yes?-12345:undefined);
+    assert.equal(next.baselinePnlRollover?.amount,yes?-12345:undefined);
+  }
 });

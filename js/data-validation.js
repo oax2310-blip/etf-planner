@@ -150,6 +150,30 @@ const externalData = (()=>{
   const futuresPnlMonth=v=>typeof v==="string"&&/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(v);
   const futuresPnlContract=v=>typeof v==="string"&&/^(?!0000)\d{4}(0[1-9]|1[0-2])$/.test(v);
   const futuresPnlPrice=v=>typeof v==="number"&&v>0&&v<=1000000;
+  function futuresAnnualPnlFields(f){
+    const year=v=>Number.isInteger(v)&&v>=1990&&v<=9999;
+    const amount=v=>typeof v==="number"&&Number.isFinite(v)&&Math.abs(v)<=Number.MAX_SAFE_INTEGER;
+    const plain=v=>object(v)&&(Object.getPrototypeOf(v)===null||
+      Object.getPrototypeOf(Object.getPrototypeOf(v))===null&&Object.hasOwn(Object.getPrototypeOf(v),"constructor")&&typeof Object.getPrototypeOf(v).constructor==="function"&&
+      Function.prototype.toString.call(Object.getPrototypeOf(v).constructor)===Function.prototype.toString.call(Object));
+    const active=f.baselinePnlYear,baseline=Number(f.baselinePnl)||0;
+    if(Object.hasOwn(f,"baselinePnlYear")&&!year(active))fail("futures.baselinePnlYear");
+    if(Object.hasOwn(f,"priorBaselinePnl")){
+      const prior=f.priorBaselinePnl;
+      if(!plain(prior)||Object.keys(prior).length>50)fail("futures.priorBaselinePnl");
+      let total=0;
+      for(const [key,value] of Object.entries(prior)){
+        if(!/^(?:199\d|[2-9]\d{3})$/.test(key)||active!==undefined&&Number(key)>=active||!amount(value))fail("futures.priorBaselinePnl");
+        total+=value;
+      }
+      if(!amount(total)||!amount(baseline+total))fail("futures.priorBaselinePnl");
+    }
+    if(Object.hasOwn(f,"baselinePnlRollover")){
+      const r=f.baselinePnlRollover;
+      if(!plain(r)||!year(r.year)||active!==undefined&&r.year>active||!amount(r.amount)||!amount(baseline+r.amount))
+        fail("futures.baselinePnlRollover");
+    }
+  }
   function futuresPnlRawValid(v){
     return object(v)&&typeof v.baselinePnl==="number"&&Math.abs(v.baselinePnl)<=Number.MAX_SAFE_INTEGER&&
       Array.isArray(v.lots)&&v.lots.length<=250&&v.lots.every(l=>object(l)&&
@@ -195,7 +219,7 @@ const externalData = (()=>{
       recordMap(p.fills,`${path}.fills`,trade);child(p,"auto",path);child(p,"notify",path,notify);child(p,"fullSell",path,(v,k)=>{numbers(v,["price"],k,0);strings(v,["condition"],k);}); // 이전 전액매도 기준가 입력(현재 화면에서 쓰지 않음) 기록 호환
       list(p.sellPriority,`${path}.sellPriority`,(v,k)=>{if(typeof v!=="string")fail(k);});
     });
-    const f=data.futures;child(f,"notify","futures",notify);futureBuyArchive(f);futuresPnlFields(f);
+    const f=data.futures;child(f,"notify","futures",notify);futureBuyArchive(f);futuresPnlFields(f);futuresAnnualPnlFields(f);
     if(f.marginRateRecord!==undefined&&!futureMarginRateValid(f.marginRateRecord))fail("futures.marginRateRecord");
     numbers(f,["targetPrice","baselinePnl","targetProfit","lossPrice","rollSpread"],"futures");strings(f,["note","targetLine"],"futures");
     records(f.positions,"futures.positions",(v,p)=>{trade(v,p);numbers(v,["contracts"],p,0);if(!absent(v.month)&&!["string","number"].includes(typeof v.month))fail(`${p}.month`);});
@@ -308,7 +332,7 @@ const externalData = (()=>{
     });
     return data;
   }
-  return {planner,assets,purchaseCompletion,futureMarginRateValid,futuresPnlMonth,futuresPnlContract,futuresPnlPrice,futuresPnlRawValid,futuresPnlFieldsValid};
+  return {planner,assets,purchaseCompletion,futureMarginRateValid,futuresAnnualPnlFields,futuresPnlMonth,futuresPnlContract,futuresPnlPrice,futuresPnlRawValid,futuresPnlFieldsValid};
 })();
 // 백업·복구 파일 이름 날짜(Asia/Seoul 기준 YYYY-MM-DD, 해석할 수 없는 시각은 빈 문자열).
 function backupFileDay(at){

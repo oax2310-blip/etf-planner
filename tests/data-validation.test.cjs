@@ -317,3 +317,22 @@ test('분할매수 확인 대기 표시는 두 회차 형식에서 선택 불리
     assert.equal(Object.hasOwn(candidate,'execPending'),false);
   }
 });
+
+test('달러선물 연도별 정산 필드는 선택적이며 연도·금액·중복 범위를 엄격히 검증한다',()=>{
+  const c=vm.runInNewContext(fs.readFileSync(require('node:path').join(__dirname,'../js/data-validation.js'),'utf8')+'\nexternalData');
+  const accept=fields=>c.planner({plans:[],futures:{baselinePnl:0,...fields}});
+  assert.equal(Object.hasOwn(accept({}).futures,'baselinePnlYear'),false);
+  const valid={baselinePnlYear:2027,priorBaselinePnl:{'1990':0,'2026':-240},baselinePnlRollover:{year:2027,amount:-240}};
+  const before=JSON.stringify(valid);accept(valid);assert.equal(JSON.stringify(valid),before);
+  for(const fields of [
+    {baselinePnlYear:1989},{baselinePnlYear:2027.5},{baselinePnlYear:'2027'},
+    {priorBaselinePnl:{'1989':0}},{priorBaselinePnl:{'2026':'1'}},{priorBaselinePnl:{'9999':Infinity}},
+    {priorBaselinePnl:[]},{priorBaselinePnl:new Date()},{...valid,priorBaselinePnl:{'2027':1}},
+    {priorBaselinePnl:Object.fromEntries(Array.from({length:51},(_,i)=>[1990+i,1]))},
+    {priorBaselinePnl:{'2023':Number.MAX_SAFE_INTEGER,'2024':1}},
+    {baselinePnl:1,priorBaselinePnl:{'2023':Number.MAX_SAFE_INTEGER}},
+    {...valid,baselinePnlRollover:{year:2028,amount:0}},
+    {baselinePnlRollover:{year:2027,amount:NaN}},
+    {baselinePnl:1,baselinePnlRollover:{year:2027,amount:Number.MAX_SAFE_INTEGER}},
+  ])assert.throws(()=>accept(fields),/기록 형식/);
+});

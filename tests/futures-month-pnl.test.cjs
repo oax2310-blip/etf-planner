@@ -171,3 +171,75 @@ test('월초 disputed는 true만 허용하며 confirmed와 양립할 수 없다'
     }}}),/futures\.monthPnlStarts/);
   }
 });
+
+const annual=vm.runInNewContext(source+'\n;({closeFuturesBaselineYear,futuresMonthPnlBaseline,futuresActiveBaselineYear,futuresPnlRestore})');
+const annualClose=(f,y,value)=>{const next=annual.closeFuturesBaselineYear(f,y,value);assert.notEqual(next.ok,false,next.error);return next;};
+function annualFixture(baselinePnl=5000000){
+  return seed({...holding,baselinePnl,positions:[{month:'202701',contracts:3,settlementPrice:1400}]});
+}
+function annualQuotes(y=2027,m='01'){
+  if(y===2027&&m==='01'){
+    const q=quotes(1425);q.usdFuturesSettlements['2026-12-30']['202701']=1420;return q;
+  }
+  const prior=m==='01'?`${y-1}-12-30`:`${y}-01-29`,day=`${y}-${m}-04`,month=`${y}${m}`;
+  return {updatedAt:day+'T04:00:00Z',futures:{[month]:{kind:'달러선물',asOf:day,close:1425,ma:{}}},
+    usdFuturesCalendar:{days:{[prior]:true,[m==='01'?`${y-1}-12-31`:`${y}-01-30`]:false,...(m==='02'?{[`${y}-01-31`]:false}:{}),[day]:true}},
+    usdFuturesSettlements:{[prior]:{[month]:1420}}};
+}
+test('연도 마감은 12월과 1월의 월간 손익을 1원도 바꾸지 않는다: 이익과 손실',()=>{
+  for(const baseline of [5000000,-5000000]){
+    const f=annualFixture(baseline);f.monthPnlStarts={'2026-12':{at:'2026-12-07T04:00:00.000Z',raw:raw(f),confirmed:true,settlements:{'202701':1410}}};
+    const previous=JSON.stringify(f),closed=annualClose(f,2027);
+    assert.equal(JSON.stringify(f),previous);
+    assert.equal(closed.baselinePnl,0);assert.equal(closed.priorBaselinePnl['2026'],baseline);
+    assert.equal(annual.futuresMonthPnlBaseline(closed),baseline);
+    assert.equal(raw(closed).baselinePnl,baseline);
+    assert.equal(actual(f,annualQuotes()),150000);assert.equal(actual(closed,annualQuotes()),150000);
+    const decQuotes=quotes(1422);decQuotes.futures['202701'].asOf='2026-12-30';
+    assert.equal(actual(f,decQuotes,t0),360000);assert.equal(actual(closed,decQuotes,t0),360000);
+    assert.equal(capture(f,closed,t0,decQuotes),closed,'12월에 미리 마감해도 월초 근거는 수정하지 않음');
+    assert.equal(annual.closeFuturesBaselineYear(closed,2027).ok,false);
+  }
+});
+test('연속 마감과 과거 연도 오타 정정은 1월·2월 및 다음 해 월간 손익에 들어가지 않는다',()=>{
+  const f=annualClose(annualFixture(),2027);
+  for(const prior of [{'2026':5000000,'2025':-400},{'2026':5000000,'2025':9000},{'2026':9000000},undefined]){
+    const edited={...f};if(prior)edited.priorBaselinePnl=prior;else delete edited.priorBaselinePnl;
+    assert.equal(actual(edited,annualQuotes()),150000);
+    const feb={...edited,positions:[{month:'202702',contracts:3,settlementPrice:1400}]};
+    feb.monthPnlCheck={month:'2027-01',raw:raw(feb)};
+    assert.equal(actual(feb,annualQuotes(2027,'02'),at('2027-02-04T04:00:00Z')),150000);
+    assert.equal(annual.futuresPnlRestore(f,edited,now).monthPnlCheck,f.monthPnlCheck);
+    assert.equal(annual.futuresPnlRestore(f,{...edited,baselinePnlRollover:{year:2027,amount:10}},now).monthPnlCheck,undefined);
+  }
+  const outgoing={...f,baselinePnl:-200000,positions:[{month:'202801',contracts:3,settlementPrice:1400}]};
+  outgoing.monthPnlCheck={month:'2027-12',raw:raw(outgoing)};
+  const second=annualClose(outgoing,2028);
+  assert.equal(annual.futuresMonthPnlBaseline(second),4800000);
+  assert.equal(second.priorBaselinePnl['2027'],-200000);
+  assert.equal(actual(second,annualQuotes(2028),at('2028-01-04T04:00:00Z')),150000);
+});
+test('보유가 없던 기기의 새해 신규 매수에는 이전 해 정산손익의 가짜 손실이 없다',()=>{
+  const f=seed({...holding,baselinePnl:5000000,positions:[]});
+  const closed=annualClose(f,2027);
+  const purchased=capture(closed,{...closed,positions:[{month:'202701',contracts:3,settlementPrice:1420}]},now,annualQuotes());
+  assert.equal(purchased.monthPnlStarts['2027-01'].raw.baselinePnl,5000000);
+  assert.equal(actual(purchased,annualQuotes()),150000);
+});
+test('연도 추정 읽기 순서와 마감 검증은 원본에 기록하지 않는다',()=>{
+  const f=annualFixture();
+  assert.equal(annual.futuresActiveBaselineYear(f,now),2026);
+  assert.equal(annual.futuresActiveBaselineYear({},now),2027);
+  assert.equal(Object.hasOwn(f,'baselinePnlYear'),false);
+  assert.equal(annual.closeFuturesBaselineYear({...f,priorBaselinePnl:{'2026':1}},2027).ok,false);
+  assert.equal(annual.closeFuturesBaselineYear({...f,baselinePnlRollover:{year:2026,amount:Number.MAX_SAFE_INTEGER}},2027).ok,false);
+  assert.equal(annual.closeFuturesBaselineYear(f,10000).ok,false);
+  assert.equal(Object.hasOwn(annualClose({...f,baselinePnl:0},2027),'baselinePnlRollover'),false);
+});
+
+test('과거 연도 정산액이 안전 범위 상한에 가까워도 소수 시세의 월간 손익은 정확히 동일하다',()=>{
+  const f=annualClose(annualFixture(0),2027);
+  const q=annualQuotes();q.futures['202701'].close=1425.00001;
+  const higher={...f,priorBaselinePnl:{'2025':Number.MAX_SAFE_INTEGER-1000000}};
+  assert.equal(actual(higher,q),actual(f,q));
+});

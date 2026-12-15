@@ -777,3 +777,22 @@ test('총자산의 같은 억·만원·원 표기는 두 탭에서 초안이나 
     assert.equal(state.allocation.total,10009.0001);
   }
 });
+
+test('연말 이월과 이전 해 정정은 자산 배분 합계·비중을 건드리지 않고 1월 손익만 더한다',()=>{
+  const pos={month:'202701',contracts:3,settlementPrice:1400},lots=[{...pos,price:1400}];delete lots[0].settlementPrice;
+  const raw={baselinePnl:5000000,lots},before={positions:[pos],levels:[],baselinePnl:5000000,
+    marginRateRecord:[5,'2027-01-04T00:00:00.000Z'],monthPnlCheck:{month:'2026-12',raw}};
+  const after={...before,baselinePnl:0,baselinePnlYear:2027,priorBaselinePnl:{'2025':-2000,'2026':5100000},
+    baselinePnlRollover:{year:2027,amount:5000000}};
+  const now='2027-01-04T04:00:00.000Z',day='2027-01-04';
+  const prices={...stockQuotes,updatedAt:now,futures:{'202701':{kind:'달러선물',asOf:day,close:1425,ma:{}}},
+    usdFuturesCalendar:{days:{'2026-12-30':true,'2026-12-31':false,'2027-01-01':false,[day]:true}},
+    usdFuturesSettlements:{'2026-12-30':{'202701':1420}}};
+  const data=stockAsset();
+  const results=[before,after].map(futures=>page(data,prices,'#alloc',{futures,prices,now}));
+  assert.equal(summary(results[0]),summary(results[1]));
+  for(const html of results){
+    assert.match(futuresCard(html),/\+15만원/);
+    assert.match(profitCard(html),/\+160,000원/);
+  }
+});
