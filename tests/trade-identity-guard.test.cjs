@@ -152,7 +152,7 @@ function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null,
   nodes.linkDialog.querySelectorAll = () => [];
 
   // Parse planList buttons and rebuyList / card switch buttons dynamically
-  let planButtons = [], planRenameButtons = [], tradeSwitchButtons = [], linkPickInputs = [], rebuyPrices = [];
+  let planButtons = [], planRenameButtons = [], tradeSwitchButtons = [], linkPickInputs = [], rebuyPrices = [], saleFillInputs = [];
   Object.defineProperty(nodes.planList, 'innerHTML', {
     get() { return this._html || ''; },
     set(v) {
@@ -199,6 +199,11 @@ function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null,
     Object.defineProperty(nodes[id], 'innerHTML', {
       get() { return this._html || ''; },
       set(v) { this._html = String(v); updateTradeSwitches(this._html);
+        if(id==='planMain')saleFillInputs=[...this._html.matchAll(/<input[^>]*data-sale-filled="([^"]+)"[^>]*>/g)].map(([tag,stage])=>{
+          const input=makeEl('', 'input');input.dataset.saleFilled=stage;
+          input.value=parseAttr(tag,'value')??'';input.disabled=/\bdisabled\b/.test(tag);
+          return input;
+        });
         if(id==='rebuyMain')rebuyPrices=[...this._html.matchAll(/<input[^>]*data-tranche-exec="([^"]+)"[^>]*>/g)].map(m=>{
           const input=makeEl('rebuy-price','input');input.dataset.trancheExec=m[1];return input;
         }); },
@@ -286,6 +291,7 @@ function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null,
         }
         if (sel === '[data-link-n]') return linkPickInputs;
         if (sel === '[data-tranche-exec]') return rebuyPrices;
+        if (sel === '#planMain [data-sale-filled]') return saleFillInputs;
         return [];
       },
       addEventListener(type,fn){if(!documentListeners.has(type))documentListeners.set(type,[]);documentListeners.get(type).push(fn);},
@@ -1611,6 +1617,117 @@ test('13차 이전 화면이 취소 원본 한 키만 덮어쓰면 반영 기록
   assert.match(reopened.nodes.syncStatus.textContent,/취소된 체결의 계좌 반영.*보류/);
 });
 
+test('체결을 계좌에 반영한 분할매도 계획을 지우면 반영 기록·보유량을 남긴 채 두 기기에 동기화한다',async()=>{
+  for(const order of ['삭제 기기 먼저','다른 기기 먼저']){
+    const phone=makeStorageSale(),pc=makeStorageSale(),base=readPair(phone),server=gitRecords(base);
+    connectRecords(phone,server,base);connectRecords(pc,server,base);
+    phone.ctx.openPlanDialog(phone.ctx.state.plans[0]);phone.nodes.deletePlanBtn.onclick();
+    assert.equal(phone.ctx.state.plans.length,0,order);
+    // 다른 기기가 먼저 같은 기록을 다시 게시해도 삭제한 기기의 기준과 원격이 달라지는 경우를 함께 본다.
+    if(order==='다른 기기 먼저')await pc.ctx.syncNow();
+    const published=server.published.length;
+    await phone.ctx.syncNow();
+    assert.doesNotMatch(phone.nodes.syncStatus.textContent,/보류/,order);
+    assert.equal(server.published.length,published+1,order);
+    const [planner,assets]=recordsFiles.map(server.record);
+    assert.equal(planner.plans.length,0,order);
+    // 이미 체결한 매도의 계좌 보유량과 반영 기록은 계획 삭제로 되돌리지 않는다.
+    assert.equal(assets.allocation.groups[0].items[0].shares,10,order);
+    assert.deepEqual(assets.allocation.trades[saleKey],base[1].allocation.trades[saleKey],order);
+    await pc.ctx.syncNow();
+    assert.doesNotMatch(pc.nodes.syncStatus.textContent,/보류/,order);
+    assert.equal(pc.nodes.conflictDialog?.open??false,false,order);
+    assert.deepEqual(saleStorageOutcome(pc),[0,10,true],order);
+    const count=server.published.length;await phone.ctx.syncNow();await pc.ctx.syncNow();
+    assert.equal(server.published.length,count,order);
+  }
+});
+
+test('체결을 계좌에 반영한 재매수 종목을 지워도 손절·재매수 반영 기록·보유량을 남긴 채 동기화한다',async()=>{
+  const phone=makeStorageRebuy(),pc=makeStorageRebuy(),base=readPair(phone),server=gitRecords(base);
+  connectRecords(phone,server,base);connectRecords(pc,server,base);
+  phone.ctx.state.tab='rebuy';phone.ctx.selectRebuyCard(phone.ctx.state.rebuy.items[0]);
+  phone.ctx.openRebuyDialog(phone.ctx.state.rebuy.items[0]);phone.nodes.deleteRebuyBtn.onclick();
+  assert.equal(phone.ctx.state.rebuy.items.length,0);
+  await phone.ctx.syncNow();
+  assert.doesNotMatch(phone.nodes.syncStatus.textContent,/보류/);
+  const [planner,assets]=recordsFiles.map(server.record);
+  assert.equal(planner.rebuy.items.length,0);
+  assert.equal(assets.allocation.groups[0].items[0].shares,15);
+  assert.deepEqual(assets.allocation.trades,base[1].allocation.trades);
+  await pc.ctx.syncNow();
+  assert.doesNotMatch(pc.nodes.syncStatus.textContent,/보류/);
+  assert.equal(pc.ctx.state.rebuy.items.length,0);
+  assert.deepEqual(readPair(pc)[1].allocation.trades,base[1].allocation.trades);
+});
+
+test('한 기기가 지운 분할매도 계획을 다른 기기가 고쳐 병합이 계획을 남기면 그 체결과 반영 기록을 함께 남긴다',async()=>{
+  for(const keep of ['local','remote']){
+    const phone=makeStorageSale(),pc=makeStorageSale(),base=readPair(phone),server=gitRecords(base);
+    connectRecords(phone,server,base);connectRecords(pc,server,base);
+    phone.ctx.openPlanDialog(phone.ctx.state.plans[0]);phone.nodes.deletePlanBtn.onclick();
+    pc.ctx.state.plans[0].title='다른 기기 수정';pc.ctx.save();
+    await pc.ctx.syncNow();
+    const wait=phone.ctx.syncNow();await eventually(()=>phone.nodes.conflictDialog?.open);
+    phone.nodes[keep==='local'?'keepLocal':'keepRemote'].dispatch('click');await wait;
+    assert.doesNotMatch(phone.nodes.syncStatus.textContent,/보류/,keep);
+    const [planner,assets]=recordsFiles.map(server.record);
+    // 공용 병합은 삭제보다 수정을 남긴다. 남은 계획의 체결과 계좌 반영은 같은 쌍이어야 한다.
+    assert.equal(planner.plans.length,1,keep);
+    assert.deepEqual(planner.plans[0].fills,base[0].plans[0].fills,keep);
+    assert.deepEqual(assets.allocation.trades[saleKey],base[1].allocation.trades[saleKey],keep);
+    assert.equal(assets.allocation.groups[0].items[0].shares,10,keep);
+  }
+});
+
+for(const first of ['정정','삭제'])for(const keep of ['local','remote']){
+  test(`분할매도 계획 삭제 대 화면 체결 정정: ${first} 먼저 게시, ${keep} 선택`,async()=>{
+    const deleted=makeStorageSale(),edited=makeStorageSale(),base=readPair(deleted),server=gitRecords(base);
+    connectRecords(deleted,server,base);connectRecords(edited,server,base);
+
+    deleted.ctx.openPlanDialog(deleted.ctx.state.plans[0]);
+    deleted.nodes.deletePlanBtn.dispatch('click');
+    assert.equal(readPair(deleted)[0].plans.length,0);
+    assert.deepEqual(readPair(deleted)[1].allocation,base[1].allocation);
+
+    edited.ctx.renderPlans();
+    const input=edited.ctx.document.querySelectorAll('#planMain [data-sale-filled]').find(el=>el.dataset.saleFilled==='0');
+    assert.ok(input && !input.disabled && typeof input.onchange==='function');
+    assert.equal(input.value,'10');
+    input.value='5';
+    input.dispatch('change');
+    const [editedPlan,editedAssets]=readPair(edited);
+    const fills=editedPlan.plans[0].fills;
+    const receipt=editedAssets.allocation.trades[saleKey];
+    assert.equal(fills[0].qty,5);
+    assert.equal(receipt.qty,5);
+    assert.equal(receipt.items[0].shares,-5);
+    assert.equal(editedAssets.allocation.groups[0].items[0].shares,15);
+
+    const [publisher,chooser]=first==='정정'?[edited,deleted]:[deleted,edited];
+    await publisher.ctx.syncNow();
+    assert.doesNotMatch(publisher.nodes.syncStatus.textContent,/보류/);
+    const published=server.published.length;
+    assert.equal(published,1);
+
+    const wait=chooser.ctx.syncNow();
+    await eventually(()=>chooser.nodes.conflictDialog?.open);
+    chooser.nodes[keep==='local'?'keepLocal':'keepRemote'].dispatch('click');
+    await wait;
+    assert.doesNotMatch(chooser.nodes.syncStatus.textContent,/보류/);
+    const [planner,assets]=recordsFiles.map(server.record);
+    assert.equal(planner.plans.length,1);
+    assert.deepEqual(planner.plans[0].fills,fills);
+    assert.deepEqual(assets.allocation.trades[saleKey],receipt);
+    assert.equal(assets.allocation.groups[0].items[0].shares,15);
+    assert.deepEqual(saleStorageOutcome(chooser),[5,15,true]);
+
+    await publisher.ctx.syncNow();
+    assert.deepEqual(saleStorageOutcome(publisher),[5,15,true]);
+    assert.equal(publisher.nodes.conflictDialog.open,false);
+  });
+}
+
 async function syncTradePair(pair,base,setup,remotePair=base){
   const h=makeStorageSale(true,makeStorage({
     [plannerTradeKey]:JSON.stringify(pair[0]),[assetTradeKey]:JSON.stringify(pair[1]),
@@ -1933,6 +2050,33 @@ test('두 화면 동기화는 삭제 계좌의 양쪽 동일 원장 변경을 �
   assert.equal(saved.allocation.trades[saleKey],undefined);
   assert.deepEqual(saved.allocation.trades[otherKey],assets.allocation.trades[otherKey]);
   assert.deepEqual(saved.allocation.groups[0].items,[]);
+});
+
+test('자산에서 지운 계좌로 체결을 반영한 분할매도 계획을 지워도 반영 기록을 남긴 채 동기화하고 다른 기기도 받는다',async()=>{
+  const execution={targetId:'a',ticker:'111111',price:10000,currency:'KRW',fx:1,sourceQty:10,sourcePrice:10000,referencePrice:10000,plannedQty:10,qty:10};
+  for(const shape of ['직접 매도','계좌 연결 매도']){
+    const base=readPair(makeStorageSale());
+    if(shape==='계좌 연결 매도'){base[0].plans[0].sellTargetId='a';base[0].plans[0].fills[0].execution=plain(execution);}
+    base[1].allocation.groups[0].items=[];
+    const deleted=plain(base);deleted[0].plans=[];
+    const sent=await syncTradePair(deleted,base);
+    assert.doesNotMatch(sent.h.nodes.syncStatus.textContent,/보류/,shape);
+    assert.equal(sent.server.published.length,1,shape);
+    const [planner,assets]=recordsFiles.map(sent.server.record);
+    assert.equal(planner.plans.length,0,shape);
+    assert.deepEqual(assets.allocation,base[1].allocation,shape);
+    const received=await syncTradePair(base,base,undefined,deleted);
+    assert.doesNotMatch(received.h.nodes.syncStatus.textContent,/보류/,shape);
+    const [gotPlanner,gotAssets]=readPair(received.h);
+    assert.equal(gotPlanner.plans.length,0,shape);
+    assert.deepEqual(gotAssets.allocation.trades,base[1].allocation.trades,shape);
+    assert.equal(recordsFiles.map(received.server.record)[0].plans.length,0,shape);
+    // 계획이 남은 채 원본만 바뀐 쌍은 이전처럼 보류한다.
+    const edited=plain(base),fill=edited[0].plans[0].fills[0];fill.qty=9;if(fill.execution)fill.execution.qty=9;
+    const blocked=await syncTradePair(edited,base);
+    assert.equal(blocked.server.published.length,0,shape);
+    assert.match(blocked.h.nodes.syncStatus.textContent,/보류/,shape);
+  }
 });
 
 test('15차 assets.html(syncAssetRecords) 진입점도 원격 불일치 쌍을 보류하고 정상 누적 분할은 게시한다',async()=>{
@@ -4134,7 +4278,9 @@ test('다른 탭은 자산 원장이 같아도 삭제 계좌 체결 원본 변�
   base[1].allocation.groups[0].items.shift();
   const split=applySplitSeq(splitRunner(),base,[[2,1,splitPOnly]],true,'local-planner-only');
   const bad=plain(base);bad[0].plans[0].fills[0].execution.rows[0].price++;
-  for(const [p,allowed] of [[bad[0],false],[split[0],true]]){
+  // 계획을 통째로 지운 다른 탭은 삭제 계좌 반영을 그대로 두므로 자산 기록을 받아들인다.
+  const deleted=plain(base);deleted[0].plans=[];
+  for(const [p,allowed] of [[bad[0],false],[split[0],true],[deleted[0],true]]){
     const h=makePlanHarness({realStorage:true,storage:makeStorage({[plannerTradeKey]:JSON.stringify(base[0]),[assetTradeKey]:JSON.stringify(base[1])})});
     for(const file of ['linked-records.js','split-adjust.js'])vm.runInContext(loadFile(file),h.ctx);
     const raw=h.storage.getItem(assetTradeKey);
