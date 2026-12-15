@@ -9575,7 +9575,7 @@ test('저장 보호: 명시적으로 닫고 다시 연 자동 감지 제외를 �
 });
 
 test('쌍 동기화는 정산·재시작 충돌의 실제 선택으로 버린 재시작만 보관한다',async t=>{
-  for(const both of [false,true])for(const reverse of [false,true])for(const keep of ['keepLocal','keepRemote'])await t.test(`${both} ${reverse} ${keep}`,async()=>{
+  for(const kind of ['one-restart','different-restarts','shared-restart'])for(const reverse of [false,true])for(const keep of ['keepLocal','keepRemote'])await t.test(`${kind} ${reverse} ${keep}`,async()=>{
     const base=readPair(makeStorageSale());
     const month='202701',oldEpoch='base-epoch';
     const archived=id=>({id,archivedAt:'2027-01-02T01:00:00.000Z',rounds:[{line:'25일선',slot:0,executionPrice:1000,mergedMonth:month}]});
@@ -9585,7 +9585,11 @@ test('쌍 동기화는 정산·재시작 충돌의 실제 선택으로 버린 �
     const restart=(pair,id)=>{const f=pair[0].futures;f.buyPlanEpoch=id;f.buyPlanArchive.push(archived(id));};
     const restarted=structuredClone(base),other=structuredClone(base);
     restart(restarted,'first-restart');
-    if(both)restart(other,'second-restart');
+    if(kind==='different-restarts')restart(other,'second-restart');
+    if(kind==='shared-restart'){
+      restart(other,'first-restart');
+      restarted[0].futures.positions[0].contracts=3;
+    }
     other[0].futures.baselinePnl=8000;
     other[0].futures.baselinePnlWindow.amount=8000;
     const [local,remote]=reverse?[other,restarted]:[restarted,other];
@@ -9594,12 +9598,10 @@ test('쌍 동기화는 정산·재시작 충돌의 실제 선택으로 버린 �
     const server=gitRecords(remote);
     connectRecords(h,server,base);await pnl601Choose(h,keep);
     const serverFuture=server.record(recordsFiles[0]).futures,localFuture=readPair(h)[0].futures;
-    for(const f of [serverFuture,localFuture])for(const key of ['baselinePnl','baselinePnlWindow','buyPlanEpoch','buyPlanArchive']){
-      assert.deepEqual(f[key],chosen[0].futures[key],key);
-    }
+    for(const f of [serverFuture,localFuture])assert.deepEqual(f,chosen[0].futures);
     const note=runTrade(h,'futureBuyRestartNotice'),reason=runTrade(h,'futureBuyRestartBackupReason');
     const backups=JSON.parse(h.storage.getItem('etf-planner-sync-recovery')||'[]').filter(item=>item.recoveryReason===reason);
-    if(loser[0].futures.buyPlanEpoch===oldEpoch){assert.deepEqual(backups,[]);assert.equal(note,'');}
+    if(kind==='shared-restart'||loser[0].futures.buyPlanEpoch===oldEpoch){assert.deepEqual(backups,[]);assert.equal(note,'');}
     else{
       assert.equal(backups.length,1);
       assert.equal(backups[0].futures.buyPlanEpoch,loser[0].futures.buyPlanEpoch);
