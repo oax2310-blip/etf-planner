@@ -1588,3 +1588,20 @@ test('백업 권고는 실패 여부가 아니라 기기 기록과 다른 내용
   assert.equal(h.store.saveSection('allocation'),false);
   assert.equal(h.store.localBackupNeeded,true,'다른 구역에 저장 안 된 내용이 있으면 계속 권고');
 });
+
+test('월별 손익 원복은 저장 실패 상태를 유지하지만 저장 시각만 다르면 백업 권고와 이탈 보호를 해제한다',()=>{
+  const initial=fake();
+  initial.ledger.years=[{year:2026,accounts:[],months:[{m:1,total:120}]}];
+  const h=setup(initial),handler=h.leave[0],put=h.context.localStorage.setItem;
+  h.context.localStorage.setItem=(k,v)=>{if(k===KEY)throw Error('synthetic quota');return put(k,v);};
+  for(const [total,dirty] of [[130,true],[120,false],[0,true]]){
+    h.store.doc.ledger.years[0].months[0].total=total;
+    assert.equal(h.store.saveSection('ledger'),false);
+    assert.notEqual(h.store.doc.ledger.savedAt,initial.ledger.savedAt);
+    assert.equal(h.store.localSaveFailed,true);
+    assert.equal(h.store.localBackupNeeded,dirty);
+    assert.equal(handler.unpersisted(),dirty);
+    assert.equal(handler.dirty(),dirty);
+    assert.deepEqual(JSON.parse(h.storage.get(KEY)).ledger,initial.ledger);
+  }
+});

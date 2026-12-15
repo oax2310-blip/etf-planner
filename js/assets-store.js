@@ -775,7 +775,7 @@ function assetMemoryOnly(){
   // 구역 바로 아래의 메타 필드만 빼며 중첩된 기록 자체는 그대로 비교한다.
   const content=value=>{
     const copy={...value};
-    for(const key of ["installments","allocation","savings"]){
+    for(const key of ASSET_SECTIONS){
       if(copy[key])copy[key]=withoutAssetSectionStamp(copy[key]);
     }
     return copy;
