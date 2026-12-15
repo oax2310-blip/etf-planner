@@ -4341,3 +4341,30 @@ test('정산·달러선물 재시작 두 탭 수신은 공유 세대의 재시�
     assertSettlementRestartRecovery(h,null);
   });
 });
+
+test('늦은 월초 정산의 보정과 미확인 표식은 동기화 기기 순서와 백업 복원에서 금액과 함께 유지한다',async()=>{
+  const base=empty(), month='2027-05', priorMonth='2027-04';
+  base.futures={positions:[],levels:[],baselinePnl:1000,
+    baselinePnlWindow:{start:'2026-05',asOf:'2027-04-29',amount:1000,carry:0,averages:[]},
+    monthPnlCheck:{month:priorMonth,raw:{baselinePnl:1000,lots:[]}}};
+  const late=structuredClone(base),memo=structuredClone(base);
+  late.futures.baselinePnl=1300;
+  late.futures.baselinePnlWindow={start:'2026-06',asOf:'2027-05-02',amount:1300,carry:0,months:{'2026-05':0},averages:[],unresolvedMonth:month};
+  memo.futures.note='가상 메모';
+  for(const reverse of [false,true]){
+    const [local,remote]=reverse?[memo,late]:[late,memo];
+    const h=harness({local,remote,base:snap(base),stored:{'test-state':JSON.stringify(local)}});
+    await h.restored();
+    for(const doc of [h.remoteData(),JSON.parse(h.items.get('test-state'))]){
+      assert.equal(doc.futures.baselinePnl,1300);
+      assert.equal(doc.futures.note,'가상 메모');
+      assert.deepEqual(doc.futures.baselinePnlWindow,late.futures.baselinePnlWindow);
+    }
+  }
+  const h=harness({local:base,connect:false,stored:{'test-state':JSON.stringify(base)}});
+  h.context.confirm=()=>true;h.context.alert=message=>assert.equal(message,'백업을 복원했습니다.');
+  await h.elements.get('importInput').onchange({target:{files:[{text:async()=>JSON.stringify(late)}],value:'backup.json'}});
+  assert.deepEqual(JSON.parse(h.items.get('test-state')).futures.baselinePnlWindow,late.futures.baselinePnlWindow);
+  h.context.month=month;
+  assert.equal(vm.runInContext('futuresPnlAtStart(state.futures,null,Date.parse(month+"-05T00:00:00Z")).reason',h.context),'월 경계 정산손익 확인 필요');
+});

@@ -353,3 +353,103 @@ test('월초 보유 0계약은 첫 실질 보유 변경 직전에 빈 후보로 
   const unproven=trackFuturesWindowOpening(placeholder,newPosition,null,at('2026-12-31T14:59:59Z'));
   assert.equal(unproven,newPosition,'KST 월초 전에 기준 후보를 새로 기록하지 않는다');
 });
+
+test('48번 #fpnl 저장: 36개월을 넘겨도 빠진 달 전체를 이월하고 최근 근거만 보관한다',()=>{
+  const ledger=windowLedger(...Array.from({length:5},(_,y)=>pnlYear(2026+y,
+    Object.fromEntries(Array.from({length:12},(_,m)=>[m+1,(y*12+m+1)*(m%2?-7:11)])))));
+  let f=holding,carry=0;
+  const evidence=[];
+  for(let i=0;i<48;i++){
+    const date=Date.UTC(2026,11+i,15),amount=50000-i*100;
+    if(i){
+      const fallen=new Date(Date.UTC(2026,i-1,1)).toISOString().slice(0,7);
+      const value=i*((i-1)%12%2?-7:11);
+      carry+=value;evidence.push([fallen,value]);
+    }
+    f=saveWindow(JSON.parse(JSON.stringify(f)),amount,ledger,date,null);
+    assert.equal(f.baselinePnlWindow.carry,carry,`저장 #${i+1}`);
+    assert.deepEqual(Object.entries(f.baselinePnlWindow.months??{}),evidence.slice(-36));
+    assert.equal(f.baselinePnl,amount+carry);
+  }
+});
+
+const lateWindowFixture=(lastDay='2027-04-30')=>{
+  const time=at('2027-05-03T04:00:00Z');
+  const q={updatedAt:new Date(time).toISOString(),
+    futures:{'202706':{kind:'달러선물',asOf:'2027-05-03',close:1023,ma:{}}},
+    usdFuturesCalendar:{days:{'2027-04-30':true,'2027-05-03':true}},
+    usdFuturesSettlements:{[lastDay]:{'202706':1020}}};
+  const before={...saveWindow({...holding,positions:[{month:'202706',contracts:3,settlementPrice:1020}]},
+    1000,null,at('2027-04-30T04:00:00Z'),null),marginRateRecord:[5,'2027-04-30T04:00:00.000Z']};
+  before.monthPnlCheck={month:'2027-04',raw:raw(before)};
+  return {time,q,before,ledger:windowLedger(pnlYear(2026,{5:100}))};
+};
+test('월초 첫 거래일이 3일: 지난달 정산차금과 같은 날 재입력은 5월 손익에서 제외한다',()=>{
+  const {time,q,before,ledger}=lateWindowFixture();
+  const first=capture(before,saveWindow(before,1200,ledger,time,q),time,q);
+  assert.equal(first.baselinePnl,1300);
+  assert.equal(first.baselinePnlWindow.adjustment,300);
+  assert.equal(actual(first,q,time),90000);
+  const again=capture(first,saveWindow(first,1250,ledger,time,q),time,q);
+  assert.equal(again.baselinePnlWindow.adjustment,350);
+  assert.equal(actual(again,q,time),90000);
+  const later=at('2027-05-04T04:00:00Z');
+  const next=capture(again,saveWindow(again,1270,ledger,later,q),later,q);
+  assert.equal(actual(next,q,later),90020,'월 안의 증가는 보정하지 않는다');
+});
+
+test('월초 거래가 지난 뒤: 원장 12개월이 대조될 때만 전월 몫을 분리한다',()=>{
+  const {q,before,ledger}=lateWindowFixture();
+  const time=at('2027-05-05T04:00:00Z');
+  const complete=windowLedger(pnlYear(2026,{5:100,6:0,7:0,8:0,9:0,10:0,11:0,12:0}),
+    pnlYear(2027,{1:0,2:0,3:0,4:1200}));
+  const proved=capture(before,saveWindow(before,1250,complete,time,q),time,q);
+  assert.equal(actual(proved,q,time),90050,'전월 마감 합계 1300, 직전 입력 1000, 당월 50');
+  assert.equal(proved.baselinePnlWindow.adjustment,300);
+  const unknown=capture(before,saveWindow(before,1250,ledger,time,q),time,q);
+  assert.equal(unknown.baselinePnl,1350);
+  assert.equal(profit(unknown,q,time).profit,undefined);
+  assert.equal(profit(unknown,q,time).reason,'월 경계 정산손익 확인 필요');
+  const reread=JSON.parse(JSON.stringify(unknown));
+  const next=saveWindow(reread,1260,complete,time,q);
+  assert.equal(next.baselinePnlWindow.unresolvedMonth,'2027-05');
+  assert.equal(profit(next,q,time).profit,undefined,'근거를 잃은 뒤에는 같은 달 재저장으로 숫자를 추측하지 않는다');
+});
+
+test('월초 늦은 입력의 이월 원장 정정과 전월 정산차금을 중복 보정하지 않는다',()=>{
+  const {time,q,before}=lateWindowFixture();
+  const old={...before,baselinePnl:1025,baselinePnlWindow:{...before.baselinePnlWindow,carry:25,months:{'2026-04':25}}};
+  old.monthPnlCheck={month:'2027-04',raw:raw(old)};
+  const ledger=windowLedger(pnlYear(2026,{4:45,5:100}));
+  const next=saveWindow(old,1200,ledger,time,q);
+  assert.equal(next.baselinePnlWindow.adjustment,320,'원장 정정 20 + 지난달 정산 300');
+  assert.equal(actual(next,q,time),90000);
+});
+test('불확실성 표식은 해당 조회 기준 달에만 유효하며 월초 예비 입력으로 덮지 않는다',()=>{
+  const {time,q,before,ledger}=lateWindowFixture();
+  const noCalendar={...q,usdFuturesCalendar:null};
+  const unknown=capture(before,saveWindow(before,1200,ledger,time,noCalendar),time,noCalendar);
+  assert.equal(unknown.baselinePnlWindow.unresolvedMonth,'2027-05');
+  const afternoon=at('2027-05-03T08:00:00Z'),manualPrices={...q,usdFuturesSettlements:{}};
+  const {unresolvedMonth,...window}=unknown.baselinePnlWindow;
+  assert.equal(manual({...unknown,baselinePnlWindow:window},manualPrices,afternoon).length,1);
+  assert.equal(manual(unknown,manualPrices,afternoon).length,0);
+  for(const value of ['2027-04','2027-06',null,202705]){
+    const other={...unknown,baselinePnlWindow:{...unknown.baselinePnlWindow,unresolvedMonth:value}};
+    assert.throws(()=>externalData.planner({plans:[],futures:other}),/baselinePnlWindow/);
+  }
+  const june=at('2027-06-01T03:00:00Z');
+  const next=saveWindow(unknown,1200,windowLedger(pnlYear(2026,{5:100,6:0})),june,null);
+  assert.equal(next.baselinePnlWindow.unresolvedMonth,undefined);
+});
+
+test('이미 1일에 전월 마지막 날까지 입력했으면 다음 입력에서 불필요하게 다시 대조하지 않는다',()=>{
+  const {q,before,ledger}=lateWindowFixture();
+  const first=at('2027-05-01T04:00:00Z'),time=at('2027-05-05T04:00:00Z');
+  const firstQuotes={...q,updatedAt:new Date(first).toISOString()};
+  const opening=capture(before,saveWindow(before,1200,ledger,first,firstQuotes),first,firstQuotes);
+  const unknownCalendar={...q,usdFuturesCalendar:null};
+  const next=saveWindow(opening,1250,ledger,time,unknownCalendar);
+  assert.equal(next.baselinePnlWindow.unresolvedMonth,undefined);
+  assert.equal(next.baselinePnlWindow.adjustment,300);
+});

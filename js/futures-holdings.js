@@ -192,6 +192,35 @@ function prepareFuturesWindowAverage(f,next,prices,now=Date.now()){
   const draft=withFuturesWindowOpening(next,{...opening,lots});
   return applied?futuresOpeningAdjustment(draft,total,months,prices,range.month):{next:draft};
 }
+// 2일 이후 첫 입력은 기준일만 보고 전월과 당월 금액을 나눌 수 없다.
+// 확인된 첫 거래일보다 기준일이 앞서면 당월 몫은 없고, 거래가 시작됐다면
+// 직전 조회 기간의 월별 원장이 모두 있어야 그 기간의 미반영 전월 몫을 역산한다.
+function futuresLateWindowOpening(f,range,ledger,prices,cashDelta,add){
+  const old=f.baselinePnlWindow;
+  if(!old)return {};
+  if(old.unresolvedMonth===range.month)return {unresolved:true};
+  const prev=futuresWindowMonthOf(externalData.futuresWindowIndex(range.month)-1);
+  const oldMonth=old.asOf.slice(0,7),crossed=oldMonth===prev;
+  const first=futuresPnlMonthSession(range.month,prices?.usdFuturesCalendar,1);
+  const beforeFirst=range.asOf.slice(0,7)===range.month&&first&&range.asOf<first;
+  if(!crossed&&!(oldMonth===range.month&&beforeFirst))return {};
+  const sameHoldings=JSON.stringify(futuresWindowAverages(f))===JSON.stringify(old.averages);
+  const noLocalSettlement=f.baselinePnl===add(old.amount,old.carry);
+  if(beforeFirst&&sameHoldings&&noLocalSettlement)return {adjustment:cashDelta()};
+  if(!crossed)return cashDelta()?{unresolved:true}:{};
+  const last=futuresPnlMonthSession(range.month,prices?.usdFuturesCalendar,-1);
+  const previousEnd=futuresUtcDay(Date.parse(range.month+"-01")-FUTURE_DAY_MS);
+  if(old.asOf>=(last||previousEnd))return {};
+  if(!sameHoldings||!noLocalSettlement)return {unresolved:true};
+  let total=0;
+  const start=externalData.futuresWindowIndex(old.start),end=externalData.futuresWindowIndex(prev);
+  for(let i=start;i<=end;i++){
+    const value=futuresWindowLedgerMonth(ledger,futuresWindowMonthOf(i));
+    if(value===null)return {unresolved:true};
+    total=add(total,value);
+  }
+  return {adjustment:add(total,-old.amount)};
+}
 // 기준은 처음 저장한 12개월부터 추적한다. 빠진 달의 원장만 더하고, 지난 원장 정정은
 // 전체 누적에만 반영한다. 최근 36개 밖의 근거는 이월 합계에만 남긴다.
 function prepareFuturesWindow(f,amount,ledger,prices,now=Date.now()){
@@ -220,15 +249,18 @@ function prepareFuturesWindow(f,amount,ledger,prices,now=Date.now()){
     const adjustment=add(old?.adjustment??0,correction);
     if(adjustment)next.baselinePnlWindow.adjustment=adjustment;
     const opening=futuresWindowOpening(f,range);
+    const cashDelta=()=>add(add(baselinePnl,-Number(f.baselinePnl)),-correction);
     if(opening){
       next.baselinePnlWindow.preserveMonth=true;
       const entries=Object.entries(opening.lots),pending=entries.reduce((sum,[,row])=>add(sum,row[1]),0);
       next.baselinePnlWindow.opening={...opening,lots:Object.fromEntries(entries.map(([m,[n]])=>[m,[n,0]]))};
-      const baselineDelta=add(add(baselinePnl,-Number(f.baselinePnl)),-correction);
+      const baselineDelta=cashDelta();
       const proof=entries.filter(([,row])=>row[1]!==0||baselineDelta!==0&&row[0]>0).map(([m])=>m);
       return futuresOpeningAdjustment(next,add(baselineDelta,pending),proof,prices,range.month);
     }
-    return {next};
+    const late=futuresLateWindowOpening(f,range,ledger,prices,cashDelta,add);
+    if(late.unresolved)next.baselinePnlWindow.unresolvedMonth=range.month;
+    return futuresOpeningAdjustment(next,late.adjustment??0,[],prices,range.month);
   }catch(error){return {error:error.message};}
 }
 // T를 만드는 입력만 정규화해 저장한다. 월물 순서·숫자 문자열 차이는 수정이 아니다.
@@ -439,7 +471,7 @@ function futuresPnlMonthSession(month,calendar,direction){
   return null;
 }
 function futuresPnlBasis(f,month){
-  if(!f?.monthPnlCheck||!externalData.futuresPnlFieldsValid({monthPnlStarts:f.monthPnlStarts}))return null;
+  if(f?.baselinePnlWindow?.unresolvedMonth===month||!f?.monthPnlCheck||!externalData.futuresPnlFieldsValid({monthPnlStarts:f.monthPnlStarts}))return null;
   const raw=futuresPnlRaw(f);
   return futuresPnlBasisForCheck(raw,futuresPnlCurrentCheck(f,raw),month,f.monthPnlStarts?.[month]);
 }
@@ -472,6 +504,7 @@ function setFuturesPnlManual(f,prices,contract,value,now=Date.now()){
 }
 function futuresPnlAtStart(f,prices,now){
   const month=futuresPnlMonthNow(now),view=futuresPnlBasis(f,month);
+  if(f?.baselinePnlWindow?.unresolvedMonth===month)return {reason:"월 경계 정산손익 확인 필요"};
   if(!view)return {reason:"이번 달 기준 없음"};
   return futuresPnlRawAtSettlement(view.basis,f,prices,month,view.start);
 }
