@@ -298,3 +298,34 @@ test('그다음 월 첫 저장에서는 이전 월 확정 표식·자격과 새 
   assert.deepEqual(JSON.parse(JSON.stringify(quantity.baselinePnlWindow.opening)),{month:'2027-02',lots:{'202702':[0,0]}});
   for(const f of [average,quantity])externalData.planner({plans:[],futures:f});
 });
+
+test('월초 체결 근거는 월물별이고 계획 보관·빈 회차·기록 순서에는 영향받지 않는다',()=>{
+  const day=at('2027-01-01T04:00:00Z'),q={...quotes(),updatedAt:new Date(day).toISOString()};
+  const purchase={completed:true,price:1010,executionPrice:1010,month:'202702',mergedMonth:'202701'};
+  const independent={...purchase,executionPrice:1012,mergedMonth:'202702'};
+  const a={month:'202701',contracts:1,settlementPrice:1010},b={month:'202702',contracts:1,settlementPrice:1011};
+  const f={...recordBefore(),positions:[...holding.positions,{month:b.month,contracts:2,settlementPrice:1011}],
+    levels:[{tranches:[independent,purchase]}],rebuy:{cuts:[null,{...b,price:1009,contracts:2,legs:[a,b]}],
+      stages:[{buys:[null,{month:b.month,contracts:1,price:1010}]}]}};
+  const track=(x,y)=>trackFuturesWindowOpening(x,y,q,day);
+  const lots=x=>structuredClone(x.baselinePnlWindow.opening?.lots);
+  const archive={...f,levels:[],buyPlanArchive:[{rounds:[{mergedMonth:a.month,executionPrice:1010},{mergedMonth:b.month,executionPrice:1012}]}]};
+  assert.equal(track(f,archive),archive,'보관은 체결 이동이 아니라 같은 보유 기록의 재배치');
+  const sorted={...f,levels:[{tranches:[{...purchase,month:'202703',price:900},independent]}],
+    rebuy:{...f.rebuy,cuts:[{...f.rebuy.cuts[1],legs:[b,a]},null]}};
+  assert.equal(track(f,sorted),sorted,'회차 순서·시세 계획가·선택 월물은 실제 편입 체결 근거가 아니다');
+  const first=track(f,{...f,levels:[{tranches:[{...purchase,executionPrice:1013},independent]}]});
+  assert.deepEqual(lots(first),{'202701':[0,0],'202702':[2,0]},'선택 월물이 아닌 편입 월물만 해제');
+  const mixed=track(f,{...f,levels:[{tranches:[{...purchase,executionPrice:1013},independent]}],
+    positions:[f.positions[0],{...f.positions[1],contracts:1}]});
+  assert.deepEqual(lots(mixed),{'202701':[0,0],'202702':[0,0]},'다른 월물의 수량 변경이 있어도 체결가 정정 월물을 누락하지 않는다');
+  const split=track(f,{...f,rebuy:{...f.rebuy,cuts:[null,{...f.rebuy.cuts[1],settlementPrice:1012,legs:[{...a,settlementPrice:1013},b]}]}});
+  assert.deepEqual(lots(split),{'202701':[0,0],'202702':[2,0]},'다중 월물 손절은 합산 평균 대신 해당 leg로 판정');
+  const rebuy=track(f,{...f,rebuy:{...f.rebuy,stages:[{buys:[null,{month:b.month,contracts:1,price:1016}]}]}});
+  assert.deepEqual(lots(rebuy),{'202701':[3,0],'202702':[0,0]},'재매수 가격 정정도 실제 월물만 해제');
+  const pending={...f,baselinePnlWindow:{...f.baselinePnlWindow,opening:{month:'2027-01',lots:{'202701':[3,-30000],'202702':[2,-20000]}}}};
+  assert.deepEqual(lots(track(pending,{...pending,levels:first.levels})),{'202701':[0,-30000],'202702':[2,-20000]},
+    '체결가 정정은 앞서 직접 입력한 평균가 보정분까지 지우지 않는다');
+  const unlinked={...f,levels:[{tranches:[purchase,independent,{completed:true,month:b.month,executionPrice:1010}]}]};
+  assert.equal(track(f,unlinked),unlinked,'미편입 옛 체결은 독립 보유의 근거가 아니다');
+});

@@ -97,27 +97,46 @@ function futuresOpeningQuantities(f){
   }
   return map;
 }
-function futuresOpeningExecutions(f){
-  const r=f.rebuy||{};
-  const link=x=>x?.month?[x.month,x.contracts,x.execPrice??x.price,x.settlementPrice,x.legs]:null;
-  return JSON.stringify([
-    (f.levels||[]).flatMap(l=>(l.tranches||[]).filter(t=>t.completed).map(t=>[t.month,t.mergedMonth,t.executionPrice])),
-    (r.cuts||[]).map(link).filter(Boolean),(r.stages||[]).flatMap(s=>s.done?[link(s)]:(s.buys||[]).map(link)).filter(Boolean),
-    (r.returns||[]).filter(x=>x?.done).map(link).filter(Boolean),f.rolls||[]
-  ]);
+// 체결 근거는 실제 보유에 편입된 월물별로 비교한다. 순서·계획 보관·월물 밖 기록은
+// 보유 변경이 아니다. 손절이 여러 월물에 걸치면 각 월물의 실제 legs를 비교한다.
+function futuresOpeningExecutions(f,months){
+  const executions=new Map(),r=f.rebuy||{};
+  const add=(month,row)=>{
+    const key=String(month);
+    if(!months.has(key))return;
+    if(!executions.has(key))executions.set(key,[]);
+    executions.get(key).push(JSON.stringify(row));
+  };
+  const buy=t=>add(t.mergedMonth,["buy",Number(t.executionPrice??t.price)]);
+  for(const l of f.levels||[])for(const t of l.tranches||[])if(t.completed)buy(t);
+  for(const p of f.buyPlanArchive||[])for(const t of p.rounds||[])buy(t);
+  for(const cut of r.cuts||[]){
+    if(!cut)continue; // 아직 체결하지 않은 손절 회차
+    const sold=Number(cut.price)||Number(cut.targetPrice);
+    for(const leg of cut.legs?.length?cut.legs:[cut])
+      add(leg.month,["cut",Number(leg.contracts),sold,Number(leg.settlementPrice)]);
+  }
+  const rebuy=(rec,price)=>add(rec.month,["rebuy",Number(rec.contracts),Number(price)]);
+  for(const stage of r.stages||[]){
+    if(stage.done)rebuy(stage,stage.execPrice);
+    else for(const b of stage.buys||[])if(b)rebuy(b,b.price);
+  }
+  for(const rec of r.returns||[])if(rec?.done)rebuy(rec,rec.execPrice??rec.price);
+  for(const [m,rows] of executions)executions.set(m,JSON.stringify(rows.sort()));
+  return executions;
 }
-// 보유 수량 변경과 실제 체결은 해당 월물의 연속성을 끝낸다. 수량이 원복되어도 후보로
-// 되돌리지 않는다. 수량 변화 없이 체결만 바뀌면 어느 계약이 남았는지 불확실하므로 보수적으로 제외한다.
+// 같은 월물의 수량 또는 체결 근거가 달라지면 연속 보유 자격을 해제한다.
+// 수량을 되돌려도 재등록하지 않고 이미 직접 입력한 보정분만 남긴다.
 function trackFuturesWindowOpening(before,next,prices,now=Date.now()){
   if(!before?.baselinePnlWindow||!next?.baselinePnlWindow)return next;
   const opening=futuresWindowOpening(before,futuresWindowRange(now,prices));
   if(!opening)return next;
+  const months=new Set(Object.keys(opening.lots).filter(m=>opening.lots[m][0]>0));
+  if(!months.size)return next;
   const oldQty=futuresOpeningQuantities(before),newQty=futuresOpeningQuantities(next);
-  const changed=new Set([...oldQty.keys(),...newQty.keys()].filter(m=>oldQty.get(m)!==newQty.get(m)));
-  if(!changed.size){
-    if(futuresOpeningExecutions(before)===futuresOpeningExecutions(next))return next;
-    for(const m of Object.keys(opening.lots))changed.add(m);
-  }
+  const oldExec=futuresOpeningExecutions(before,months),newExec=futuresOpeningExecutions(next,months);
+  const changed=[...months].filter(m=>oldQty.get(m)!==newQty.get(m)||oldExec.get(m)!==newExec.get(m));
+  if(!changed.length)return next;
   const existing=next.baselinePnlWindow.opening,live=existing?.month===opening.month?existing:opening,lots={...live.lots};
   for(const m of changed)if(Object.hasOwn(lots,m))lots[m]=[0,lots[m][1]];
   return withFuturesWindowOpening(next,{...live,lots});

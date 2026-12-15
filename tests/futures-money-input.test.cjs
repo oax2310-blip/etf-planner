@@ -1698,3 +1698,34 @@ test('월초 새 월물의 평균가·수량 입력 순서에서 기존 #fpnl �
     assert.equal(r.c.futuresMarginContribution(r.c.state.futures,q,t).profit,120000);
   }
 });
+
+test('월초 체결가 정정은 편입 월물만 건드리고 독립 월물의 정산 평균가 보정은 유지한다',()=>{
+  const t=Date.parse('2027-01-01T04:00:00Z'),q={updatedAt:new Date(t).toISOString(),
+    futures:Object.fromEntries(['202701','202702'].map(m=>[m,{kind:'달러선물',asOf:'2027-01-01',close:1023,ma:{}}])),
+    usdFuturesCalendar:{days:{'2026-12-30':true,'2026-12-31':false,'2027-01-01':true}},
+    usdFuturesSettlements:{'2026-12-30':{'202701':1020,'202702':1020}}};
+  const f={...future(),baselinePnl:33000,positions:[{month:'202701',contracts:3,settlementPrice:1010},{month:'202702',contracts:2,settlementPrice:1010}],
+    levels:[{label:'가상 기준',price:1010,contracts:1,tranches:[{price:1010,completed:true,executionPrice:1010,month:'202701',mergedMonth:'202701'}]}],
+    marginRateRecord:[5,'2027-01-01T00:00:00.000Z'],
+    baselinePnlWindow:{start:'2026-01',asOf:'2026-12-29',amount:33000,carry:0,averages:[['202701',3,1010],['202702',2,1010]]}};
+  const r=setup(f,etf(),q);r.c.Date=class extends Date {static now(){return t;}};
+  r.c.assetStore={doc:{ledger:{years:[{year:2026,months:[{m:1,futures:8000}]}]}},tradeCurrent:()=>true};
+  f.monthPnlCheck={month:'2026-12',raw:r.c.futuresPnlRaw(f)};
+  const save=r.c.save;let before=plain(f);
+  r.c.save=(next=r.c.state)=>{
+    const tracked=r.c.trackFuturesWindowOpening(before,next.futures,q,t);
+    const ok=save({...next,futures:r.c.futuresPnlCapture(before,tracked,t,q)});
+    if(ok)before=plain(r.c.state.futures);return ok;
+  };
+  const change=(sel,v)=>{r.type(sel,v);r.change(sel);};
+  r.c.renderFutures();
+  change('#fpnl','25000');
+  change('[data-future-exec="0:0"]','1013');
+  change('[data-pos="1"][data-key="settlementPrice"]','1020');
+  change('#fpnl','225000');
+  const result=r.saved().futures;
+  assert.deepEqual(result.positions.map(p=>p.settlementPrice),[1011,1020]);
+  assert.equal(result.baselinePnl,233000);
+  assert.equal(r.c.futuresMarginContribution(result,q,t).profit,120000);
+  assert.deepEqual(result.baselinePnlWindow.opening.lots,{'202701':[0,0],'202702':[2,0]});
+});
