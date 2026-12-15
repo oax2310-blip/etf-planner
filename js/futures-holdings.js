@@ -202,15 +202,43 @@ function futuresWindowSessionProof(window,month){
   const proof=saved===true?{through:window.asOf}:saved;
   return typeof proof?.through==="string"&&proof.through.slice(0,7)===month?proof:null;
 }
-function futuresWindowCalendarConflict(prices,month,through){
-  const inRange=day=>typeof day==="string"&&day.slice(0,7)===month&&day<=through;
+// 분쟁은 정보 누락이 아니다. 기록한 달력은 날짜별 최신 확인값과 분쟁 표식이
+// 모두 없는 곳만 메운다. 읽기와 입력이 같은 우선순위를 사용한다.
+function futuresWindowCalendarEvidence(prices){
   const days=prices?.usdFuturesCalendar?.days||{};
-  const disputed=Array.isArray(prices?.usdCalendarDisputedDays)?prices.usdCalendarDisputedDays:[];
-  return Object.entries(days).some(([day,open])=>open===true&&inRange(day))||disputed.some(inRange);
+  const disputed=new Set(Array.isArray(prices?.usdCalendarDisputedDays)?prices.usdCalendarDisputedDays:[]);
+  const observed=new Set([...Object.keys(days),...disputed]);
+  const dayOf=day=>disputed.has(day)?"disputed":days[day]===true?"open":days[day]===false?"closed":"missing";
+  return {observed,dayOf};
 }
 function futuresWindowUncertain(f,month,prices){
   const w=f?.baselinePnlWindow,proof=futuresWindowSessionProof(w,month);
-  return w?.unresolvedMonth===month||!!proof&&futuresWindowCalendarConflict(prices,month,proof.through);
+  if(w?.unresolvedMonth===month)return true;
+  if(!proof)return false;
+  const {observed,dayOf}=futuresWindowCalendarEvidence(prices);
+  return [...observed].some(day=>typeof day==="string"&&day.slice(0,7)===month&&day<=proof.through&&
+    ["open","disputed"].includes(dayOf(day)));
+}
+// 날짜를 순서대로 확인해 기준일까지 거래가 있었는지 판정한다. 기준일 뒤의
+// 빈 날짜·분쟁은 이미 확인한 휴장 범위를 깨지 않지만, 첫 거래일 근거로 남기지도 않는다.
+function futuresWindowInputSession(range,prices,proof){
+  const {dayOf}=futuresWindowCalendarEvidence(prices);
+  let established=!!proof;
+  for(let t=Date.parse(range.month+"-01");;t+=FUTURE_DAY_MS){
+    const day=futuresUtcDay(t);
+    if(day.slice(0,7)!==range.month)break;
+    const weekday=new Date(t).getUTCDay();
+    let state=dayOf(day);
+    if(state==="missing"){
+      if(proof?.first===day)state="open";
+      else if(proof&&(day<=proof.through||day<proof.first))state="closed";
+      else if(weekday===0||weekday===6)continue;
+    }
+    if(state==="open")return {state:day<=range.asOf?"after":"before",first:day};
+    if(state==="closed"){established=true;continue;}
+    return {state:day>range.asOf&&established?"before":"unknown"};
+  }
+  return {state:established?"before":"unknown"};
 }
 // 과거 보정 근거의 유효성을 먼저 확인한 뒤 신규 입력의 범위를 따로 판정한다.
 // 새 달 거래 전까지는 전월 몫만 있고, 거래 뒤에는 완전한 원장으로만 분리한다.
@@ -221,22 +249,18 @@ function futuresLateWindowOpening(f,range,ledger,prices,cashDelta,add){
   const prev=futuresWindowMonthOf(externalData.futuresWindowIndex(range.month)-1);
   const crossed=old.asOf.slice(0,7)<range.month;
   const calendar=prices?.usdFuturesCalendar;
-  const freshFirst=futuresPnlMonthSession(range.month,calendar,1);
   const proof=futuresWindowSessionProof(old,range.month);
-  const first=freshFirst??proof?.first;
-  const beforeFirst=range.asOf.slice(0,7)===range.month&&
-    (first?range.asOf<first:range.asOf===proof?.through);
+  const session=futuresWindowInputSession(range,prices,proof);
+  const beforeFirst=session.state==="before";
   if(!crossed&&!beforeFirst){
-    // 첫 거래일 경계가 없는 옛 표식만으로 다음 날 입력의 범위를 단정하지 않는다.
-    if(proof&&!first)return {unresolved:true};
-    return {proof};
+    if(proof&&session.state==="unknown")return {unresolved:true};
+    return {proof:proof?{through:proof.through,first:session.first}:null};
   }
-  if(beforeFirst&&(futuresWindowCalendarConflict(prices,range.month,range.asOf)||
-      proof?.first&&old.asOf>=proof.first))return {unresolved:true};
+  if(beforeFirst&&proof?.first&&old.asOf>=proof.first)return {unresolved:true};
   const sameHoldings=JSON.stringify(futuresWindowAverages(f))===JSON.stringify(old.averages);
   const noLocalSettlement=f.baselinePnl===add(old.amount,old.carry);
   if(beforeFirst&&sameHoldings&&noLocalSettlement){
-    return {adjustment:cashDelta(),proof:{through:range.asOf,...(first?{first}:{})}};
+    return {adjustment:cashDelta(),proof:{through:range.asOf,...(session.first?{first:session.first}:{})}};
   }
   if(!crossed)return {unresolved:true};
   const last=futuresPnlMonthSession(range.month,calendar,-1);

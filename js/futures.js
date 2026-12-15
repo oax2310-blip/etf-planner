@@ -493,9 +493,14 @@ function editFutureBrokerPnl(f,value,input){
   }
   if(prepared.error){restore(prepared.error);return false;}
   if(!futureBrokerSameDay(f,amount,prepared.next.baselinePnlWindow.averages)){restore();return false;}
-  const expected=JSON.stringify(f),fresh=()=>state.futures===f&&JSON.stringify(f)===expected&&
-    futureBrokerLedger()===ledger&&futuresWindowRange(Date.now(),futureBrokerPrices()).asOf===prepared.next.baselinePnlWindow.asOf&&
-    (typeof assetStore!=="object"||typeof assetStore.tradeCurrent!=="function"||assetStore.tradeCurrent());
+  const expected=JSON.stringify(f),expectedWindow=JSON.stringify(prepared.next.baselinePnlWindow);
+  const fresh=()=>{
+    if(state.futures!==f||JSON.stringify(f)!==expected||futureBrokerLedger()!==ledger||
+       (typeof assetStore==="object"&&typeof assetStore.tradeCurrent==="function"&&!assetStore.tradeCurrent()))return false;
+    // 기기 쓰기 대기 중 기준일이 같아도 달력 정정·분쟁으로 귀속이 달라질 수 있다.
+    const current=prepareFuturesWindow(f,amount,ledger,futureBrokerPrices()).next;
+    return !!current&&JSON.stringify(current.baselinePnlWindow)===expectedWindow;
+  };
   saveFutureBrokerDraft(prepared.next,fresh,restore);
   return false; // onEdit의 두 번째 저장은 하지 않는다.
 }
