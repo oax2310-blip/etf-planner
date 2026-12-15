@@ -163,10 +163,11 @@ const externalData = (()=>{
     const path="futures.baselinePnlWindow",w=f.baselinePnlWindow;
     if(w===undefined)return;
     record(w,path);
-    const {start,asOf,amount,carry,months,adjustment,averages}=w;
-    if(Object.keys(w).some(k=>!["start","asOf","amount","carry","months","adjustment","averages"].includes(k))||
+    const {start,asOf,amount,carry,months,adjustment,averages,preserveMonth}=w;
+    if(Object.keys(w).some(k=>!["start","asOf","amount","carry","months","adjustment","averages","preserveMonth"].includes(k))||
        !futuresWindowMonth(start)||!futuresWindowDay(asOf)||
        futuresWindowIndex(new Date(Date.parse(asOf+"T00:00:00Z")+864e5).toISOString().slice(0,7))-futuresWindowIndex(start)!==11||
+       (preserveMonth!==undefined&&(preserveMonth!==true||new Date(Date.parse(asOf+"T00:00:00Z")+864e5).getUTCDate()!==1))||
        ![amount,carry,f.baselinePnl].every(futuresWindowAmount)||!futuresWindowAmount(amount+carry)||
        (adjustment!==undefined&&(!futuresWindowAmount(adjustment)||!futuresWindowAmount(f.baselinePnl-adjustment)))||
        !Array.isArray(averages)||averages.length>250||averages.some(row=>!Array.isArray(row)||row.length!==3||

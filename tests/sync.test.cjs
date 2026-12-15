@@ -4119,3 +4119,69 @@ test('증권사 실현손익 수정과 다른 기기의 재매수 메모만 겹�
   assert.equal(merged.value.futures.positions[0].settlementPrice,1111);
   assert.equal(merged.value.futures.rebuy.note,'다른 기기 메모');
 });
+
+test('달러선물 실현손익 경합의 양쪽 선택: 분할매수 체결·보유와 연결 기록이 다른 원본으로 섞이지 않는다',async()=>{
+  const base=empty(),month='203001';
+  const levels=[{days:25,unit:'일선',price:1100,confirmed:true,contracts:1,tranches:[{slot:0,price:1100,completed:false,executionPrice:null}]}];
+  base.futures={...base.futures,baselinePnl:5000,positions:[{month,contracts:2,settlementPrice:1100}],levels,rebuy:{note:'기준 메모',cuts:[],stages:[]},
+    baselinePnlWindow:{start:'2029-02',asOf:'2030-01-04',amount:5000,carry:0,averages:[[month,2,1100]]}};
+  for(const keep of ['keepLocal','keepRemote'])for(const reverse of [false,true]){
+    const payout=structuredClone(base),fill=structuredClone(base),f=fill.futures;
+    payout.futures.baselinePnl=8000;payout.futures.baselinePnlWindow.amount=8000;
+    payout.futures.note='독립 선물 메모';
+    f.positions[0].contracts=3;
+    Object.assign(f.levels[0].tranches[0],{completed:true,executionPrice:1100,mergedMonth:month,month});
+    f.rebuy.note='독립 재매수 메모';
+    const [local,remote]=reverse?[fill,payout]:[payout,fill],chosen=keep==='keepLocal'?local:remote;
+    const h=harness({local,remote,base:snap(base),stored:{'test-state':JSON.stringify(local)}});
+    h.context.fixture={local,remote,base,prefer:keep==='keepLocal'};
+    const direct=vm.runInContext('mergePlannerFutures(fixture.local,fixture.remote,fixture.base,fixture.prefer)',h.context);
+    assert.deepEqual(JSON.parse(JSON.stringify(direct.value.futures.levels)),chosen.futures.levels);
+    const completion=h.restored();
+    for(let i=0;i<40&&!h.elements.get(keep)?.onclick;i++)await new Promise(resolve=>setImmediate(resolve));
+    assert.ok(h.elements.get('conflictDialog')?.open);
+    h.elements.get(keep).onclick();await completion;
+    for(const result of [h.remoteData(),JSON.parse(h.items.get('test-state'))]){
+      assert.equal(result.futures.baselinePnl,chosen.futures.baselinePnl);
+      assert.deepEqual(result.futures.levels,chosen.futures.levels);
+      assert.deepEqual(result.futures.positions,chosen.futures.positions);
+      assert.equal(result.futures.note,'독립 선물 메모');
+      assert.equal(result.futures.rebuy.note,'독립 재매수 메모');
+    }
+  }
+});
+
+test('정산 선택은 손절·재매수·보관·세대·월물교체까지 한 원본으로 보존하며 시세는 따로 반영한다',()=>{
+  const {base,local:restarted}=restartSyncFixtures('restart-only'),month='202612';
+  base.futures.baselinePnlWindow={start:'2026-01',asOf:'2026-12-15',amount:Number(base.futures.baselinePnl)||0,carry:0,averages:[]};
+  const payout=structuredClone(base),changed=structuredClone(base);
+  payout.futures.baselinePnl=25000;payout.futures.baselinePnlWindow.amount=25000;
+  const r=changed.futures;
+  r.positions=[{month,contracts:1,settlementPrice:1301}];
+  r.rebuy={cuts:[{contracts:1,price:1290,settlementPrice:1300,month}],stages:[{name:'32일선',done:true,contracts:1,price:1301,execPrice:1301,month}]};
+  r.rolls=[{from:month,to:'202701',contracts:1}];
+  r.buyPlan=structuredClone(restarted.futures.buyPlan);
+  r.buyPlanEpoch=restarted.futures.buyPlanEpoch;
+  r.buyPlanArchive=structuredClone(restarted.futures.buyPlanArchive);
+  const h=harness({connect:false}),auto=structuredClone(base);
+  h.context.caseData={base,payout,changed,auto,prices:{updatedAt:'2026-12-16T01:00:00Z',futures:{[month]:{asOf:'2026-12-16',close:1301,ma:{'25일선':1304,'32일선':1320,'60일선':1355}}}}};
+  const results=vm.runInContext(`(()=>{
+    const {base,payout,changed,auto,prices}=caseData;
+    fillPrices(auto,prices);
+    return {
+      autoPrice:auto.futures.levels[0].price,
+      clean:mergePlannerFutures(payout,auto,base,true,null),
+      choices:[true,false].map(prefer=>mergePlannerFutures(payout,changed,base,prefer,null))
+    };
+  })()`,h.context);
+  assert.equal(results.autoPrice,1304);
+  assert.equal(results.clean.conflicts.length,0);assert.equal(results.clean.value.futures.levels[0].price,1304);
+  assert.equal(results.clean.value.futures.baselinePnl,25000);
+  for(const [i,want] of [payout,changed].entries()){
+    const {value,conflicts}=results.choices[i];
+    assert.ok(conflicts.some(p=>p.join('.')==='futures.baselinePnl'));
+    for(const k of ['positions','rebuy','rolls','levels','buyPlan','buyPlanEpoch','buyPlanArchive','baselinePnlWindow']){
+      assert.equal(JSON.stringify(value.futures[k]),JSON.stringify(want.futures[k]),k);
+    }
+  }
+});

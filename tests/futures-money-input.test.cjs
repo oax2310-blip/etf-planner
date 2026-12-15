@@ -1625,3 +1625,48 @@ test('지난 #fpnl 저장 이후 단순평균가가 그대로면 확인, 취소�
   put('700');assert.equal(confirms,2);assert.equal(r.el('fpnl').value,'600');
   r.change('[data-key="contracts"]','7');put('700');assert.equal(confirms,3,'수량만 바뀌어도 같은 날 평균가 확인');
 });
+
+test('월초 기존 onEdit 양쪽 순서에서 같은 최종 보유·누적이면 이번 달 손익도 같다',()=>{
+  const t=Date.parse('2027-01-01T04:00:00Z'),out=[];
+  const q={updatedAt:'2027-01-01T04:00:00Z',futures:{'202701':{kind:'달러선물',asOf:'2027-01-01',close:1023,ma:{}}},
+    usdFuturesCalendar:{days:{'2026-12-30':true,'2026-12-31':false,'2027-01-01':true}},
+    usdFuturesSettlements:{'2026-12-30':{'202701':1020}}};
+  for(const first of ['average','pnl']){
+    const f={...future(),baselinePnl:33000,positions:[{month:'202701',contracts:3,settlementPrice:1010}],levels:[],
+      marginRateRecord:[5,'2027-01-01T00:00:00.000Z'],
+      baselinePnlWindow:{start:'2026-01',asOf:'2026-12-29',amount:33000,carry:0,averages:[['202701',3,1010]]}};
+    const r=setup(f,etf(),q);
+    r.c.Date=class extends Date {static now(){return t;}};
+    r.c.assetStore={doc:{ledger:{years:[{year:2026,months:[{m:1,futures:8000}]}]}},tradeCurrent:()=>true};
+    f.monthPnlCheck={month:'2026-12',raw:r.c.futuresPnlRaw(f)};
+    const baseSave=r.c.save;
+    r.savedMaybe=JSON.parse(JSON.stringify(f));
+    r.c.save=(next=r.c.state)=>{
+      const before=r.savedMaybe??JSON.parse(JSON.stringify(f));
+      const saved=baseSave({...next,futures:r.c.futuresPnlCapture(before,next.futures,t,q)});
+      if(saved)r.savedMaybe=JSON.parse(JSON.stringify(r.c.state.futures));return saved;
+    };
+    const save=r.c.save;
+    r.c.renderFutures();
+    const pnl=(value='325000')=>{r.type('#fpnl',value);r.change('#fpnl');};
+    const average=()=>{r.type('[data-key="settlementPrice"]','1020');r.change('[data-key="settlementPrice"]');};
+    if(first==='pnl'){
+      r.c.confirm=()=>false;pnl();assert.equal(r.c.state.futures.baselinePnl,33000);assert.equal(r.el('fpnl').value,'33,000');
+      r.c.confirm=()=>true;pnl();
+      const provisional=JSON.stringify(r.c.state);
+      r.c.save=()=>false;average();assert.equal(JSON.stringify(r.c.state),provisional);
+      assert.equal(r.input('[data-key="settlementPrice"]').value,'1,010');
+      r.c.save=save;average();
+    }else{
+      average();r.c.save=()=>false;pnl();
+      assert.equal(r.c.state.futures.baselinePnl,33000);assert.equal(r.el('fpnl').value,'33,000');
+      r.c.save=save;pnl();
+    }
+    const next=r.c.state.futures;
+    assert.equal(next.baselinePnl,333000);assert.equal(next.positions[0].settlementPrice,1020);
+    out.push(r.c.futuresMarginContribution(next,q,t).profit);
+    // 이미 보정한 평균가를 같은 기준일 손익 재입력 때 다시 빼지 않는다.
+    pnl('325001');assert.equal(r.c.futuresMarginContribution(r.c.state.futures,q,t).profit,90000);
+  }
+  assert.deepEqual(out,[90000,90000]);
+});

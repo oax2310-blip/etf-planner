@@ -90,8 +90,20 @@ function bindFuturePositions(){
     el.oninput=()=>{clear();if(el.dataset.key==="settlementPrice")moneyInputValidate(el);};
     el.onchange=()=>{
       if(el.dataset.key==="settlementPrice"&&!moneyInputValidate(el)){el.reportValidity();return;}
-      const result=futurePositionEdit(state.futures,Number(el.dataset.pos),el.dataset.key,el.dataset.key==="settlementPrice"?moneyInputNumber(el.value):el.value);
-      if(!result.ok){el.setAttribute("aria-invalid","true");el.setCustomValidity(result.error);$(el.getAttribute("aria-describedby")).textContent=result.error;return;}
+      const f=state.futures,i=Number(el.dataset.pos),isAverage=el.dataset.key==="settlementPrice";
+      const guarded=isAverage&&!!f.baselinePnlWindow;
+      const draft=guarded?{...f,positions:f.positions.map(p=>({...p}))}:f;
+      const fail=message=>{el.setAttribute("aria-invalid","true");el.setCustomValidity(message);$(el.getAttribute("aria-describedby")).textContent=message;};
+      const result=futurePositionEdit(draft,i,el.dataset.key,isAverage?moneyInputNumber(el.value):el.value);
+      if(!result.ok){fail(result.error);return;}
+      if(guarded){
+        const restore=message=>{el.value=futureShown(state.futures.positions[i]?.settlementPrice);fail(message);};
+        const prepared=prepareFuturesWindowAverage(f,draft,futureBrokerPrices());
+        if(prepared.error){restore(prepared.error);return;}
+        const evidence=JSON.stringify(f);
+        saveFutureBrokerDraft(prepared.next,()=>state.futures===f&&JSON.stringify(f)===evidence,restore);
+        return;
+      }
       clear();save(undefined,"futures");renderFutures();
     };
   });
@@ -402,6 +414,7 @@ function futureMonthPnlSetting(f,prices,now=Date.now()){
   if(!months.length)return "";
   return `<div class="future-month-pnl"><p class="hint">첫 거래일 자동 수집에 실패했습니다. 해당 월물의 첫 거래일 증권사 기준가 또는 전월 마지막 거래일 정산가를 입력하세요.</p>${months.map(m=>`<label class="field"><span>월초 정산가 입력 · ${esc(m)}</span><input data-month-settlement="${esc(m)}" type="text" inputmode="decimal" data-money data-money-min="0" data-money-max="1000000" data-money-step="any" value="${esc(moneyInputText(start?.settlements?.[m]))}"></label>`).join("")}</div>`;
 }
+const futureBrokerPrices=()=>typeof plannerPnlEvidence==="function"?plannerPnlEvidence():priceData;
 const futureBrokerLedger=()=>typeof assetStore==="object"?assetStore.doc?.ledger:null;
 function futureBrokerSameDay(f,amount,averages){
   const previous=f.baselinePnlWindow,prices=rows=>JSON.stringify(rows.map(([month,,price])=>[month,price]).sort());
@@ -415,7 +428,7 @@ function editFutureBrokerPnl(f,value,input){
     if(message)input.reportValidity();
   };
   if(!moneyInputValidate(input)){const error=input.validationMessage;restore(error);return false;}
-  const ledger=futureBrokerLedger(),prices=typeof plannerPnlEvidence==="function"?plannerPnlEvidence():priceData;
+  const ledger=futureBrokerLedger(),prices=futureBrokerPrices();
   const amount=moneyInputNumber(value)??0,prepared=prepareFuturesWindow(f,amount,ledger,prices);
   if(prepared.missing){
     const [year,month]=prepared.missing.split("-");
@@ -424,20 +437,24 @@ function editFutureBrokerPnl(f,value,input){
   if(prepared.error){restore(prepared.error);return false;}
   if(!futureBrokerSameDay(f,amount,prepared.next.baselinePnlWindow.averages)){restore();return false;}
   const expected=JSON.stringify(f),fresh=()=>state.futures===f&&JSON.stringify(f)===expected&&
-    futureBrokerLedger()===ledger&&futuresWindowRange(Date.now(),typeof plannerPnlEvidence==="function"?plannerPnlEvidence():priceData).asOf===prepared.next.baselinePnlWindow.asOf&&
+    futureBrokerLedger()===ledger&&futuresWindowRange(Date.now(),futureBrokerPrices()).asOf===prepared.next.baselinePnlWindow.asOf&&
     (typeof assetStore!=="object"||typeof assetStore.tradeCurrent!=="function"||assetStore.tradeCurrent());
-  const next={...state,futures:prepared.next};
+  saveFutureBrokerDraft(prepared.next,fresh,restore);
+  return false; // onEdit의 두 번째 저장은 하지 않는다.
+}
+function saveFutureBrokerDraft(futures,fresh,failed){
+  const next={...state,futures};
   const done=saved=>{
     if(saved===true){if(!state.tab||state.tab==="futures")renderFutures();return;}
-    restore("정산손익을 저장하지 못했습니다. 기록을 확인한 뒤 다시 입력해 주세요.");
+    failed("정산손익을 저장하지 못했습니다. 기록을 확인한 뒤 다시 입력해 주세요.");
   };
   try{
     externalData.planner(next);
     const result=save(next,"futures",fresh);
     if(result?.then)result.then(done,()=>done(false));else done(result);
   }catch{done(false);}
-  return false; // 즉시 저장 결과를 기다려 처리하며 onEdit의 두 번째 저장은 하지 않는다.
 }
+
 function renderFutures(){
   const f=state.futures;refreshFutureBuyPrices(f);const s=futuresSummary(f),target=decimal.format(futureTargetOf(f)),near=nearestMonth(f),months=[...new Set(f.positions.map(p=>String(p.month)).filter(monthOk))].sort();
   const open=id=>$(id)?.open?' open':"",positionOpen=open("futurePositions"),archivePlans=futureArchivedBuyPlans(f);

@@ -73,6 +73,27 @@ function futuresWindowLedgerMonth(ledger,month){
   const v=typeof n==="number"||typeof n==="string"&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(n.trim())?Number(n):null;
   return externalData.futuresWindowAmount(v)?v:null;
 }
+// 두 입력 모두 같은 월초 정산가로 비교하여 전월 변경분만 월간 손익에서 뺀다.
+function rebaseFuturesWindowAtStart(beforeRaw,next,prices,month){
+  const afterRaw=futuresPnlRaw(next);
+  if(!beforeRaw||!afterRaw)return {error:"보유 단순평균가 확인 필요"};
+  if(futuresPnlMatch(beforeRaw,afterRaw))return {next};
+  const before=futuresPnlRawAtSettlement(beforeRaw,next,prices,month);
+  const after=futuresPnlRawAtSettlement(afterRaw,next,prices,month);
+  if(before.reason||after.reason)return {error:"월초 정산가 대기"};
+  const window={...next.baselinePnlWindow};
+  const adjustment=(window.adjustment??0)+(after.value-before.value),valid=externalData.futuresWindowAmount;
+  if(!valid(adjustment)||!valid(next.baselinePnl-adjustment))return {error:"정산손익 합계가 저장할 수 있는 범위를 넘었습니다."};
+  if(adjustment)window.adjustment=adjustment;else delete window.adjustment;
+  return {next:{...next,baselinePnlWindow:window}};
+}
+function prepareFuturesWindowAverage(f,next,prices,now=Date.now()){
+  const w=f.baselinePnlWindow;
+  if(!w?.preserveMonth)return {next};
+  const range=futuresWindowRange(now,prices);
+  if(w.asOf!==range.asOf||range.asOf.slice(0,7)>=range.month)return {next};
+  return rebaseFuturesWindowAtStart(futuresPnlRaw(f),next,prices,range.month);
+}
 // 기준은 처음 저장한 12개월부터 추적한다. 빠진 달의 원장만 더하고, 지난 원장 정정은
 // 전체 누적에만 반영한다. 최근 36개 밖의 근거는 이월 합계에만 남긴다.
 function prepareFuturesWindow(f,amount,ledger,prices,now=Date.now()){
@@ -98,29 +119,23 @@ function prepareFuturesWindow(f,amount,ledger,prices,now=Date.now()){
     const averages=futuresWindowAverages(f),baselinePnl=add(amount,carry);
     const next={...f,baselinePnl,baselinePnlWindow:{start:range.start,asOf:range.asOf,amount,carry,averages}};
     if(Object.keys(months).length)next.baselinePnlWindow.months=months;
-    let adjustment=add(old?.adjustment??0,correction);
+    const adjustment=add(old?.adjustment??0,correction);
     if(adjustment)next.baselinePnlWindow.adjustment=adjustment;
-    // 기존 평균가 칸을 먼저 고쳤다면, 같은 월물·수량일 때만 지난 정산손익 입력 당시의 평균가로
-    // 비교한다. 보유나 앱 손절 자체가 바뀌었으면 지난 보유를 임의로 복원하지 않는다.
-    if(old&&range.asOf.slice(0,7)<range.month){
+    const firstForDay=old&&old.asOf!==range.asOf;
+    if(old&&range.asOf.slice(0,7)<range.month&&(firstForDay||old.preserveMonth)){
+      next.baselinePnlWindow.preserveMonth=true;
+      // 같은 기준일 재입력은 이미 보정된 평균가를 다시 되감지 않는다.
+      // 먼저 평균가를 바꾼 경우에만 이전 스냅샷과 월물·수량이 같은 보유를 비교한다.
       const previousAverages=old.averages;
-      const sameLots=new Set(averages.map(row=>row[0])).size===averages.length&&JSON.stringify(averages.map(row=>row.slice(0,2)))===JSON.stringify(previousAverages.map(row=>row.slice(0,2)));
-      const oldPositions=sameLots&&f.baselinePnl===old.amount+old.carry?
-        (f.positions||[]).map(p=>{
+      const sameLots=new Set(averages.map(row=>row[0])).size===averages.length&&
+        JSON.stringify(averages.map(row=>row.slice(0,2)))===JSON.stringify(previousAverages.map(row=>row.slice(0,2)));
+      const prior=f.baselinePnl===old.amount+old.carry&&firstForDay&&sameLots?
+        {...f,positions:(f.positions||[]).map(p=>{
           const found=previousAverages.find(row=>row[0]===String(p.month)&&row[1]===Number(p.contracts));
           return found?{...p,settlementPrice:found[2]}:p;
-        }):f.positions;
-      const oldRaw=futuresPnlRaw({...f,positions:oldPositions}),newRaw=futuresPnlRaw(next);
-      if(!oldRaw||!newRaw)return {error:"보유 단순평균가 확인 필요"};
-      if(!futuresPnlMatch(oldRaw,newRaw)){
-        const previous=futuresPnlRawAtSettlement(oldRaw,f,prices,range.month);
-        const current=futuresPnlRawAtSettlement(newRaw,f,prices,range.month);
-        if(previous.reason||current.reason)return {error:"월초 정산가 대기"};
-        adjustment=add(adjustment,current.value-previous.value);
-      }
+        })}:f;
+      return rebaseFuturesWindowAtStart(futuresPnlRaw(prior),next,prices,range.month);
     }
-    if(adjustment)next.baselinePnlWindow.adjustment=adjustment;
-    else delete next.baselinePnlWindow.adjustment;
     return {next};
   }catch(error){return {error:error.message};}
 }
