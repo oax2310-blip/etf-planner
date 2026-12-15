@@ -344,7 +344,8 @@ function storePlannerNow(next,preferMine,input){
   // 객체에 반영하고, 다른 탭 병합일 때만 기존 경로대로 원본과 화면을 교체한다.
   const captured=!theirs&&next!==original;
   if(captured){
-    original.futures.monthPnlCheck=next.futures.monthPnlCheck;
+    if(next.futures.monthPnlCheck)original.futures.monthPnlCheck=next.futures.monthPnlCheck;
+    if(next.futures.baselinePnlWindow!==original.futures.baselinePnlWindow)original.futures.baselinePnlWindow=next.futures.baselinePnlWindow;
     if(next.futures.monthPnlStarts)original.futures.monthPnlStarts=next.futures.monthPnlStarts;
     next=original;
   }
@@ -408,8 +409,9 @@ function plannerPnlEvidence(){
 }
 function preparePlannerInput(next,before){
   if(typeof futuresPnlCapture!=="function"||!next.futures)return next;
-  const parsed=parsePlanner(before);
-  const futures=futuresPnlCapture(parsed?.futures,next.futures,Date.now(),plannerPnlEvidence());
+  const parsed=parsePlanner(before),now=Date.now(),prices=plannerPnlEvidence();
+  const tracked=typeof trackFuturesWindowOpening==="function"?trackFuturesWindowOpening(parsed?.futures,next.futures,prices,now):next.futures;
+  const futures=futuresPnlCapture(parsed?.futures,tracked,now,prices);
   return futures===next.futures?next:{...next,futures};
 }
 function save(next,input,stillCurrent){

@@ -1670,3 +1670,31 @@ test('월초 기존 onEdit 양쪽 순서에서 같은 최종 보유·누적이�
   }
   assert.deepEqual(out,[90000,90000]);
 });
+
+test('월초 새 월물의 평균가·수량 입력 순서에서 기존 #fpnl 보정이 섞이지 않는다',()=>{
+  const t=Date.parse('2027-01-01T04:00:00Z'),q={updatedAt:'2027-01-01T04:00:00Z',
+    futures:{'202701':{kind:'달러선물',asOf:'2027-01-01',close:1023,ma:{}},'202702':{kind:'달러선물',asOf:'2027-01-01',close:1023,ma:{}}},
+    usdFuturesCalendar:{days:{'2026-12-30':true,'2026-12-31':false,'2027-01-01':true}},
+    usdFuturesSettlements:{'2026-12-30':{'202701':1020,'202702':1020}}};
+  for(const order of [['settlementPrice','contracts'],['contracts','settlementPrice']]){
+    const f={...future(),baselinePnl:33000,positions:[{month:'202701',contracts:3,settlementPrice:1010}],levels:[],
+      marginRateRecord:[5,'2027-01-01T00:00:00.000Z'],
+      baselinePnlWindow:{start:'2026-01',asOf:'2026-12-29',amount:33000,carry:0,averages:[['202701',3,1010]]}};
+    const r=setup(f,etf(),q);r.c.Date=class extends Date {static now(){return t;}};
+    r.c.assetStore={doc:{ledger:{years:[{year:2026,months:[{m:1,futures:8000}]}]}},tradeCurrent:()=>true};
+    f.monthPnlCheck={month:'2026-12',raw:r.c.futuresPnlRaw(f)};
+    const save=r.c.save;let before=plain(f);
+    r.c.save=(next=r.c.state)=>{
+      const tracked=r.c.trackFuturesWindowOpening(before,next.futures,q,t);
+      const ok=save({...next,futures:r.c.futuresPnlCapture(before,tracked,t,q)});
+      if(ok)before=plain(r.c.state.futures);return ok;
+    };
+    const change=(sel,v)=>{r.type(sel,v);r.change(sel);};
+    r.c.renderFutures();change('[data-key="settlementPrice"]','1020');change('#fpnl','325000');
+    r.el('addPosition').onclick();
+    for(const key of order)change(`[data-pos="1"][data-key="${key}"]`,key==='contracts'?'1':'1020');
+    assert.equal(r.c.state.futures.positions[1].contracts,1);
+    assert.equal(r.c.state.futures.baselinePnl,333000);
+    assert.equal(r.c.futuresMarginContribution(r.c.state.futures,q,t).profit,120000);
+  }
+});

@@ -163,8 +163,8 @@ const externalData = (()=>{
     const path="futures.baselinePnlWindow",w=f.baselinePnlWindow;
     if(w===undefined)return;
     record(w,path);
-    const {start,asOf,amount,carry,months,adjustment,averages,preserveMonth}=w;
-    if(Object.keys(w).some(k=>!["start","asOf","amount","carry","months","adjustment","averages","preserveMonth"].includes(k))||
+    const {start,asOf,amount,carry,months,adjustment,averages,preserveMonth,opening}=w;
+    if(Object.keys(w).some(k=>!["start","asOf","amount","carry","months","adjustment","averages","preserveMonth","opening"].includes(k))||
        !futuresWindowMonth(start)||!futuresWindowDay(asOf)||
        futuresWindowIndex(new Date(Date.parse(asOf+"T00:00:00Z")+864e5).toISOString().slice(0,7))-futuresWindowIndex(start)!==11||
        (preserveMonth!==undefined&&(preserveMonth!==true||new Date(Date.parse(asOf+"T00:00:00Z")+864e5).getUTCDate()!==1))||
@@ -172,6 +172,17 @@ const externalData = (()=>{
        (adjustment!==undefined&&(!futuresWindowAmount(adjustment)||!futuresWindowAmount(f.baselinePnl-adjustment)))||
        !Array.isArray(averages)||averages.length>250||averages.some(row=>!Array.isArray(row)||row.length!==3||
          !futuresPnlContract(row[0])||!Number.isSafeInteger(row[1])||row[1]<1||!futuresWindowAmount(row[2])||row[2]<=0))fail(path);
+    if(opening!==undefined){
+      record(opening,path);
+      if(Object.keys(opening).some(k=>!["month","lots"].includes(k))||
+         !futuresWindowMonth(opening.month)||opening.month<=asOf.slice(0,7)||
+         (preserveMonth&&new Date(Date.parse(asOf+"T00:00:00Z")+864e5).toISOString().slice(0,7)!==opening.month))fail(path);
+      record(opening.lots,path);
+      const entries=Object.entries(opening.lots);
+      if(entries.length>250||entries.some(([m,row])=>!futuresPnlContract(m)||!Array.isArray(row)||row.length!==2||
+         !Number.isSafeInteger(row[0])||row[0]<0||!futuresWindowAmount(row[1])||preserveMonth&&row[1]!==0)||
+         !futuresWindowAmount(entries.reduce((sum,[,row])=>sum+row[1],0)))fail(path);
+    }
     if(months!==undefined){
       record(months,path);
       const entries=Object.entries(months).sort(([a],[b])=>a.localeCompare(b));

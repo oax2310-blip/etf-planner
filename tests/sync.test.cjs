@@ -4185,3 +4185,23 @@ test('정산 선택은 손절·재매수·보관·세대·월물교체까지 한
     }
   }
 });
+
+test('월초 수량 변경의 계속 보유 제외는 기기 저장·다른 평균가 입력 전에도 유지된다',()=>{
+  const prior=empty(),now=Date.parse('2027-01-01T05:00:00Z');
+  prior.futures={...prior.futures,baselinePnl:33000,levels:[],positions:[{month:'202701',contracts:3,settlementPrice:1010},{month:'202702',contracts:2,settlementPrice:1024}],
+    baselinePnlWindow:{start:'2026-01',asOf:'2026-12-28',amount:33000,carry:0,averages:[['202701',3,1010],['202702',2,1024]]}};
+  const h=harness({local:prior,connect:false,stored:{'test-state':JSON.stringify(prior)}});
+  h.context.Date=class extends Date{static now(){return now;}};
+  for(const quantity of [2,3]){
+    h.context.quantity=quantity;
+    assert.equal(vm.runInContext('state.futures.positions[0].contracts=quantity;save(undefined,"futures")',h.context),true);
+    const stored=JSON.parse(h.items.get('test-state')).futures.baselinePnlWindow.opening;
+    assert.deepEqual(stored,{month:'2027-01',lots:{'202701':[0,0],'202702':[2,0]}});
+    assert.equal(JSON.stringify(h.context.state.futures.baselinePnlWindow.opening),JSON.stringify(stored));
+  }
+  const edits=vm.runInContext(`(()=>{
+    const f=state.futures,next={...f,positions:f.positions.map((p,i)=>({...p,settlementPrice:i?1025:1020}))};
+    return prepareFuturesWindowAverage(f,next,null).next.baselinePnlWindow.opening;
+  })()`,h.context);
+  assert.deepEqual(JSON.parse(JSON.stringify(edits)),{month:'2027-01',lots:{'202701':[0,0],'202702':[2,-20000]}});
+});
