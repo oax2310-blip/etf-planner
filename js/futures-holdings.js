@@ -53,6 +53,184 @@ function futuresMarginPriceEntries(doc){
 
 const FUTURES_PNL_FIRST_MONTH="2026-12";
 const futuresPnlMonthNow=now=>futuresKstDay(now).slice(0,7);
+const futuresWindowMonthOf=i=>`${String(Math.floor(i/12)).padStart(4,"0")}-${String(i%12+1).padStart(2,"0")}`;
+function futuresWindowRange(now=Date.now(),prices=null){
+  const at=Math.max(now,futuresPnlProvenAt(prices)||-Infinity),month=futuresPnlMonthNow(at);
+  const start=futuresWindowMonthOf(externalData.futuresWindowIndex(month)-11);
+  return {start,asOf:futuresKstDay(at-864e5),month};
+}
+const futuresWindowDisplay=f=>f.baselinePnlWindow?(Number(f.baselinePnl)||0)-f.baselinePnlWindow.carry:f.baselinePnl;
+function futuresWindowAverages(f){
+  return (f.positions||[]).map(p=>[String(p.month),Number(p.contracts),Number(p.settlementPrice)])
+    .filter(([m,n,p])=>externalData.futuresPnlContract(m)&&Number.isSafeInteger(n)&&n>0&&externalData.futuresWindowAmount(p)&&p>0)
+    .sort((a,b)=>a[0].localeCompare(b[0])||a[1]-b[1]||a[2]-b[2]);
+}
+// 월별 원장은 읽기만 한다. 연도 일괄 금액이 있는 해(0원도 포함)와 중복 연도는 출처로 쓰지 않는다.
+function futuresWindowLedgerMonth(ledger,month){
+  const years=(Array.isArray(ledger?.years)?ledger.years:[]).filter(y=>String(y?.year)===month.slice(0,4));
+  if(years.length!==1||String(years[0].futures??"").trim()!=="")return null;
+  const n=ledgerMonths(years[0]).get(Number(month.slice(5)))?.futures;
+  const v=typeof n==="number"||typeof n==="string"&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(n.trim())?Number(n):null;
+  return externalData.futuresWindowAmount(v)?v:null;
+}
+// 월초 첫 변경 전에 실제로 남아 있던 보유만 정산 평균가 보정의 후보가 된다.
+// 마지막 #fpnl의 평균가는 확인창 전용이다. 전월에 고친 가격을 월초 입력으로 간주하지 않는다.
+function futuresWindowOpening(f,range){
+  const w=f?.baselinePnlWindow;
+  if(!w||range.asOf.slice(0,7)>=range.month)return null;
+  if(w.opening?.month===range.month)return w.opening;
+  if(w.asOf>=range.asOf)return null;
+  const held=futuresWindowAverages(f),lots={};
+  for(const [m,n] of held)lots[m]=Object.hasOwn(lots,m)?[0,0]:[n,0];
+  return {month:range.month,lots};
+}
+function withFuturesWindowOpening(f,opening){
+  const previous=f.baselinePnlWindow,window={...previous,opening};
+  // 지난 달의 확정 표식은 새 월의 (미확정) 직접 입력·체결에 따라오지 않는다.
+  if(previous.opening?.month!==opening.month)delete window.preserveMonth;
+  return {...f,baselinePnlWindow:window};
+}
+function futuresOpeningQuantities(f){
+  const map=new Map();
+  for(const p of f.positions||[])if(Number(p.contracts)>0){
+    const month=String(p.month);map.set(month,(map.get(month)||0)+Number(p.contracts));
+  }
+  return map;
+}
+// 체결 근거는 실제 보유에 편입된 월물별로 비교한다. 순서·계획 보관·월물 밖 기록은
+// 보유 변경이 아니다. 손절이 여러 월물에 걸치면 각 월물의 실제 legs를 비교한다.
+function futuresOpeningExecutions(f,months){
+  const executions=new Map(),r=f.rebuy||{};
+  const add=(month,row)=>{
+    const key=String(month);
+    if(!months.has(key))return;
+    if(!executions.has(key))executions.set(key,[]);
+    executions.get(key).push(JSON.stringify(row));
+  };
+  const buy=t=>add(t.mergedMonth,["buy",Number(t.executionPrice??t.price)]);
+  for(const l of f.levels||[])for(const t of l.tranches||[])if(t.completed)buy(t);
+  for(const p of f.buyPlanArchive||[])for(const t of p.rounds||[])buy(t);
+  for(const cut of r.cuts||[]){
+    if(!cut)continue; // 아직 체결하지 않은 손절 회차
+    const sold=Number(cut.price)||Number(cut.targetPrice);
+    for(const leg of cut.legs?.length?cut.legs:[cut])
+      add(leg.month,["cut",Number(leg.contracts),sold,Number(leg.settlementPrice)]);
+  }
+  const rebuy=(rec,price)=>add(rec.month,["rebuy",Number(rec.contracts),Number(price)]);
+  for(const stage of r.stages||[]){
+    if(stage.done)rebuy(stage,stage.execPrice);
+    else for(const b of stage.buys||[])if(b)rebuy(b,b.price);
+  }
+  for(const rec of r.returns||[])if(rec?.done)rebuy(rec,rec.execPrice??rec.price);
+  for(const [m,rows] of executions)executions.set(m,JSON.stringify(rows.sort()));
+  return executions;
+}
+// 첫 실질 보유 변경 전의 월초 후보를 확정한다. 후보가 없거나 기존 후보가
+// 그대로여도, 새 계약이 다음 입력에서 후보로 들어오지 않도록 빈 목록까지 보존한다.
+// 확정 후에는 후보를 추가하지 않고, 해당 월물의 수량·체결 근거가 바뀌면 자격만 해제한다.
+function trackFuturesWindowOpening(before,next,prices,now=Date.now()){
+  if(!before?.baselinePnlWindow||!next?.baselinePnlWindow)return next;
+  const opening=futuresWindowOpening(before,futuresWindowRange(now,prices));
+  if(!opening)return next;
+  const existing=next.baselinePnlWindow.opening;
+  const recorded=existing?.month===opening.month;
+  const live=recorded?existing:opening;
+  const oldQty=futuresOpeningQuantities(before),newQty=futuresOpeningQuantities(next);
+  const quantityChanged=new Set([...oldQty.keys(),...newQty.keys()].filter(m=>oldQty.get(m)!==newQty.get(m)));
+  const months=new Set(Object.keys(live.lots).filter(m=>live.lots[m][0]>0));
+  const oldExec=months.size?futuresOpeningExecutions(before,months):new Map();
+  const newExec=months.size?futuresOpeningExecutions(next,months):new Map();
+  const invalidated=[...months].filter(m=>quantityChanged.has(m)||oldExec.get(m)!==newExec.get(m));
+  if(!invalidated.length&&(recorded||!quantityChanged.size))return next;
+  const lots={...live.lots};
+  // 이미 직접 입력한 보정분은 보존한다. 수량을 되돌려도 자격은 복구하지 않는다.
+  for(const m of invalidated)lots[m]=[0,lots[m][1]];
+  return withFuturesWindowOpening(next,{...live,lots});
+}
+// 현재 탭의 삭제 실행 취소로 증명된 한 월물만 같은 월초에 되살린다. 일반 수량 원복,
+// 새 월물이나 이미 자격이 없었던 월물은 이 근거를 만들지 않는다.
+function futuresDeletionOpeningProof(f,position,prices,now=Date.now()){
+  const opening=futuresWindowOpening(f,futuresWindowRange(now,prices)),contract=String(position.month);
+  const lot=opening?.lots[contract];
+  return lot?.[0]>0&&lot[0]===Number(position.contracts)?{month:opening.month,contract,lot:[...lot]}:null;
+}
+function restoreFuturesDeletionOpening(f,proof,prices,now=Date.now()){
+  if(!proof)return f;
+  const opening=futuresWindowOpening(f,futuresWindowRange(now,prices));
+  if(!opening||opening.month!==proof.month)return f;
+  const row=opening.lots[proof.contract];
+  if(!row||row[0]!==0||row[1]!==proof.lot[1]||
+     futuresOpeningQuantities(f).get(proof.contract)!==proof.lot[0])return f;
+  return withFuturesWindowOpening(f,{...opening,lots:{...opening.lots,[proof.contract]:proof.lot}});
+}
+function futuresOpeningAdjustment(next,delta,months,prices,month){
+  if(!delta)return {next};
+  // 같은 정산가로 전후를 비교하면 기존 월물 평균가 변경분은 (전−후)×수량뿐이다.
+  // 그래도 해당 월물의 월초 정산이 확인되어야 적용한다. 신규/무관한 월물은 대조하지 않는다.
+  const lots=months.map(m=>({month:m,contracts:1,price:1}));
+  if(futuresPnlRawAtSettlement({baselinePnl:0,lots},next,prices,month).reason)return {error:"월초 정산가 대기"};
+  const window={...next.baselinePnlWindow};
+  const adjustment=(window.adjustment??0)+delta,valid=externalData.futuresWindowAmount;
+  if(!valid(adjustment)||!valid(next.baselinePnl-adjustment))return {error:"정산손익 합계가 저장할 수 있는 범위를 넘었습니다."};
+  if(adjustment)window.adjustment=adjustment;else delete window.adjustment;
+  return {next:{...next,baselinePnlWindow:window}};
+}
+function prepareFuturesWindowAverage(f,next,prices,now=Date.now()){
+  const w=f.baselinePnlWindow,range=futuresWindowRange(now,prices),opening=futuresWindowOpening(f,range);
+  if(!opening)return {next};
+  const applied=w.asOf===range.asOf&&w.preserveMonth,after=new Map(futuresWindowAverages(next).map(row=>[row[0],row]));
+  const lots={...opening.lots},months=[];let total=0;
+  for(const [m,n,p] of futuresWindowAverages(f)){
+    const [eligible,pending]=lots[m]||[],target=after.get(m);
+    if(!eligible||eligible!==n||target?.[1]!==n||target[2]===p)continue;
+    const delta=(p-target[2])*n*FUTURE_CONTRACT_SIZE;
+    if(!externalData.futuresWindowAmount(delta+pending))return {error:"정산손익 합계가 저장할 수 있는 범위를 넘었습니다."};
+    total+=delta;months.push(m);
+    if(!applied)lots[m]=[eligible,pending+delta];
+  }
+  if(!months.length)return {next};
+  const draft=withFuturesWindowOpening(next,{...opening,lots});
+  return applied?futuresOpeningAdjustment(draft,total,months,prices,range.month):{next:draft};
+}
+// 기준은 처음 저장한 12개월부터 추적한다. 빠진 달의 원장만 더하고, 지난 원장 정정은
+// 전체 누적에만 반영한다. 최근 36개 밖의 근거는 이월 합계에만 남긴다.
+function prepareFuturesWindow(f,amount,ledger,prices,now=Date.now()){
+  const range=futuresWindowRange(now,prices),valid=externalData.futuresWindowAmount;
+  if(!externalData.futuresWindowMonth(range.start)||!valid(amount))return {error:"증권사 실현손익을 확인하세요."};
+  const monthIndex=externalData.futuresWindowIndex,end=monthIndex(range.start),old=f.baselinePnlWindow;
+  const oldEnd=old?monthIndex(old.start):end,limit=externalData.futuresWindowEvidenceLimit;
+  if(end<oldEnd||old?.asOf>range.asOf)return {error:"기기 날짜가 마지막 실현손익 기준일보다 앞섭니다. 날짜를 확인하세요."};
+  const past=old?.months||{},priorKeys=Object.keys(past).sort();
+  const from=priorKeys.length?monthIndex(priorKeys[0]):oldEnd,retainFrom=Math.max(from,end-limit);
+  const months={};let carry=old?.carry??0,correction=0;
+  const add=(a,b)=>{const n=a+b;if(!valid(n))throw Error("정산손익 합계가 저장할 수 있는 범위를 넘었습니다.");return n;};
+  try{
+    for(let i=from;i<end;i++){
+      const m=futuresWindowMonthOf(i),value=futuresWindowLedgerMonth(ledger,m);
+      if(value===null)return {missing:m};
+      if(i<oldEnd){
+        const delta=add(value,-past[m]);carry=add(carry,delta);correction=add(correction,delta);
+      }else carry=add(carry,value);
+      if(i>=retainFrom)months[m]=value;
+    }
+    if(priorKeys.length<limit&&end-from<limit)carry=Object.values(months).reduce((sum,value)=>add(sum,value),0);
+    const averages=futuresWindowAverages(f),baselinePnl=add(amount,carry);
+    const next={...f,baselinePnl,baselinePnlWindow:{start:range.start,asOf:range.asOf,amount,carry,averages}};
+    if(Object.keys(months).length)next.baselinePnlWindow.months=months;
+    const adjustment=add(old?.adjustment??0,correction);
+    if(adjustment)next.baselinePnlWindow.adjustment=adjustment;
+    const opening=futuresWindowOpening(f,range);
+    if(opening){
+      next.baselinePnlWindow.preserveMonth=true;
+      const entries=Object.entries(opening.lots),pending=entries.reduce((sum,[,row])=>add(sum,row[1]),0);
+      next.baselinePnlWindow.opening={...opening,lots:Object.fromEntries(entries.map(([m,[n]])=>[m,[n,0]]))};
+      const baselineDelta=add(add(baselinePnl,-Number(f.baselinePnl)),-correction);
+      const proof=entries.filter(([,row])=>row[1]!==0||baselineDelta!==0&&row[0]>0).map(([m])=>m);
+      return futuresOpeningAdjustment(next,add(baselineDelta,pending),proof,prices,range.month);
+    }
+    return {next};
+  }catch(error){return {error:error.message};}
+}
 // T를 만드는 입력만 정규화해 저장한다. 월물 순서·숫자 문자열 차이는 수정이 아니다.
 function futuresPnlRaw(f){
   if(!f)return null;
@@ -63,7 +241,7 @@ function futuresPnlRaw(f){
     const price=f.buyPlan?.endLine?Number(t.price)||0:futureTranchePrice(f.levels,li,t,ti);
     lots.push(lot(t.month,1,t.executionPrice??price));
   }));
-  const raw={baselinePnl:Number(f.baselinePnl)||0,lots};
+  const raw={baselinePnl:(Number(f.baselinePnl)||0)-(f.baselinePnlWindow?.adjustment??0),lots};
   return externalData.futuresPnlRawValid(raw)?raw:null;
 }
 function futuresPnlKey(raw){
@@ -295,7 +473,10 @@ function setFuturesPnlManual(f,prices,contract,value,now=Date.now()){
 function futuresPnlAtStart(f,prices,now){
   const month=futuresPnlMonthNow(now),view=futuresPnlBasis(f,month);
   if(!view)return {reason:"이번 달 기준 없음"};
-  const {basis,start}=view,day=futuresPnlMonthSession(month,prices?.usdFuturesCalendar,-1);
+  return futuresPnlRawAtSettlement(view.basis,f,prices,month,view.start);
+}
+function futuresPnlRawAtSettlement(basis,f,prices,month,start=futuresPnlStartsOf(f)[month]){
+  const day=futuresPnlMonthSession(month,prices?.usdFuturesCalendar,-1);
   const official=day?futuresPnlSettlements(prices?.usdFuturesSettlements)[day]:null;
   let value=basis.baselinePnl;
   for(const lot of basis.lots){
@@ -344,7 +525,7 @@ function futuresMarginContribution(f,prices,now=Date.now()){
       return {...known,reason:"보유 단순평균가 확인 필요"};
     }
     if(start.reason)return {...result,reason:start.reason};
-    const profit=s.current-start.value;
+    const profit=(s.current-(f.baselinePnlWindow?.adjustment??0))-start.value;
     if(!Number.isFinite(profit))return {...result,reason:"보유 단순평균가 확인 필요"};
     return {...result,profit};
   }catch{return null;}

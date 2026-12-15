@@ -4018,3 +4018,305 @@ test('분할매도·재매수·분할매수의 별도 메모 초안은 포커스
   fields.delete('purchaseMemo');otherCard=true;assert.equal(guard.unpersisted(),true);
   otherCard=false;assert.equal(guard.unpersisted(),false);
 });
+
+test('다른 기기의 증권사 기간 이동과 손절 정정은 같은 정산 묶음에서 양방향으로 선택한다',()=>{
+  const base=empty();
+  base.futures={...base.futures,positions:[{month:'203101',contracts:2,settlementPrice:1100}],baselinePnl:5000,
+    baselinePnlWindow:{start:'2030-01',asOf:'2030-12-20',amount:5000,carry:0,averages:[]}};
+  const local=structuredClone(base),remote=structuredClone(base);
+  local.futures.baselinePnlWindow={start:'2030-02',asOf:'2031-01-03',amount:3500,carry:1500,averages:[],
+    months:{'2030-01':1500}};
+  local.futures.positions[0].settlementPrice=1110;
+  remote.futures.baselinePnl=4500;
+  remote.futures.positions[0].contracts=1;
+  remote.futures.rebuy={cuts:[{contracts:1,price:1099,settlementPrice:1100,month:'203101'}]};
+  const h=harness({connect:false});h.context.fixture={local,remote,base};
+  for(const [side,expected] of [[true,local],[false,remote]]){
+    h.context.side=side;
+    const result=vm.runInContext('mergePlannerFutures(fixture.local,fixture.remote,fixture.base,side)',h.context);
+    assert.ok(result.conflicts.some(path=>path.join('.')==='futures.baselinePnl'));
+    assert.equal(result.value.futures.baselinePnl,expected.futures.baselinePnl);
+    assert.equal(JSON.stringify(result.value.futures.baselinePnlWindow),JSON.stringify(expected.futures.baselinePnlWindow));
+    assert.equal(JSON.stringify(result.value.futures.positions),JSON.stringify(expected.futures.positions));
+    assert.equal(JSON.stringify(result.value.futures.rebuy),JSON.stringify(expected.futures.rebuy));
+    h.context.mergedWindow=result.value;vm.runInContext('externalData.planner(mergedWindow)',h.context);
+  }
+  h.context.windowOnly=JSON.stringify({plans:[],futures:{baselinePnl:0,positions:[],baselinePnlWindow:base.futures.baselinePnlWindow}});
+  assert.equal(vm.runInContext('isBlank(windowOnly)',h.context),false);
+});
+test('옛 선물 기록은 같은 달러선물 JSON을 그대로 보존하고 동기화에서 기록을 만들지 않는다',()=>{
+  const h=harness({connect:false}),base=empty();
+  base.futures={targetPrice:1234,baselinePnl:-10,positions:[],levels:[],note:'가상'};
+  h.context.fixture=base;
+  const result=vm.runInContext('mergePlannerFutures(fixture,fixture,fixture,true)',h.context);
+  assert.equal(JSON.stringify(result.value),JSON.stringify(base));
+  assert.equal(result.conflicts.length,0);
+});
+
+test('실제 동기화 충돌 선택은 증권사 창과 손절 원값을 한 번만 저장하며 별도 탭 저장 중에도 원복한다',async()=>{
+  for(const keep of ['keepLocal','keepRemote']){
+    const base=empty();
+    base.futures={...base.futures,positions:[{month:'203001',contracts:2,settlementPrice:1100}],baselinePnl:5000,
+      baselinePnlWindow:{start:'2029-02',asOf:'2030-01-04',amount:5000,carry:0,averages:[]}};
+    const local=structuredClone(base),remote=structuredClone(base);
+    local.futures.baselinePnl=8000;local.futures.baselinePnlWindow.amount=8000;
+    local.futures.positions[0].settlementPrice=1110;
+    remote.futures.baselinePnl=-5000;remote.futures.positions[0].contracts=1;
+    remote.futures.rebuy={cuts:[{contracts:1,price:1099,month:'203001',settlementPrice:1100}]};
+    const h=harness({local,remote,base:snap(base),stored:{'test-state':JSON.stringify(local)}});
+    const pending=h.restored();
+    for(let i=0;i<40&&!h.elements.get(keep)?.onclick;i++)await new Promise(resolve=>setImmediate(resolve));
+    assert.ok(h.elements.get('conflictDialog')?.open);
+    h.elements.get(keep).onclick();await pending;
+    const expected=keep==='keepLocal'?local:remote;
+    for(const doc of [h.remoteData(),JSON.parse(h.items.get('test-state'))]){
+      assert.equal(doc.futures.baselinePnl,expected.futures.baselinePnl);
+      assert.deepEqual(doc.futures.baselinePnlWindow,expected.futures.baselinePnlWindow);
+      assert.deepEqual(doc.futures.positions,expected.futures.positions);
+      assert.deepEqual(doc.futures.rebuy,expected.futures.rebuy);
+    }
+    h.context.stale=local;
+    const bytes=h.items.get('test-state');
+    assert.equal(await vm.runInContext('save(stale,"futures",()=>false)',h.context),false);
+    assert.equal(h.items.get('test-state'),bytes);
+  }
+});
+
+test('백업 실현손익의 보정 후 원값만 같으면 월초 확인을 유지하고 옛 형식은 선택 필드를 만들지 않는다',async()=>{
+  const old=empty();
+  old.futures={...old.futures,baselinePnl:4000,positions:[],levels:[],
+    monthPnlCheck:{month:'2027-01',raw:{baselinePnl:4000,lots:[]}}};
+  const newDoc=structuredClone(old);
+  newDoc.futures.baselinePnl=6000;
+  newDoc.futures.baselinePnlWindow={start:'2026-03',asOf:'2027-02-02',amount:6000,carry:0,adjustment:2000,averages:[]};
+  const h=harness({local:old,connect:false,stored:{'test-state':JSON.stringify(old)}});
+  h.context.confirm=()=>true;let warned=0;h.context.alert=()=>{warned++;};
+  const restore=async value=>h.elements.get('importInput').onchange({target:{files:[{text:async()=>JSON.stringify(value)}],value:'backup.json'}});
+  const saved=()=>JSON.parse(h.items.get('test-state')).futures;
+  await restore(newDoc);
+  assert.deepEqual(saved().monthPnlCheck,old.futures.monthPnlCheck);
+  assert.deepEqual(saved().baselinePnlWindow,newDoc.futures.baselinePnlWindow);
+  const invalid=structuredClone(newDoc);invalid.futures.baselinePnlWindow.asOf='2027-02-30';
+  const warningsBefore=warned;await restore(invalid);assert.equal(warned,warningsBefore+1);
+  assert.deepEqual(saved().baselinePnlWindow,newDoc.futures.baselinePnlWindow);
+  await restore(old);assert.equal(Object.hasOwn(saved(),'baselinePnlWindow'),false);
+  assert.deepEqual(saved().monthPnlCheck,old.futures.monthPnlCheck);
+});
+
+test('증권사 실현손익 수정과 다른 기기의 재매수 메모만 겹치면 자동으로 각각 보존한다',()=>{
+  const base=empty(),w={start:'2029-02',asOf:'2030-01-20',amount:310,carry:0,averages:[]};
+  base.futures={...base.futures,baselinePnl:310,baselinePnlWindow:w,
+    positions:[{month:'203001',contracts:2,settlementPrice:1100}],rebuy:{cuts:[],note:'가상 메모'}};
+  const local=structuredClone(base),remote=structuredClone(base);
+  local.futures.baselinePnl=349;local.futures.baselinePnlWindow.amount=349;
+  local.futures.positions[0].settlementPrice=1111;
+  remote.futures.rebuy.note='다른 기기 메모';
+  const h=harness({connect:false});h.context.fixture={local,remote,base};
+  const merged=vm.runInContext('mergePlannerFutures(fixture.local,fixture.remote,fixture.base)',h.context);
+  assert.equal(merged.conflicts.length,0);
+  assert.equal(merged.value.futures.baselinePnl,349);
+  assert.equal(merged.value.futures.baselinePnlWindow.amount,349);
+  assert.equal(merged.value.futures.positions[0].settlementPrice,1111);
+  assert.equal(merged.value.futures.rebuy.note,'다른 기기 메모');
+});
+
+test('달러선물 실현손익 경합의 양쪽 선택: 분할매수 체결·보유와 연결 기록이 다른 원본으로 섞이지 않는다',async()=>{
+  const base=empty(),month='203001';
+  const levels=[{days:25,unit:'일선',price:1100,confirmed:true,contracts:1,tranches:[{slot:0,price:1100,completed:false,executionPrice:null}]}];
+  base.futures={...base.futures,baselinePnl:5000,positions:[{month,contracts:2,settlementPrice:1100}],levels,rebuy:{note:'기준 메모',cuts:[],stages:[]},
+    baselinePnlWindow:{start:'2029-02',asOf:'2030-01-04',amount:5000,carry:0,averages:[[month,2,1100]]}};
+  for(const keep of ['keepLocal','keepRemote'])for(const reverse of [false,true]){
+    const payout=structuredClone(base),fill=structuredClone(base),f=fill.futures;
+    payout.futures.baselinePnl=8000;payout.futures.baselinePnlWindow.amount=8000;
+    payout.futures.note='독립 선물 메모';
+    f.positions[0].contracts=3;
+    Object.assign(f.levels[0].tranches[0],{completed:true,executionPrice:1100,mergedMonth:month,month});
+    f.rebuy.note='독립 재매수 메모';
+    const [local,remote]=reverse?[fill,payout]:[payout,fill],chosen=keep==='keepLocal'?local:remote;
+    const h=harness({local,remote,base:snap(base),stored:{'test-state':JSON.stringify(local)}});
+    h.context.fixture={local,remote,base,prefer:keep==='keepLocal'};
+    const direct=vm.runInContext('mergePlannerFutures(fixture.local,fixture.remote,fixture.base,fixture.prefer)',h.context);
+    assert.deepEqual(JSON.parse(JSON.stringify(direct.value.futures.levels)),chosen.futures.levels);
+    const completion=h.restored();
+    for(let i=0;i<40&&!h.elements.get(keep)?.onclick;i++)await new Promise(resolve=>setImmediate(resolve));
+    assert.ok(h.elements.get('conflictDialog')?.open);
+    h.elements.get(keep).onclick();await completion;
+    for(const result of [h.remoteData(),JSON.parse(h.items.get('test-state'))]){
+      assert.equal(result.futures.baselinePnl,chosen.futures.baselinePnl);
+      assert.deepEqual(result.futures.levels,chosen.futures.levels);
+      assert.deepEqual(result.futures.positions,chosen.futures.positions);
+      assert.equal(result.futures.note,'독립 선물 메모');
+      assert.equal(result.futures.rebuy.note,'독립 재매수 메모');
+    }
+  }
+});
+
+test('정산 선택은 손절·재매수·보관·세대·월물교체까지 한 원본으로 보존하며 시세는 따로 반영한다',()=>{
+  const {base,local:restarted}=restartSyncFixtures('restart-only'),month='202612';
+  base.futures.baselinePnlWindow={start:'2026-01',asOf:'2026-12-15',amount:Number(base.futures.baselinePnl)||0,carry:0,averages:[]};
+  const payout=structuredClone(base),changed=structuredClone(base);
+  payout.futures.baselinePnl=25000;payout.futures.baselinePnlWindow.amount=25000;
+  const r=changed.futures;
+  r.positions=[{month,contracts:1,settlementPrice:1301}];
+  r.rebuy={cuts:[{contracts:1,price:1290,settlementPrice:1300,month}],stages:[{name:'32일선',done:true,contracts:1,price:1301,execPrice:1301,month}]};
+  r.rolls=[{from:month,to:'202701',contracts:1}];
+  r.buyPlan=structuredClone(restarted.futures.buyPlan);
+  r.buyPlanEpoch=restarted.futures.buyPlanEpoch;
+  r.buyPlanArchive=structuredClone(restarted.futures.buyPlanArchive);
+  const h=harness({connect:false}),auto=structuredClone(base);
+  h.context.caseData={base,payout,changed,auto,prices:{updatedAt:'2026-12-16T01:00:00Z',futures:{[month]:{asOf:'2026-12-16',close:1301,ma:{'25일선':1304,'32일선':1320,'60일선':1355}}}}};
+  const results=vm.runInContext(`(()=>{
+    const {base,payout,changed,auto,prices}=caseData;
+    fillPrices(auto,prices);
+    return {
+      autoPrice:auto.futures.levels[0].price,
+      clean:mergePlannerFutures(payout,auto,base,true,null),
+      choices:[true,false].map(prefer=>mergePlannerFutures(payout,changed,base,prefer,null))
+    };
+  })()`,h.context);
+  assert.equal(results.autoPrice,1304);
+  assert.equal(results.clean.conflicts.length,0);assert.equal(results.clean.value.futures.levels[0].price,1304);
+  assert.equal(results.clean.value.futures.baselinePnl,25000);
+  for(const [i,want] of [payout,changed].entries()){
+    const {value,conflicts}=results.choices[i];
+    assert.ok(conflicts.some(p=>p.join('.')==='futures.baselinePnl'));
+    for(const k of ['positions','rebuy','rolls','levels','buyPlan','buyPlanEpoch','buyPlanArchive','baselinePnlWindow']){
+      assert.equal(JSON.stringify(value.futures[k]),JSON.stringify(want.futures[k]),k);
+    }
+  }
+});
+
+test('월초 수량 변경의 계속 보유 제외는 기기 저장·다른 평균가 입력 전에도 유지된다',()=>{
+  const prior=empty(),now=Date.parse('2027-01-01T05:00:00Z');
+  prior.futures={...prior.futures,baselinePnl:33000,levels:[],positions:[{month:'202701',contracts:3,settlementPrice:1010},{month:'202702',contracts:2,settlementPrice:1024}],
+    baselinePnlWindow:{start:'2026-01',asOf:'2026-12-28',amount:33000,carry:0,averages:[['202701',3,1010],['202702',2,1024]]}};
+  const h=harness({local:prior,connect:false,stored:{'test-state':JSON.stringify(prior)}});
+  h.context.Date=class extends Date{static now(){return now;}};
+  for(const quantity of [2,3]){
+    h.context.quantity=quantity;
+    assert.equal(vm.runInContext('state.futures.positions[0].contracts=quantity;save(undefined,"futures")',h.context),true);
+    const stored=JSON.parse(h.items.get('test-state')).futures.baselinePnlWindow.opening;
+    assert.deepEqual(stored,{month:'2027-01',lots:{'202701':[0,0],'202702':[2,0]}});
+    assert.equal(JSON.stringify(h.context.state.futures.baselinePnlWindow.opening),JSON.stringify(stored));
+  }
+  const edits=vm.runInContext(`(()=>{
+    const f=state.futures,next={...f,positions:f.positions.map((p,i)=>({...p,settlementPrice:i?1025:1020}))};
+    return prepareFuturesWindowAverage(f,next,null).next.baselinePnlWindow.opening;
+  })()`,h.context);
+  assert.deepEqual(JSON.parse(JSON.stringify(edits)),{month:'2027-01',lots:{'202701':[0,0],'202702':[2,-20000]}});
+});
+
+test('월초 월물 삭제의 저장과 복구는 같은 보정 근거를 유지하고 실패·후속 변경은 원본을 덮지 않는다',()=>{
+  const now=Date.parse('2027-01-01T05:00:00Z');
+  for(const phase of ['unopened','pending','settled','disqualified','unsaved']){
+    const prior=empty();
+    prior.futures={baselinePnl:33000,levels:[],positions:[{month:'202701',contracts:3,settlementPrice:1010},{month:'202702',contracts:2,settlementPrice:1020}],
+      baselinePnlWindow:{start:'2026-01',asOf:'2026-12-28',amount:33000,carry:0,averages:[['202701',3,1010],['202702',2,1020]]}};
+    if(phase==="settled")Object.assign(prior.futures.baselinePnlWindow,{start:'2026-02',asOf:'2026-12-31',amount:25000,carry:8000,months:{'2026-01':8000},
+      preserveMonth:true,opening:{month:'2027-01',lots:{'202701':[3,0],'202702':[2,0]}}});
+    const carryDelta=phase==='pending'?-30000:0,eligible=phase==='disqualified'?0:3;
+    if(phase==='pending'||phase==='disqualified')prior.futures.baselinePnlWindow.opening={month:'2027-01',lots:{'202701':[eligible,carryDelta],'202702':[2,0]}};
+    if(phase==='unsaved')prior.futures.levels=[{price:1010,tranches:[{price:1010,completed:true,executionPrice:1010,mergedMonth:'202701'}]}];
+    const h=harness({local:prior,connect:false,stored:{'test-state':JSON.stringify(prior)}});
+    const go=code=>vm.runInContext(code,h.context),persist=()=>JSON.parse(h.items.get('test-state')).futures;
+    h.context.Date=class extends Date{static now(){return now;}};
+    vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../js/futures.js'),'utf8'),h.context);
+    go('renderFutures=()=>{};$("addPosition").focus=$("undoFuturePosition").focus=()=>{}');
+    const old=h.context.state.futures,write=h.context.localStorage.setItem;
+    const fail=()=>{h.context.localStorage.setItem=(k,v)=>{if(k==='test-state')throw Error('test write failure');return write(k,v);};};
+    const permit=()=>{h.context.localStorage.setItem=write;};
+    const erase=()=>go('openFuturePositionDelete(0);$("confirmFuturePositionDelete").click()');
+    fail();erase();
+    assert.equal(h.context.state.futures,old);
+    assert.deepEqual(persist().positions,prior.futures.positions);
+    assert.equal(go('futurePositionUndo'),null);
+    assert.equal(go('$("futurePositionDeleteDialog").open'),true);
+    assert.match(go('$("futurePositionDeleteError").textContent'),/저장하지 못했습니다/);
+    permit();
+    if(phase==='unsaved'){
+      go('$("futurePositionDeleteDialog").close()');
+      fail();go('setFutureTrancheExec(state.futures,0,0,1013);save(undefined,"futures")');
+      assert.equal(persist().positions[0].settlementPrice,1010);
+      assert.equal(h.context.state.futures.positions[0].settlementPrice,1011);
+      permit();erase();
+    }else go('$("confirmFuturePositionDelete").click()');
+    const removed=persist(),candidate={'202701':[0,carryDelta],'202702':[2,0]};
+    assert.equal(go('canRestoreFuturePosition(state.futures,futurePositionUndo)'),true);
+    assert.equal(removed.positions.length,1);
+    assert.deepEqual(removed.baselinePnlWindow.opening.lots,candidate);
+
+    fail();go('undoFuturePositionDeletion()');
+    assert.deepEqual(persist(),removed);
+    assert.equal(h.context.state.futures.positions.length,1);
+    assert.equal(go('canRestoreFuturePosition(state.futures,futurePositionUndo)'),true,'실패한 실행 취소는 기회를 소비하지 않음');
+    assert.match(go('$("futurePositionUndoError").textContent'),/저장하지 못했습니다/);
+    permit();go('state.futures.note="가상 새 메모";save();undoFuturePositionDeletion()');
+    const restored=structuredClone(prior.futures.positions);
+    if(phase==='unsaved')restored[0].settlementPrice=1011;
+    assert.deepEqual(persist().positions,restored);
+    assert.equal(persist().note,'가상 새 메모');
+    assert.deepEqual(persist().baselinePnlWindow.opening.lots,{'202701':[phase==='unsaved'?0:eligible,carryDelta],'202702':[2,0]});
+    assert.equal(go('futurePositionUndo'),null);
+    assert.equal(Object.hasOwn(persist(),'futureDeletionOpening'),false);
+
+    erase();
+    go('state.futures.positions[0].contracts=1;save(undefined,"futures")');
+    const edited=persist();
+    assert.equal(go('canRestoreFuturePosition(state.futures,futurePositionUndo)'),false);
+    go('undoFuturePositionDeletion()');
+    assert.deepEqual(persist(),edited);
+  }
+});
+
+function settlementRestartFixtures(both=false){
+  const {base,local:restarted,changed:other}=restartSyncFixtures(both?'both':'restart-only');
+  base.futures.buyPlanEpoch='base-epoch';
+  base.futures.buyPlanArchive=[{...structuredClone(restarted.futures.buyPlanArchive[0]),id:'base-epoch',archivedAt:'2026-12-01T08:30:00Z'}];
+  restarted.futures.buyPlanArchive.unshift(...structuredClone(base.futures.buyPlanArchive));
+  base.futures.baselinePnlWindow={start:'2026-01',asOf:'2026-12-15',amount:5000,carry:0,averages:[]};
+  restarted.futures.baselinePnlWindow=structuredClone(base.futures.baselinePnlWindow);
+  if(!both)other.futures.buyPlanEpoch=base.futures.buyPlanEpoch;
+  other.futures.buyPlanArchive=[...structuredClone(base.futures.buyPlanArchive),...(other.futures.buyPlanArchive||[])];
+  other.futures.baselinePnl=8000;
+  other.futures.baselinePnlWindow={...base.futures.baselinePnlWindow,amount:8000};
+  return {base,restarted,other};
+}
+function assertSettlementRestartRecovery(h,discarded){
+  const recovery=JSON.parse(h.items.get('etf-planner-sync-recovery')||'[]');
+  const reason=vm.runInContext('futureBuyRestartBackupReason',h.context);
+  const notice=vm.runInContext('futureBuyRestartNotice',h.context);
+  assert.deepEqual(recovery.filter(item=>item.recoveryReason===reason).map(item=>item.futures),discarded?[discarded.futures]:[]);
+  if(discarded)assert.match(notice,/새로 시작을 취소했습니다/);
+  else assert.equal(notice,'');
+}
+
+test('정산·달러선물 재시작 동기화는 충돌 선택으로 실제 버린 재시작만 백업·안내한다',async t=>{
+  for(const both of [false,true])for(const reverse of [false,true])for(const side of ['local','remote'])await t.test(`${both} ${reverse} ${side}`,async()=>{
+    const {base,restarted,other}=settlementRestartFixtures(both);
+    const [local,remote]=reverse?[other,restarted]:[restarted,other];
+    const [chosen,loser]=side==='local'?[local,remote]:[remote,local];
+    const h=harness({local,remote,base:snap(base),stored:{'test-state':JSON.stringify(local)}});
+    const completion=h.restored(),button=side==='local'?'keepLocal':'keepRemote';
+    for(let i=0;i<40&&!h.elements.get(button)?.onclick;i++)await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(h.elements.get('conflictDialog')?.open,true);
+    h.elements.get(button).onclick();await completion;
+    assert.match(h.status(),/^동기화 완료/);
+    assert.deepEqual(h.remoteData().futures,chosen.futures);
+    assert.deepEqual(JSON.parse(h.items.get('test-state')).futures,chosen.futures);
+    assertSettlementRestartRecovery(h,loser.futures.buyPlanEpoch!==base.futures.buyPlanEpoch?loser:null);
+  });
+});
+
+test('정산·달러선물 재시작 두 탭 저장은 채택 결과와 재시작 복구 기록이 일치한다',async t=>{
+  for(const both of [false,true])for(const reverse of [false,true])for(const preferMine of [false,true])await t.test(`${both} ${reverse} ${preferMine}`,()=>{
+    const {base,restarted,other}=settlementRestartFixtures(both);
+    const [mine,theirs]=reverse?[other,restarted]:[restarted,other];
+    const [chosen,loser]=preferMine?[mine,theirs]:[theirs,mine];
+    const h=harness({local:base,connect:false,stored:{'test-state':JSON.stringify(base)}});
+    h.context.fixture={mine,preferMine};
+    h.items.set('test-state',JSON.stringify(theirs));
+    assert.equal(vm.runInContext('storePlannerNow(fixture.mine,fixture.preferMine)',h.context),true);
+    assert.deepEqual(JSON.parse(h.items.get('test-state')).futures,chosen.futures);
+    assertSettlementRestartRecovery(h,loser.futures.buyPlanEpoch!==base.futures.buyPlanEpoch?loser:null);
+  });
+});

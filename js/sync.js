@@ -106,7 +106,7 @@ function resumePlanner(){
 }
 // 빈 기기만 처음 연결 때 자동 수신. rebuy·alerts가 있으면 비어 있지 않다.
 // 옛 futures.rolls·targetProfit·actions도 이 판정에 보존한다(화면·계산에 다시 넣지 않음).
-const isBlank = json => {const d=JSON.parse(json),f=d.futures||{},a=d.actions||{},al=a.allocation||{};return !(d.plans||[]).length&&!(f.positions||[]).length&&!(f.rolls||[]).length&&!Number(f.baselinePnl)&&!Number(f.targetProfit)&&!f.note&&!f.rebuy&&!f.buyPlan&&!f.marginRateRecord&&!(f.buyPlanArchive||[]).length&&!(f.levels||[]).some(l=>Number(l.contracts)>0||Number(l.price)>0)&&!(a.buys||[]).some(b=>b.completed||b.actualKrw)&&!(a.adobeSales||[]).some(s=>s.completed||s.plannedShares||s.soldShares||s.priceUsd)&&!a.buyNote&&!a.adobeNote&&!al.completed&&!al.note&&!al.targetNasdaqPct&&!al.targetCoveredCallPct&&!d.rebuy&&!d.alerts&&!(d.splitLog||[]).length;};
+const isBlank = json => {const d=JSON.parse(json),f=d.futures||{},a=d.actions||{},al=a.allocation||{};return !(d.plans||[]).length&&!(f.positions||[]).length&&!(f.rolls||[]).length&&!Number(f.baselinePnl)&&f.baselinePnlWindow===undefined&&!Number(f.targetProfit)&&!f.note&&!f.rebuy&&!f.buyPlan&&!f.marginRateRecord&&!(f.buyPlanArchive||[]).length&&!(f.levels||[]).some(l=>Number(l.contracts)>0||Number(l.price)>0)&&!(a.buys||[]).some(b=>b.completed||b.actualKrw)&&!(a.adobeSales||[]).some(s=>s.completed||s.plannedShares||s.soldShares||s.priceUsd)&&!a.buyNote&&!a.adobeNote&&!al.completed&&!al.note&&!al.targetNasdaqPct&&!al.targetCoveredCallPct&&!d.rebuy&&!d.alerts&&!(d.splitLog||[]).length;};
 function syncStatus(message){plannerStatus=message;renderSyncStatus();syncBadge();plannerLeaveState();}
 function renderSyncStatus(){
   const message=tradeWaiting?"체결 저장 대기 중…":plannerStatus;
@@ -189,11 +189,67 @@ function replayPlannerFuturesQuotes(source,observed){
   }
   return Object.assign(next,plan);
 }
+// 월물 보유와 계획의 체결/회차 세대·보관·손절·재매수·교체를 따로 선택하면
+// 완료 표시는 남지만 수량이 빠질 수 있다. 실제 정산 또는 체결이 경합할 때만 같이 선택한다.
+const plannerFutureAccountKeys=["baselinePnl","baselinePnlWindow","positions","levels","buyPlan","buyPlanEpoch","buyPlanArchive","rebuy","rolls","auto"];
+function plannerFutureAccount(f,keys=plannerFutureAccountKeys){
+  const fields=Object.fromEntries(keys.filter(k=>Object.hasOwn(f,k)).map(k=>[k,f[k]]));
+  if(fields.rebuy&&typeof fields.rebuy==="object"){
+    const {note,...body}=fields.rebuy;fields.rebuy=body;
+  }
+  return fields;
+}
+function plannerSettlementPair(l,r,b){
+  const was=orderedPlannerFutures(plannerFutureAccount(b));
+  const windowChanged=f=>orderedPlannerFutures(f.baselinePnlWindow)!==orderedPlannerFutures(b.baselinePnlWindow);
+  const changed=f=>{
+    const actual=orderedPlannerFutures(plannerFutureAccount(f));
+    return actual!==was&&actual!==orderedPlannerFutures(plannerFutureAccount(replayPlannerFuturesQuotes(b,f)));
+  };
+  return windowChanged(l)&&changed(r)||windowChanged(r)&&changed(l);
+}
+function plannerSelectedFutureQuotes(winner,other,prices){
+  if(winner.buyPlanEpoch!==other.buyPlanEpoch||priceMonth(winner,prices)!==priceMonth(other,prices))return winner;
+  const newer=(a,b)=>Number.isFinite(Date.parse(a?.at))&&(!Number.isFinite(Date.parse(b?.at))||Date.parse(a.at)>Date.parse(b.at));
+  const auto=newer(other.auto,winner.auto)?other.auto:undefined;
+  const rebuyAuto=newer(other.rebuy?.auto,winner.rebuy?.auto)?other.rebuy.auto:undefined;
+  return auto||rebuyAuto?replayPlannerFuturesQuotes(winner,{auto,buyPlan:other.buyPlan,rebuy:{auto:rebuyAuto}}):winner;
+}
 // 증거금률 삭제도 수정과 같은 선택지다. 공용 병합은 보통 삭제보다 수정을 남기므로
 // 이 선택 필드만 병합 중 null로 대조하고, 결과·백업에는 기존대로 필드 없이 남긴다.
-function mergePlannerFields(local,remote,base,preferLocal){
+function mergePlannerFields(local,remote,base,preferLocal,prices,pair=plannerSettlementPair(local.futures,remote.futures,base.futures)){
   const withMargin=doc=>({...doc,futures:{...doc.futures,marginRateRecord:doc.futures.marginRateRecord??null}});
-  const result=mergeThreeWay(withMargin(local),withMargin(remote),withMargin(base),preferLocal);
+  const useWindow=[local,remote,base].some(d=>d.futures.baselinePnlWindow!==undefined);
+  const keys=pair?plannerFutureAccountKeys:["baselinePnl","baselinePnlWindow"];
+  const pack=doc=>{
+    const built=withMargin(doc);
+    if(useWindow)for(const key of keys)delete built.futures[key];
+    if(pair&&Object.hasOwn(doc.futures.rebuy??{},"note"))built.futures.rebuy={note:doc.futures.rebuy.note};
+    return built;
+  };
+  const result=mergeThreeWay(pack(local),pack(remote),pack(base),preferLocal);
+  if(useWindow){
+    const bundle=doc=>orderedPlannerFutures(plannerFutureAccount(doc.futures,keys));
+    const b=mergeThreeWay(bundle(local),bundle(remote),bundle(base),preferLocal);
+    const side=[local,remote,base].find(doc=>bundle(doc)===b.value);
+    const winner=pair?plannerSelectedFutureQuotes(side.futures,side===local?remote.futures:local.futures,prices):side.futures;
+    const note=result.value.futures.rebuy?.note;
+    if(pair)delete result.value.futures.rebuy;
+    for(const key of keys)if(Object.hasOwn(winner,key))result.value.futures[key]=winner[key];
+    if(pair&&result.value.futures.rebuy){
+      const rebuy={...result.value.futures.rebuy};delete rebuy.note;
+      if(note!==undefined)rebuy.note=note;
+      result.value.futures.rebuy=rebuy;
+    }
+    if(b.conflicts.length){
+      result.conflicts.push(["futures","baselinePnl"]);
+      if(pair)result.futureSettlementPaired=true;
+      // 정산을 선택하지 않은 것과 분할매수 재시작을 버린 것은 다르다.
+      const loser=side===local?remote:local;
+      if(pair&&loser.futures.buyPlanEpoch!==winner.buyPlanEpoch&&
+        (loser.futures.buyPlanEpoch??null)!==(base.futures.buyPlanEpoch??null))result.futureRestartDiscarded=loser;
+    }
+  }
   if(result.value.futures.marginRateRecord===null){
     const futures={...result.value.futures};delete futures.marginRateRecord;
     result.value={...result.value,futures};
@@ -218,7 +274,8 @@ function mergePlannerFutures(local,remote,base,preferLocal,prices=plannerPricesF
 function mergePlannerFuturesCore(local,remote,base,preferLocal,prices){
   const l=local?.futures,r=remote?.futures,b=base?.futures,epoch=f=>f?.buyPlanEpoch??null;
   if(!l||!r||!b)return mergeThreeWay(local,remote,base,preferLocal);
-  if(epoch(l)===epoch(r))return mergePlannerFields(local,remote,base,preferLocal);
+  const pair=plannerSettlementPair(l,r,b);
+  if(pair||epoch(l)===epoch(r))return mergePlannerFields(local,remote,base,preferLocal,prices,pair);
   // 기본 기준선 추가 또는 같은 시세 반영만으로는 오래된 탭이 거래를 편집한 것으로 보지 않는다.
   const comparable=f=>{
     const doc={plans:[],futures:copyPlannerFutures(f)};
@@ -243,7 +300,7 @@ function mergePlannerFuturesCore(local,remote,base,preferLocal,prices){
     else delete next.marginRateRecord;
     return next;
   };
-  const result=mergePlannerFields({...local,futures:withMargin(l)},{...remote,futures:withMargin(r)},base,preferLocal);
+  const result=mergePlannerFields({...local,futures:withMargin(l)},{...remote,futures:withMargin(r)},base,preferLocal,prices,false);
   if(!localChanged||!remoteChanged)return result;
   return {...result,futureRestartDiscarded:keepLocal?remote:local};
 }
@@ -281,7 +338,7 @@ function storePlannerNow(next,preferMine,input){
   plannerTradeStorage?.requireReady();
   const raw=plannerLocalRaw(),theirs=raw!==null&&raw!==sync.stored?parsePlanner(raw):null;
   const original=next;
-  if(input)next=preparePlannerInput(next,sync.stored);
+  if(input)next=preparePlannerInput(next,sync.stored,input);
   const restart={};
   if(theirs)next=mergePlannerPages(next,theirs,parsePlanner(sync.stored),preferMine,restart);
   backupFutureBuyRestart(restart.discarded);
@@ -290,7 +347,8 @@ function storePlannerNow(next,preferMine,input){
   // 객체에 반영하고, 다른 탭 병합일 때만 기존 경로대로 원본과 화면을 교체한다.
   const captured=!theirs&&next!==original;
   if(captured){
-    original.futures.monthPnlCheck=next.futures.monthPnlCheck;
+    if(next.futures.monthPnlCheck)original.futures.monthPnlCheck=next.futures.monthPnlCheck;
+    if(next.futures.baselinePnlWindow!==original.futures.baselinePnlWindow)original.futures.baselinePnlWindow=next.futures.baselinePnlWindow;
     if(next.futures.monthPnlStarts)original.futures.monthPnlStarts=next.futures.monthPnlStarts;
     next=original;
   }
@@ -352,15 +410,21 @@ function plannerPnlEvidence(){
   const at=p=>typeof futuresPnlProvenAt==="function"&&futuresPnlProvenAt(p)||-Infinity;
   return at(assets)>at(planner)?assets:planner;
 }
-function preparePlannerInput(next,before){
+function preparePlannerInput(next,before,input){
   if(typeof futuresPnlCapture!=="function"||!next.futures)return next;
-  const parsed=parsePlanner(before);
-  const futures=futuresPnlCapture(parsed?.futures,next.futures,Date.now(),plannerPnlEvidence());
+  const parsed=parsePlanner(before),now=Date.now(),prices=plannerPnlEvidence();
+  const tracked=typeof trackFuturesWindowOpening==="function"?trackFuturesWindowOpening(parsed?.futures,next.futures,prices,now):next.futures;
+  const restored=input?.futureDeletionOpening?restoreFuturesDeletionOpening(tracked,input.futureDeletionOpening,prices,now):tracked;
+  const futures=futuresPnlCapture(parsed?.futures,restored,now,prices);
   return futures===next.futures?next:{...next,futures};
 }
-function save(next,input){
+function save(next,input,stillCurrent){
   if(linkedTrade){linkedTrade.planner=next??state;linkedTrade.input=input;return true;}
-  return withPlannerStorage(()=>savePlannerNow(next??state,input));
+  const expected=stillCurrent?sync.stored:undefined;
+  return withPlannerStorage(()=>{
+    if(stillCurrent&&(expected!==sync.stored||expected!==plannerLocalRaw()||!stillCurrent()))return false;
+    return savePlannerNow(next??state,input);
+  });
 }
 function savePlannerNow(next,input){
   let merged=false,stored=false;
@@ -843,9 +907,9 @@ function syncPlannerRecords(beforePriceCollection=false,skipPrices=false,options
         backupRecord(side==="local"?r||l:l,side==="local"?"이 기기 기록을 선택하기 전 저장소 기록":"저장소 기록을 선택하기 전 이 기기 기록");
       }
       if(!same())return null;
-      const source=!R.planner?L.planner:!B.planner&&side?(side==="local"?L.planner:R.planner):
-        merged?(side==="remote"?mergePlannerFutures(L.planner,R.planner,B.planner,false,prices).value:merged.value):R.planner;
-      restartDiscarded=merged?.futureRestartDiscarded;
+      const selectedMerge=merged&&side==="remote"?mergePlannerFutures(L.planner,R.planner,B.planner,false,prices):merged;
+      const source=!R.planner?L.planner:!B.planner&&side?(side==="local"?L.planner:R.planner):selectedMerge?.value??R.planner;
+      restartDiscarded=selectedMerge?.futureRestartDiscarded;
       const chosen=R.planner&&!B.planner?withPlannerMonthPnl(source,L.planner,R.planner,B.planner,side==="local"):source;
       const planner=JSON.parse(JSON.stringify(chosen)), choices=units.select(planner,side);
       const assetBasis=initialAssets?(side==="local"?R.assets:L.assets):B.assets;
@@ -949,25 +1013,27 @@ async function syncNow(beforePriceCollection=false,options){
       if(!same())return;
       if(choice==="local"||choice==="remote")sync.blocked=false;
       verify();
-      const chosenFutures=choice==="remote"&&merged?.futureRestartDiscarded
-        ?mergePlannerFutures(JSON.parse(local),JSON.parse(remote),JSON.parse(base),false,prices).value.futures:merged?.value.futures;
+      const selectSettlement=merged?.futureRestartDiscarded||merged?.futureSettlementPaired;
+      const selectedMerge=choice==="remote"&&selectSettlement
+        ?mergePlannerFutures(JSON.parse(local),JSON.parse(remote),JSON.parse(base),false,prices):merged;
+      const restartDiscarded=selectedMerge?.futureRestartDiscarded;
       const selectFutures=json=>{
         const selected=JSON.parse(json);
-        if(merged?.futureRestartDiscarded)selected.futures=chosenFutures;
+        if(selectSettlement)selected.futures=selectedMerge.value.futures;
         return snapshotOf(withPlannerMonthPnl(selected,JSON.parse(local),JSON.parse(remote),base?JSON.parse(base):null,choice==="local"));
       };
-      if(choice==="remote"){backupRecord(dataSnapshot(),"저장소 기록을 선택하기 전 이 기기 기록");backupFutureBuyRestart(merged?.futureRestartDiscarded);const chosen=selectFutures(remote);await applyRemote(chosen,expected);await settle(chosen);}
+      if(choice==="remote"){backupRecord(dataSnapshot(),"저장소 기록을 선택하기 전 이 기기 기록");backupFutureBuyRestart(restartDiscarded);const chosen=selectFutures(remote);await applyRemote(chosen,expected);await settle(chosen);}
       else if(choice==="local"){
         const latest=await readRemote(expected);if(latest.snapshot!==raw)throw Error("선택하는 동안 저장소 기록이 바뀌었습니다. 다시 동기화해 주세요.");
         if(!same())return;
         backupRecord(raw,"이 기기 기록을 선택하기 전 저장소 기록");
-        const current=selectFutures(dataSnapshot());backupFutureBuyRestart(merged?.futureRestartDiscarded);
+        const current=selectFutures(dataSnapshot());backupFutureBuyRestart(restartDiscarded);
         await writeRemote(current,latest.sha,expected,options);if(!same())return;
         if(current!==dataSnapshot())await applyRemote(current,expected);
         markSynced(current);sync.blocked=false;
       }
       else syncStatus("기록 차이 확인 전 · 이 기기에만 저장 중");
-      if(merged?.futureRestartDiscarded&&["local","remote"].includes(choice)){announceFutureBuyRestart(merged.futureRestartDiscarded);sync.redraw=true;}
+      if(restartDiscarded&&["local","remote"].includes(choice)){announceFutureBuyRestart(restartDiscarded);sync.redraw=true;}
     }
   }catch(error){if(error.stale){sync.again=true;syncStatus("다른 기기 저장 확인 중…");}else{sync.failed=true;syncStatus(`${sync.localFailed?"이 기기 저장 실패":"이 기기 저장됨"} · ${error.message}`);}}
   finally{sync.running=null;finish();sync.busy=false;syncBadge();plannerLeaveState();if(sync.redraw)redrawIdle();if(typeof renderPushSetup==="function")renderPushSetup();if(sync.failed||sync.waitTyping)return;if(sync.again&&!sync.blocked)scheduleSync(300);else if(connected()&&!sync.blocked&&dataSnapshot()!==sync.base)scheduleSync();}

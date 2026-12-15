@@ -3,10 +3,10 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
-const source=['ma-ladder','prices','data-validation','futures-holdings'].map(n=>fs.readFileSync(`${__dirname}/../js/${n}.js`,'utf8')).join('\n;\n');
+const source=['ma-ladder','prices','data-validation','assets-calc','futures-holdings'].map(n=>fs.readFileSync(`${__dirname}/../js/${n}.js`,'utf8')).join('\n;\n');
 const {futuresSummary,futuresPnlRaw:raw,futuresPnlCapture:capture,futuresMarginContribution:profit,
-  futuresPnlAtStart:start,futuresPnlManualMonths:manual,setFuturesPnlManual:input,externalData}=vm.runInNewContext(source+
-  '\n;({futuresSummary,futuresPnlRaw,futuresPnlCapture,futuresMarginContribution,futuresPnlAtStart,futuresPnlManualMonths,setFuturesPnlManual,externalData})');
+  futuresPnlAtStart:start,futuresPnlManualMonths:manual,setFuturesPnlManual:input,prepareFuturesWindow:windowInput,prepareFuturesWindowAverage,trackFuturesWindowOpening,futuresWindowRange,externalData}=vm.runInNewContext(source+
+  '\n;({futuresSummary,futuresPnlRaw,futuresPnlCapture,futuresMarginContribution,futuresPnlAtStart,futuresPnlManualMonths,setFuturesPnlManual,prepareFuturesWindow,prepareFuturesWindowAverage,trackFuturesWindowOpening,futuresWindowRange,externalData})');
 const at=Date.parse;
 const t0=at('2026-12-31T14:59:59.999Z'),t1=t0+1;
 const now=at('2027-01-04T04:00:00Z');
@@ -170,4 +170,186 @@ test('월초 disputed는 true만 허용하며 confirmed와 양립할 수 없다'
       '2027-01':{...point,disputed}
     }}}),/futures\.monthPnlStarts/);
   }
+});
+
+
+const windowLedger=(...years)=>({years});
+const pnlYear=(year,values,extra={})=>({year,months:Object.entries(values).map(([m,futures])=>({m:Number(m),futures})),...extra});
+const saveWindow=(f,amount,ledger,n=now,prices=quotes())=>{
+  const result=windowInput(f,amount,ledger,prices,n);
+  assert.ok(result.next,JSON.stringify(result));
+  externalData.planner({plans:[],futures:result.next});
+  return result.next;
+};
+const december=at('2026-12-31T03:00:00Z');
+const recordBefore=()=>seed(saveWindow(holding,33000,null,december,null));
+test('최근 12개월 이동: 빠진 달을 한 번만 더해 총손익과 실제 자산 배분 이번 달 손익 유지',()=>{
+  const records=windowLedger(pnlYear(2026,{1:8000}));
+  const before=recordBefore(),next=saveWindow(before,25000,records);
+  assert.equal(next.baselinePnl,33000);
+  assert.equal(next.baselinePnlWindow.carry,8000);
+  assert.equal(next.baselinePnlWindow.start,'2026-02');
+  assert.equal(next.baselinePnlWindow.asOf,'2027-01-03');
+  assert.equal(next.baselinePnlWindow.months['2026-01'],8000);
+  assert.equal(Object.hasOwn(next.baselinePnlWindow,'adjustment'),false);
+  assert.equal(futuresSummary(next,1023).current,futuresSummary(before,1023).current);
+  assert.equal(actual(next),90000);assert.equal(actual(next),actual(before));
+  assert.equal(capture(before,next,now,quotes()),next);
+  assert.equal(saveWindow(next,25000,records).baselinePnl,33000);
+});
+test('여러 달 건너뜀: 원장에 미확인 값이 있으면 거부하고 숫자 0·음수를 인정한다',()=>{
+  const before=recordBefore(),clock=at('2028-04-05T04:00:00Z');
+  const ledger=windowLedger(pnlYear(2026,Object.fromEntries(Array.from({length:12},(_,i)=>[i+1,i===0?-15:0]))),pnlYear(2027,{1:0,2:0,3:0,4:0}));
+  const poison=(set)=>{const copy=JSON.parse(JSON.stringify(ledger));set(copy.years[0]);return copy;};
+  for(const records of [poison(y=>y.futures=0),poison(y=>y.months[0].futures=""),poison(y=>y.months[0].futures=null)]){
+    assert.equal(windowInput(before,1000,records,null,clock).missing,'2026-01');
+  }
+  const result=saveWindow(before,1000,ledger,clock,null),saved=result.baselinePnlWindow;
+  assert.equal(result.baselinePnl,985);assert.equal(saved.months['2026-02'],0);
+  assert.equal(Object.keys(saved.months).length,16);assert.equal(saved.start,'2027-05');
+  const initial=saveWindow(holding,1000,null,clock,null);
+  assert.equal(initial.baselinePnl,1000);assert.equal(initial.baselinePnlWindow.carry,0);
+  assert.equal(initial.baselinePnlWindow.start,'2027-05');
+});
+test('빠진 달 정정은 총손익만 반영하고 기존 월초 확인과 당월 손익을 유지한다',()=>{
+  const saved=saveWindow(recordBefore(),25000,windowLedger(pnlYear(2026,{1:8000})));
+  const corrected=saveWindow(saved,25000,windowLedger(pnlYear(2026,{1:14000})));
+  assert.equal(corrected.baselinePnl,39000);
+  assert.equal(corrected.baselinePnlWindow.adjustment,6000);
+  assert.equal(actual(corrected),actual(saved));
+  assert.equal(capture(saved,corrected,now,quotes()),corrected);
+});
+test('월초 지난달 기준일: 기존 평균가 칸을 먼저 고쳐도 같은 정산가로 보정한다',()=>{
+  const afterKstMidnight=at('2026-12-31T15:01:00Z'),before=recordBefore(),records=windowLedger(pnlYear(2026,{1:8000}));
+  const q={...quotes(),updatedAt:new Date(afterKstMidnight).toISOString()};
+  const updated=prepareFuturesWindowAverage(before,{...before,positions:[{...holding.positions[0],settlementPrice:1020}]},q,afterKstMidnight).next;
+  const next=saveWindow(updated,325000,records,afterKstMidnight,q);
+  assert.equal(next.baselinePnlWindow.asOf,'2026-12-31');
+  assert.equal(next.baselinePnlWindow.adjustment,undefined);
+  const amended=saveWindow(updated,331000,records,afterKstMidnight,q);
+  assert.equal(amended.baselinePnlWindow.adjustment,6000);
+  const recorded=capture(before,amended,now,quotes());
+  assert.equal(actual(recorded),actual(before));
+  assert.equal(windowInput(updated,331000,records,null,afterKstMidnight).error,'월초 정산가 대기');
+  assert.equal(futuresWindowRange(at('2026-12-31T14:59:59Z')).start,'2026-01');
+  assert.equal(futuresWindowRange(at('2026-12-31T14:59:59Z'),q).start,'2026-02','수집 시각으로 확인된 월 경계');
+});
+test('보정 없는 옛 월초 원값 JSON은 그대로이며 origin·직접 입력 출처·날짜를 검증한다',()=>{
+  assert.equal(JSON.stringify(raw(holding)),JSON.stringify({baselinePnl:33000,lots:[{month:'202701',contracts:3,price:1010}]}));
+  const valid=saveWindow(recordBefore(),25000,windowLedger(pnlYear(2026,{1:8000})));
+  const mutate=update=>{const f=JSON.parse(JSON.stringify(valid));update(f.baselinePnlWindow,f);return f;};
+  for(const update of [w=>w.origin='2026-01',w=>w.manual=true,w=>w.start='2025-12',w=>w.asOf='2027-01-32',
+    w=>w.asOf='2027-02-05',w=>w.amount='12',w=>w.carry=Infinity,w=>w.carry=8001,w=>delete w.months,
+    w=>w.months['2026-01']={amount:8000,source:'manual'},w=>w.adjustment=-Number.MAX_SAFE_INTEGER,w=>w.opening={month:'2027-02',lots:{unknown:[1,0]}},(_w,f)=>f.baselinePnl='33000']){
+    assert.throws(()=>externalData.planner({plans:[],futures:mutate(update)}),/기록 형식이 맞지 않습니다/);
+  }
+});
+
+test('월초 평균가 보정은 전월 편집을 되감지 않고 당일 이어진 계약만 반영한다',()=>{
+  const day=at('2027-01-01T04:00:00Z'),oldDay=at('2026-12-31T04:00:00Z'),seeded=recordBefore();
+  const before={...seeded,baselinePnlWindow:{...seeded.baselinePnlWindow,asOf:'2026-12-28'}};
+  const q={...quotes(),updatedAt:new Date(day).toISOString()},qOld={...q,updatedAt:new Date(oldDay).toISOString()};
+  const ledger=windowLedger(pnlYear(2026,{1:8000}));
+  const avg=(f,n,p=q,time=day)=>prepareFuturesWindowAverage(f,{...f,positions:f.positions.map((x,i)=>i?x:{...x,settlementPrice:n})},p,time).next;
+  const dec=capture(before,avg(before,1020,qOld,oldDay),oldDay,qOld);
+  assert.equal(Object.hasOwn(dec.baselinePnlWindow,'opening'),false,'전월 직접 수정은 월초 보정 근거를 만들지 않는다');
+  const end=capture(dec,saveWindow(dec,25000,ledger,day,q),day,q);
+  assert.equal(actual(end,q,day),90000);
+  assert.equal(end.baselinePnlWindow.adjustment,undefined);
+  assert.equal(end.baselinePnlWindow.opening.lots['202701'][0],3);
+});
+test('실제 체결 또는 수량 변경으로 이어지지 않은 월물과 새 월물은 정산 평균가 보정에서 분리한다',()=>{
+  const day=at('2027-01-01T04:00:00Z'),after=at('2027-01-02T04:00:00Z');
+  const q={...quotes(),updatedAt:new Date(day).toISOString()};
+  const ledger=windowLedger(pnlYear(2026,{1:8000}));
+  const original=recordBefore();
+  const addPending=prepareFuturesWindowAverage(original,{...original,positions:[{...holding.positions[0],settlementPrice:1020}]},q,day).next;
+  const started=capture(original,saveWindow(addPending,325000,ledger,day,q),day,q);
+  const track=(a,b)=>capture(a,trackFuturesWindowOpening(a,b,q,day),day,q);
+  const setQty=(f,index,n)=>track(f,{...f,positions:f.positions.map((p,i)=>i===index?{...p,contracts:n}:p)});
+  const avg=(f,index,n,time=day)=>capture(f,prepareFuturesWindowAverage(f,{...f,positions:f.positions.map((p,i)=>i===index?{...p,settlementPrice:n}:p)},q,time).next,time,q);
+  const fresh={...started,positions:[...started.positions,{month:'202702',contracts:0,settlementPrice:1}]};
+  for(const x of [setQty(avg(fresh,1,1020),1,1),avg(setQty(fresh,1,1),1,1020)]){
+    assert.equal(actual(x,q,day),120000);assert.equal(x.baselinePnlWindow.adjustment,undefined);
+  }
+  const qtyRoundtrip=setQty(setQty(started,0,2),0,3);
+  assert.equal(qtyRoundtrip.baselinePnlWindow.opening.lots['202701'][0],0);
+  assert.equal(avg(qtyRoundtrip,0,1021).baselinePnlWindow.adjustment,undefined);
+  const roll=track(started,{...started,positions:[{month:'202702',contracts:3,settlementPrice:1020}],rolls:[{from:'202701',to:'202702',contracts:3}]});
+  assert.equal(avg(roll,0,1021).baselinePnlWindow.adjustment,undefined);
+  const trade=track(started,{...started,rebuy:{cuts:[{month:'202701',contracts:1,price:1019}],stages:[{month:'202701',done:true,contracts:1,execPrice:1020}]}});
+  assert.equal(trade.baselinePnlWindow.opening.lots['202701'][0],0,'같은 수량의 손절·재매수도 그대로 이어진 월물이 아니다');
+  assert.equal(avg(started,0,1021,after).baselinePnlWindow.adjustment,undefined,'다음 날의 평균가에는 전월 보정을 적용하지 않는다');
+  assert.equal(avg(started,0,1021,after).baselinePnlWindow.opening.lots['202701'][1],0,'다음 날 보정 대기도 만들지 않는다');
+  externalData.planner({plans:[],futures:roll});
+});
+
+test('그다음 월 첫 저장에서는 이전 월 확정 표식·자격과 새 월 후보를 섞지 않는다',()=>{
+  const jan=at('2027-01-01T04:00:00Z'),feb=at('2027-02-01T04:00:00Z');
+  const q={...quotes(),updatedAt:new Date(jan).toISOString()},ledger=windowLedger(pnlYear(2026,{1:8000,2:3000}));
+  const base=recordBefore(),prior=saveWindow(base,25000,ledger,jan,q);
+  assert.equal(prior.baselinePnlWindow.preserveMonth,true);
+  const active={...prior,positions:[{month:'202702',contracts:2,settlementPrice:1020}]};
+  const average=prepareFuturesWindowAverage(active,{...active,positions:[{...active.positions[0],settlementPrice:1021}]},null,feb).next;
+  const quantity=trackFuturesWindowOpening(active,{...active,positions:[{...active.positions[0],contracts:1}]},null,feb);
+  assert.equal(average.baselinePnlWindow.preserveMonth,undefined);
+  assert.equal(quantity.baselinePnlWindow.preserveMonth,undefined);
+  assert.deepEqual(JSON.parse(JSON.stringify(average.baselinePnlWindow.opening)),{month:'2027-02',lots:{'202702':[2,-20000]}});
+  assert.deepEqual(JSON.parse(JSON.stringify(quantity.baselinePnlWindow.opening)),{month:'2027-02',lots:{'202702':[0,0]}});
+  for(const f of [average,quantity])externalData.planner({plans:[],futures:f});
+});
+
+test('월초 체결 근거는 월물별이고 계획 보관·빈 회차·기록 순서에는 영향받지 않는다',()=>{
+  const day=at('2027-01-01T04:00:00Z'),q={...quotes(),updatedAt:new Date(day).toISOString()};
+  const purchase={completed:true,price:1010,executionPrice:1010,month:'202702',mergedMonth:'202701'};
+  const independent={...purchase,executionPrice:1012,mergedMonth:'202702'};
+  const a={month:'202701',contracts:1,settlementPrice:1010},b={month:'202702',contracts:1,settlementPrice:1011};
+  const f={...recordBefore(),positions:[...holding.positions,{month:b.month,contracts:2,settlementPrice:1011}],
+    levels:[{tranches:[independent,purchase]}],rebuy:{cuts:[null,{...b,price:1009,contracts:2,legs:[a,b]}],
+      stages:[{buys:[null,{month:b.month,contracts:1,price:1010}]}]}};
+  const track=(x,y)=>trackFuturesWindowOpening(x,y,q,day);
+  const lots=x=>structuredClone(x.baselinePnlWindow.opening?.lots);
+  const archive={...f,levels:[],buyPlanArchive:[{rounds:[{mergedMonth:a.month,executionPrice:1010},{mergedMonth:b.month,executionPrice:1012}]}]};
+  assert.equal(track(f,archive),archive,'보관은 체결 이동이 아니라 같은 보유 기록의 재배치');
+  const sorted={...f,levels:[{tranches:[{...purchase,month:'202703',price:900},independent]}],
+    rebuy:{...f.rebuy,cuts:[{...f.rebuy.cuts[1],legs:[b,a]},null]}};
+  assert.equal(track(f,sorted),sorted,'회차 순서·시세 계획가·선택 월물은 실제 편입 체결 근거가 아니다');
+  const first=track(f,{...f,levels:[{tranches:[{...purchase,executionPrice:1013},independent]}]});
+  assert.deepEqual(lots(first),{'202701':[0,0],'202702':[2,0]},'선택 월물이 아닌 편입 월물만 해제');
+  const mixed=track(f,{...f,levels:[{tranches:[{...purchase,executionPrice:1013},independent]}],
+    positions:[f.positions[0],{...f.positions[1],contracts:1}]});
+  assert.deepEqual(lots(mixed),{'202701':[0,0],'202702':[0,0]},'다른 월물의 수량 변경이 있어도 체결가 정정 월물을 누락하지 않는다');
+  const split=track(f,{...f,rebuy:{...f.rebuy,cuts:[null,{...f.rebuy.cuts[1],settlementPrice:1012,legs:[{...a,settlementPrice:1013},b]}]}});
+  assert.deepEqual(lots(split),{'202701':[0,0],'202702':[2,0]},'다중 월물 손절은 합산 평균 대신 해당 leg로 판정');
+  const rebuy=track(f,{...f,rebuy:{...f.rebuy,stages:[{buys:[null,{month:b.month,contracts:1,price:1016}]}]}});
+  assert.deepEqual(lots(rebuy),{'202701':[3,0],'202702':[0,0]},'재매수 가격 정정도 실제 월물만 해제');
+  const pending={...f,baselinePnlWindow:{...f.baselinePnlWindow,opening:{month:'2027-01',lots:{'202701':[3,-30000],'202702':[2,-20000]}}}};
+  assert.deepEqual(lots(track(pending,{...pending,levels:first.levels})),{'202701':[0,-30000],'202702':[2,-20000]},
+    '체결가 정정은 앞서 직접 입력한 평균가 보정분까지 지우지 않는다');
+  const unlinked={...f,levels:[{tranches:[purchase,independent,{completed:true,month:b.month,executionPrice:1010}]}]};
+  assert.equal(track(f,unlinked),unlinked,'미편입 옛 체결은 독립 보유의 근거가 아니다');
+});
+
+test('월초 보유 0계약은 첫 실질 보유 변경 직전에 빈 후보로 확정하고 저장·읽기 뒤에도 보존한다',()=>{
+  const day=at('2027-01-01T04:00:00Z'),q={...quotes(),updatedAt:new Date(day).toISOString()};
+  const ledger=windowLedger(pnlYear(2026,{1:8000}));
+  const before=seed({...recordBefore(),positions:[]});
+  const placeholder={...before,positions:[{month:'202702',contracts:0,settlementPrice:1}]};
+  assert.equal(trackFuturesWindowOpening(before,placeholder,q,day),placeholder,'0계약 행만 저장하면 새 근거를 기록하지 않는다');
+  const newPosition={...placeholder,positions:[{...placeholder.positions[0],contracts:1}]};
+  const initialized=trackFuturesWindowOpening(placeholder,newPosition,q,day);
+  assert.deepEqual(structuredClone(initialized.baselinePnlWindow.opening),{month:'2027-01',lots:{}});
+  assert.equal(initialized.baselinePnlWindow.preserveMonth,undefined,'후보 확정은 아직 #fpnl 월초 보정 반영이 아니다');
+  const disk=JSON.parse(JSON.stringify(capture(placeholder,initialized,day,q)));
+  externalData.planner({plans:[],futures:disk});
+  const edit={...disk,positions:[{...disk.positions[0],settlementPrice:1020}]};
+  const average=prepareFuturesWindowAverage(disk,edit,q,day);
+  assert.equal(average.next,edit,'다시 읽어도 신규 월물의 평균가를 정산 보정에 넣지 않는다');
+  const result=saveWindow(capture(disk,average.next,day,q),25000,ledger,day,q);
+  assert.equal(result.baselinePnlWindow.adjustment,undefined);
+  assert.deepEqual(structuredClone(result.baselinePnlWindow.opening.lots),{});
+  assert.equal(actual(result,q,day),30000);
+
+  const unproven=trackFuturesWindowOpening(placeholder,newPosition,null,at('2026-12-31T14:59:59Z'));
+  assert.equal(unproven,newPosition,'KST 월초 전에 기준 후보를 새로 기록하지 않는다');
 });

@@ -9573,3 +9573,38 @@ test('저장 보호: 명시적으로 닫고 다시 연 자동 감지 제외를 �
   await h.nodes.splitDismissConfirm.onclick();
   assert.equal(JSON.parse(diskPair(h)[0]).splitLog[0].actionId,h.ctx.pendingActions[1].id);
 });
+
+test('쌍 동기화는 정산·재시작 충돌의 실제 선택으로 버린 재시작만 보관한다',async t=>{
+  for(const both of [false,true])for(const reverse of [false,true])for(const keep of ['keepLocal','keepRemote'])await t.test(`${both} ${reverse} ${keep}`,async()=>{
+    const base=readPair(makeStorageSale());
+    const month='202701',oldEpoch='base-epoch';
+    const archived=id=>({id,archivedAt:'2027-01-02T01:00:00.000Z',rounds:[{line:'25일선',slot:0,executionPrice:1000,mergedMonth:month}]});
+    Object.assign(base[0].futures,{positions:[{month,contracts:2,settlementPrice:1000}],baselinePnl:5000,
+      baselinePnlWindow:{start:'2026-02',asOf:'2027-01-03',amount:5000,carry:0,averages:[[month,2,1000]]},
+      buyPlanEpoch:oldEpoch,buyPlanArchive:[archived(oldEpoch)]});
+    const restart=(pair,id)=>{const f=pair[0].futures;f.buyPlanEpoch=id;f.buyPlanArchive.push(archived(id));};
+    const restarted=structuredClone(base),other=structuredClone(base);
+    restart(restarted,'first-restart');
+    if(both)restart(other,'second-restart');
+    other[0].futures.baselinePnl=8000;
+    other[0].futures.baselinePnlWindow.amount=8000;
+    const [local,remote]=reverse?[other,restarted]:[restarted,other];
+    const [chosen,loser]=keep==='keepLocal'?[local,remote]:[remote,local];
+    const h=makeStorageSale(true,makeStorage({[plannerTradeKey]:JSON.stringify(local[0]),[assetTradeKey]:JSON.stringify(local[1])}));
+    const server=gitRecords(remote);
+    connectRecords(h,server,base);await pnl601Choose(h,keep);
+    const serverFuture=server.record(recordsFiles[0]).futures,localFuture=readPair(h)[0].futures;
+    for(const f of [serverFuture,localFuture])for(const key of ['baselinePnl','baselinePnlWindow','buyPlanEpoch','buyPlanArchive']){
+      assert.deepEqual(f[key],chosen[0].futures[key],key);
+    }
+    const note=runTrade(h,'futureBuyRestartNotice'),reason=runTrade(h,'futureBuyRestartBackupReason');
+    const backups=JSON.parse(h.storage.getItem('etf-planner-sync-recovery')||'[]').filter(item=>item.recoveryReason===reason);
+    if(loser[0].futures.buyPlanEpoch===oldEpoch){assert.deepEqual(backups,[]);assert.equal(note,'');}
+    else{
+      assert.equal(backups.length,1);
+      assert.equal(backups[0].futures.buyPlanEpoch,loser[0].futures.buyPlanEpoch);
+      assert.deepEqual(backups[0].futures.buyPlanArchive,loser[0].futures.buyPlanArchive);
+      assert.match(note,/새로 시작을 취소했습니다/);
+    }
+  });
+});

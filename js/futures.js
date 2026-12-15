@@ -41,7 +41,7 @@ function futurePositionFingerprint(f){
   const fill=x=>x?{contracts:x.contracts,price:x.price,targetPrice:x.targetPrice,execPrice:x.execPrice,month:x.month,settlementPrice:x.settlementPrice,legs:x.legs,manual:x.manual,done:x.done}:null;
   const completed=(f.levels||[]).flatMap((l,li)=>(l.tranches||[]).flatMap((t,ti)=>t.completed?[{li,ti,price:t.price,executionPrice:t.executionPrice,mergedMonth:t.mergedMonth,month:t.month}]:[]));
   const r=f.rebuy||{},buys=(r.stages||[]).flatMap((s,i)=>s.done?[{i,whole:fill(s)}]:s.buys?.some(Boolean)?[{i,buys:s.buys.map(fill)}]:[]);
-  return JSON.stringify({positions:f.positions,baselinePnl:f.baselinePnl,completed,buyPlanEpoch:f.buyPlanEpoch,buyPlanArchive:f.buyPlanArchive,cuts:(r.cuts||[]).map(fill),buys,returns:(r.returns||[]).filter(x=>x?.done).map(fill)});
+  return JSON.stringify({positions:f.positions,baselinePnl:f.baselinePnl,baselinePnlWindow:f.baselinePnlWindow,completed,buyPlanEpoch:f.buyPlanEpoch,buyPlanArchive:f.buyPlanArchive,cuts:(r.cuts||[]).map(fill),buys,returns:(r.returns||[]).filter(x=>x?.done).map(fill)});
 }
 function deleteFuturePosition(f,index){
   if(!Number.isInteger(index)||index<0||!f.positions[index])return null;
@@ -56,6 +56,15 @@ function restoreFuturePosition(f,record){
 }
 // 화면에서만 마지막 삭제를 기억한다. 저장·동기화 필드는 추가하지 않고 새로고침하면 비운다.
 let futurePositionUndo=null;
+// 삭제와 실행 취소는 이미 저장된 보유 행의 이동이다. 공통 저장이 성공하기 전에는
+// 화면 원본이나 실행 취소 기준을 확정하지 않는다.
+function writeFuturePositionDraft(f,change,input,fresh,done){
+  const before=JSON.stringify(f);
+  const current=()=>state.futures===f&&JSON.stringify(f)===before&&fresh();
+  let result;
+  try{result=save({...state,futures:change},input,current);}catch{done(false);return;}
+  if(result?.then)result.then(done,()=>done(false));else done(result);
+}
 function nextFuturePositionMonth(f,now=new Date()){
   let month=nearestMonth(f)||`${now.getFullYear()}${String(now.getMonth()+1).padStart(2,"0")}`;
   const used=new Set(f.positions.map(p=>String(p.month)));
@@ -65,7 +74,7 @@ function nextFuturePositionMonth(f,now=new Date()){
 function futurePositionUndoNotice(f){
   if(!futurePositionUndo)return "";
   const can=canRestoreFuturePosition(f,futurePositionUndo),p=futurePositionUndo.position;
-  return `<div class="future-position-undo" id="futurePositionUndoNotice" role="status"><p><b>${esc(p.month)} · ${esc(p.contracts)}계약</b> 보유를 삭제했습니다.</p><p class="hint">${can?"새로고침 전, 보유·체결 기록이 바뀌기 전까지 복구할 수 있습니다.":"보유·체결 기록이 변경되어 이 삭제는 실행 취소할 수 없습니다."}</p><div class="future-position-undo-actions"><button class="btn mini" id="undoFuturePosition" type="button"${can?"":" disabled"}>실행 취소</button><button class="btn mini ghost" id="dismissFuturePositionUndo" type="button">닫기</button></div></div>`;
+  return `<div class="future-position-undo" id="futurePositionUndoNotice" role="status"><p><b>${esc(p.month)} · ${esc(p.contracts)}계약</b> 보유를 삭제했습니다.</p><p class="hint">${can?"새로고침 전, 보유·체결 기록이 바뀌기 전까지 복구할 수 있습니다.":"보유·체결 기록이 변경되어 이 삭제는 실행 취소할 수 없습니다."}</p><div class="future-position-undo-actions"><button class="btn mini" id="undoFuturePosition" type="button"${can&&!futurePositionUndo.saving?"":" disabled"}>실행 취소</button><button class="btn mini ghost" id="dismissFuturePositionUndo" type="button">닫기</button></div><p class="future-position-error" id="futurePositionUndoError" role="alert"></p></div>`;
 }
 function openFuturePositionDelete(index){
   const f=state.futures,p=f.positions[index];if(!p)return;
@@ -77,9 +86,26 @@ function openFuturePositionDelete(index){
   const links=[buys?`매수 ${buys}회`:"",archivedBuys?`과거 보관 매수 ${archivedBuys}회`:"",cuts?`손절 ${cuts}회`:"",rebuys?`재매수 ${rebuys}회`:""].filter(Boolean).join(" · "),dialog=$("futurePositionDeleteDialog");
   dialog.innerHTML=`<div class="dialog-inner"><div class="dialog-head"><h2 id="futurePositionDeleteTitle">보유 월물을 삭제할까요?</h2></div><p class="sync-details"><b>${esc(month)} · ${esc(p.contracts)}계약</b>을 보유 수량·손익 계산에서 제외합니다.</p>${links?`<p class="warning">연결 기록: ${links}<br>완료·보관 매수와 손절·재매수 기록은 그대로 유지합니다.</p>`:""}<p class="hint">누적 정산손익은 바뀌지 않습니다. 삭제 후 실행 취소할 수 있지만 보유·체결 기록이 바뀌거나 새로고침하면 복구할 수 없습니다.</p><p class="future-position-error" id="futurePositionDeleteError" role="alert"></p><div class="dialog-foot"><button class="btn" id="cancelFuturePositionDelete" type="button" autofocus>취소</button><button class="btn danger" id="confirmFuturePositionDelete" type="button">보유 월물 삭제</button></div></div>`;
   $("cancelFuturePositionDelete").onclick=()=>dialog.close();
-  $("confirmFuturePositionDelete").onclick=()=>{
-    if(state.futures!==f||futurePositionFingerprint(f)!==before){$("futurePositionDeleteError").textContent="보유·체결 기록이 바뀌었습니다. 창을 닫고 다시 확인해 주세요.";$("confirmFuturePositionDelete").disabled=true;return;}
-    futurePositionUndo=deleteFuturePosition(f,index);save(undefined,"futures");dialog.close();renderFutures();$("undoFuturePosition")?.focus();
+  const confirmButton=$("confirmFuturePositionDelete");
+  confirmButton.onclick=()=>{
+    const error=$("futurePositionDeleteError");
+    if(state.futures!==f||futurePositionFingerprint(f)!==before){error.textContent="보유·체결 기록이 바뀌었습니다. 창을 닫고 다시 확인해 주세요.";confirmButton.disabled=true;return;}
+    const draft={...f,positions:[...f.positions]},record=deleteFuturePosition(draft,index);
+    if(!record)return;
+    const stored=parsePlanner(plannerLocalRaw())?.futures;
+    // 저장에 실패해 화면에만 남은 보유·체결은 복구할 월초 근거로 삼지 않는다.
+    if(stored&&futurePositionFingerprint(stored)===before)
+      record.opening=futuresDeletionOpeningProof(stored,record.position,futureBrokerPrices());
+    error.textContent="";confirmButton.disabled=true;
+    writeFuturePositionDraft(f,draft,"futures",()=>dialog.open&&$("confirmFuturePositionDelete")===confirmButton,saved=>{
+      if(saved!==true){error.textContent="보유 월물 삭제를 저장하지 못했습니다. 기록을 확인한 뒤 다시 시도해 주세요.";confirmButton.disabled=false;return;}
+      if(state.futures===draft){
+        // 이 삭제가 만든 월초 근거까지 정상 저장된 정확한 상태를 기준으로 삼는다.
+        record.after=futurePositionFingerprint(draft);
+        futurePositionUndo=record;
+      }
+      dialog.close();renderFutures();$("undoFuturePosition")?.focus();
+    });
   };
   dialog.showModal();
 }
@@ -90,14 +116,57 @@ function bindFuturePositions(){
     el.oninput=()=>{clear();if(el.dataset.key==="settlementPrice")moneyInputValidate(el);};
     el.onchange=()=>{
       if(el.dataset.key==="settlementPrice"&&!moneyInputValidate(el)){el.reportValidity();return;}
-      const result=futurePositionEdit(state.futures,Number(el.dataset.pos),el.dataset.key,el.dataset.key==="settlementPrice"?moneyInputNumber(el.value):el.value);
-      if(!result.ok){el.setAttribute("aria-invalid","true");el.setCustomValidity(result.error);$(el.getAttribute("aria-describedby")).textContent=result.error;return;}
+      const f=state.futures,i=Number(el.dataset.pos),key=el.dataset.key,isAverage=key==="settlementPrice";
+      // 정산 추적 중에는 저장에 실패한 월물·수량이 다음 평균가 입력의 보유 근거가 되면 안 된다.
+      const guarded=!!f.baselinePnlWindow;
+      const draft=guarded?{...f,positions:f.positions.map(p=>({...p}))}:f;
+      const fail=message=>{el.setAttribute("aria-invalid","true");el.setCustomValidity(message);$(el.getAttribute("aria-describedby")).textContent=message;};
+      const result=futurePositionEdit(draft,i,key,isAverage?moneyInputNumber(el.value):el.value);
+      if(!result.ok){fail(result.error);return;}
+      if(guarded){
+        const restore=message=>{
+          const value=state.futures.positions[i]?.[key];
+          el.value=isAverage?futureShown(value):String(value??"");
+          fail(message);
+        };
+        const prepared=isAverage?prepareFuturesWindowAverage(f,draft,futureBrokerPrices()):{next:draft};
+        if(prepared.error){restore(prepared.error);return;}
+        const evidence=JSON.stringify(f);
+        saveFutureBrokerDraft(prepared.next,()=>state.futures===f&&JSON.stringify(f)===evidence,
+          ()=>restore("보유 월물을 저장하지 못했습니다. 기록을 확인한 뒤 다시 입력해 주세요."));
+        return;
+      }
       clear();save(undefined,"futures");renderFutures();
     };
   });
   $$("[data-remove-pos]").forEach(b=>b.onclick=()=>openFuturePositionDelete(Number(b.dataset.removePos)));
-  if($("undoFuturePosition"))$("undoFuturePosition").onclick=()=>{if(!restoreFuturePosition(state.futures,futurePositionUndo)){renderFutures();return;}futurePositionUndo=null;save(undefined,"futures");renderFutures();$("futurePositions").open=true;$("addPosition").focus({preventScroll:true});};
+  if($("undoFuturePosition"))$("undoFuturePosition").onclick=undoFuturePositionDeletion;
   if($("dismissFuturePositionUndo"))$("dismissFuturePositionUndo").onclick=()=>{futurePositionUndo=null;renderFutures();};
+}
+function undoFuturePositionDeletion(){
+  const f=state.futures,record=futurePositionUndo;
+  if(!canRestoreFuturePosition(f,record)){renderFutures();return;}
+  if(record.saving)return;
+  const draft={...f,positions:[...f.positions]};
+  if(!restoreFuturePosition(draft,{...record,owner:draft}))return;
+  record.saving=true;$("undoFuturePosition").disabled=true;
+  const error=$("futurePositionUndoError");if(error)error.textContent="";
+  const input=record.opening?{futureDeletionOpening:record.opening}:"futures";
+  writeFuturePositionDraft(f,draft,input,()=>futurePositionUndo===record&&canRestoreFuturePosition(f,record),saved=>{
+    record.saving=false;
+    if(saved!==true){
+      if(futurePositionUndo===record){
+        const button=$("undoFuturePosition"),notice=$("futurePositionUndoError");
+        if(button)button.disabled=!canRestoreFuturePosition(state.futures,record);
+        if(notice)notice.textContent="보유 월물 복구를 저장하지 못했습니다. 기록을 확인한 뒤 다시 시도해 주세요.";
+      }
+      return;
+    }
+    if(futurePositionUndo===record)futurePositionUndo=null;
+    renderFutures();
+    const positions=$("futurePositions");if(positions)positions.open=true;
+    $("addPosition")?.focus({preventScroll:true});
+  });
 }
 function futurePositionAverageAfterAdd(pos,qty,price){
   const c=Number(pos?.contracts)||0;
@@ -402,6 +471,47 @@ function futureMonthPnlSetting(f,prices,now=Date.now()){
   if(!months.length)return "";
   return `<div class="future-month-pnl"><p class="hint">첫 거래일 자동 수집에 실패했습니다. 해당 월물의 첫 거래일 증권사 기준가 또는 전월 마지막 거래일 정산가를 입력하세요.</p>${months.map(m=>`<label class="field"><span>월초 정산가 입력 · ${esc(m)}</span><input data-month-settlement="${esc(m)}" type="text" inputmode="decimal" data-money data-money-min="0" data-money-max="1000000" data-money-step="any" value="${esc(moneyInputText(start?.settlements?.[m]))}"></label>`).join("")}</div>`;
 }
+const futureBrokerPrices=()=>typeof plannerPnlEvidence==="function"?plannerPnlEvidence():priceData;
+const futureBrokerLedger=()=>typeof assetStore==="object"?assetStore.doc?.ledger:null;
+function futureBrokerSameDay(f,amount,averages){
+  const previous=f.baselinePnlWindow,prices=rows=>JSON.stringify(rows.map(([month,,price])=>[month,price]).sort());
+  return !previous||!f.positions.some(p=>Number(p.contracts)>0)||amount===Number(futuresWindowDisplay(f))||
+    prices(averages)!==prices(previous.averages)||
+    confirm("단순평균가도 같은 날 값인가요? 증권사 실현손익과 보유 월물의 단순평균가가 같은 날 값인지 확인해 주세요.");
+}
+function editFutureBrokerPnl(f,value,input){
+  const restore=(message="")=>{
+    input.value=moneyInputText(futuresWindowDisplay(state.futures));input.setCustomValidity(message);
+    if(message)input.reportValidity();
+  };
+  if(!moneyInputValidate(input)){const error=input.validationMessage;restore(error);return false;}
+  const ledger=futureBrokerLedger(),prices=futureBrokerPrices();
+  const amount=moneyInputNumber(value)??0,prepared=prepareFuturesWindow(f,amount,ledger,prices);
+  if(prepared.missing){
+    const [year,month]=prepared.missing.split("-");
+    restore(`자산 월별 손익의 ${year}년 ${Number(month)}월 선물 손익을 먼저 넣어 주세요.`);return false;
+  }
+  if(prepared.error){restore(prepared.error);return false;}
+  if(!futureBrokerSameDay(f,amount,prepared.next.baselinePnlWindow.averages)){restore();return false;}
+  const expected=JSON.stringify(f),fresh=()=>state.futures===f&&JSON.stringify(f)===expected&&
+    futureBrokerLedger()===ledger&&futuresWindowRange(Date.now(),futureBrokerPrices()).asOf===prepared.next.baselinePnlWindow.asOf&&
+    (typeof assetStore!=="object"||typeof assetStore.tradeCurrent!=="function"||assetStore.tradeCurrent());
+  saveFutureBrokerDraft(prepared.next,fresh,restore);
+  return false; // onEdit의 두 번째 저장은 하지 않는다.
+}
+function saveFutureBrokerDraft(futures,fresh,failed){
+  const next={...state,futures};
+  const done=saved=>{
+    if(saved===true){if(!state.tab||state.tab==="futures")renderFutures();return;}
+    failed("정산손익을 저장하지 못했습니다. 기록을 확인한 뒤 다시 입력해 주세요.");
+  };
+  try{
+    externalData.planner(next);
+    const result=save(next,"futures",fresh);
+    if(result?.then)result.then(done,()=>done(false));else done(result);
+  }catch{done(false);}
+}
+
 function renderFutures(){
   const f=state.futures;refreshFutureBuyPrices(f);const s=futuresSummary(f),target=decimal.format(futureTargetOf(f)),near=nearestMonth(f),months=[...new Set(f.positions.map(p=>String(p.month)).filter(monthOk))].sort();
   const open=id=>$(id)?.open?' open':"",positionOpen=open("futurePositions"),archivePlans=futureArchivedBuyPlans(f);
@@ -414,7 +524,7 @@ function renderFutures(){
   const rollBody=`<div class="roll-est"><div class="roll-est-head"><label>스프레드<input id="frollSpread" type="text" inputmode="numeric" autocomplete="off" data-money data-money-step="any" value="${moneyInputText(shown(roll.spread))}" title="원월물 − 근월물 (원)">원</label><span>원월물 − 근월물</span></div>${years(`목표 ${target}원 기대수익 + 교체 이득`,roll.years,extraText)}${years(`확인 ${decimal.format(loss.price)}원 손익 + 교체 이득`,loss.years,y=>offsetText(y.offset))}</div>`;
   const rollHead=`<strong>월물교체 장기 예상</strong><span>스프레드 ${shown(roll.spread)}원 · 1년 ${roll.years[0].gain>0?"+":""}${money(roll.years[0].gain)}</span>`;
   const rollCard=desktop?`<section class="card future-roll" id="futureRollDetails"><div class="future-roll-head">${rollHead}</div>${rollBody}</section>`:`<details class="card future-roll" id="futureRollDetails"${open("futureRollDetails")}><summary class="future-roll-head">${rollHead}</summary>${rollBody}</details>`;
-  const positions=`<details class="card future-position-settings" id="futurePositions"${positionOpen}><summary><strong>보유·계산 기준</strong><span>${s.posContracts}계약${near?` · 근월물 ${esc(near)}`:""}</span></summary><div class="panel future-panel"><div class="inline-fields future-target-fields"><label class="field"><span>목표 환율</span><input id="ftarget" type="text" inputmode="decimal" autocomplete="off" data-money data-money-step="0.1" value="${esc(moneyInputText(futureTargetOf(f)))}"></label><label class="field"><span>누적 정산손익 (원)</span><input id="fpnl" type="text" inputmode="numeric" autocomplete="off" data-money data-money-step="any" value="${esc(moneyInputText(f.baselinePnl))}"></label><label class="field future-target-line"><span>목표 환율 기준</span>${futureTargetSelect(f,fe)}</label></div>${futureMarginSetting(f,priceData)}${futureMonthPnlSetting(f,typeof plannerEditPrices==="function"?plannerEditPrices():priceData)}<div class="future-panel-head" style="margin-top:18px"><h2>보유 월물</h2><button class="btn mini" id="addPosition" type="button">＋ 월물 추가</button></div><div class="positions">${f.positions.map((p,i)=>`<div class="position-row"><label>월물<input data-pos="${i}" data-key="month" value="${esc(p.month)}" inputmode="numeric" maxlength="6" required aria-describedby="futurePositionError${i}month"></label><label>계약 수<input data-pos="${i}" data-key="contracts" type="number" min="0" step="1" inputmode="numeric" required value="${esc(p.contracts)}" aria-describedby="futurePositionError${i}contracts"></label><label>단순평균가<input data-pos="${i}" data-key="settlementPrice" type="text" inputmode="decimal" autocomplete="off" data-money data-money-min="0" data-money-step="any" required value="${futureShown(p.settlementPrice)}" aria-describedby="futurePositionError${i}settlementPrice"></label><button class="remove" data-remove-pos="${i}" type="button" aria-label="${esc(p.month)} 보유 월물 삭제">삭제</button>${["month","contracts","settlementPrice"].map(key=>`<p class="future-position-error" id="futurePositionError${i}${key}" role="alert"></p>`).join("")}</div>`).join("")}</div></div></details>`;
+  const positions=`<details class="card future-position-settings" id="futurePositions"${positionOpen}><summary><strong>보유·계산 기준</strong><span>${s.posContracts}계약${near?` · 근월물 ${esc(near)}`:""}</span></summary><div class="panel future-panel"><div class="inline-fields future-target-fields"><label class="field"><span>목표 환율</span><input id="ftarget" type="text" inputmode="decimal" autocomplete="off" data-money data-money-step="0.1" value="${esc(moneyInputText(futureTargetOf(f)))}"></label><label class="field"><span>누적 정산손익 (원)</span><input id="fpnl" type="text" inputmode="numeric" autocomplete="off" data-money data-money-step="any" value="${esc(moneyInputText(futuresWindowDisplay(f)))}"></label><label class="field future-target-line"><span>목표 환율 기준</span>${futureTargetSelect(f,fe)}</label></div>${futureMarginSetting(f,priceData)}${futureMonthPnlSetting(f,typeof plannerEditPrices==="function"?plannerEditPrices():priceData)}<div class="future-panel-head" style="margin-top:18px"><h2>보유 월물</h2><button class="btn mini" id="addPosition" type="button">＋ 월물 추가</button></div><div class="positions">${f.positions.map((p,i)=>`<div class="position-row"><label>월물<input data-pos="${i}" data-key="month" value="${esc(p.month)}" inputmode="numeric" maxlength="6" required aria-describedby="futurePositionError${i}month"></label><label>계약 수<input data-pos="${i}" data-key="contracts" type="number" min="0" step="1" inputmode="numeric" required value="${esc(p.contracts)}" aria-describedby="futurePositionError${i}contracts"></label><label>단순평균가<input data-pos="${i}" data-key="settlementPrice" type="text" inputmode="decimal" autocomplete="off" data-money data-money-min="0" data-money-step="any" required value="${futureShown(p.settlementPrice)}" aria-describedby="futurePositionError${i}settlementPrice"></label><button class="remove" data-remove-pos="${i}" type="button" aria-label="${esc(p.month)} 보유 월물 삭제">삭제</button>${["month","contracts","settlementPrice"].map(key=>`<p class="future-position-error" id="futurePositionError${i}${key}" role="alert"></p>`).join("")}</div>`).join("")}</div></div></details>`;
   $("futuresView").innerHTML=`${restartNotice?`<div class="warning" id="futureBuyRestartNotice" role="status">${esc(restartNotice)}</div>`:""}<div class="future-top">${futureLadderHtml(f,fe)}${rollCard}</div>${futurePositionUndoNotice(f)}${positions}<div id="futureRebuyPanel" class="rebuy"></div>${s.legacyCount?`<div class="warning">월물 밖 매수 ${s.legacyCount}계약이 있습니다. 완료 회차를 펼쳐 체크를 풀고 월물을 지정한 뒤 다시 체크하면 보유 월물에 편입합니다. 이미 보유 월물에 직접 입력한 계약은 중복되지 않았는지 확인하세요.</div>`:""}${fe?priceWarning(fe,`달러선물 ${esc(near)}`):""}<datalist id="posMonths">${months.map(m=>`<option value="${m}">`).join("")}</datalist>${futureBuyTable(f)}${futureBuyArchiveCard(archivePlans,open("futureBuyArchive"))}<section class="card panel memo"><div class="memo-head"><h2>달러선물 메모</h2><span class="memo-count">${memoCount(f.note)}</span><button class="btn mini" id="fSave" type="button">저장</button></div><textarea id="fNote" maxlength="4000" aria-label="달러선물 메모">${esc(f.note||"")}</textarea></section>`;
   onEdit("[data-month-settlement]",(v,input)=>{
     if(!moneyInputValidate(input)){input.reportValidity();return false;}
@@ -432,7 +542,7 @@ function renderFutures(){
   $("editFuturePlan").onclick=openFuturePlanDialog;if($("startFuturePlan"))$("startFuturePlan").onclick=openFuturePlanDialog;
   const completedToggle=$("toggleCompletedFutureBuys");if(completedToggle)completedToggle.onclick=()=>{futureCompletedOpen=!futureCompletedOpen;$("futureBuyTable").classList.toggle("hide-completed",!futureCompletedOpen);completedToggle.setAttribute("aria-expanded",String(futureCompletedOpen));completedToggle.querySelector("[data-completed-action]").textContent=futureCompletedOpen?"접기":"펼치기";};
   $$("#futuresView input[data-money]").forEach(el=>moneyInputValidate(el));
-  onEdit("#ftarget",(v,el)=>{if(!moneyInputValidate(el)){el.reportValidity();return false;}v=moneyInputNumber(v);if(!(v>0))return false;f.targetPrice=v;delete f.targetLine;},renderFutures,()=>save(undefined,"futures"));onEdit("#fpnl",(v,el)=>{if(!moneyInputValidate(el)){el.reportValidity();return false;}f.baselinePnl=moneyInputNumber(v)??0;},renderFutures,()=>save(undefined,"futures"));
+  onEdit("#ftarget",(v,el)=>{if(!moneyInputValidate(el)){el.reportValidity();return false;}v=moneyInputNumber(v);if(!(v>0))return false;f.targetPrice=v;delete f.targetLine;},renderFutures,()=>save(undefined,"futures"));onEdit("#fpnl",(v,el)=>editFutureBrokerPnl(f,v,el));
   onEdit("#fmarginRate",(_v,el)=>setFutureMarginRate(f,el),renderFutures);
   const marginConfirm=$("fmarginConfirm");
   if(marginConfirm)marginConfirm.onclick=()=>{if(setFutureMarginRate(f,$("fmarginRate")))save(undefined,"futures");renderFutures();};

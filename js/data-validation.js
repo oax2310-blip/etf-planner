@@ -150,6 +150,48 @@ const externalData = (()=>{
   const futuresPnlMonth=v=>typeof v==="string"&&/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(v);
   const futuresPnlContract=v=>typeof v==="string"&&/^(?!0000)\d{4}(0[1-9]|1[0-2])$/.test(v);
   const futuresPnlPrice=v=>typeof v==="number"&&v>0&&v<=1000000;
+  const futuresWindowAmount=v=>typeof v==="number"&&Math.abs(v)<=Number.MAX_SAFE_INTEGER;
+  const futuresWindowMonth=v=>futuresPnlMonth(v)&&v>="1990-01";
+  const futuresWindowIndex=m=>Number(m.slice(0,4))*12+Number(m.slice(5))-1;
+  const futuresWindowEvidenceLimit=36;
+  function futuresWindowDay(v){
+    if(typeof v!=="string"||!/^(?:199\d|[2-9]\d{3})-\d\d-\d\d$/.test(v))return false;
+    const at=Date.parse(v+"T00:00:00Z");
+    return Number.isFinite(at)&&new Date(at).toISOString().slice(0,10)===v;
+  }
+  function futuresWindowFields(f){
+    const path="futures.baselinePnlWindow",w=f.baselinePnlWindow;
+    if(w===undefined)return;
+    record(w,path);
+    const {start,asOf,amount,carry,months,adjustment,averages,preserveMonth,opening}=w;
+    if(Object.keys(w).some(k=>!["start","asOf","amount","carry","months","adjustment","averages","preserveMonth","opening"].includes(k))||
+       !futuresWindowMonth(start)||!futuresWindowDay(asOf)||
+       futuresWindowIndex(new Date(Date.parse(asOf+"T00:00:00Z")+864e5).toISOString().slice(0,7))-futuresWindowIndex(start)!==11||
+       (preserveMonth!==undefined&&(preserveMonth!==true||new Date(Date.parse(asOf+"T00:00:00Z")+864e5).getUTCDate()!==1))||
+       ![amount,carry,f.baselinePnl].every(futuresWindowAmount)||!futuresWindowAmount(amount+carry)||
+       (adjustment!==undefined&&(!futuresWindowAmount(adjustment)||!futuresWindowAmount(f.baselinePnl-adjustment)))||
+       !Array.isArray(averages)||averages.length>250||averages.some(row=>!Array.isArray(row)||row.length!==3||
+         !futuresPnlContract(row[0])||!Number.isSafeInteger(row[1])||row[1]<1||!futuresWindowAmount(row[2])||row[2]<=0))fail(path);
+    if(opening!==undefined){
+      record(opening,path);
+      if(Object.keys(opening).some(k=>!["month","lots"].includes(k))||
+         !futuresWindowMonth(opening.month)||opening.month<=asOf.slice(0,7)||
+         (preserveMonth&&new Date(Date.parse(asOf+"T00:00:00Z")+864e5).toISOString().slice(0,7)!==opening.month))fail(path);
+      record(opening.lots,path);
+      const entries=Object.entries(opening.lots);
+      if(entries.length>250||entries.some(([m,row])=>!futuresPnlContract(m)||!Array.isArray(row)||row.length!==2||
+         !Number.isSafeInteger(row[0])||row[0]<0||!futuresWindowAmount(row[1])||preserveMonth&&row[1]!==0)||
+         !futuresWindowAmount(entries.reduce((sum,[,row])=>sum+row[1],0)))fail(path);
+    }
+    if(months!==undefined){
+      record(months,path);
+      const entries=Object.entries(months).sort(([a],[b])=>a.localeCompare(b));
+      if(!entries.length||entries.length>futuresWindowEvidenceLimit||entries.some(([m,value],i)=>
+        !futuresWindowMonth(m)||!futuresWindowAmount(value)||
+        futuresWindowIndex(start)-futuresWindowIndex(m)!==entries.length-i)||
+        (entries.length<futuresWindowEvidenceLimit&&entries.reduce((sum,[,value])=>sum+value,0)!==carry))fail(path);
+    }else if(carry!==0)fail(path);
+  }
   function futuresPnlRawValid(v){
     return object(v)&&typeof v.baselinePnl==="number"&&Math.abs(v.baselinePnl)<=Number.MAX_SAFE_INTEGER&&
       Array.isArray(v.lots)&&v.lots.length<=250&&v.lots.every(l=>object(l)&&
@@ -195,7 +237,7 @@ const externalData = (()=>{
       recordMap(p.fills,`${path}.fills`,trade);child(p,"auto",path);child(p,"notify",path,notify);child(p,"fullSell",path,(v,k)=>{numbers(v,["price"],k,0);strings(v,["condition"],k);}); // 이전 전액매도 기준가 입력(현재 화면에서 쓰지 않음) 기록 호환
       list(p.sellPriority,`${path}.sellPriority`,(v,k)=>{if(typeof v!=="string")fail(k);});
     });
-    const f=data.futures;child(f,"notify","futures",notify);futureBuyArchive(f);futuresPnlFields(f);
+    const f=data.futures;child(f,"notify","futures",notify);futureBuyArchive(f);futuresPnlFields(f);futuresWindowFields(f);
     if(f.marginRateRecord!==undefined&&!futureMarginRateValid(f.marginRateRecord))fail("futures.marginRateRecord");
     numbers(f,["targetPrice","baselinePnl","targetProfit","lossPrice","rollSpread"],"futures");strings(f,["note","targetLine"],"futures");
     records(f.positions,"futures.positions",(v,p)=>{trade(v,p);numbers(v,["contracts"],p,0);if(!absent(v.month)&&!["string","number"].includes(typeof v.month))fail(`${p}.month`);});
@@ -308,7 +350,7 @@ const externalData = (()=>{
     });
     return data;
   }
-  return {planner,assets,purchaseCompletion,futureMarginRateValid,futuresPnlMonth,futuresPnlContract,futuresPnlPrice,futuresPnlRawValid,futuresPnlFieldsValid};
+  return {planner,assets,purchaseCompletion,futureMarginRateValid,futuresWindowAmount,futuresWindowMonth,futuresWindowDay,futuresWindowIndex,futuresWindowEvidenceLimit,futuresPnlMonth,futuresPnlContract,futuresPnlPrice,futuresPnlRawValid,futuresPnlFieldsValid};
 })();
 // 백업·복구 파일 이름 날짜(Asia/Seoul 기준 YYYY-MM-DD, 해석할 수 없는 시각은 빈 문자열).
 function backupFileDay(at){

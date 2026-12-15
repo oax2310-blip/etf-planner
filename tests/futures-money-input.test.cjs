@@ -51,14 +51,14 @@ test('달러선물 카드의 환율·평균가·체결가·음수 금액은 숫�
     ['[data-key="settlementPrice"]',()=>r.f.positions[0].settlementPrice,'1354.91'],
     ['[data-tranche-price="0:0"]',()=>r.f.levels[0].tranches[0].price,'1354.91'],
     ['[data-future-exec="0:1"]',()=>r.f.levels[0].tranches[1].executionPrice,'1354.91'],
-    ['#fpnl',()=>r.f.baselinePnl,'-12345'],['#frollSpread',()=>r.f.rollSpread,'-1354.91']
+    ['#frollSpread',()=>r.f.rollSpread,'-1354.91']
   ]){
     const node=r.input(selector);assert.equal(node.hasAttribute('data-money'),true);
-    if(['#fpnl','#frollSpread'].includes(selector))assert.equal(node.inputMode,'numeric');
+    if(['#frollSpread'].includes(selector))assert.equal(node.inputMode,'numeric');
     r.type(node,raw);assert.equal(node.value,r.c.moneyInputText(raw));r.change(node);
     assert.equal(get(),Number(raw));assert.equal(typeof get(),'number');assert.match(r.input(selector).value,/,/);
     assert.equal(typeof r.saved().futures.targetPrice,'number');
-    rejected(r,selector,x=>r.change(x),['#ftarget','#fpnl','#frollSpread'].includes(selector)?['bad','1e3']:['-1','bad','1e3']);
+    rejected(r,selector,x=>r.change(x),['#ftarget','#frollSpread'].includes(selector)?['bad','1e3']:['-1','bad','1e3']);
   }
   // 0.1 단위의 기준은 최초 value이며, min이 없는 목표 환율에 기존 음수 제한을 새로 만들지 않는다.
   rejected(r,'#ftarget',x=>r.change(x),['1354.91']);
@@ -67,9 +67,9 @@ test('달러선물 카드의 환율·평균가·체결가·음수 금액은 숫�
 
 test('달러선물 빈 선택값은 삭제하고 누적 손익·미매수가는 0, 목표 환율은 기존값을 유지한다',()=>{
   const r=setup();r.f.lossPrice=1400;r.f.rollSpread=-0.5;r.c.renderFutures();
-  for(const selector of ['#flossPrice','#frollSpread','#fpnl','[data-tranche-price="0:0"]','#ftarget']){r.type(selector,'');r.change(selector);}
+  for(const selector of ['#flossPrice','#frollSpread','[data-tranche-price="0:0"]','#ftarget']){r.type(selector,'');r.change(selector);}
   assert.equal(Object.hasOwn(r.f,'lossPrice'),false);assert.equal(Object.hasOwn(r.f,'rollSpread'),false);
-  assert.equal(r.f.baselinePnl,0);assert.equal(r.f.levels[0].tranches[0].price,0);assert.equal(r.f.targetPrice,1480);
+  assert.equal(r.f.levels[0].tranches[0].price,0);assert.equal(r.f.targetPrice,1480);
 });
 
 test('달러선물 계획의 수동 기준가·자동 종료가는 숫자로 저장·재표시하고 숨긴 가격은 검사하지 않는다',()=>{
@@ -1582,4 +1582,167 @@ test('플래너에서 1% 미만 증거금률은 저장되고 재확인 후에도
   assert.equal(r.el('fmarginConfirm').hidden,true);
   assert.match(r.el('fmarginHint').textContent,warning);
   assert.doesNotMatch(r.el('fmarginHint').textContent,/정기조정/);
+});
+
+
+test('기존 #fpnl onEdit에서 원장 이월 · 누적에서 이월 뺀 표시 · 공백 안내와 원복',()=>{
+  const r=setup();let now=Date.parse('2026-12-30T03:00:00Z');
+  r.c.Date=class extends Date {static now(){return now;}};
+  const assetDoc={ledger:{years:[{year:2026,months:[]}]}};
+  r.c.assetStore={doc:assetDoc,tradeCurrent:()=>true};
+  r.c.renderFutures();
+  assert.equal(r.document.querySelector('#futureBrokerForm'),null);assert.equal(r.el('fpnl').value,'-12,345');
+  r.c.confirm=()=>{assert.fail('기존 기록의 첫 입력은 확인하지 않는다');};
+  r.type('#fpnl','500');r.change('#fpnl');
+  assert.equal(r.saved().futures.baselinePnl,500);assert.equal(r.el('fpnl').value,'500');
+  assert.equal(r.saved().futures.baselinePnlWindow.start,'2026-01');
+  now=Date.parse('2027-01-04T03:00:00Z');
+  const before=JSON.stringify(r.saved());
+  r.type('#fpnl','300');r.change('#fpnl');
+  assert.equal(JSON.stringify(r.saved()),before);assert.equal(r.el('fpnl').value,'500');
+  assert.match(r.el('fpnl').validationMessage,/자산 월별 손익의 2026년 1월 선물 손익/);
+  assetDoc.ledger.years[0].months=[{m:1,futures:200}];
+  const beforeLedger=JSON.stringify(assetDoc);
+  r.c.confirm=()=>true;
+  r.type('#fpnl','300');r.change('#fpnl');
+  assert.equal(r.saved().futures.baselinePnl,500);
+  assert.equal(r.saved().futures.baselinePnlWindow.carry,200);
+  assert.equal(r.el('fpnl').value,'300');assert.equal(JSON.stringify(assetDoc),beforeLedger);
+});
+test('지난 #fpnl 저장 이후 단순평균가가 그대로면 확인, 취소·기기 실패 때 기존 입력값 복원',()=>{
+  const r=setup();
+  r.c.Date=class extends Date {static now(){return Date.parse('2027-01-04T03:00:00Z');}};
+  r.c.renderFutures();const put=v=>{r.type('#fpnl',v);r.change('#fpnl');};
+  put('500');const saved=JSON.stringify(r.saved());
+  let confirms=0;r.c.confirm=msg=>{assert.match(msg,/단순평균가도 같은 날/);confirms++;return false;};
+  put('600');assert.equal(confirms,1);assert.equal(JSON.stringify(r.saved()),saved);assert.equal(r.el('fpnl').value,'500');
+  r.type('[data-key="settlementPrice"]','1358.5');r.change('[data-key="settlementPrice"]');
+  const before=JSON.stringify(r.saved()),save=r.c.save;r.c.save=()=>false;
+  put('600');assert.equal(confirms,1);assert.equal(JSON.stringify(r.saved()),before);
+  assert.match(r.el('fpnl').validationMessage,/정산손익을 저장하지 못했습니다/);
+  r.c.save=save;put('600');
+  assert.equal(r.saved().futures.baselinePnl,600);assert.equal(r.saved().futures.baselinePnlWindow.averages[0][2],1358.5);assert.equal(confirms,1);
+  put('700');assert.equal(confirms,2);assert.equal(r.el('fpnl').value,'600');
+  r.change('[data-key="contracts"]','7');put('700');assert.equal(confirms,3,'수량만 바뀌어도 같은 날 평균가 확인');
+});
+
+test('월초 기존 onEdit 양쪽 순서에서 같은 최종 보유·누적이면 이번 달 손익도 같다',()=>{
+  const t=Date.parse('2027-01-01T04:00:00Z'),out=[];
+  const q={updatedAt:'2027-01-01T04:00:00Z',futures:{'202701':{kind:'달러선물',asOf:'2027-01-01',close:1023,ma:{}}},
+    usdFuturesCalendar:{days:{'2026-12-30':true,'2026-12-31':false,'2027-01-01':true}},
+    usdFuturesSettlements:{'2026-12-30':{'202701':1020}}};
+  for(const first of ['average','pnl']){
+    const f={...future(),baselinePnl:33000,positions:[{month:'202701',contracts:3,settlementPrice:1010}],levels:[],
+      marginRateRecord:[5,'2027-01-01T00:00:00.000Z'],
+      baselinePnlWindow:{start:'2026-01',asOf:'2026-12-29',amount:33000,carry:0,averages:[['202701',3,1010]]}};
+    const r=setup(f,etf(),q);
+    r.c.Date=class extends Date {static now(){return t;}};
+    r.c.assetStore={doc:{ledger:{years:[{year:2026,months:[{m:1,futures:8000}]}]}},tradeCurrent:()=>true};
+    f.monthPnlCheck={month:'2026-12',raw:r.c.futuresPnlRaw(f)};
+    const baseSave=r.c.save;
+    r.savedMaybe=JSON.parse(JSON.stringify(f));
+    r.c.save=(next=r.c.state)=>{
+      const before=r.savedMaybe??JSON.parse(JSON.stringify(f));
+      const saved=baseSave({...next,futures:r.c.futuresPnlCapture(before,next.futures,t,q)});
+      if(saved)r.savedMaybe=JSON.parse(JSON.stringify(r.c.state.futures));return saved;
+    };
+    const save=r.c.save;
+    r.c.renderFutures();
+    const pnl=(value='325000')=>{r.type('#fpnl',value);r.change('#fpnl');};
+    const average=()=>{r.type('[data-key="settlementPrice"]','1020');r.change('[data-key="settlementPrice"]');};
+    if(first==='pnl'){
+      r.c.confirm=()=>false;pnl();assert.equal(r.c.state.futures.baselinePnl,33000);assert.equal(r.el('fpnl').value,'33,000');
+      r.c.confirm=()=>true;pnl();
+      const provisional=JSON.stringify(r.c.state);
+      r.c.save=()=>false;average();assert.equal(JSON.stringify(r.c.state),provisional);
+      assert.equal(r.input('[data-key="settlementPrice"]').value,'1,010');
+      r.c.save=save;average();
+    }else{
+      average();r.c.save=()=>false;pnl();
+      assert.equal(r.c.state.futures.baselinePnl,33000);assert.equal(r.el('fpnl').value,'33,000');
+      r.c.save=save;pnl();
+    }
+    const next=r.c.state.futures;
+    assert.equal(next.baselinePnl,333000);assert.equal(next.positions[0].settlementPrice,1020);
+    out.push(r.c.futuresMarginContribution(next,q,t).profit);
+    // 이미 보정한 평균가를 같은 기준일 손익 재입력 때 다시 빼지 않는다.
+    pnl('325001');assert.equal(r.c.futuresMarginContribution(r.c.state.futures,q,t).profit,90000);
+  }
+  assert.deepEqual(out,[90000,90000]);
+});
+
+test('월초 새 월물의 평균가·수량 입력 순서에서 기존 #fpnl 보정이 섞이지 않는다',()=>{
+  const t=Date.parse('2027-01-01T04:00:00Z'),q={updatedAt:'2027-01-01T04:00:00Z',
+    futures:{'202701':{kind:'달러선물',asOf:'2027-01-01',close:1023,ma:{}},'202702':{kind:'달러선물',asOf:'2027-01-01',close:1023,ma:{}}},
+    usdFuturesCalendar:{days:{'2026-12-30':true,'2026-12-31':false,'2027-01-01':true}},
+    usdFuturesSettlements:{'2026-12-30':{'202701':1020,'202702':1020}}};
+  for(const timing of ['입력 전','입력 후'])for(const order of [['contracts','settlementPrice'],['settlementPrice','contracts']]){
+    const f={...future(),baselinePnl:33000,positions:[{month:'202701',contracts:3,settlementPrice:1010}],levels:[],
+      marginRateRecord:[5,'2027-01-01T00:00:00.000Z'],
+      baselinePnlWindow:{start:'2026-01',asOf:'2026-12-29',amount:33000,carry:0,averages:[['202701',3,1010]]}};
+    const r=setup(f,etf(),q);r.c.Date=class extends Date {static now(){return t;}};
+    r.c.assetStore={doc:{ledger:{years:[{year:2026,months:[{m:1,futures:8000}]}]}},tradeCurrent:()=>true};
+    f.monthPnlCheck={month:'2026-12',raw:r.c.futuresPnlRaw(f)};
+    const save=r.c.save;let before=plain(f);
+    r.c.save=(next=r.c.state)=>{
+      const tracked=r.c.trackFuturesWindowOpening(before,next.futures,q,t);
+      const ok=save({...next,futures:r.c.futuresPnlCapture(before,tracked,t,q)});
+      if(ok)before=plain(r.c.state.futures);return ok;
+    };
+    const change=(sel,v)=>{r.type(sel,v);r.change(sel);};
+    const settle=()=>{change('[data-pos="0"][data-key="settlementPrice"]','1020');change('#fpnl','325000');};
+    r.c.renderFutures();
+    if(timing==='입력 후')settle();
+    r.el('addPosition').onclick();
+    if(timing==='입력 전'&&order[0]==='contracts'){
+      const persist=r.c.save,before=plain(r.saved());
+      r.c.save=()=>false;
+      for(const [key,value,expected] of [['month','202703','202702'],['contracts','1','0']]){
+        const sel=`[data-pos="1"][data-key="${key}"]`;
+        change(sel,value);
+        assert.equal(r.input(sel).value,expected,'쓰기 실패 후 입력 원복');
+        assert.match(r.input(sel).validationMessage,/보유 월물을 저장하지 못했습니다/);
+        assert.deepEqual(plain(r.c.state),before,'저장 실패로 월초 보유 근거가 오염되면 안 된다');
+        assert.deepEqual(r.saved(),before);
+      }
+      r.c.save=persist;
+    }
+    for(const key of order)change(`[data-pos="1"][data-key="${key}"]`,key==='contracts'?'1':'1020');
+    if(timing==='입력 전')settle();
+    assert.equal(r.c.state.futures.positions[1].contracts,1);
+    assert.equal(r.c.state.futures.baselinePnl,333000);
+    assert.equal(r.c.futuresMarginContribution(r.c.state.futures,q,t).profit,120000,`#fpnl ${timing}: ${order.join(' → ')}`);
+    assert.deepEqual(r.saved().futures.baselinePnlWindow.opening.lots,{'202701':[3,0]});
+  }
+});
+
+test('월초 체결가 정정은 편입 월물만 건드리고 독립 월물의 정산 평균가 보정은 유지한다',()=>{
+  const t=Date.parse('2027-01-01T04:00:00Z'),q={updatedAt:new Date(t).toISOString(),
+    futures:Object.fromEntries(['202701','202702'].map(m=>[m,{kind:'달러선물',asOf:'2027-01-01',close:1023,ma:{}}])),
+    usdFuturesCalendar:{days:{'2026-12-30':true,'2026-12-31':false,'2027-01-01':true}},
+    usdFuturesSettlements:{'2026-12-30':{'202701':1020,'202702':1020}}};
+  const f={...future(),baselinePnl:33000,positions:[{month:'202701',contracts:3,settlementPrice:1010},{month:'202702',contracts:2,settlementPrice:1010}],
+    levels:[{label:'가상 기준',price:1010,contracts:1,tranches:[{price:1010,completed:true,executionPrice:1010,month:'202701',mergedMonth:'202701'}]}],
+    marginRateRecord:[5,'2027-01-01T00:00:00.000Z'],
+    baselinePnlWindow:{start:'2026-01',asOf:'2026-12-29',amount:33000,carry:0,averages:[['202701',3,1010],['202702',2,1010]]}};
+  const r=setup(f,etf(),q);r.c.Date=class extends Date {static now(){return t;}};
+  r.c.assetStore={doc:{ledger:{years:[{year:2026,months:[{m:1,futures:8000}]}]}},tradeCurrent:()=>true};
+  f.monthPnlCheck={month:'2026-12',raw:r.c.futuresPnlRaw(f)};
+  const save=r.c.save;let before=plain(f);
+  r.c.save=(next=r.c.state)=>{
+    const tracked=r.c.trackFuturesWindowOpening(before,next.futures,q,t);
+    const ok=save({...next,futures:r.c.futuresPnlCapture(before,tracked,t,q)});
+    if(ok)before=plain(r.c.state.futures);return ok;
+  };
+  const change=(sel,v)=>{r.type(sel,v);r.change(sel);};
+  r.c.renderFutures();
+  change('#fpnl','25000');
+  change('[data-future-exec="0:0"]','1013');
+  change('[data-pos="1"][data-key="settlementPrice"]','1020');
+  change('#fpnl','225000');
+  const result=r.saved().futures;
+  assert.deepEqual(result.positions.map(p=>p.settlementPrice),[1011,1020]);
+  assert.equal(result.baselinePnl,233000);
+  assert.equal(r.c.futuresMarginContribution(result,q,t).profit,120000);
+  assert.deepEqual(result.baselinePnlWindow.opening.lots,{'202701':[0,0],'202702':[2,0]});
 });
