@@ -9756,3 +9756,100 @@ test('쌍 동기화는 정산·재시작 충돌의 실제 선택으로 버린 �
     }
   });
 });
+
+function subsectionFixture(){
+  const h=makePlanHarness({realStorage:true,alloc:testAllocation([testAsset('one','111111',10)])});
+  const pair=readPair(h),g=pair[1].allocation.groups[0];
+  g.sections=[{name:'빈 분류',target:25,note:'합성 설정'},{name:'다른 분류',target:15},{name:'보유 분류'}];
+  g.items[0].section='보유 분류';
+  return pair;
+}
+const subsectionGroup=pair=>pair[1].allocation.groups[0];
+
+test('소분류 삭제 3방향 병합: 무관한 설정 수정과 삭제를 합치고, 새 종목이나 같은 설정 수정은 보호한다',async()=>{
+  for(const path of ['assets','planner'])for(const mode of ['untouched','other-edit','same-edit','new-item','move-item'])for(const reverse of [false,true]){
+    const base=subsectionFixture(),deleted=plain(base),other=plain(base);
+    deleted[1].allocation.savedAt='2026-12-02T00:00:00Z';
+    subsectionGroup(deleted).sections.shift();
+    const rg=subsectionGroup(other);
+    if(mode==='other-edit')rg.sections[1].target=30;
+    if(mode==='same-edit')rg.sections[0].target=31;
+    if(mode==='new-item')rg.items.push({...testAsset('two','069500',4),section:'빈 분류'});
+    if(mode==='move-item')rg.items[0].section='빈 분류';
+    const [left,right]=reverse?[other,deleted]:[deleted,other];
+    const setup=ctx=>vm.runInContext(loadFile('purchase-history.js'),ctx);
+    let server;
+    if(path==='assets'){
+      const r=await syncAssetOnly(left,right,base,setup);
+      assert.equal(r.status.state,'done',mode);server=r.server;
+    }else{
+      const r=await syncTradePair(left,base,h=>setup(h.ctx),right);
+      assert.doesNotMatch(r.h.nodes.syncStatus.textContent,/보류/,mode);server=r.server;
+    }
+    const saved=subsectionGroup(recordsFiles.map(server.record)),target=saved.sections.find(s=>s.name==='빈 분류');
+    assert.equal(saved.sections.find(s=>s.name==='다른 분류').target,mode==='other-edit'?30:15,mode);
+    assert.equal(target?.target,mode==='same-edit'?31:['new-item','move-item'].includes(mode)?25:undefined,mode);
+    if(['new-item','move-item'].includes(mode)){
+      assert.ok(saved.items.some(i=>i.section==='빈 분류'),mode);
+      assert.equal(target.note,'합성 설정');
+    }
+  }
+});
+
+test('소분류 저장 직전 원격 종목이 있으면 쓰기 없이 거절하며 정상 삭제는 로컬에만 먼저 저장한다',async()=>{
+  for(const occupied of [true,false]){
+    const base=subsectionFixture(),remote=plain(base),initial=subsectionGroup(base);
+    if(occupied)subsectionGroup(remote).items[0].section='빈 분류';
+    const h=makeStorageSale(true,makeStorage({[plannerTradeKey]:JSON.stringify(base[0]),[assetTradeKey]:JSON.stringify(base[1])}));
+    const server=gitRecords(remote);connectRecords(h,server,base);
+    vm.runInContext(loadFile('purchase-history.js'),h.ctx);
+    h.ctx.groupId=initial.id;
+    const save=()=>vm.runInContext(`assetStore.saveGroupSectionEdit(groupId,["빈 분류"],a=>{
+      a.groups[0].sections.shift();return assetStore.saveSection("allocation");
+    },()=>true)`,h.ctx);
+    if(occupied){
+      await assert.rejects(save,/다른 기기.*저장하지 않았습니다/);
+      assert.deepEqual(readPair(h)[1],base[1]);
+    }else{
+      assert.equal(await save(),true);
+      assert.equal(subsectionGroup(readPair(h)).sections.some(s=>s.name==='빈 분류'),false);
+    }
+    assert.equal(server.published.length,0,'검증 요청은 원격에 쓰지 않는다');
+    assert.ok(server.requests.every(r=>r.method==='GET'));
+  }
+});
+
+test('소분류 사전 확인은 groups 또는 items가 비어 있는 옛 원격 기록도 허용한다',async()=>{
+  for(const sparse of ['groups','items']){
+    const base=subsectionFixture(),remote=plain(base);
+    if(sparse==='groups')delete remote[1].allocation.groups;
+    else delete subsectionGroup(remote).items;
+    const h=makeStorageSale(true,makeStorage({[plannerTradeKey]:JSON.stringify(base[0]),[assetTradeKey]:JSON.stringify(base[1])}));
+    const server=gitRecords(remote);connectRecords(h,server,base);
+    h.ctx.groupId=subsectionGroup(base).id;
+    assert.equal(await vm.runInContext(`assetStore.saveGroupSectionEdit(groupId,["빈 분류"],a=>{
+      a.groups[0].sections.shift();return assetStore.saveSection("allocation");
+    },()=>true)`,h.ctx),true,sparse);
+    assert.equal(server.published.length,0);
+    assert.equal(subsectionGroup(readPair(h)).sections.some(s=>s.name==='빈 분류'),false);
+  }
+});
+
+test('소분류 저장이 잠금을 기다리는 동안 연결이 바뀌면 기기 기록도 바꾸지 않는다',async()=>{
+  const base=subsectionFixture();
+  const h=makeStorageSale(true,makeStorage({[plannerTradeKey]:JSON.stringify(base[0]),[assetTradeKey]:JSON.stringify(base[1])}));
+  const server=gitRecords(base);connectRecords(h,server,base);
+  h.ctx.groupId=subsectionGroup(base).id;
+  const original=h.storage.locks.request.bind(h.storage.locks);
+  h.storage.locks.request=(name,options,callback)=>{
+    // 원격 조회의 일반 run과 달리 기기 쓰기의 saveWhenReady는 ifAvailable을 사용한다.
+    if(name===journalTradeKey&&options?.ifAvailable)h.storage.setItem('etf-planner-data-repo','owner/new-repo');
+    return original(name,options,callback);
+  };
+  const saved=await vm.runInContext(`assetStore.saveGroupSectionEdit(groupId,["빈 분류"],a=>{
+    a.groups[0].sections.shift();return assetStore.saveSection("allocation");
+  },()=>true)`,h.ctx);
+  assert.equal(saved,false);
+  assert.deepEqual(readPair(h)[1],base[1]);
+  assert.equal(server.published.length,0);
+});

@@ -865,12 +865,41 @@ function openGroup(id){
     const t=targets.section(g.id,n), cid=sectionClassId(a,g,n), picked=cid&&cid!==g.classId?cid:"";
     return {name:n,target:t.target,linked:t.linked,targetText:String(t.target??""),classId:picked,userClassPicked:false,allowFollowAfterWarn:false,warnedDeleted:false,clearedValue:makeSentinel("cleared"),deletedValue:makeSentinel("deleted")};
   });
-  el("sectionTargets").innerHTML=names.length?`<span>소분류 목표 비중 (%) · 투자구성 분류</span>${initialSections.map((s,i)=>`<div class="sub-target"><label class="sub-target-name"><span data-sec-label="${i}">${escA(s.name)}${s.linked?" · 종목 합산":""}</span><input data-sec="${i}" type="number" min="0" max="100" step="any" inputmode="decimal" value="${s.target??""}"${s.linked?" disabled":""} aria-label="${escA(s.name)} 목표 비중 (%)"></label><label class="sub-target-class"><span>투자구성 분류</span><select data-sec-class="${i}" aria-label="${escA(s.name)} 투자구성 분류">${secOptions(s.classId)}</select></label></div>`).join("")}`:"";
+  const removedSections=new Set(), groupDialog=dlg("groupDialog");
+  let savingSections=false;
+  const hasSectionItems=(group,name)=>group?.items.some(it=>it.section===name);
+  const sectionDeleteHint="종목의 소분류를 먼저 바꾸세요.";
+  el("sectionTargets").innerHTML=names.length?`<span>소분류 목표 비중 (%) · 투자구성 분류</span>${initialSections.map((s,i)=>`<div class="sub-target" data-sec-row="${i}"><label class="sub-target-name"><span data-sec-label="${i}">${escA(s.name)}${s.linked?" · 종목 합산":""}</span><input data-sec="${i}" type="number" min="0" max="100" step="any" inputmode="decimal" value="${s.target??""}"${s.linked?" disabled":""} aria-label="${escA(s.name)} 목표 비중 (%)"></label><label class="sub-target-class"><span>투자구성 분류</span><select data-sec-class="${i}" aria-label="${escA(s.name)} 투자구성 분류">${secOptions(s.classId)}</select></label><div class="sub-target-actions"><small data-sec-remove-hint="${i}" id="groupSecRemoveHint${i}" aria-live="polite">${hasSectionItems(g,s.name)?sectionDeleteHint:""}</small><button class="btn mini ghost" type="button" data-sec-remove="${i}" aria-label="${escA(s.name)} 삭제" aria-describedby="groupSecRemoveHint${i}" aria-pressed="false"${hasSectionItems(g,s.name)?" disabled":""}>삭제</button></div></div>`).join("")}`:"";
   initialSections.forEach((s,i)=>{
     const input=f.querySelector(`[data-sec="${i}"]`), select=f.querySelector(`[data-sec-class="${i}"]`), label=f.querySelector(`[data-sec-label="${i}"]`);
     if(input){input.value=s.targetText;input.disabled=s.linked;}
     if(select){select.innerHTML=secOptions(s.classId);select.value=s.classId;}
     if(label)label.textContent=`${s.name}${s.linked?" · 종목 합산":""}`;
+  });
+  const paintSectionRemoval=(i,group)=>{
+    const name=names[i], checked=removedSections.has(name), occupied=hasSectionItems(group,name);
+    const button=f.querySelector(`[data-sec-remove="${i}"]`), hint=f.querySelector(`[data-sec-remove-hint="${i}"]`);
+    const input=f.querySelector(`[data-sec="${i}"]`), select=f.querySelector(`[data-sec-class="${i}"]`);
+    if(button){
+      button.disabled=!!occupied&&!checked;
+      button.textContent=checked?"삭제 취소":"삭제";
+      button.setAttribute("aria-label",`${name} ${button.textContent}`);
+      button.setAttribute("aria-pressed",String(checked));
+    }
+    if(hint)hint.textContent=checked?"저장하면 삭제됩니다.":occupied?sectionDeleteHint:"";
+    if(input)input.disabled=checked||initialSections[i].linked;
+    if(select)select.disabled=checked;
+    f.querySelector(`[data-sec-row="${i}"]`)?.classList?.toggle("pending-removal",checked);
+  };
+  names.forEach((name,i)=>{
+    const button=f.querySelector(`[data-sec-remove="${i}"]`);
+    if(!button)return;
+    paintSectionRemoval(i,g);
+    button.onclick=()=>{
+      if(savingSections||button.disabled)return;
+      if(removedSections.has(name))removedSections.delete(name);else removedSections.add(name);
+      paintSectionRemoval(i,doc.allocation?.groups.find(x=>x.id===id));
+    };
   });
   const refreshClassSelects=(alloc,groupCid,sectionCids,warnedDeleted=new Set())=>{
     const prevTempId=tempChina?.id, built=buildClasses(alloc);
@@ -967,11 +996,20 @@ function openGroup(id){
     const result=keepBuyPlans(a,removed);if(result.blocked)return;
     a.groups=a.groups.filter(x=>x!==g); saveSection("allocation"); dlg("groupDialog").close(); render();
   };
-  f.onsubmit=e=>{
+  f.inert=false;
+  const submitGroup=f.onsubmit=e=>{
     e.preventDefault();
+    if(savingSections)return;
     const a=allocationForWrite(), g=id?a?.groups.find(x=>x.id===id):null;
     if(id&&!g){alert("이 그룹이 삭제되어 저장하지 않았습니다. 입력한 내용은 이 창에서 확인할 수 있습니다.");return;}
     if(!a){alert("자산 배분 기록이 삭제되어 저장하지 않았습니다.");return;}
+    // 창을 연 뒤 이 소분류에 종목이 연결된 경우 그룹 전체를 저장하지 않는다.
+    const occupied=[...removedSections].filter(name=>hasSectionItems(g,name));
+    if(occupied.length){
+      for(const name of occupied){removedSections.delete(name);paintSectionRemoval(names.indexOf(name),g);}
+      alert("다른 화면에서 종목이 추가되어 저장하지 않았습니다. "+sectionDeleteHint);
+      return;
+    }
     // 창을 열 때 있던 분류가 그사이 삭제됐으면 그룹·분류·소분류를 바꾸기 전에 저장을 막는다(미리 만든 임시 해외·중국만 예외).
     // 막은 뒤에는 최신 분류 목록으로 선택지를 다시 채우고, 지워진 분류를 골랐던 칸만 비운다. 기존 id의 앞뒤 공백은 그대로 비교·저장한다.
     const currentClasses=allocationClassList(a), groupCid=String(f.classId.value??"");
@@ -993,10 +1031,10 @@ function openGroup(id){
       if(!hasLatest&&init.allowFollowAfterWarn&&raw==="")return false;
       return init.userClassPicked||raw!==init.classId;
     };
-    const secChanged=i=>targetChanged(i)||classChanged(i);
+    const secChanged=i=>!removedSections.has(names[i])&&(targetChanged(i)||classChanged(i));
     const deletedSections=names.filter((n,i)=>!latestSectionNames.has(n)&&secChanged(i));
-    const revivedSections=names.filter((n,i)=>latestSectionNames.has(n)&&(initialSections[i].warnedDeleted||sectionCids[i]===initialSections[i].deletedValue));
-    const activeSectionCids=sectionCids.filter((cid,i)=>latestSectionNames.has(names[i])&&cid!==initialSections[i].clearedValue&&cid!==initialSections[i].deletedValue);
+    const revivedSections=names.filter((n,i)=>!removedSections.has(n)&&latestSectionNames.has(n)&&(initialSections[i].warnedDeleted||sectionCids[i]===initialSections[i].deletedValue));
+    const activeSectionCids=sectionCids.filter((cid,i)=>!removedSections.has(names[i])&&latestSectionNames.has(names[i])&&cid!==initialSections[i].clearedValue&&cid!==initialSections[i].deletedValue);
     const deleted=[];
     for(const cid of [effectiveGroupCid,...activeSectionCids]){
       if(!cid||cid===tempChina?.id||currentClasses.some(x=>x.id===cid)||deleted.some(x=>x.id===cid))continue;
@@ -1027,19 +1065,20 @@ function openGroup(id){
       return;
     }
     const resolveClassId=cid=>tempChina&&cid===tempChina.id?(existingChina?.id||tempChina.id):cid;
+    const nextClasses=a.classes.map(c=>({...c}));
     const ensureClass=cid=>{
-      const c=currentClasses.find(x=>x.id===cid)||(tempChina&&!existingChina&&cid===tempChina.id?tempChina:null), stored=a.classes.find(x=>x.id===cid);
-      if(c){if(stored)Object.assign(stored,c);else a.classes.push(c);}
+      const c=currentClasses.find(x=>x.id===cid)||(tempChina&&!existingChina&&cid===tempChina.id?tempChina:null), stored=nextClasses.find(x=>x.id===cid);
+      if(c){if(stored)Object.assign(stored,c);else nextClasses.push(c);}
     };
-    const t=g||{id:newId(),items:[]};
+    const t=g?{...g}:{id:newId(),items:[]};
     t.name=f.name.value.trim()||"이름 없음"; t.classId=resolveClassId(effectiveGroupCid); if(!f.target.disabled)setNum(t,"target",f.target.value); setText(t,"note",f.note.value);
     ensureClass(t.classId);
-    if(names.length){
-      // 창에 없던 소분류는 방금 읽은 기록에서 그대로 가져오고, 이미 없어진 소분류는 다시 만들지 않는다.
+    if(g){
+      // 창에 없던 소분류 설정은 방금 읽은 기록에서 그대로 가져오고, 이미 없어진 소분류는 다시 만들지 않는다.
       // 사용자가 소분류 목표·분류를 고치지 않았으면 다른 탭이 저장한 최신 목표·분류를 유지한다.
       const old=t.sections||[], currentNames=[...new Set([...old.map(s=>s.name),...names.filter(n=>latestSectionNames.has(n))])];
       if(currentNames.length){
-        t.sections=currentNames.map(n=>{
+        t.sections=currentNames.filter(n=>!removedSections.has(n)).map(n=>{
           const i=names.indexOf(n), prev=old.find(x=>x.name===n);
           if(i<0)return prev;
           const o={...prev,name:n}, input=f.querySelector(`[data-sec="${i}"]`), rawCid=sectionCids[i], touchedClass=classChanged(i);
@@ -1050,10 +1089,29 @@ function openGroup(id){
           if(!input.disabled&&targetChanged(i))setNum(o,"target",input.value);
           if(cid&&cid!==t.classId&&(currentClasses.some(x=>x.id===cid)||tempChina&&!existingChina&&cid===tempChina.id)){ensureClass(cid);o.classId=cid;}else delete o.classId;
           return o;
-        });
-      }else delete t.sections;
+        }).filter(s=>hasSectionItems(t,s.name)||s.target!=null||!!s.classId||!!s.note);
+      }
+      if(!t.sections?.length)delete t.sections;
     }
-    if(!g) a.groups.push(t); saveSection("allocation"); dlg("groupDialog").close(); render();
+    const removals=(g?.sections||[]).filter(s=>!t.sections?.some(next=>next.name===s.name)).map(s=>s.name);
+    const apply=alloc=>{
+      alloc.classes=nextClasses;
+      if(g){
+        const current=alloc.groups.find(x=>x.id===id);
+        const {items,...settings}=t;
+        Object.assign(current,settings);if(!settings.sections)delete current.sections;
+      }else alloc.groups.push(t);
+      return saveSection("allocation")!==false;
+    };
+    const finish=()=>{groupDialog.close();render();};
+    if(!removals.length||!assetStore.saveGroupSectionEdit){apply(a);finish();return;}
+    // 원격 읽기를 기다리는 동안 다른 버튼이나 입력이 같은 초안을 바꾸지 못하게 한다.
+    savingSections=true;f.inert=true;
+    Promise.resolve(assetStore.saveGroupSectionEdit(id,removals,apply,()=>groupDialog.open&&f.onsubmit===submitGroup)).then(saved=>{
+      if(saved)finish();
+      else if(groupDialog.open&&f.onsubmit===submitGroup)alert("자산 기록이 바뀌었거나 저장하지 못했습니다. 다시 확인해 주세요.");
+    },error=>{if(groupDialog.open&&f.onsubmit===submitGroup)alert(error.message);})
+      .finally(()=>{savingSections=false;if(f.onsubmit===submitGroup)f.inert=false;});
   };
   dlg("groupDialog").showModal();
 }

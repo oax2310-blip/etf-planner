@@ -90,6 +90,29 @@ function saveAllocationTrade(change,{onWait=()=>{},onDeferred=()=>{}}={}){
     return saved?.then?saved.catch(rejected):saved;
   }catch(error){return rejected(error);}
 }
+// 빈 소분류 삭제가 든 저장만 원격의 최신 종목을 읽는다. 읽기는 게시하지 않으며
+// 실제 기기 쓰기는 기존 잠금 아래서 같은 초안인지 다시 확인한다.
+async function saveGroupSectionEdit(groupId,names,apply,isCurrent){
+  const expected=JSON.stringify(doc.allocation), cfg=assetConfig();
+  if(cfg){
+    const stamp=recordsSync.stamp();
+    await recordsSync.run(cfg,stamp,remote=>{
+      const group=(remote.assets?externalData.assets(remote.assets):null)?.allocation?.groups?.find(g=>g.id===groupId);
+      if(group?.items?.some(it=>names.includes(it.section)))
+        throw Error("다른 기기에서 이 소분류에 종목을 추가해 저장하지 않았습니다. 동기화한 뒤 종목의 소분류를 먼저 바꾸세요.");
+      return null;
+    },()=>{});
+    if(!sameConfig(cfg))return false;
+  }
+  if(!isCurrent()||expected!==JSON.stringify(doc.allocation))return false;
+  return saveAllocationTrade(()=>{
+    if(!isCurrent()||expected!==JSON.stringify(doc.allocation)||(cfg?!sameConfig(cfg):!!assetConfig()))return false;
+    // 보류 중인 다른 탭 변경은 saveAllocationTrade가 쓰기 전에 읽어 구분한다.
+    const group=doc.allocation?.groups.find(g=>g.id===groupId);
+    if(!group||group.items.some(it=>names.includes(it.section)))return false;
+    return apply(doc.allocation);
+  });
+}
 function afterAllocationSave(show){
   if(tradeDraft?.notices)tradeDraft.notices.push(show);
   else show();
@@ -867,7 +890,7 @@ function start(readPlannerPrices=null){
   if(assetOnline())syncAssets();
 }
 return {get doc(){return doc;},get localSaveFailed(){return localSaveFailed;},get localBackupNeeded(){return assetMemoryOnly();},get prices(){return visiblePrices();},get futuresPriceCache(){return prices;},get priceRepo(){return priceRepo();},get corporateActions(){return corporateActions();},get priceMessage(){return priceMessage;},get missingPriceMessage(){return missingPriceMessage();},get priceRefreshing(){return priceRefreshBusy;},get status(){return {...aSync};},
-  get notice(){return notice();},leavePending:assetLeavePending,resumePending:assetResumePending,config:assetConfig,trackInputDraft,installmentInputDraft,installmentUnpersisted,saveSection,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,dispatchPriceRead,finishPriceRead,discardPriceRead,priceReadUnclear,priceReadStamp,withPriceCache,latestPriceRequest,latestPriceFile,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
+  get notice(){return notice();},leavePending:assetLeavePending,resumePending:assetResumePending,config:assetConfig,trackInputDraft,installmentInputDraft,installmentUnpersisted,saveSection,saveGroupSectionEdit,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,dispatchPriceRead,finishPriceRead,discardPriceRead,priceReadUnclear,priceReadStamp,withPriceCache,latestPriceRequest,latestPriceFile,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
   stageTrade,acceptTrade,tradeStamp:()=>JSON.stringify([lastRaw,doc]),leaveSnapshot:assetRaw,saveAllocationTrade,afterAllocationSave,tradeCurrent:()=>lastRaw===assetRaw(),tradeSaveFailed:()=>setLocalSaveFailed(true),
   recordsStatus:setAssetSync,acceptRecords,keepMerged,
   recovery:()=>readJson(A_RECOVERY_KEY,[]),subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);}};

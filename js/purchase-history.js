@@ -171,8 +171,55 @@ const purchaseHistory=(()=>{
         delete f.b.completionSnapshot;
     }
   }
+  // 이름이 키인 옛 소분류 배열은 공용 mergeAssets에서 한 칸이다. 삭제와 다른 소분류
+  // 편집을 함께 보존하고, 경합으로 종목이 남은 소분류의 설정은 지우지 않는다.
+  function keepSectionEdits(result,local,remote,base){
+    const groups=[local,remote,base].map(doc=>list(doc?.allocation?.groups));
+    const newer=String(local?.allocation?.savedAt||"")>=String(remote?.allocation?.savedAt||"");
+    let guarded=false;
+    const alloc=result.doc.allocation;
+    if(!alloc)return;
+    const updated=alloc.groups.map(g=>{
+      const peers=groups.map(gs=>gs.filter(x=>x.id===g.id));
+      if(peers.some(gs=>gs.length!==1))return g;
+      const [L,R,B]=peers.map(gs=>list(gs[0].sections));
+      const valid=ss=>ss.every(s=>typeof s?.name==="string"&&s.name)&&new Set(ss.map(s=>s.name)).size===ss.length;
+      if(!B.length||![L,R,B].every(valid)||!B.some(s=>!L.some(x=>x.name===s.name)||!R.some(x=>x.name===s.name)))return g;
+      const left=new Map(L.map(s=>[s.name,s])),right=new Map(R.map(s=>[s.name,s]));
+      const occupied=new Set(list(g.items).map(it=>it.section));
+      for(const before of B){
+        const n=before.name;
+        if(!occupied.has(n)||left.has(n)&&right.has(n))continue;
+        const stillUsed=left.get(n)||right.get(n)||before;
+        // 양쪽 배열 원본을 만지지 않고 기존 순서에 복원할 때는 기준 배열의 순서를 쓴다.
+        if(!left.has(n))insertSection(left,B,n,stillUsed);
+        if(!right.has(n))insertSection(right,B,n,stillUsed);
+        guarded=true;
+      }
+      const keyed=ss=>[...ss].map(s=>({id:s.name,section:s}));
+      const value=mergeThreeWay(keyed(left.values()),keyed(right.values()),keyed(B),newer).value.map(x=>x.section);
+      if(same(value,list(g.sections)))return g;
+      const out={...g};
+      if(value.length)out.sections=value;else delete out.sections;
+      return out;
+    });
+    if(updated.some((g,i)=>g!==alloc.groups[i]))result.doc.allocation={...alloc,groups:updated};
+    if(guarded&&!result.lost.some(entry=>entry.section==="allocation")){
+      result.conflicts++;
+      result.lost.push({section:"allocation",data:newer?remote.allocation:local.allocation});
+    }
+  }
+  function insertSection(map,base,name,value){
+    const rest=[...map],pos=base.findIndex(s=>s.name===name);
+    const successor=base.slice(pos+1).find(s=>map.has(s.name));
+    const predecessor=base.slice(0,pos).reverse().find(s=>map.has(s.name));
+    const at=successor?rest.findIndex(([n])=>n===successor.name):predecessor?rest.findIndex(([n])=>n===predecessor.name)+1:rest.length;
+    rest.splice(at,0,[name,value]);map.clear();
+    for(const [n,section] of rest)map.set(n,section);
+  }
   function merge(local,remote,base,choices,detachedProof){
     const result=mergeAssets(local,remote,base,choices,detachedProof),merged=result.doc;
+    keepSectionEdits(result,local,remote,base);
     if(!local?.allocation||!remote?.allocation||!merged.allocation)return result;
     const M=fills(merged.allocation),L=fills(local.allocation),R=fills(remote.allocation),B=fills(base?.allocation);
     if(![M,L,R].some(map=>[...map.values()].some(f=>valid(f?.b.completionSnapshot))))return result;

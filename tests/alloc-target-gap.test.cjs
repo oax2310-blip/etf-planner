@@ -440,3 +440,76 @@ test('투자구성 편입 행은 이름만 말줄임하고 합산 금액·비중
   assert.match(rule('.class-member-label'), /text-overflow:ellipsis/);
   for (const selector of ['.class-member-val', '.class-member-pct']) assert.match(rule(selector), /white-space:nowrap/);
 });
+
+function emptySectionPage(legacy=false){
+  const entries=[{name:'두 번째'},{name:'삭제할 분류',target:12,classId:'alt',note:'설정 메모'},{name:'첫 번째'},
+    {name:'빈 흔적'},{name:'목표 0',target:0},{name:'분류만',classId:'alt'},{name:'메모만',note:'보존'}];
+  const group={id:'sample',name:'테스트 그룹',classId:'primary',...(legacy?{}:{sections:entries}),
+    items:[item('synthetic1',100,null,{section:'첫 번째'}),item('synthetic2',200,null,{section:'두 번째'})]};
+  const doc={version:1,allocation:{classes:[{id:'primary',region:'국내',name:'기본'},{id:'alt',region:'해외',name:'다른 분류'}],groups:[group],cash:[]}};
+  const saves=[],alerts=[],original=JSON.stringify(doc);
+  const h=page(doc,{plans:[]},'#alloc',s=>saves.push(s));
+  const form=h.node('groupForm');
+  Object.assign(form,{name:{},note:{},classId:{},target:{}});
+  h.ctx.alert=m=>alerts.push(m);
+  const control=(kind,i)=>form.querySelector('[data-sec-'+kind+'="'+i+'"]');
+  return {...h,group,doc,form,saves,alerts,original,control,
+    open:()=>vm.runInContext('openGroup("sample")',h.ctx),
+    save:()=>form.onsubmit({preventDefault(){}})};
+}
+
+test('그룹 수정 창에서 빈 소분류만 삭제 예약하고 취소·저장과 카드 제목을 구분한다',()=>{
+  const h=emptySectionPage();
+  assert.match(h.html,/<b>삭제할 분류<\/b>/);
+  h.open();
+  assert.match(h.node('sectionTargets').innerHTML,/종목의 소분류를 먼저 바꾸세요\./);
+  assert.match(h.node('sectionTargets').innerHTML,/data-sec-remove="0"[^>]* disabled/);
+  h.control('remove',0).onclick(); // disabled 버튼을 직접 시도해도 삭제 예약을 하지 않는다.
+  h.control('remove',1).onclick();
+  assert.equal(h.control('remove',1).textContent,'삭제 취소');
+  assert.equal(JSON.stringify(h.doc),h.original);
+  h.node('groupDialog').close();
+  h.open();
+  assert.equal(JSON.stringify(h.doc),h.original,'창 취소와 재열기는 저장하지 않는다');
+  h.control('remove',1).onclick();
+  h.save();
+  assert.deepEqual(Array.from(h.group.sections,s=>s.name),['두 번째','첫 번째','목표 0','분류만','메모만']);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.group.sections.slice(0,2))),[{name:'두 번째'},{name:'첫 번째'}],'종목이 있는 이름 전용 항목과 순서를 유지한다');
+  assert.equal(h.group.sections[2].target,0);
+  assert.equal(h.group.sections[3].classId,'alt');
+  assert.equal(h.group.sections[4].note,'보존');
+  assert.doesNotMatch(h.node('allocView').innerHTML,/<b>(삭제할 분류|빈 흔적)<\/b>/);
+  assert.match(h.node('allocView').innerHTML,/<b>두 번째<\/b>[\s\S]*<b>첫 번째<\/b>/);
+  assert.equal(h.saves.length,1);
+});
+
+test('정상 그룹 저장은 빈 메타만 정리하고 목표·큰 분류를 다른 입력과 함께 수정한다',()=>{
+  const h=emptySectionPage();
+  h.open();
+  h.form.querySelector('[data-sec="1"]').value='17.5';
+  h.control('class',1).value='';
+  h.save();
+  assert.equal(h.group.sections.find(s=>s.name==='삭제할 분류').target,17.5);
+  assert.equal(h.group.sections.find(s=>s.name==='삭제할 분류').classId,undefined);
+  assert.equal(h.group.sections.find(s=>s.name==='삭제할 분류').note,'설정 메모');
+  assert.equal(h.group.sections.some(s=>s.name==='빈 흔적'),false);
+});
+
+test('삭제 예약 뒤 다른 탭에서 종목이 들어오면 그룹 이름까지 저장하지 않는다',()=>{
+  const h=emptySectionPage();h.open();h.control('remove',1).onclick();
+  h.group.items.push(item('synthetic3',100,null,{section:'삭제할 분류'}));
+  h.form.name.value='저장 금지';
+  const latest=JSON.stringify(h.doc);
+  h.save();
+  assert.equal(JSON.stringify(h.doc),latest);
+  assert.equal(h.saves.length,0);
+  assert.match(h.alerts[0],/추가되어 저장하지 않았습니다/);
+  assert.equal(h.control('remove',1).disabled,true);
+});
+
+test('sections가 없는 옛 기록은 읽기와 창 열기에서 그대로이고 저장 시 종목 순서는 유지한다',()=>{
+  const h=emptySectionPage(true);h.open();
+  assert.equal(JSON.stringify(h.doc),h.original);
+  h.save();
+  assert.deepEqual(Array.from(h.group.sections,s=>s.name),['첫 번째','두 번째']);
+});
