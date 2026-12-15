@@ -1871,7 +1871,7 @@ test('15차 분할 이력(planner:true,assets:true)과 동일가 정정은 매�
   }
 });
 
-async function syncAssetOnly(localPair,remotePair,basePair,setup,skipPrices=true){
+async function syncAssetOnly(localPair,remotePair,basePair,setup,skipPrices=true,realLeave=false){
   const storage=makeStorage({
     [plannerTradeKey]:JSON.stringify(localPair[0]),
     [assetTradeKey]:JSON.stringify(localPair[1]),
@@ -1883,16 +1883,17 @@ async function syncAssetOnly(localPair,remotePair,basePair,setup,skipPrices=true
     ['etf-planner-records-sync-base:'+recordsRepo]:JSON.stringify({planner:basePair[0],assets:basePair[1]}),
   });
   const server=gitRecords(remotePair);
+  const listeners=new Map();
   const ctx=vm.createContext({
     console,Date,Math,Number,String,Array,Object,JSON,Map,Set,RegExp,Error,Promise,URL,URLSearchParams,
     Response,AbortController,AbortSignal,TextEncoder,TextDecoder,btoa,atob,crypto,setTimeout,clearTimeout,
     localStorage:storage,navigator:{locks:storage.locks},fetch:server.fetch,
-    addEventListener(){},removeEventListener(){},document:{hidden:false},
+    addEventListener:(type,fn)=>listeners.set(type,fn),removeEventListener(){},document:{hidden:false,addEventListener(){}},
   });
-  for(const file of ['ma-ladder.js','prices.js','futures-holdings.js','assets-calc.js','data-validation.js','repo-security.js','trade-storage.js','records-sync.js','linked-records.js','assets-store.js']){
+  for(const file of ['ma-ladder.js','prices.js','futures-holdings.js','assets-calc.js','data-validation.js','repo-security.js','trade-storage.js',...(realLeave?['page-leave.js']:[]),'records-sync.js','linked-records.js','assets-store.js']){
     vm.runInContext(loadFile(file),ctx,{filename:file});
   }
-  setup?.(ctx,storage,server);
+  setup?.(ctx,storage,server,(type,event)=>listeners.get(type)?.(event));
   ctx.skipPrices=skipPrices;
   await vm.runInContext('assetStore.sync(false,{skipPrices})',ctx);
   const {state,message,timer}=vm.runInContext('assetStore.status',ctx);
@@ -9477,3 +9478,98 @@ for(const [name,prepare] of [['달러선물 손절·재매수 제출',submitLock
     assert.equal(leavePrompt(h),false);
   });
 }
+
+const leaveLockKey='etf-planner-linked-trade';
+
+test('저장 보호: 읽기 전용 잠금 대기는 로컬 경고를 켜지 않는다',async()=>{
+  const h=queuedWriteHarness();
+  let release;
+  const held=h.storage.locks.request(leaveLockKey,{},()=>new Promise(resolve=>release=resolve));
+  let reads=0;h.ctx.didRead=()=>reads++;
+  const read=runTrade(h,'tradeStorage.run(didRead)');
+  try{
+    assert.ok(read?.then);
+    assert.equal(reads,0,'읽기는 실제 저장 잠금 뒤에서 대기');
+    assert.equal(leavePrompt(h),false);
+  }finally{release();await held;await read;}
+  assert.equal(reads,1);
+  assert.equal(leavePrompt(h),false);
+});
+
+test('저장 보호: 두 화면의 원격 조회가 잠금 대기 중 오프라인이 되어도 로컬 경고가 남지 않는다',async t=>{
+  for(const screen of ['플래너','자산 단독'])await t.test(screen,async()=>{
+    const planner=queuedWriteHarness(),base=readPair(planner),server=gitRecords(base);
+    let tab,release,held,queued=0,job;
+    const check=(ctx,storage,remote,fire)=>{
+      tab={ctx,fire};
+      const request=storage.locks.request.bind(storage.locks);
+      held=request(leaveLockKey,{},()=>new Promise(resolve=>release=resolve));
+      storage.locks.request=(name,...args)=>{
+        if(name===leaveLockKey)queued++;
+        return request(name,...args);
+      };
+      assert.equal(remote.requests.length,0);
+    };
+    if(screen==='플래너'){
+      connectRecords(planner,server,base);
+      check(planner.ctx,planner.storage,server,planner.fire);
+      job=runTrade(planner,'syncPlannerRecords(false,true)');
+    }else job=syncAssetOnly(base,base,base,check,true,true);
+    try{
+      await eventually(()=>queued>0);
+      assert.equal(leavePrompt(tab),true,'온라인 원격 동기화 상태의 기존 보호는 유지');
+      tab.ctx.navigator.onLine=false;
+      tab.fire('offline',{});
+      assert.equal(leavePrompt(tab),false,'오프라인에서는 원격 상태만 풀리고 로컬 저장 대기는 생기지 않는다');
+    }finally{release();await held;await job;}
+    assert.equal(leavePrompt(tab),false);
+  });
+});
+
+test('저장 보호: 자동 감지 제외 확인은 잠금을 기다리는 동안 이탈 경고를 유지한다',async()=>{
+  const h=queuedWriteHarness(),before=diskPair(h);
+  h.ctx.document.body.classList={contains:()=>false};
+  const detectedAt=new Date(Date.now()-1000).toISOString(),exDate=detectedAt.slice(0,10);
+  h.ctx.actionFixture={ticker:'111111',kind:'split',from:1,to:2,basisThrough:exDate,detectedAt,exDate,id:`111111:${exDate}:1:2`};
+  runTrade(h,'plannerActionsCache=splitAuto.remember(localStorage,sync.repo||localStorage.getItem(REPO_KEY),priceData?.etag,{corporateActions:[actionFixture]})');
+  for(const file of ['split-adjust.js','split-notices.js'])vm.runInContext(loadFile(file),h.ctx,{filename:file});
+  assert.equal(runTrade(h,'splitNotices.initialize();splitNotices.dismiss(actionFixture)'),true);
+  assert.equal(h.nodes.splitDismissDialog.open,true);
+  assert.equal(leavePrompt(h),false,'확인 열기만으로는 쓰기 대기가 아니다');
+  let release;
+  const held=h.storage.locks.request(leaveLockKey,{},()=>new Promise(resolve=>release=resolve));
+  const saved=h.nodes.splitDismissConfirm.onclick();
+  try{
+    assert.ok(saved?.then);
+    assert.equal(leavePrompt(h),true);
+    assert.deepEqual(diskPair(h),before);
+    assert.equal(h.nodes.splitDismissDialog.open,true);
+  }finally{release();await held;await saved;}
+  const [after,assets]=diskPair(h),[entry]=JSON.parse(after).splitLog;
+  assert.equal(assets,before[1]);
+  assert.equal(entry.actionId,h.ctx.actionFixture.id);
+  assert.equal(entry.dismissed,true);
+  assert.equal(h.nodes.splitDismissDialog.open,false);
+  assert.equal(leavePrompt(h),false);
+});
+
+test('저장 보호: 명시적으로 닫고 다시 연 자동 감지 제외를 이전 잠금 요청이 확정하지 않는다',async()=>{
+  const h=queuedWriteHarness(),before=diskPair(h);
+  h.ctx.document.body.classList={contains:()=>false};
+  const detectedAt=new Date(Date.now()-1000).toISOString(),exDate=detectedAt.slice(0,10);
+  h.ctx.pendingActions=['111111','222222'].map(ticker=>({ticker,kind:'split',from:1,to:2,basisThrough:exDate,detectedAt,exDate,id:`${ticker}:${exDate}:1:2`}));
+  runTrade(h,'plannerActionsCache=splitAuto.remember(localStorage,sync.repo||localStorage.getItem(REPO_KEY),priceData?.etag,{corporateActions:pendingActions})');
+  for(const file of ['split-adjust.js','split-notices.js'])vm.runInContext(loadFile(file),h.ctx,{filename:file});
+  assert.equal(runTrade(h,'splitNotices.initialize();splitNotices.dismiss(pendingActions[0])'),true);
+  let release;
+  const held=h.storage.locks.request(leaveLockKey,{},()=>new Promise(resolve=>release=resolve));
+  const old=h.nodes.splitDismissConfirm.onclick();
+  try{
+    h.nodes.splitDismissDialog.close();
+    assert.equal(runTrade(h,'splitNotices.dismiss(pendingActions[1])'),true);
+  }finally{release();await held;await old;}
+  assert.deepEqual(diskPair(h),before);
+  assert.equal(h.nodes.splitDismissDialog.open,true);
+  await h.nodes.splitDismissConfirm.onclick();
+  assert.equal(JSON.parse(diskPair(h)[0]).splitLog[0].actionId,h.ctx.pendingActions[1].id);
+});

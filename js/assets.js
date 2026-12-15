@@ -30,7 +30,7 @@ let doc=assetStore.doc, prices=assetStore.prices;
 const ui = {tab:"alloc", year:null, scenario:null, ...readJson(A_UI_KEY, {})};
 const setUi = patch => { Object.assign(ui, patch); writeJson(A_UI_KEY, ui); };
 // 바꾼 구역의 savedAt을 새로 찍고 저장 → 잠시 뒤 동기화
-function saveSection(section){assetStore.saveSection(section);}
+function saveSection(section){return assetStore.saveSection(section);}
 
 // ---------- 탭 ----------
 const TABS = ["strategy","alloc","ledger","savings","installments"];
@@ -336,6 +336,11 @@ function bindAllocIndex(view,index){
     editor?.blur();
   };
 }
+// 억·만원·원 환산의 부동소수점 오차만 무시한다. 실제 1원(0.0001만원) 차이는 보존한다.
+function sameAllocationTotal(a,b){
+  return a===b||Number.isFinite(a)&&Number.isFinite(b)&&
+    Math.abs(a-b)<=Math.min(Math.max(Math.abs(a),Math.abs(b))*Number.EPSILON*2,1e-8);
+}
 function renderAlloc(tab="alloc"){
   const a=doc.allocation, view=el(tab+"View"), strategy=tab==="strategy";
   el((strategy?"alloc":"strategy")+"View").innerHTML=""; // 같은 입력칸 id가 두 화면에 남지 않게
@@ -582,12 +587,16 @@ function renderAlloc(tab="alloc"){
     };
   });
   const totalInput=el("allocTotal");
+  const totalDraftValue=value=>{const n=parseAllocationTotal(value);return Number.isNaN(n)?n:plus(n);};
+  const totalDraftOptions={parse:totalDraftValue,equal:sameAllocationTotal};
+  assetStore.trackInputDraft?.(totalInput,totalDraftOptions);
   let cancelingTotal=false;
   totalInput.oninput=()=>{totalInput.setCustomValidity("");totalInput.parentNode.dataset.value=totalInput.value||totalPlaceholder;};
   totalInput.onchange=()=>{if(cancelingTotal)return;const n=parseAllocationTotal(totalInput.value);
     if(Number.isNaN(n)){totalInput.setCustomValidity("0 이상의 금액을 억·만원 단위로 입력하세요. 숫자만 넣으면 만원입니다.");totalInput.reportValidity();return;}
     const next=plus(n);
-    if(next!==(doc.allocation.total??null)){
+    assetStore.trackInputDraft?.(totalInput,{...totalDraftOptions,reset:true});
+    if(!sameAllocationTotal(next,doc.allocation.total??null)){
       doc.allocation.total=next;
       allocTotalSaving=!strategy;
       try{saveSection("allocation");}finally{allocTotalSaving=false;}
@@ -616,6 +625,7 @@ function renderAlloc(tab="alloc"){
       }finally{cancelingTotal=false;}
     }
   };
+  assetStore.trackInputDraft?.(el("allocMemo"));
   onChange("#allocMemo","allocation",v=>{a.memo=v;});
   onChange("[data-done]","allocation",(v,x)=>{const it=findItem(x.dataset.done)?.it;if(!it)return false;if(x.checked)it.done=true;else delete it.done;});
   // 검색 결과와 관계없이 모든 그룹의 점검완료만 해제하고, 바뀐 기록이 있을 때 한 번 저장한다.
