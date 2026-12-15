@@ -192,23 +192,32 @@ function prepareFuturesWindowAverage(f,next,prices,now=Date.now()){
   const draft=withFuturesWindowOpening(next,{...opening,lots});
   return applied?futuresOpeningAdjustment(draft,total,months,prices,range.month):{next:draft};
 }
-// 2일 이후 첫 입력은 기준일만 보고 전월과 당월 금액을 나눌 수 없다.
-// 확인된 첫 거래일보다 기준일이 앞서면 당월 몫은 없고, 거래가 시작됐다면
-// 직전 조회 기간의 월별 원장이 모두 있어야 그 기간의 미반영 전월 몫을 역산한다.
+// 2일 이후 입력은 달력으로 당월 거래 전임을 확인하거나, 직전 조회 시작 달부터
+// 지난달까지 확인된 원장으로 나눈다. 여러 달 건너뛰었어도 중간 달은 모두 전월 몫이다.
+// 당월 거래 전이라는 표식은 확인한 기준일의 재입력에만 재사용한다.
 function futuresLateWindowOpening(f,range,ledger,prices,cashDelta,add){
   const old=f.baselinePnlWindow;
   if(!old)return {};
   if(old.unresolvedMonth===range.month)return {unresolved:true};
   const prev=futuresWindowMonthOf(externalData.futuresWindowIndex(range.month)-1);
-  const oldMonth=old.asOf.slice(0,7),crossed=oldMonth===prev;
-  const first=futuresPnlMonthSession(range.month,prices?.usdFuturesCalendar,1);
-  const beforeFirst=range.asOf.slice(0,7)===range.month&&first&&range.asOf<first;
-  if(!crossed&&!(oldMonth===range.month&&beforeFirst))return {};
+  const crossed=old.asOf.slice(0,7)<range.month;
+  const calendar=prices?.usdFuturesCalendar;
+  const first=futuresPnlMonthSession(range.month,calendar,1);
+  const confirmed=range.asOf.slice(0,7)===range.month&&first&&range.asOf<first;
+  const sameCutoff=old.beforeFirstSession===true&&old.asOf===range.asOf;
+  const inRange=day=>typeof day==="string"&&day.slice(0,7)===range.month&&day<=range.asOf;
+  const disputed=Array.isArray(prices?.usdCalendarDisputedDays)?prices.usdCalendarDisputedDays:[];
+  // 날짜 누락과 새로 확인된 개장·분쟁은 다르다. 저장 당시 근거와 충돌하면
+  // 앞서 적용한 보정도 당월 계산 근거가 될 수 없으므로 이번 달만 제외한다.
+  if(sameCutoff&&(Object.entries(calendar?.days||{}).some(([day,open])=>open===true&&inRange(day))||
+     disputed.some(inRange)))return {unresolved:true};
+  const beforeFirst=confirmed||sameCutoff;
+  if(!crossed&&!beforeFirst)return {};
   const sameHoldings=JSON.stringify(futuresWindowAverages(f))===JSON.stringify(old.averages);
   const noLocalSettlement=f.baselinePnl===add(old.amount,old.carry);
-  if(beforeFirst&&sameHoldings&&noLocalSettlement)return {adjustment:cashDelta()};
-  if(!crossed)return cashDelta()?{unresolved:true}:{};
-  const last=futuresPnlMonthSession(range.month,prices?.usdFuturesCalendar,-1);
+  if(beforeFirst&&sameHoldings&&noLocalSettlement)return {adjustment:cashDelta(),beforeFirstSession:true};
+  if(!crossed)return {unresolved:true};
+  const last=futuresPnlMonthSession(range.month,calendar,-1);
   const previousEnd=futuresUtcDay(Date.parse(range.month+"-01")-FUTURE_DAY_MS);
   if(old.asOf>=(last||previousEnd))return {};
   if(!sameHoldings||!noLocalSettlement)return {unresolved:true};
@@ -260,6 +269,7 @@ function prepareFuturesWindow(f,amount,ledger,prices,now=Date.now()){
     }
     const late=futuresLateWindowOpening(f,range,ledger,prices,cashDelta,add);
     if(late.unresolved)next.baselinePnlWindow.unresolvedMonth=range.month;
+    if(late.beforeFirstSession)next.baselinePnlWindow.beforeFirstSession=true;
     return futuresOpeningAdjustment(next,late.adjustment??0,[],prices,range.month);
   }catch(error){return {error:error.message};}
 }

@@ -453,3 +453,74 @@ test('이미 1일에 전월 마지막 날까지 입력했으면 다음 입력에
   assert.equal(next.baselinePnlWindow.unresolvedMonth,undefined);
   assert.equal(next.baselinePnlWindow.adjustment,300);
 });
+
+test('같은 날 달력이 빠져도 이미 확인한 월초 범위에서 재입력하고 복구 뒤 손익을 유지한다',()=>{
+  const {time,q,before,ledger}=lateWindowFixture();
+  const first=capture(before,saveWindow(before,1200,ledger,time,q),time,q);
+  const noCalendar={...q,usdFuturesCalendar:null};
+  const reread=JSON.parse(JSON.stringify(first));
+  const again=capture(reread,saveWindow(reread,1250,ledger,time,noCalendar),time,noCalendar);
+  assert.equal(again.baselinePnl,1350);
+  assert.equal(again.baselinePnlWindow.adjustment,350);
+  assert.equal(actual(again,q,time),90000);
+  assert.equal(again.baselinePnlWindow.unresolvedMonth,undefined);
+});
+
+test('한 달 이상 입력을 건너뛰어도 당월 거래 전 정산은 당월 손익에서 제외한다',()=>{
+  const {time,q,before}=lateWindowFixture();
+  const march=saveWindow({...before,baselinePnlWindow:undefined},1000,null,at('2027-03-31T04:00:00Z'),null);
+  march.monthPnlCheck={month:'2027-03',raw:raw(march)};
+  const ledger=windowLedger(pnlYear(2026,{4:100,5:200}));
+  const next=capture(march,saveWindow(march,1100,ledger,time,q),time,q);
+  assert.equal(next.baselinePnl,1400);
+  assert.equal(next.baselinePnlWindow.adjustment,400);
+  assert.equal(actual(next,q,time),90000);
+  const unknown=capture(march,saveWindow(march,1100,ledger,time,{...q,usdFuturesCalendar:null}),time,q);
+  assert.equal(unknown.baselinePnl,1400);
+  assert.equal(profit(unknown,q,time).reason,'월 경계 정산손익 확인 필요');
+});
+
+test('재입력 근거는 같은 기준일에만 쓰며 새 개장 증거·분쟁·보유 변경으로 확정할 수 없으면 제외한다',()=>{
+  const {time,q,before,ledger}=lateWindowFixture();
+  const first=capture(before,saveWindow(before,1200,ledger,time,q),time,q);
+  assert.equal(first.baselinePnlWindow.beforeFirstSession,true);
+  const after=at('2027-05-04T04:00:00Z');
+  const normal=capture(first,saveWindow(first,1250,ledger,after,{...q,usdFuturesCalendar:null}),after,q);
+  assert.equal(normal.baselinePnlWindow.adjustment,300);
+  assert.equal(normal.baselinePnlWindow.beforeFirstSession,undefined);
+  assert.equal(actual(normal,q,after),90050);
+  for(const [record,prices] of [
+    [first,{...q,usdFuturesCalendar:{days:{'2027-05-02':true}}}],
+    [first,{...q,usdFuturesCalendar:null,usdCalendarDisputedDays:['2027-05-02']}],
+    [{...first,positions:[{...first.positions[0],settlementPrice:1021}]},{...q,usdFuturesCalendar:null}],
+    [{...first,baselinePnl:first.baselinePnl-10},{...q,usdFuturesCalendar:null}]
+  ]){
+    const next=capture(record,saveWindow(record,1250,ledger,time,prices),time,prices);
+    assert.equal(next.baselinePnl,1350);
+    assert.equal(next.baselinePnlWindow.unresolvedMonth,'2027-05');
+    assert.equal(next.baselinePnlWindow.beforeFirstSession,undefined);
+    assert.equal(profit(next,q,time).reason,'월 경계 정산손익 확인 필요');
+  }
+  for(const edits of [{beforeFirstSession:false},{beforeFirstSession:"true"},{unresolvedMonth:"2027-05"},
+    {preserveMonth:true},{opening:{month:"2027-06",lots:{}}}]){
+    const bad={...first,baselinePnlWindow:{...first.baselinePnlWindow,...edits}};
+    assert.throws(()=>externalData.planner({plans:[],futures:bad}),/baselinePnlWindow/);
+  }
+});
+
+test('여러 달 뒤 새 달 거래분은 중간 달 원장까지 모두 확인할 때만 분리한다',()=>{
+  const {q,before}=lateWindowFixture();
+  const time=at('2027-05-05T04:00:00Z');
+  const march=saveWindow({...before,baselinePnlWindow:undefined},1000,null,at('2027-03-31T04:00:00Z'),null);
+  march.monthPnlCheck={month:'2027-03',raw:raw(march)};
+  const ledger=windowLedger(pnlYear(2026,{4:100,5:200,6:0,7:0,8:0,9:0,10:0,11:0,12:0}),
+    pnlYear(2027,{1:0,2:0,3:800,4:300}));
+  const next=capture(march,saveWindow(march,1150,ledger,time,q),time,q);
+  assert.equal(next.baselinePnl,1450);
+  assert.equal(next.baselinePnlWindow.adjustment,400);
+  assert.equal(actual(next,q,time),90050);
+  delete ledger.years[1].months.at(-1).futures;
+  const unknown=capture(march,saveWindow(march,1150,ledger,time,q),time,q);
+  assert.equal(unknown.baselinePnl,1450);
+  assert.equal(profit(unknown,q,time).reason,'월 경계 정산손익 확인 필요');
+});

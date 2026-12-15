@@ -4368,3 +4368,39 @@ test('늦은 월초 정산의 보정과 미확인 표식은 동기화 기기 순
   h.context.month=month;
   assert.equal(vm.runInContext('futuresPnlAtStart(state.futures,null,Date.parse(month+"-05T00:00:00Z")).reason',h.context),'월 경계 정산손익 확인 필요');
 });
+
+test('같은 날 달력 누락 재입력의 보정과 확인 범위가 양쪽 동기화 순서와 백업 복원에서 함께 남는다',async()=>{
+  const h0=harness({connect:false});
+  const base=empty(),f={positions:[],levels:[],baselinePnl:1000,
+    baselinePnlWindow:{start:'2026-05',asOf:'2027-04-29',amount:1000,carry:0,averages:[]},
+    monthPnlCheck:{month:'2027-04',raw:{baselinePnl:1000,lots:[]}}};
+  base.futures=f;
+  h0.context.f=f;
+  h0.context.clock=Date.parse('2027-05-03T04:00:00Z');
+  h0.context.prices={updatedAt:'2027-05-03T04:00:00Z',usdFuturesCalendar:{days:{'2027-05-03':true}}};
+  h0.context.ledger={years:[{year:2026,months:[{m:5,futures:100}]}]};
+  h0.context.ledgerMonths=vm.runInNewContext(pricesSource+"\n;\n"+fs.readFileSync(require('node:path').join(__dirname,'../js/assets-calc.js'),'utf8')+'\n;ledgerMonths');
+  const settlement=vm.runInContext(`(()=>{
+    const first=prepareFuturesWindow(f,1200,ledger,prices,clock).next;
+    return prepareFuturesWindow(first,1250,ledger,{...prices,usdFuturesCalendar:null},clock).next;
+  })()`,h0.context);
+  assert.equal(settlement.baselinePnl,1350);
+  assert.equal(settlement.baselinePnlWindow.adjustment,350);
+  assert.equal(settlement.baselinePnlWindow.beforeFirstSession,true);
+  const edit={...base,futures:structuredClone(settlement)},memo=structuredClone(base);
+  memo.futures.note='가상 메모';
+  for(const reverse of [false,true]){
+    const [local,remote]=reverse?[memo,edit]:[edit,memo];
+    const h=harness({local,remote,base:snap(base),stored:{'test-state':JSON.stringify(local)}});
+    await h.restored();
+    for(const doc of [h.remoteData(),JSON.parse(h.items.get('test-state'))]){
+      assert.equal(doc.futures.baselinePnl,1350);
+      assert.equal(doc.futures.note,'가상 메모');
+      assert.deepEqual(doc.futures.baselinePnlWindow,edit.futures.baselinePnlWindow);
+    }
+  }
+  const h=harness({local:base,connect:false,stored:{'test-state':JSON.stringify(base)}});
+  h.context.confirm=()=>true;h.context.alert=msg=>assert.equal(msg,'백업을 복원했습니다.');
+  await h.elements.get('importInput').onchange({target:{files:[{text:async()=>JSON.stringify(edit)}],value:'backup.json'}});
+  assert.deepEqual(JSON.parse(h.items.get('test-state')).futures.baselinePnlWindow,edit.futures.baselinePnlWindow);
+});

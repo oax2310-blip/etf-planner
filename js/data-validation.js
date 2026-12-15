@@ -163,11 +163,14 @@ const externalData = (()=>{
     const path="futures.baselinePnlWindow",w=f.baselinePnlWindow;
     if(w===undefined)return;
     record(w,path);
-    const {start,asOf,amount,carry,months,adjustment,averages,preserveMonth,opening,unresolvedMonth}=w;
-    if(Object.keys(w).some(k=>!["start","asOf","amount","carry","months","adjustment","averages","preserveMonth","opening","unresolvedMonth"].includes(k))||
+    const {start,asOf,amount,carry,months,adjustment,averages,preserveMonth,opening,unresolvedMonth,beforeFirstSession}=w;
+    if(Object.keys(w).some(k=>!["start","asOf","amount","carry","months","adjustment","averages","preserveMonth","opening","unresolvedMonth","beforeFirstSession"].includes(k))||
        !futuresWindowMonth(start)||!futuresWindowDay(asOf)||
        futuresWindowIndex(new Date(Date.parse(asOf+"T00:00:00Z")+864e5).toISOString().slice(0,7))-futuresWindowIndex(start)!==11||
        (unresolvedMonth!==undefined&&(unresolvedMonth!==asOf.slice(0,7)||preserveMonth!==undefined))||
+       (beforeFirstSession!==undefined&&(beforeFirstSession!==true||unresolvedMonth!==undefined||
+         preserveMonth!==undefined||opening!==undefined||asOf.slice(0,7)!==
+           new Date(Date.parse(asOf+"T00:00:00Z")+864e5).toISOString().slice(0,7)))||
        (preserveMonth!==undefined&&(preserveMonth!==true||new Date(Date.parse(asOf+"T00:00:00Z")+864e5).getUTCDate()!==1))||
        ![amount,carry,f.baselinePnl].every(futuresWindowAmount)||!futuresWindowAmount(amount+carry)||
        (adjustment!==undefined&&(!futuresWindowAmount(adjustment)||!futuresWindowAmount(f.baselinePnl-adjustment)))||
