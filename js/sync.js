@@ -106,7 +106,7 @@ function resumePlanner(){
 }
 // 빈 기기만 처음 연결 때 자동 수신. rebuy·alerts가 있으면 비어 있지 않다.
 // 옛 futures.rolls·targetProfit·actions도 이 판정에 보존한다(화면·계산에 다시 넣지 않음).
-const isBlank = json => {const d=JSON.parse(json),f=d.futures||{},a=d.actions||{},al=a.allocation||{};return !(d.plans||[]).length&&!(f.positions||[]).length&&!(f.rolls||[]).length&&!Number(f.baselinePnl)&&!Number(f.targetProfit)&&!f.note&&!f.rebuy&&!f.buyPlan&&!f.marginRateRecord&&!(f.buyPlanArchive||[]).length&&!(f.levels||[]).some(l=>Number(l.contracts)>0||Number(l.price)>0)&&!(a.buys||[]).some(b=>b.completed||b.actualKrw)&&!(a.adobeSales||[]).some(s=>s.completed||s.plannedShares||s.soldShares||s.priceUsd)&&!a.buyNote&&!a.adobeNote&&!al.completed&&!al.note&&!al.targetNasdaqPct&&!al.targetCoveredCallPct&&!d.rebuy&&!d.alerts&&!(d.splitLog||[]).length;};
+const isBlank = json => {const d=JSON.parse(json),f=d.futures||{},a=d.actions||{},al=a.allocation||{};return !(d.plans||[]).length&&!(f.positions||[]).length&&!(f.rolls||[]).length&&!Number(f.baselinePnl)&&f.baselinePnlWindow===undefined&&!Number(f.targetProfit)&&!f.note&&!f.rebuy&&!f.buyPlan&&!f.marginRateRecord&&!(f.buyPlanArchive||[]).length&&!(f.levels||[]).some(l=>Number(l.contracts)>0||Number(l.price)>0)&&!(a.buys||[]).some(b=>b.completed||b.actualKrw)&&!(a.adobeSales||[]).some(s=>s.completed||s.plannedShares||s.soldShares||s.priceUsd)&&!a.buyNote&&!a.adobeNote&&!al.completed&&!al.note&&!al.targetNasdaqPct&&!al.targetCoveredCallPct&&!d.rebuy&&!d.alerts&&!(d.splitLog||[]).length;};
 function syncStatus(message){plannerStatus=message;renderSyncStatus();syncBadge();plannerLeaveState();}
 function renderSyncStatus(){
   const message=tradeWaiting?"체결 저장 대기 중…":plannerStatus;
@@ -193,7 +193,29 @@ function replayPlannerFuturesQuotes(source,observed){
 // 이 선택 필드만 병합 중 null로 대조하고, 결과·백업에는 기존대로 필드 없이 남긴다.
 function mergePlannerFields(local,remote,base,preferLocal){
   const withMargin=doc=>({...doc,futures:{...doc.futures,marginRateRecord:doc.futures.marginRateRecord??null}});
-  const result=mergeThreeWay(withMargin(local),withMargin(remote),withMargin(base),preferLocal);
+  const useWindow=[local,remote,base].some(d=>d.futures.baselinePnlWindow!==undefined);
+  // 누적 정산손익과 조회 기록은 한 원본에서 고른다. 증권사 입력이 실제 보유·손절과
+  // 경합한 때만 짝 원값도 함께 고른다. 단순 재매수 메모 등 독립 입력은 기존대로 합친다.
+  const change=(f,k)=>JSON.stringify(f[k])!==JSON.stringify(base.futures[k]);
+  const accountChange=f=>change(f,"baselinePnl")||change(f,"baselinePnlWindow")||change(f,"positions")||
+    JSON.stringify(f.rebuy?.cuts)!==JSON.stringify(base.futures.rebuy?.cuts);
+  const pair=useWindow&&(change(local.futures,"baselinePnlWindow")&&accountChange(remote.futures)||
+    change(remote.futures,"baselinePnlWindow")&&accountChange(local.futures));
+  const keys=pair?["baselinePnl","baselinePnlWindow","positions","rebuy"]:["baselinePnl","baselinePnlWindow"];
+  const pack=doc=>{
+    const built=withMargin(doc);
+    if(useWindow)for(const key of keys)delete built.futures[key];
+    return built;
+  };
+  const result=mergeThreeWay(pack(local),pack(remote),pack(base),preferLocal);
+  if(useWindow){
+    const bundle=doc=>JSON.stringify(Object.fromEntries(keys.filter(k=>Object.hasOwn(doc.futures,k)).map(k=>[k,doc.futures[k]])));
+    const b=mergeThreeWay(bundle(local),bundle(remote),bundle(base),preferLocal);
+    // JSON 문자열은 원자 비교에만 쓴다. 원본을 다시 선택해 null과 미설정의 차이까지 보존한다.
+    const winner=[local,remote,base].find(doc=>bundle(doc)===b.value).futures;
+    for(const key of keys)if(Object.hasOwn(winner,key))result.value.futures[key]=winner[key];
+    if(b.conflicts.length)result.conflicts.push(["futures","baselinePnl"]);
+  }
   if(result.value.futures.marginRateRecord===null){
     const futures={...result.value.futures};delete futures.marginRateRecord;
     result.value={...result.value,futures};
@@ -234,7 +256,9 @@ function mergePlannerFuturesCore(local,remote,base,preferLocal,prices){
     return actual!==was&&actual!==orderedPlannerFutures(replayPlannerFuturesQuotes(before,current));
   };
   const localChanged=changed(l),remoteChanged=changed(r);
-  const keepLocal=!remoteChanged||localChanged&&epoch(l)===epoch(b),winner=keepLocal?l:r;
+  const settlementConflict=localChanged&&remoteChanged&&[l,r,b].some(f=>f.baselinePnlWindow!==undefined)&&
+    JSON.stringify([l.baselinePnl,l.baselinePnlWindow])!==JSON.stringify([r.baselinePnl,r.baselinePnlWindow]);
+  const keepLocal=settlementConflict?preferLocal!==false:!remoteChanged||localChanged&&epoch(l)===epoch(b),winner=keepLocal?l:r;
   const futures=localChanged!==remoteChanged?replayPlannerFuturesQuotes(winner,keepLocal?r:l):winner;
   // 재시작 경합의 보유·계획은 기존대로 한 원본을 쓰고, 독립적인 요율 쌍은 별도로 병합한다.
   const withMargin=source=>{
@@ -244,6 +268,7 @@ function mergePlannerFuturesCore(local,remote,base,preferLocal,prices){
     return next;
   };
   const result=mergePlannerFields({...local,futures:withMargin(l)},{...remote,futures:withMargin(r)},base,preferLocal);
+  if(settlementConflict)result.conflicts.push(["futures","baselinePnl"]);
   if(!localChanged||!remoteChanged)return result;
   return {...result,futureRestartDiscarded:keepLocal?remote:local};
 }
@@ -358,9 +383,13 @@ function preparePlannerInput(next,before){
   const futures=futuresPnlCapture(parsed?.futures,next.futures,Date.now(),plannerPnlEvidence());
   return futures===next.futures?next:{...next,futures};
 }
-function save(next,input){
+function save(next,input,stillCurrent){
   if(linkedTrade){linkedTrade.planner=next??state;linkedTrade.input=input;return true;}
-  return withPlannerStorage(()=>savePlannerNow(next??state,input));
+  const expected=stillCurrent?sync.stored:undefined;
+  return withPlannerStorage(()=>{
+    if(stillCurrent&&(expected!==sync.stored||expected!==plannerLocalRaw()||!stillCurrent()))return false;
+    return savePlannerNow(next??state,input);
+  });
 }
 function savePlannerNow(next,input){
   let merged=false,stored=false;

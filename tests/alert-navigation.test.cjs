@@ -233,7 +233,7 @@ for(const entry of ['알림내역에서','푸시 해시로'])test(`${entry} 지�
   p.nodes.alertHistoryDialog={close(){}};
   for(const name of ['frCuts','frBuys'])p.nodes[name].querySelector=()=>p.node('summary');
   p.ctx.renderAlerts=()=>{};
-  for(const file of ['money-input','prices','trade-alerts','futures','futures-plan','futures-rebuy','alert-history-store','alert-history'])
+  for(const file of ['money-input','data-validation','prices','trade-alerts','futures','futures-plan','futures-rebuy','alert-history-store','alert-history'])
     vm.runInContext(source(`js/${file}.js`),p.ctx);
   const before=p.records();
   if(entry==='알림내역에서'){p.ctx.renderAlertHistory();button.onclick();p.flush();}
@@ -261,7 +261,7 @@ test('달러선물 탭 재진입은 재매수 섹션만 기본으로 열고 같�
   p.ctx.renderAlerts=()=>{};
   p.ctx.document.getElementById=name=>p.nodes[name]??=p.node(name);
   for(const name of ['frCuts','frBuys'])p.ctx.document.getElementById(name).querySelector=()=>p.node('summary');
-  for(const file of ['money-input','prices','trade-alerts','futures','futures-plan','futures-rebuy'])
+  for(const file of ['money-input','data-validation','prices','trade-alerts','futures','futures-plan','futures-rebuy'])
     vm.runInContext(source(`js/${file}.js`),p.ctx);
   const panel=p.ctx.document.getElementById('futureRebuyPanel'),toggle=p.ctx.document.getElementById('frToggle');
   p.ctx.openTab('futures');

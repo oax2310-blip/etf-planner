@@ -3,10 +3,10 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
-const source=['ma-ladder','prices','data-validation','futures-holdings'].map(n=>fs.readFileSync(`${__dirname}/../js/${n}.js`,'utf8')).join('\n;\n');
+const source=['ma-ladder','prices','data-validation','assets-calc','futures-holdings'].map(n=>fs.readFileSync(`${__dirname}/../js/${n}.js`,'utf8')).join('\n;\n');
 const {futuresSummary,futuresPnlRaw:raw,futuresPnlCapture:capture,futuresMarginContribution:profit,
-  futuresPnlAtStart:start,futuresPnlManualMonths:manual,setFuturesPnlManual:input,externalData}=vm.runInNewContext(source+
-  '\n;({futuresSummary,futuresPnlRaw,futuresPnlCapture,futuresMarginContribution,futuresPnlAtStart,futuresPnlManualMonths,setFuturesPnlManual,externalData})');
+  futuresPnlAtStart:start,futuresPnlManualMonths:manual,setFuturesPnlManual:input,prepareFuturesWindow:windowInput,futuresWindowRange,futuresWindowEstimate,externalData}=vm.runInNewContext(source+
+  '\n;({futuresSummary,futuresPnlRaw,futuresPnlCapture,futuresMarginContribution,futuresPnlAtStart,futuresPnlManualMonths,setFuturesPnlManual,prepareFuturesWindow,futuresWindowRange,futuresWindowEstimate,externalData})');
 const at=Date.parse;
 const t0=at('2026-12-31T14:59:59.999Z'),t1=t0+1;
 const now=at('2027-01-04T04:00:00Z');
@@ -169,5 +169,91 @@ test('월초 disputed는 true만 허용하며 confirmed와 양립할 수 없다'
     assert.throws(()=>externalData.planner({plans:[],futures:{...f,monthPnlStarts:{
       '2027-01':{...point,disputed}
     }}}),/futures\.monthPnlStarts/);
+  }
+});
+
+const windowLedger=(...years)=>({years});
+const pnlYear=(year,values,extra={})=>({year,months:Object.entries(values).map(([m,futures])=>({m:Number(m),futures})),...extra});
+const saveWindow=(f,origin,amount,ledger,n=now,position=f.positions,prices=quotes())=>{
+  const result=windowInput(f,{origin,amount,positions:position},ledger,prices,n);
+  assert.ok(result.next,JSON.stringify(result));
+  externalData.planner({plans:[],futures:result.next});
+  return result.next;
+};
+test('최근 12개월 이동: 빠진 달을 한 번만 더해 총손익과 실제 자산 배분 이번 달 손익 유지',()=>{
+  const origin='2026-01',records=windowLedger(pnlYear(2026,{1:8000}));
+  const old=saveWindow(holding,origin,33000,records,at('2026-12-31T03:00:00Z'));
+  const before=seed(old),next=saveWindow(before,origin,25000,records);
+  assert.equal(next.baselinePnl,33000);
+  assert.equal(next.baselinePnlWindow.carry,8000);
+  assert.equal(next.baselinePnlWindow.start,'2026-02');
+  assert.equal(next.baselinePnlWindow.asOf,'2027-01-03');
+  assert.equal(Object.hasOwn(next.baselinePnlWindow,'adjustment'),false);
+  assert.equal(futuresSummary(next,1023).current,futuresSummary(before,1023).current);
+  assert.equal(actual(next),90000);assert.equal(actual(next),actual(before));
+  assert.equal(raw(next).baselinePnl,33000);
+  assert.equal(capture(before,next,now,quotes()),next,'월초 원값을 불필요하게 새로 기록하지 않는다');
+  assert.equal(saveWindow(next,origin,25000,records).baselinePnl,33000,'같은 기간 재저장에서 이중 이월하지 않는다');
+});
+test('여러 달 건너뜀과 12개월 넘는 공백: 빈칸만 묻고 0·음수 인정, 연도 금액과 이전 매매 제외',()=>{
+  const records=windowLedger(pnlYear(2025,{12:10000}),pnlYear(2026,{1:999,2:222},{futures:0}));
+  const origin='2026-02',clock=at('2028-04-05T04:00:00Z');
+  const first=windowInput(holding,{origin,amount:1000},records,quotes(),clock);
+  assert.equal(first.missing[0],'2026-02');assert.equal(first.missing.at(-1),'2027-04');
+  assert.equal(first.missing.length,15);
+  const manual=Object.fromEntries(first.missing.map((m,i)=>[m,i===0?-15:0]));
+  const result=windowInput(holding,{origin,amount:1000,manual},records,quotes(),clock);
+  assert.equal(result.next.baselinePnl,985);assert.equal(result.next.baselinePnlWindow.months['2026-03'].amount,0);
+  assert.equal(result.next.baselinePnlWindow.months['2026-02'].source,'manual');
+  externalData.planner({plans:[],futures:result.next});
+  const before=JSON.stringify(records);
+  const next=saveWindow(result.next,origin,1000,records,clock);
+  assert.equal(next.baselinePnl,985);assert.equal(JSON.stringify(records),before);
+  const normal=windowLedger(pnlYear(2027,{1:0,2:111,3:null}));
+  assert.equal(futuresWindowEstimate(normal,{start:'2027-01',month:'2027-03'},121),10);
+  assert.equal(futuresWindowEstimate(normal,{start:'2027-01',month:'2027-04'},121),null);
+  const capStart=windowInput(holding,{origin:'2021-01',amount:0},null,quotes(),clock);
+  const sum=capStart.missing.length;
+  const cap=windowInput(holding,{origin:'2021-01',amount:0,manual:Object.fromEntries(capStart.missing.map(m=>[m,1]))},null,quotes(),clock).next;
+  assert.equal(cap.baselinePnl,sum);assert.equal(Object.keys(cap.baselinePnlWindow.months).length,36);
+  externalData.planner({plans:[],futures:cap});
+  assert.equal(saveWindow(cap,'2021-01',0,null,clock).baselinePnl,sum);
+});
+test('빠진 달 정정과 매매 시작 달 변경은 총손익만 반영하고 월초 분쟁이나 당월 손익을 만들지 않는다',()=>{
+  const origin='2026-01',ledger1=windowLedger(pnlYear(2026,{1:8000}));
+  const saved=seed(saveWindow(holding,origin,25000,ledger1));
+  const corrected=saveWindow(saved,origin,25000,windowLedger(pnlYear(2026,{1:14000})));
+  assert.equal(corrected.baselinePnl,39000);
+  assert.equal(corrected.baselinePnlWindow.adjustment,6000);
+  assert.equal(actual(corrected),actual(saved));
+  assert.equal(capture(saved,corrected,now,quotes()),corrected);
+  const newOrigin=saveWindow(corrected,'2026-03',12000,null);
+  assert.equal(newOrigin.baselinePnl,12000);assert.equal(newOrigin.baselinePnlWindow.carry,0);
+  assert.equal(Object.hasOwn(newOrigin.baselinePnlWindow,'months'),false);
+  assert.equal(raw(newOrigin).baselinePnl,33000);
+  assert.equal(actual(newOrigin),actual(saved));
+});
+test('월초 지난달 기준일: 같은 월초 정산가로 평가하고 다음달 기준을 바꾸지 않는다',()=>{
+  const afterKstMidnight=at('2026-12-31T15:01:00Z'),origin='2026-03',before=seed(holding);
+  const next=saveWindow(before,origin,333000,null,afterKstMidnight,[{...holding.positions[0],settlementPrice:1020}]);
+  assert.equal(next.baselinePnlWindow.asOf,'2026-12-31');
+  assert.equal(next.baselinePnlWindow.adjustment,undefined,'정산총액과 단순평균가가 정확히 맞으면 보정할 차이가 없다');
+  const amended=saveWindow(before,origin,339000,null,afterKstMidnight,[{...holding.positions[0],settlementPrice:1020}]);
+  assert.equal(amended.baselinePnlWindow.adjustment,6000);
+  const recorded=capture(before,amended,now,quotes());
+  assert.equal(actual(recorded),actual(before));
+  const waiting=windowInput(before,{origin,amount:339000,positions:[{...holding.positions[0],settlementPrice:1020}]},null,null,afterKstMidnight);
+  assert.equal(waiting.error,'월초 정산가 대기');
+  assert.equal(futuresWindowRange('2026-01',at('2026-12-31T14:59:59Z')).start,'2026-01');
+  assert.equal(futuresWindowRange('2026-01',afterKstMidnight).start,'2026-02');
+});
+test('보정값 없는 옛 기록의 월초 원값 JSON은 변화 없고 새 창 잘못된 입력은 저장·복원에서 거절',()=>{
+  assert.equal(JSON.stringify(raw(holding)),JSON.stringify({baselinePnl:33000,lots:[{month:'202701',contracts:3,price:1010}]}));
+  const valid=saveWindow(holding,'2026-01',25000,windowLedger(pnlYear(2026,{1:8000})));
+  const mutate=update=>{const f=JSON.parse(JSON.stringify(valid));update(f.baselinePnlWindow,f);return f;};
+  for(const update of [w=>w.origin='2026-03',w=>w.start='2025-12',w=>w.asOf='2027-01-32',
+    w=>w.asOf='2027-02-05',w=>w.amount='12',w=>w.carry=Infinity,w=>w.carry=8001,w=>delete w.months,
+    w=>w.months['2026-01'].source='unknown',w=>w.adjustment=-Number.MAX_SAFE_INTEGER,(_w,f)=>f.baselinePnl='33000']){
+    assert.throws(()=>externalData.planner({plans:[],futures:mutate(update)}),/기록 형식이 맞지 않습니다/);
   }
 });

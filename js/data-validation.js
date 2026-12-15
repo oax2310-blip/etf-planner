@@ -150,6 +150,36 @@ const externalData = (()=>{
   const futuresPnlMonth=v=>typeof v==="string"&&/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(v);
   const futuresPnlContract=v=>typeof v==="string"&&/^(?!0000)\d{4}(0[1-9]|1[0-2])$/.test(v);
   const futuresPnlPrice=v=>typeof v==="number"&&v>0&&v<=1000000;
+  const futuresWindowAmount=v=>typeof v==="number"&&Math.abs(v)<=Number.MAX_SAFE_INTEGER;
+  const futuresWindowMonth=v=>futuresPnlMonth(v)&&v>="1990-01";
+  const futuresWindowIndex=m=>Number(m.slice(0,4))*12+Number(m.slice(5))-1;
+  const futuresWindowEvidenceLimit=36;
+  function futuresWindowDay(v){
+    if(typeof v!=="string"||!/^(?:199\d|[2-9]\d{3})-\d\d-\d\d$/.test(v))return false;
+    const at=Date.parse(v+"T00:00:00Z");
+    return Number.isFinite(at)&&new Date(at).toISOString().slice(0,10)===v;
+  }
+  function futuresWindowFields(f){
+    const path="futures.baselinePnlWindow",w=f.baselinePnlWindow;
+    if(w===undefined)return;
+    record(w,path);
+    const {origin,start,asOf,amount,carry,months,adjustment}=w;
+    if(!futuresWindowMonth(origin)||!futuresWindowMonth(start)||!futuresWindowDay(asOf)||
+       origin>start||start>asOf.slice(0,7)||futuresWindowIndex(asOf.slice(0,7))-futuresWindowIndex(start)>11||
+       ![amount,carry,f.baselinePnl].every(futuresWindowAmount)||!futuresWindowAmount(amount+carry)||
+       (start===origin&&carry!==0)||
+       (adjustment!==undefined&&(!futuresWindowAmount(adjustment)||!futuresWindowAmount(f.baselinePnl-adjustment))))fail(path);
+    const expected=Math.min(futuresWindowEvidenceLimit,futuresWindowIndex(start)-futuresWindowIndex(origin));
+    if(expected||months!==undefined){
+      record(months,path);
+      const entries=Object.entries(months);
+      if(entries.length!==expected||entries.some(([m,item])=>
+        !futuresWindowMonth(m)||m<origin||m>=start||futuresWindowIndex(start)-futuresWindowIndex(m)>futuresWindowEvidenceLimit||
+        !object(item)||!futuresWindowAmount(item.amount)||!["ledger","manual"].includes(item.source)))fail(path);
+      if(expected===futuresWindowIndex(start)-futuresWindowIndex(origin)&&
+         entries.sort(([a],[b])=>a.localeCompare(b)).reduce((sum,[,item])=>sum+item.amount,0)!==carry)fail(path);
+    }
+  }
   function futuresPnlRawValid(v){
     return object(v)&&typeof v.baselinePnl==="number"&&Math.abs(v.baselinePnl)<=Number.MAX_SAFE_INTEGER&&
       Array.isArray(v.lots)&&v.lots.length<=250&&v.lots.every(l=>object(l)&&
@@ -195,7 +225,7 @@ const externalData = (()=>{
       recordMap(p.fills,`${path}.fills`,trade);child(p,"auto",path);child(p,"notify",path,notify);child(p,"fullSell",path,(v,k)=>{numbers(v,["price"],k,0);strings(v,["condition"],k);}); // 이전 전액매도 기준가 입력(현재 화면에서 쓰지 않음) 기록 호환
       list(p.sellPriority,`${path}.sellPriority`,(v,k)=>{if(typeof v!=="string")fail(k);});
     });
-    const f=data.futures;child(f,"notify","futures",notify);futureBuyArchive(f);futuresPnlFields(f);
+    const f=data.futures;child(f,"notify","futures",notify);futureBuyArchive(f);futuresPnlFields(f);futuresWindowFields(f);
     if(f.marginRateRecord!==undefined&&!futureMarginRateValid(f.marginRateRecord))fail("futures.marginRateRecord");
     numbers(f,["targetPrice","baselinePnl","targetProfit","lossPrice","rollSpread"],"futures");strings(f,["note","targetLine"],"futures");
     records(f.positions,"futures.positions",(v,p)=>{trade(v,p);numbers(v,["contracts"],p,0);if(!absent(v.month)&&!["string","number"].includes(typeof v.month))fail(`${p}.month`);});
@@ -308,7 +338,7 @@ const externalData = (()=>{
     });
     return data;
   }
-  return {planner,assets,purchaseCompletion,futureMarginRateValid,futuresPnlMonth,futuresPnlContract,futuresPnlPrice,futuresPnlRawValid,futuresPnlFieldsValid};
+  return {planner,assets,purchaseCompletion,futureMarginRateValid,futuresWindowAmount,futuresWindowMonth,futuresWindowDay,futuresWindowIndex,futuresWindowEvidenceLimit,futuresPnlMonth,futuresPnlContract,futuresPnlPrice,futuresPnlRawValid,futuresPnlFieldsValid};
 })();
 // 백업·복구 파일 이름 날짜(Asia/Seoul 기준 YYYY-MM-DD, 해석할 수 없는 시각은 빈 문자열).
 function backupFileDay(at){
