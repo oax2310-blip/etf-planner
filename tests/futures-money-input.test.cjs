@@ -1676,7 +1676,7 @@ test('월초 새 월물의 평균가·수량 입력 순서에서 기존 #fpnl �
     futures:{'202701':{kind:'달러선물',asOf:'2027-01-01',close:1023,ma:{}},'202702':{kind:'달러선물',asOf:'2027-01-01',close:1023,ma:{}}},
     usdFuturesCalendar:{days:{'2026-12-30':true,'2026-12-31':false,'2027-01-01':true}},
     usdFuturesSettlements:{'2026-12-30':{'202701':1020,'202702':1020}}};
-  for(const order of [['settlementPrice','contracts'],['contracts','settlementPrice']]){
+  for(const timing of ['입력 전','입력 후'])for(const order of [['contracts','settlementPrice'],['settlementPrice','contracts']]){
     const f={...future(),baselinePnl:33000,positions:[{month:'202701',contracts:3,settlementPrice:1010}],levels:[],
       marginRateRecord:[5,'2027-01-01T00:00:00.000Z'],
       baselinePnlWindow:{start:'2026-01',asOf:'2026-12-29',amount:33000,carry:0,averages:[['202701',3,1010]]}};
@@ -1690,12 +1690,16 @@ test('월초 새 월물의 평균가·수량 입력 순서에서 기존 #fpnl �
       if(ok)before=plain(r.c.state.futures);return ok;
     };
     const change=(sel,v)=>{r.type(sel,v);r.change(sel);};
-    r.c.renderFutures();change('[data-key="settlementPrice"]','1020');change('#fpnl','325000');
+    const settle=()=>{change('[data-pos="0"][data-key="settlementPrice"]','1020');change('#fpnl','325000');};
+    r.c.renderFutures();
+    if(timing==='입력 후')settle();
     r.el('addPosition').onclick();
     for(const key of order)change(`[data-pos="1"][data-key="${key}"]`,key==='contracts'?'1':'1020');
+    if(timing==='입력 전')settle();
     assert.equal(r.c.state.futures.positions[1].contracts,1);
     assert.equal(r.c.state.futures.baselinePnl,333000);
-    assert.equal(r.c.futuresMarginContribution(r.c.state.futures,q,t).profit,120000);
+    assert.equal(r.c.futuresMarginContribution(r.c.state.futures,q,t).profit,120000,`#fpnl ${timing}: ${order.join(' → ')}`);
+    assert.deepEqual(r.saved().futures.baselinePnlWindow.opening.lots,{'202701':[3,0]});
   }
 });
 

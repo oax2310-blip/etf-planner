@@ -329,3 +329,27 @@ test('월초 체결 근거는 월물별이고 계획 보관·빈 회차·기록 
   const unlinked={...f,levels:[{tranches:[purchase,independent,{completed:true,month:b.month,executionPrice:1010}]}]};
   assert.equal(track(f,unlinked),unlinked,'미편입 옛 체결은 독립 보유의 근거가 아니다');
 });
+
+test('월초 보유 0계약은 첫 실질 보유 변경 직전에 빈 후보로 확정하고 저장·읽기 뒤에도 보존한다',()=>{
+  const day=at('2027-01-01T04:00:00Z'),q={...quotes(),updatedAt:new Date(day).toISOString()};
+  const ledger=windowLedger(pnlYear(2026,{1:8000}));
+  const before=seed({...recordBefore(),positions:[]});
+  const placeholder={...before,positions:[{month:'202702',contracts:0,settlementPrice:1}]};
+  assert.equal(trackFuturesWindowOpening(before,placeholder,q,day),placeholder,'0계약 행만 저장하면 새 근거를 기록하지 않는다');
+  const newPosition={...placeholder,positions:[{...placeholder.positions[0],contracts:1}]};
+  const initialized=trackFuturesWindowOpening(placeholder,newPosition,q,day);
+  assert.deepEqual(structuredClone(initialized.baselinePnlWindow.opening),{month:'2027-01',lots:{}});
+  assert.equal(initialized.baselinePnlWindow.preserveMonth,undefined,'후보 확정은 아직 #fpnl 월초 보정 반영이 아니다');
+  const disk=JSON.parse(JSON.stringify(capture(placeholder,initialized,day,q)));
+  externalData.planner({plans:[],futures:disk});
+  const edit={...disk,positions:[{...disk.positions[0],settlementPrice:1020}]};
+  const average=prepareFuturesWindowAverage(disk,edit,q,day);
+  assert.equal(average.next,edit,'다시 읽어도 신규 월물의 평균가를 정산 보정에 넣지 않는다');
+  const result=saveWindow(capture(disk,average.next,day,q),25000,ledger,day,q);
+  assert.equal(result.baselinePnlWindow.adjustment,undefined);
+  assert.deepEqual(structuredClone(result.baselinePnlWindow.opening.lots),{});
+  assert.equal(actual(result,q,day),30000);
+
+  const unproven=trackFuturesWindowOpening(placeholder,newPosition,null,at('2026-12-31T14:59:59Z'));
+  assert.equal(unproven,newPosition,'KST 월초 전에 기준 후보를 새로 기록하지 않는다');
+});

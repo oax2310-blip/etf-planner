@@ -125,20 +125,26 @@ function futuresOpeningExecutions(f,months){
   for(const [m,rows] of executions)executions.set(m,JSON.stringify(rows.sort()));
   return executions;
 }
-// 같은 월물의 수량 또는 체결 근거가 달라지면 연속 보유 자격을 해제한다.
-// 수량을 되돌려도 재등록하지 않고 이미 직접 입력한 보정분만 남긴다.
+// 첫 실질 보유 변경 전의 월초 후보를 확정한다. 후보가 없거나 기존 후보가
+// 그대로여도, 새 계약이 다음 입력에서 후보로 들어오지 않도록 빈 목록까지 보존한다.
+// 확정 후에는 후보를 추가하지 않고, 해당 월물의 수량·체결 근거가 바뀌면 자격만 해제한다.
 function trackFuturesWindowOpening(before,next,prices,now=Date.now()){
   if(!before?.baselinePnlWindow||!next?.baselinePnlWindow)return next;
   const opening=futuresWindowOpening(before,futuresWindowRange(now,prices));
   if(!opening)return next;
-  const months=new Set(Object.keys(opening.lots).filter(m=>opening.lots[m][0]>0));
-  if(!months.size)return next;
+  const existing=next.baselinePnlWindow.opening;
+  const recorded=existing?.month===opening.month;
+  const live=recorded?existing:opening;
   const oldQty=futuresOpeningQuantities(before),newQty=futuresOpeningQuantities(next);
-  const oldExec=futuresOpeningExecutions(before,months),newExec=futuresOpeningExecutions(next,months);
-  const changed=[...months].filter(m=>oldQty.get(m)!==newQty.get(m)||oldExec.get(m)!==newExec.get(m));
-  if(!changed.length)return next;
-  const existing=next.baselinePnlWindow.opening,live=existing?.month===opening.month?existing:opening,lots={...live.lots};
-  for(const m of changed)if(Object.hasOwn(lots,m))lots[m]=[0,lots[m][1]];
+  const quantityChanged=new Set([...oldQty.keys(),...newQty.keys()].filter(m=>oldQty.get(m)!==newQty.get(m)));
+  const months=new Set(Object.keys(live.lots).filter(m=>live.lots[m][0]>0));
+  const oldExec=months.size?futuresOpeningExecutions(before,months):new Map();
+  const newExec=months.size?futuresOpeningExecutions(next,months):new Map();
+  const invalidated=[...months].filter(m=>quantityChanged.has(m)||oldExec.get(m)!==newExec.get(m));
+  if(!invalidated.length&&(recorded||!quantityChanged.size))return next;
+  const lots={...live.lots};
+  // 이미 직접 입력한 보정분은 보존한다. 수량을 되돌려도 자격은 복구하지 않는다.
+  for(const m of invalidated)lots[m]=[0,lots[m][1]];
   return withFuturesWindowOpening(next,{...live,lots});
 }
 function futuresOpeningAdjustment(next,delta,months,prices,month){
