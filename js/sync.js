@@ -335,7 +335,7 @@ function storePlannerNow(next,preferMine,input){
   plannerTradeStorage?.requireReady();
   const raw=plannerLocalRaw(),theirs=raw!==null&&raw!==sync.stored?parsePlanner(raw):null;
   const original=next;
-  if(input)next=preparePlannerInput(next,sync.stored);
+  if(input)next=preparePlannerInput(next,sync.stored,input);
   const restart={};
   if(theirs)next=mergePlannerPages(next,theirs,parsePlanner(sync.stored),preferMine,restart);
   backupFutureBuyRestart(restart.discarded);
@@ -407,11 +407,12 @@ function plannerPnlEvidence(){
   const at=p=>typeof futuresPnlProvenAt==="function"&&futuresPnlProvenAt(p)||-Infinity;
   return at(assets)>at(planner)?assets:planner;
 }
-function preparePlannerInput(next,before){
+function preparePlannerInput(next,before,input){
   if(typeof futuresPnlCapture!=="function"||!next.futures)return next;
   const parsed=parsePlanner(before),now=Date.now(),prices=plannerPnlEvidence();
   const tracked=typeof trackFuturesWindowOpening==="function"?trackFuturesWindowOpening(parsed?.futures,next.futures,prices,now):next.futures;
-  const futures=futuresPnlCapture(parsed?.futures,tracked,now,prices);
+  const restored=input?.futureDeletionOpening?restoreFuturesDeletionOpening(tracked,input.futureDeletionOpening,prices,now):tracked;
+  const futures=futuresPnlCapture(parsed?.futures,restored,now,prices);
   return futures===next.futures?next:{...next,futures};
 }
 function save(next,input,stillCurrent){

@@ -56,6 +56,15 @@ function restoreFuturePosition(f,record){
 }
 // 화면에서만 마지막 삭제를 기억한다. 저장·동기화 필드는 추가하지 않고 새로고침하면 비운다.
 let futurePositionUndo=null;
+// 삭제와 실행 취소는 이미 저장된 보유 행의 이동이다. 공통 저장이 성공하기 전에는
+// 화면 원본이나 실행 취소 기준을 확정하지 않는다.
+function writeFuturePositionDraft(f,change,input,fresh,done){
+  const before=JSON.stringify(f);
+  const current=()=>state.futures===f&&JSON.stringify(f)===before&&fresh();
+  let result;
+  try{result=save({...state,futures:change},input,current);}catch{done(false);return;}
+  if(result?.then)result.then(done,()=>done(false));else done(result);
+}
 function nextFuturePositionMonth(f,now=new Date()){
   let month=nearestMonth(f)||`${now.getFullYear()}${String(now.getMonth()+1).padStart(2,"0")}`;
   const used=new Set(f.positions.map(p=>String(p.month)));
@@ -65,7 +74,7 @@ function nextFuturePositionMonth(f,now=new Date()){
 function futurePositionUndoNotice(f){
   if(!futurePositionUndo)return "";
   const can=canRestoreFuturePosition(f,futurePositionUndo),p=futurePositionUndo.position;
-  return `<div class="future-position-undo" id="futurePositionUndoNotice" role="status"><p><b>${esc(p.month)} · ${esc(p.contracts)}계약</b> 보유를 삭제했습니다.</p><p class="hint">${can?"새로고침 전, 보유·체결 기록이 바뀌기 전까지 복구할 수 있습니다.":"보유·체결 기록이 변경되어 이 삭제는 실행 취소할 수 없습니다."}</p><div class="future-position-undo-actions"><button class="btn mini" id="undoFuturePosition" type="button"${can?"":" disabled"}>실행 취소</button><button class="btn mini ghost" id="dismissFuturePositionUndo" type="button">닫기</button></div></div>`;
+  return `<div class="future-position-undo" id="futurePositionUndoNotice" role="status"><p><b>${esc(p.month)} · ${esc(p.contracts)}계약</b> 보유를 삭제했습니다.</p><p class="hint">${can?"새로고침 전, 보유·체결 기록이 바뀌기 전까지 복구할 수 있습니다.":"보유·체결 기록이 변경되어 이 삭제는 실행 취소할 수 없습니다."}</p><div class="future-position-undo-actions"><button class="btn mini" id="undoFuturePosition" type="button"${can&&!futurePositionUndo.saving?"":" disabled"}>실행 취소</button><button class="btn mini ghost" id="dismissFuturePositionUndo" type="button">닫기</button></div><p class="future-position-error" id="futurePositionUndoError" role="alert"></p></div>`;
 }
 function openFuturePositionDelete(index){
   const f=state.futures,p=f.positions[index];if(!p)return;
@@ -77,9 +86,26 @@ function openFuturePositionDelete(index){
   const links=[buys?`매수 ${buys}회`:"",archivedBuys?`과거 보관 매수 ${archivedBuys}회`:"",cuts?`손절 ${cuts}회`:"",rebuys?`재매수 ${rebuys}회`:""].filter(Boolean).join(" · "),dialog=$("futurePositionDeleteDialog");
   dialog.innerHTML=`<div class="dialog-inner"><div class="dialog-head"><h2 id="futurePositionDeleteTitle">보유 월물을 삭제할까요?</h2></div><p class="sync-details"><b>${esc(month)} · ${esc(p.contracts)}계약</b>을 보유 수량·손익 계산에서 제외합니다.</p>${links?`<p class="warning">연결 기록: ${links}<br>완료·보관 매수와 손절·재매수 기록은 그대로 유지합니다.</p>`:""}<p class="hint">누적 정산손익은 바뀌지 않습니다. 삭제 후 실행 취소할 수 있지만 보유·체결 기록이 바뀌거나 새로고침하면 복구할 수 없습니다.</p><p class="future-position-error" id="futurePositionDeleteError" role="alert"></p><div class="dialog-foot"><button class="btn" id="cancelFuturePositionDelete" type="button" autofocus>취소</button><button class="btn danger" id="confirmFuturePositionDelete" type="button">보유 월물 삭제</button></div></div>`;
   $("cancelFuturePositionDelete").onclick=()=>dialog.close();
-  $("confirmFuturePositionDelete").onclick=()=>{
-    if(state.futures!==f||futurePositionFingerprint(f)!==before){$("futurePositionDeleteError").textContent="보유·체결 기록이 바뀌었습니다. 창을 닫고 다시 확인해 주세요.";$("confirmFuturePositionDelete").disabled=true;return;}
-    futurePositionUndo=deleteFuturePosition(f,index);save(undefined,"futures");dialog.close();renderFutures();$("undoFuturePosition")?.focus();
+  const confirmButton=$("confirmFuturePositionDelete");
+  confirmButton.onclick=()=>{
+    const error=$("futurePositionDeleteError");
+    if(state.futures!==f||futurePositionFingerprint(f)!==before){error.textContent="보유·체결 기록이 바뀌었습니다. 창을 닫고 다시 확인해 주세요.";confirmButton.disabled=true;return;}
+    const draft={...f,positions:[...f.positions]},record=deleteFuturePosition(draft,index);
+    if(!record)return;
+    const stored=parsePlanner(plannerLocalRaw())?.futures;
+    // 저장에 실패해 화면에만 남은 보유·체결은 복구할 월초 근거로 삼지 않는다.
+    if(stored&&futurePositionFingerprint(stored)===before)
+      record.opening=futuresDeletionOpeningProof(stored,record.position,futureBrokerPrices());
+    error.textContent="";confirmButton.disabled=true;
+    writeFuturePositionDraft(f,draft,"futures",()=>dialog.open&&$("confirmFuturePositionDelete")===confirmButton,saved=>{
+      if(saved!==true){error.textContent="보유 월물 삭제를 저장하지 못했습니다. 기록을 확인한 뒤 다시 시도해 주세요.";confirmButton.disabled=false;return;}
+      if(state.futures===draft){
+        // 이 삭제가 만든 월초 근거까지 정상 저장된 정확한 상태를 기준으로 삼는다.
+        record.after=futurePositionFingerprint(draft);
+        futurePositionUndo=record;
+      }
+      dialog.close();renderFutures();$("undoFuturePosition")?.focus();
+    });
   };
   dialog.showModal();
 }
@@ -114,8 +140,33 @@ function bindFuturePositions(){
     };
   });
   $$("[data-remove-pos]").forEach(b=>b.onclick=()=>openFuturePositionDelete(Number(b.dataset.removePos)));
-  if($("undoFuturePosition"))$("undoFuturePosition").onclick=()=>{if(!restoreFuturePosition(state.futures,futurePositionUndo)){renderFutures();return;}futurePositionUndo=null;save(undefined,"futures");renderFutures();$("futurePositions").open=true;$("addPosition").focus({preventScroll:true});};
+  if($("undoFuturePosition"))$("undoFuturePosition").onclick=undoFuturePositionDeletion;
   if($("dismissFuturePositionUndo"))$("dismissFuturePositionUndo").onclick=()=>{futurePositionUndo=null;renderFutures();};
+}
+function undoFuturePositionDeletion(){
+  const f=state.futures,record=futurePositionUndo;
+  if(!canRestoreFuturePosition(f,record)){renderFutures();return;}
+  if(record.saving)return;
+  const draft={...f,positions:[...f.positions]};
+  if(!restoreFuturePosition(draft,{...record,owner:draft}))return;
+  record.saving=true;$("undoFuturePosition").disabled=true;
+  const error=$("futurePositionUndoError");if(error)error.textContent="";
+  const input=record.opening?{futureDeletionOpening:record.opening}:"futures";
+  writeFuturePositionDraft(f,draft,input,()=>futurePositionUndo===record&&canRestoreFuturePosition(f,record),saved=>{
+    record.saving=false;
+    if(saved!==true){
+      if(futurePositionUndo===record){
+        const button=$("undoFuturePosition"),notice=$("futurePositionUndoError");
+        if(button)button.disabled=!canRestoreFuturePosition(state.futures,record);
+        if(notice)notice.textContent="보유 월물 복구를 저장하지 못했습니다. 기록을 확인한 뒤 다시 시도해 주세요.";
+      }
+      return;
+    }
+    if(futurePositionUndo===record)futurePositionUndo=null;
+    renderFutures();
+    const positions=$("futurePositions");if(positions)positions.open=true;
+    $("addPosition")?.focus({preventScroll:true});
+  });
 }
 function futurePositionAverageAfterAdd(pos,qty,price){
   const c=Number(pos?.contracts)||0;

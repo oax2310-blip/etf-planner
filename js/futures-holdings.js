@@ -147,6 +147,22 @@ function trackFuturesWindowOpening(before,next,prices,now=Date.now()){
   for(const m of invalidated)lots[m]=[0,lots[m][1]];
   return withFuturesWindowOpening(next,{...live,lots});
 }
+// 현재 탭의 삭제 실행 취소로 증명된 한 월물만 같은 월초에 되살린다. 일반 수량 원복,
+// 새 월물이나 이미 자격이 없었던 월물은 이 근거를 만들지 않는다.
+function futuresDeletionOpeningProof(f,position,prices,now=Date.now()){
+  const opening=futuresWindowOpening(f,futuresWindowRange(now,prices)),contract=String(position.month);
+  const lot=opening?.lots[contract];
+  return lot?.[0]>0&&lot[0]===Number(position.contracts)?{month:opening.month,contract,lot:[...lot]}:null;
+}
+function restoreFuturesDeletionOpening(f,proof,prices,now=Date.now()){
+  if(!proof)return f;
+  const opening=futuresWindowOpening(f,futuresWindowRange(now,prices));
+  if(!opening||opening.month!==proof.month)return f;
+  const row=opening.lots[proof.contract];
+  if(!row||row[0]!==0||row[1]!==proof.lot[1]||
+     futuresOpeningQuantities(f).get(proof.contract)!==proof.lot[0])return f;
+  return withFuturesWindowOpening(f,{...opening,lots:{...opening.lots,[proof.contract]:proof.lot}});
+}
 function futuresOpeningAdjustment(next,delta,months,prices,month){
   if(!delta)return {next};
   // 같은 정산가로 전후를 비교하면 기존 월물 평균가 변경분은 (전−후)×수량뿐이다.

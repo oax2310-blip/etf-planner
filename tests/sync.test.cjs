@@ -4205,3 +4205,65 @@ test('월초 수량 변경의 계속 보유 제외는 기기 저장·다른 평�
   })()`,h.context);
   assert.deepEqual(JSON.parse(JSON.stringify(edits)),{month:'2027-01',lots:{'202701':[0,0],'202702':[2,-20000]}});
 });
+
+test('월초 월물 삭제의 저장과 복구는 같은 보정 근거를 유지하고 실패·후속 변경은 원본을 덮지 않는다',()=>{
+  const now=Date.parse('2027-01-01T05:00:00Z');
+  for(const phase of ['unopened','pending','settled','disqualified','unsaved']){
+    const prior=empty();
+    prior.futures={baselinePnl:33000,levels:[],positions:[{month:'202701',contracts:3,settlementPrice:1010},{month:'202702',contracts:2,settlementPrice:1020}],
+      baselinePnlWindow:{start:'2026-01',asOf:'2026-12-28',amount:33000,carry:0,averages:[['202701',3,1010],['202702',2,1020]]}};
+    if(phase==="settled")Object.assign(prior.futures.baselinePnlWindow,{start:'2026-02',asOf:'2026-12-31',amount:25000,carry:8000,months:{'2026-01':8000},
+      preserveMonth:true,opening:{month:'2027-01',lots:{'202701':[3,0],'202702':[2,0]}}});
+    const carryDelta=phase==='pending'?-30000:0,eligible=phase==='disqualified'?0:3;
+    if(phase==='pending'||phase==='disqualified')prior.futures.baselinePnlWindow.opening={month:'2027-01',lots:{'202701':[eligible,carryDelta],'202702':[2,0]}};
+    if(phase==='unsaved')prior.futures.levels=[{price:1010,tranches:[{price:1010,completed:true,executionPrice:1010,mergedMonth:'202701'}]}];
+    const h=harness({local:prior,connect:false,stored:{'test-state':JSON.stringify(prior)}});
+    const go=code=>vm.runInContext(code,h.context),persist=()=>JSON.parse(h.items.get('test-state')).futures;
+    h.context.Date=class extends Date{static now(){return now;}};
+    vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../js/futures.js'),'utf8'),h.context);
+    go('renderFutures=()=>{};$("addPosition").focus=$("undoFuturePosition").focus=()=>{}');
+    const old=h.context.state.futures,write=h.context.localStorage.setItem;
+    const fail=()=>{h.context.localStorage.setItem=(k,v)=>{if(k==='test-state')throw Error('test write failure');return write(k,v);};};
+    const permit=()=>{h.context.localStorage.setItem=write;};
+    const erase=()=>go('openFuturePositionDelete(0);$("confirmFuturePositionDelete").click()');
+    fail();erase();
+    assert.equal(h.context.state.futures,old);
+    assert.deepEqual(persist().positions,prior.futures.positions);
+    assert.equal(go('futurePositionUndo'),null);
+    assert.equal(go('$("futurePositionDeleteDialog").open'),true);
+    assert.match(go('$("futurePositionDeleteError").textContent'),/저장하지 못했습니다/);
+    permit();
+    if(phase==='unsaved'){
+      go('$("futurePositionDeleteDialog").close()');
+      fail();go('setFutureTrancheExec(state.futures,0,0,1013);save(undefined,"futures")');
+      assert.equal(persist().positions[0].settlementPrice,1010);
+      assert.equal(h.context.state.futures.positions[0].settlementPrice,1011);
+      permit();erase();
+    }else go('$("confirmFuturePositionDelete").click()');
+    const removed=persist(),candidate={'202701':[0,carryDelta],'202702':[2,0]};
+    assert.equal(go('canRestoreFuturePosition(state.futures,futurePositionUndo)'),true);
+    assert.equal(removed.positions.length,1);
+    assert.deepEqual(removed.baselinePnlWindow.opening.lots,candidate);
+
+    fail();go('undoFuturePositionDeletion()');
+    assert.deepEqual(persist(),removed);
+    assert.equal(h.context.state.futures.positions.length,1);
+    assert.equal(go('canRestoreFuturePosition(state.futures,futurePositionUndo)'),true,'실패한 실행 취소는 기회를 소비하지 않음');
+    assert.match(go('$("futurePositionUndoError").textContent'),/저장하지 못했습니다/);
+    permit();go('state.futures.note="가상 새 메모";save();undoFuturePositionDeletion()');
+    const restored=structuredClone(prior.futures.positions);
+    if(phase==='unsaved')restored[0].settlementPrice=1011;
+    assert.deepEqual(persist().positions,restored);
+    assert.equal(persist().note,'가상 새 메모');
+    assert.deepEqual(persist().baselinePnlWindow.opening.lots,{'202701':[phase==='unsaved'?0:eligible,carryDelta],'202702':[2,0]});
+    assert.equal(go('futurePositionUndo'),null);
+    assert.equal(Object.hasOwn(persist(),'futureDeletionOpening'),false);
+
+    erase();
+    go('state.futures.positions[0].contracts=1;save(undefined,"futures")');
+    const edited=persist();
+    assert.equal(go('canRestoreFuturePosition(state.futures,futurePositionUndo)'),false);
+    go('undoFuturePositionDeletion()');
+    assert.deepEqual(persist(),edited);
+  }
+});
