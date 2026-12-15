@@ -1746,3 +1746,32 @@ test('월초 체결가 정정은 편입 월물만 건드리고 독립 월물의 
   assert.equal(r.c.futuresMarginContribution(result,q,t).profit,120000);
   assert.deepEqual(result.baselinePnlWindow.opening.lots,{'202701':[0,0],'202702':[2,0]});
 });
+
+test('같은 기준일이어도 #fpnl 입력과 기기 쓰기 사이에 달력 귀속이 바뀌면 원복한다',async()=>{
+  const firstDay='2027-05-05',now=Date.parse('2027-05-06T04:00:00Z');
+  const f={...future(),baselinePnl:1300,positions:[{month:'202706',contracts:3,settlementPrice:1020}],levels:[],
+    baselinePnlWindow:{start:'2026-06',asOf:'2027-05-03',amount:1200,carry:100,adjustment:300,months:{'2026-05':100},
+      averages:[['202706',3,1020]],beforeFirstSession:{through:'2027-05-03',first:firstDay}}};
+  const clean={updatedAt:new Date(now).toISOString(),stocks:{},futures:{},
+    usdFuturesCalendar:{days:{'2027-05-03':false,'2027-05-04':false,[firstDay]:true}}};
+  const r=setup(f,etf(),clean);
+  r.c.Date=class extends Date{static now(){return now;}};
+  r.c.assetStore={doc:{ledger:{years:[{year:2026,months:[{m:5,futures:100}]}]}},tradeCurrent:()=>true};
+  r.c.renderFutures();
+  const baseSave=r.c.save;
+  let release;
+  r.c.save=(next,_input,fresh)=>new Promise(resolve=>{release=()=>resolve(fresh()?baseSave(next):false);});
+  const input=()=>{r.type('#fpnl','1250');r.change('#fpnl');assert.equal(typeof release,'function');};
+  input();
+  r.c.priceData={...clean,usdCalendarDisputedDays:[firstDay],usdFuturesCalendar:{days:{'2027-05-03':false,'2027-05-04':false}}};
+  release();await Promise.resolve();
+  assert.equal(r.c.state.futures.baselinePnl,1300);
+  assert.equal(r.el('fpnl').value,'1,200');
+  assert.match(r.el('fpnl').validationMessage,/정산손익을 저장하지 못했습니다/);
+
+  input();
+  r.c.priceData={...r.c.priceData,updatedAt:new Date(now+1000).toISOString()};
+  release();await Promise.resolve();
+  assert.equal(r.saved().futures.baselinePnl,1350);
+  assert.equal(r.saved().futures.baselinePnlWindow.unresolvedMonth,'2027-05');
+});

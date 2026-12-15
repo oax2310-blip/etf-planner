@@ -163,15 +163,28 @@ const externalData = (()=>{
     const path="futures.baselinePnlWindow",w=f.baselinePnlWindow;
     if(w===undefined)return;
     record(w,path);
-    const {start,asOf,amount,carry,months,adjustment,averages,preserveMonth,opening}=w;
-    if(Object.keys(w).some(k=>!["start","asOf","amount","carry","months","adjustment","averages","preserveMonth","opening"].includes(k))||
+    const {start,asOf,amount,carry,months,adjustment,averages,preserveMonth,opening,unresolvedMonth,beforeFirstSession}=w;
+    if(Object.keys(w).some(k=>!["start","asOf","amount","carry","months","adjustment","averages","preserveMonth","opening","unresolvedMonth","beforeFirstSession"].includes(k))||
        !futuresWindowMonth(start)||!futuresWindowDay(asOf)||
        futuresWindowIndex(new Date(Date.parse(asOf+"T00:00:00Z")+864e5).toISOString().slice(0,7))-futuresWindowIndex(start)!==11||
+       (unresolvedMonth!==undefined&&(unresolvedMonth!==asOf.slice(0,7)||preserveMonth!==undefined))||
+       (beforeFirstSession!==undefined&&(unresolvedMonth!==undefined||preserveMonth!==undefined||
+         opening!==undefined||asOf.slice(0,7)!==
+           new Date(Date.parse(asOf+"T00:00:00Z")+864e5).toISOString().slice(0,7)))||
        (preserveMonth!==undefined&&(preserveMonth!==true||new Date(Date.parse(asOf+"T00:00:00Z")+864e5).getUTCDate()!==1))||
        ![amount,carry,f.baselinePnl].every(futuresWindowAmount)||!futuresWindowAmount(amount+carry)||
        (adjustment!==undefined&&(!futuresWindowAmount(adjustment)||!futuresWindowAmount(f.baselinePnl-adjustment)))||
        !Array.isArray(averages)||averages.length>250||averages.some(row=>!Array.isArray(row)||row.length!==3||
          !futuresPnlContract(row[0])||!Number.isSafeInteger(row[1])||row[1]<1||!futuresWindowAmount(row[2])||row[2]<=0))fail(path);
+    if(beforeFirstSession!==undefined&&beforeFirstSession!==true){
+      record(beforeFirstSession,path);
+      const {through,first,attributedThrough}=beforeFirstSession,month=asOf.slice(0,7);
+      if(Object.keys(beforeFirstSession).some(k=>!["through","first","attributedThrough"].includes(k))||
+         !futuresWindowDay(through)||through.slice(0,7)!==month||through>asOf||
+         (first!==undefined&&(!futuresWindowDay(first)||first.slice(0,7)!==month||first<=through))||
+         (attributedThrough!==undefined&&(!first||!futuresWindowDay(attributedThrough)||
+            attributedThrough.slice(0,7)!==month||attributedThrough<first||attributedThrough>asOf)))fail(path);
+    }
     if(opening!==undefined){
       record(opening,path);
       if(Object.keys(opening).some(k=>!["month","lots"].includes(k))||
