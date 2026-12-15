@@ -1150,16 +1150,16 @@ test('이미 반영한 손절을 포함한 증권사 합계는 중복 없이 교
   const src=['ma-ladder','prices','assets-calc','data-validation','rebuy','futures-holdings','futures','futures-rebuy']
     .map(n=>fs.readFileSync(`${__dirname}/../js/${n}.js`,'utf8')).join('\n;\n');
   const result=vm.runInNewContext(src+`\n;(()=>{
-    const origin="2030-01", now=Date.parse("2030-02-04T04:00:00Z");
+    const now=Date.parse("2030-02-04T04:00:00Z");
     const f=prepareFuturesWindow({positions:[{month:"203002",contracts:2,settlementPrice:1100}],levels:[],baselinePnl:5000},
-      {origin,amount:5000},null,null,now).next;
+      5000,null,null,now).next;
     const cut={contracts:1,price:1099};
     if(!linkFutureCut(f,cut))throw Error("절반 손절 기록 실패");
-    const same=prepareFuturesWindow(f,{origin,amount:5000},null,null,now).next;
-    const newer=prepareFuturesWindow(f,{origin,amount:-5000},null,null,now+864e5).next;
+    const same=prepareFuturesWindow(f,5000,null,null,now).next;
+    const newer=prepareFuturesWindow(f,-5000,null,null,now+864e5).next;
     const after=newer.baselinePnl;
     unlinkFutureCut(newer,cut);
     return [same.baselinePnl,same.baselinePnlWindow.amount,after,newer.baselinePnl,newer.baselinePnlWindow.amount];
   })()`,{contractSize:10000});
-  assert.deepEqual(Array.from(result),[-5000,5000,-5000,5000,-5000]);
+  assert.deepEqual(Array.from(result),[5000,5000,-5000,5000,-5000]);
 });

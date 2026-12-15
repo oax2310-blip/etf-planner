@@ -1584,41 +1584,44 @@ test('플래너에서 1% 미만 증거금률은 저장되고 재확인 후에도
   assert.doesNotMatch(r.el('fmarginHint').textContent,/정기조정/);
 });
 
-test('증권사 실현손익과 같은 날 평균가는 명시 저장 · 확인 취소 · 기기 오류 원복을 거친다',async()=>{
-  const r=setup();
-  r.c.Date=class extends Date {static now(){return Date.parse('2027-01-04T01:00:00Z');}};
-  const assetDoc={ledger:{years:[{year:2026,months:[{m:12,futures:200}]}]}},beforeLedger=JSON.stringify(assetDoc);
-  r.c.assetStore={doc:assetDoc,tradeCurrent:()=>true};r.c.renderFutures();
-  const before=JSON.stringify(r.c.state),fill=(amount,avg)=>{
-    r.type('#futureBrokerOrigin','2026-12');r.type('#fpnl',amount);
-    if(avg)r.type('[data-broker-average="0"]',avg);
-  };
-  const submit=()=>r.el('futureBrokerForm').onsubmit({preventDefault(){}});
-  let confirms=0;r.c.confirm=msg=>{assert.match(msg,/단순평균가도 같은 날/);confirms++;return false;};
-  fill('-500');await submit();
-  assert.equal(confirms,1);assert.equal(JSON.stringify(r.c.state),before);
-  assert.equal(r.stored.size,0);assert.equal(r.el('fpnl').value,'');
-  r.c.confirm=()=>true;fill('-500');const save=r.c.save;r.c.save=()=>false;
-  await submit();assert.equal(JSON.stringify(r.c.state),before);assert.match(r.el('futureBrokerError').textContent,/저장하지 못/);
-  r.c.save=save;fill('-500');await submit();
-  assert.equal(r.saved().futures.baselinePnl,-500);assert.equal(r.saved().futures.baselinePnlWindow.amount,-500);
-  assert.equal(JSON.stringify(assetDoc),beforeLedger);
-  assert.match(r.el('futureBrokerRange').textContent,/2026-12-01 ~ 2027-01-03/);
-  assert.match(r.el('futureBrokerEstimate').textContent,/-700/);
-  fill('0','1359.15');r.c.confirm=()=>{assert.fail('같은 날 평균가를 함께 바꿨으면 확인창 없음');};
-  await submit();assert.equal(r.saved().futures.baselinePnl,0);assert.equal(r.saved().futures.positions[0].settlementPrice,1359.15);
-});
 
-test('빠진 달만 입력 전까지 저장하지 않고 0원은 원장을 수정하지 않은 채 이월한다',async()=>{
+test('기존 #fpnl onEdit에서 원장 이월 · 누적에서 이월 뺀 표시 · 공백 안내와 원복',()=>{
+  const r=setup();let now=Date.parse('2026-12-30T03:00:00Z');
+  r.c.Date=class extends Date {static now(){return now;}};
+  const assetDoc={ledger:{years:[{year:2026,months:[]}]}};
+  r.c.assetStore={doc:assetDoc,tradeCurrent:()=>true};
+  r.c.renderFutures();
+  assert.equal(r.document.querySelector('#futureBrokerForm'),null);assert.equal(r.el('fpnl').value,'-12,345');
+  r.c.confirm=()=>{assert.fail('기존 기록의 첫 입력은 확인하지 않는다');};
+  r.type('#fpnl','500');r.change('#fpnl');
+  assert.equal(r.saved().futures.baselinePnl,500);assert.equal(r.el('fpnl').value,'500');
+  assert.equal(r.saved().futures.baselinePnlWindow.start,'2026-01');
+  now=Date.parse('2027-01-04T03:00:00Z');
+  const before=JSON.stringify(r.saved());
+  r.type('#fpnl','300');r.change('#fpnl');
+  assert.equal(JSON.stringify(r.saved()),before);assert.equal(r.el('fpnl').value,'500');
+  assert.match(r.el('fpnl').validationMessage,/자산 월별 손익의 2026년 1월 선물 손익/);
+  assetDoc.ledger.years[0].months=[{m:1,futures:200}];
+  const beforeLedger=JSON.stringify(assetDoc);
+  r.c.confirm=()=>true;
+  r.type('#fpnl','300');r.change('#fpnl');
+  assert.equal(r.saved().futures.baselinePnl,500);
+  assert.equal(r.saved().futures.baselinePnlWindow.carry,200);
+  assert.equal(r.el('fpnl').value,'300');assert.equal(JSON.stringify(assetDoc),beforeLedger);
+});
+test('지난 #fpnl 저장 이후 단순평균가가 그대로면 확인, 취소·기기 실패 때 기존 입력값 복원',()=>{
   const r=setup();
-  r.c.Date=class extends Date {static now(){return Date.parse('2027-01-04T01:00:00Z');}};
-  const assetDoc={ledger:{years:[{year:2026,months:[{m:1,futures:null}]}]}},before=JSON.stringify(assetDoc);
-  r.c.assetStore={doc:assetDoc};r.c.renderFutures();
-  r.type('#futureBrokerOrigin','2026-01');r.type('#fpnl','100');
-  const submit=()=>r.el('futureBrokerForm').onsubmit({preventDefault(){}});
-  await submit();assert.equal(r.stored.size,0);assert.match(r.el('futureBrokerError').textContent,/이월할 달/);
-  r.type('[data-broker-month="2026-01"]','0');await submit();
-  assert.equal(r.saved().futures.baselinePnl,100);
-  assert.deepEqual(r.saved().futures.baselinePnlWindow.months,{'2026-01':{amount:0,source:'manual'}});
-  assert.equal(JSON.stringify(assetDoc),before);
+  r.c.Date=class extends Date {static now(){return Date.parse('2027-01-04T03:00:00Z');}};
+  r.c.renderFutures();const put=v=>{r.type('#fpnl',v);r.change('#fpnl');};
+  put('500');const saved=JSON.stringify(r.saved());
+  let confirms=0;r.c.confirm=msg=>{assert.match(msg,/단순평균가도 같은 날/);confirms++;return false;};
+  put('600');assert.equal(confirms,1);assert.equal(JSON.stringify(r.saved()),saved);assert.equal(r.el('fpnl').value,'500');
+  r.type('[data-key="settlementPrice"]','1358.5');r.change('[data-key="settlementPrice"]');
+  const before=JSON.stringify(r.saved()),save=r.c.save;r.c.save=()=>false;
+  put('600');assert.equal(confirms,1);assert.equal(JSON.stringify(r.saved()),before);
+  assert.match(r.el('fpnl').validationMessage,/정산손익을 저장하지 못했습니다/);
+  r.c.save=save;put('600');
+  assert.equal(r.saved().futures.baselinePnl,600);assert.equal(r.saved().futures.baselinePnlWindow.averages[0][2],1358.5);assert.equal(confirms,1);
+  put('700');assert.equal(confirms,2);assert.equal(r.el('fpnl').value,'600');
+  r.change('[data-key="contracts"]','7');put('700');assert.equal(confirms,3,'수량만 바뀌어도 같은 날 평균가 확인');
 });

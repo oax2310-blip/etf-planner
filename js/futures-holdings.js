@@ -53,13 +53,17 @@ function futuresMarginPriceEntries(doc){
 
 const FUTURES_PNL_FIRST_MONTH="2026-12";
 const futuresPnlMonthNow=now=>futuresKstDay(now).slice(0,7);
-const futuresWindowSameSnapshot=(a,b)=>!!a&&a.origin===b.origin&&a.start===b.start&&a.asOf===b.asOf&&a.amount===b.amount;
 const futuresWindowMonthOf=i=>`${String(Math.floor(i/12)).padStart(4,"0")}-${String(i%12+1).padStart(2,"0")}`;
-function futuresWindowRange(origin,now=Date.now()){
-  const month=futuresPnlMonthNow(now),asOf=futuresKstDay(now-864e5);
-  if(!externalData.futuresWindowMonth(origin)||origin>month)return null;
-  const start=futuresWindowMonthOf(Math.max(externalData.futuresWindowIndex(origin),externalData.futuresWindowIndex(month)-11));
-  return {start,asOf,month};
+function futuresWindowRange(now=Date.now(),prices=null){
+  const at=Math.max(now,futuresPnlProvenAt(prices)||-Infinity),month=futuresPnlMonthNow(at);
+  const start=futuresWindowMonthOf(externalData.futuresWindowIndex(month)-11);
+  return {start,asOf:futuresKstDay(at-864e5),month};
+}
+const futuresWindowDisplay=f=>f.baselinePnlWindow?(Number(f.baselinePnl)||0)-f.baselinePnlWindow.carry:f.baselinePnl;
+function futuresWindowAverages(f){
+  return (f.positions||[]).map(p=>[String(p.month),Number(p.contracts),Number(p.settlementPrice)])
+    .filter(([m,n,p])=>externalData.futuresPnlContract(m)&&Number.isSafeInteger(n)&&n>0&&externalData.futuresWindowAmount(p)&&p>0)
+    .sort((a,b)=>a[0].localeCompare(b[0])||a[1]-b[1]||a[2]-b[2]);
 }
 // 월별 원장은 읽기만 한다. 연도 일괄 금액이 있는 해(0원도 포함)와 중복 연도는 출처로 쓰지 않는다.
 function futuresWindowLedgerMonth(ledger,month){
@@ -69,57 +73,44 @@ function futuresWindowLedgerMonth(ledger,month){
   const v=typeof n==="number"||typeof n==="string"&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(n.trim())?Number(n):null;
   return externalData.futuresWindowAmount(v)?v:null;
 }
-function futuresWindowEstimate(ledger,range,amount){
-  if(!range||!externalData.futuresWindowAmount(amount))return null;
-  let estimate=amount;
-  for(let i=externalData.futuresWindowIndex(range.start),end=externalData.futuresWindowIndex(range.month);i<end;i++){
-    const value=futuresWindowLedgerMonth(ledger,futuresWindowMonthOf(i));
-    if(value===null)return null;
-    estimate-=value;
-  }
-  return externalData.futuresWindowAmount(estimate)?estimate:null;
-}
-// 정산손익 스냅샷을 그날의 보유 단순평균가와 한 번에 저장한다. 오래된 근거는 이월 합계에만 남기고,
-// 최근 근거의 정정·새 시작은 당월 손익에 섞지 않는다(기간 이동 자체에는 보정하지 않는다).
-function prepareFuturesWindow(f,{origin,amount,positions=f.positions,manual={}},ledger,prices,now=Date.now()){
-  const range=futuresWindowRange(origin,now);
-  if(!range||range.start>range.asOf.slice(0,7))return {error:"증권사에서 조회할 수 있는 시작 달을 확인하세요."};
-  const valid=externalData.futuresWindowAmount;
-  if(!valid(amount))return {error:"증권사 실현손익을 입력하세요."};
-  const monthIndex=externalData.futuresWindowIndex,first=monthIndex(origin),end=monthIndex(range.start);
-  const limit=externalData.futuresWindowEvidenceLimit,w=f.baselinePnlWindow,old=w?.origin===origin?w:null;
-  const oldEnd=old?monthIndex(old.start):first;
-  if(end<oldEnd||w?.asOf>range.asOf)return {error:"기기 날짜가 마지막 실현손익 기준일보다 앞섭니다. 날짜를 확인하세요."};
-  const from=Math.max(first,oldEnd-limit),retainFrom=Math.max(first,end-limit);
-  const months={},missing=[];let carry=old?.carry??0,correction=0;
+// 기준은 처음 저장한 12개월부터 추적한다. 빠진 달의 원장만 더하고, 지난 원장 정정은
+// 전체 누적에만 반영한다. 최근 36개 밖의 근거는 이월 합계에만 남긴다.
+function prepareFuturesWindow(f,amount,ledger,prices,now=Date.now()){
+  const range=futuresWindowRange(now,prices),valid=externalData.futuresWindowAmount;
+  if(!externalData.futuresWindowMonth(range.start)||!valid(amount))return {error:"증권사 실현손익을 확인하세요."};
+  const monthIndex=externalData.futuresWindowIndex,end=monthIndex(range.start),old=f.baselinePnlWindow;
+  const oldEnd=old?monthIndex(old.start):end,limit=externalData.futuresWindowEvidenceLimit;
+  if(end<oldEnd||old?.asOf>range.asOf)return {error:"기기 날짜가 마지막 실현손익 기준일보다 앞섭니다. 날짜를 확인하세요."};
+  const past=old?.months||{},priorKeys=Object.keys(past).sort();
+  const from=priorKeys.length?monthIndex(priorKeys[0]):oldEnd,retainFrom=Math.max(from,end-limit);
+  const months={};let carry=old?.carry??0,correction=0;
   const add=(a,b)=>{const n=a+b;if(!valid(n))throw Error("정산손익 합계가 저장할 수 있는 범위를 넘었습니다.");return n;};
   try{
     for(let i=from;i<end;i++){
-      const m=futuresWindowMonthOf(i),prior=old?.months?.[m],ledgerAmount=futuresWindowLedgerMonth(ledger,m);
-      const input=Object.hasOwn(manual,m)?manual[m]:null;
-      const item=valid(input)?{amount:input,source:"manual"}:ledgerAmount!==null?{amount:ledgerAmount,source:"ledger"}:
-        prior?.source==="manual"?prior:null;
-      if(!item){missing.push(m);continue;}
+      const m=futuresWindowMonthOf(i),value=futuresWindowLedgerMonth(ledger,m);
+      if(value===null)return {missing:m};
       if(i<oldEnd){
-        if(!prior)return {error:"이월 근거를 확인할 수 없습니다. 이전 저장 기록을 확인해 주세요."};
-        const delta=add(item.amount,-prior.amount);
-        carry=add(carry,delta);correction=add(correction,delta);
-      }else carry=add(carry,item.amount);
-      if(i>=retainFrom)months[m]=item;
+        const delta=add(value,-past[m]);carry=add(carry,delta);correction=add(correction,delta);
+      }else carry=add(carry,value);
+      if(i>=retainFrom)months[m]=value;
     }
-    if(missing.length)return {missing};
-    // 동일한 증권사 스냅샷을 다시 적용할 때에는 스냅샷 이후의 앱 손절 반영분을 지우지 않는다.
-    // 새 스냅샷은 입력대로 교체하며, 앱 손절을 다시 더하지 않는다(체결일을 알 수 없는 옛 기록 포함).
-    if(end-first<=limit)carry=Object.values(months).reduce((sum,item)=>add(sum,item.amount),0);
-    const sameSnapshot=futuresWindowSameSnapshot(old,{origin,start:range.start,asOf:range.asOf,amount});
-    const baselinePnl=add(add(amount,carry),sameSnapshot?Number(f.baselinePnl)-old.carry-old.amount:0);
-    const next={...f,positions,baselinePnl,baselinePnlWindow:{origin,start:range.start,asOf:range.asOf,amount,carry}};
+    if(priorKeys.length<limit&&end-from<limit)carry=Object.values(months).reduce((sum,value)=>add(sum,value),0);
+    const averages=futuresWindowAverages(f),baselinePnl=add(amount,carry);
+    const next={...f,baselinePnl,baselinePnlWindow:{start:range.start,asOf:range.asOf,amount,carry,averages}};
     if(Object.keys(months).length)next.baselinePnlWindow.months=months;
-    let adjustment=add(w?.adjustment??0,correction);
-    if(w&&w.origin!==origin)adjustment=add(adjustment,add(baselinePnl,-Number(f.baselinePnl)));
+    let adjustment=add(old?.adjustment??0,correction);
     if(adjustment)next.baselinePnlWindow.adjustment=adjustment;
-    if(range.asOf.slice(0,7)<range.month){
-      const oldRaw=futuresPnlRaw(f),newRaw=futuresPnlRaw(next);
+    // 기존 평균가 칸을 먼저 고쳤다면, 같은 월물·수량일 때만 지난 정산손익 입력 당시의 평균가로
+    // 비교한다. 보유나 앱 손절 자체가 바뀌었으면 지난 보유를 임의로 복원하지 않는다.
+    if(old&&range.asOf.slice(0,7)<range.month){
+      const previousAverages=old.averages;
+      const sameLots=new Set(averages.map(row=>row[0])).size===averages.length&&JSON.stringify(averages.map(row=>row.slice(0,2)))===JSON.stringify(previousAverages.map(row=>row.slice(0,2)));
+      const oldPositions=sameLots&&f.baselinePnl===old.amount+old.carry?
+        (f.positions||[]).map(p=>{
+          const found=previousAverages.find(row=>row[0]===String(p.month)&&row[1]===Number(p.contracts));
+          return found?{...p,settlementPrice:found[2]}:p;
+        }):f.positions;
+      const oldRaw=futuresPnlRaw({...f,positions:oldPositions}),newRaw=futuresPnlRaw(next);
       if(!oldRaw||!newRaw)return {error:"보유 단순평균가 확인 필요"};
       if(!futuresPnlMatch(oldRaw,newRaw)){
         const previous=futuresPnlRawAtSettlement(oldRaw,f,prices,range.month);

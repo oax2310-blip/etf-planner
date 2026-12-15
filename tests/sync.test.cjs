@@ -4022,10 +4022,10 @@ test('분할매도·재매수·분할매수의 별도 메모 초안은 포커스
 test('다른 기기의 증권사 기간 이동과 손절 정정은 같은 정산 묶음에서 양방향으로 선택한다',()=>{
   const base=empty();
   base.futures={...base.futures,positions:[{month:'203101',contracts:2,settlementPrice:1100}],baselinePnl:5000,
-    baselinePnlWindow:{origin:'2030-01',start:'2030-01',asOf:'2030-12-20',amount:5000,carry:0}};
+    baselinePnlWindow:{start:'2030-01',asOf:'2030-12-20',amount:5000,carry:0,averages:[]}};
   const local=structuredClone(base),remote=structuredClone(base);
-  local.futures.baselinePnlWindow={origin:'2030-01',start:'2030-02',asOf:'2031-01-03',amount:3500,carry:1500,
-    months:{'2030-01':{amount:1500,source:'ledger'}}};
+  local.futures.baselinePnlWindow={start:'2030-02',asOf:'2031-01-03',amount:3500,carry:1500,averages:[],
+    months:{'2030-01':1500}};
   local.futures.positions[0].settlementPrice=1110;
   remote.futures.baselinePnl=4500;
   remote.futures.positions[0].contracts=1;
@@ -4057,7 +4057,7 @@ test('실제 동기화 충돌 선택은 증권사 창과 손절 원값을 한 �
   for(const keep of ['keepLocal','keepRemote']){
     const base=empty();
     base.futures={...base.futures,positions:[{month:'203001',contracts:2,settlementPrice:1100}],baselinePnl:5000,
-      baselinePnlWindow:{origin:'2030-01',start:'2030-01',asOf:'2030-01-04',amount:5000,carry:0}};
+      baselinePnlWindow:{start:'2029-02',asOf:'2030-01-04',amount:5000,carry:0,averages:[]}};
     const local=structuredClone(base),remote=structuredClone(base);
     local.futures.baselinePnl=8000;local.futures.baselinePnlWindow.amount=8000;
     local.futures.positions[0].settlementPrice=1110;
@@ -4088,7 +4088,7 @@ test('백업 실현손익의 보정 후 원값만 같으면 월초 확인을 유
     monthPnlCheck:{month:'2027-01',raw:{baselinePnl:4000,lots:[]}}};
   const newDoc=structuredClone(old);
   newDoc.futures.baselinePnl=6000;
-  newDoc.futures.baselinePnlWindow={origin:'2027-01',start:'2027-01',asOf:'2027-02-02',amount:6000,carry:0,adjustment:2000};
+  newDoc.futures.baselinePnlWindow={start:'2026-03',asOf:'2027-02-02',amount:6000,carry:0,adjustment:2000,averages:[]};
   const h=harness({local:old,connect:false,stored:{'test-state':JSON.stringify(old)}});
   h.context.confirm=()=>true;let warned=0;h.context.alert=()=>{warned++;};
   const restore=async value=>h.elements.get('importInput').onchange({target:{files:[{text:async()=>JSON.stringify(value)}],value:'backup.json'}});
@@ -4104,7 +4104,7 @@ test('백업 실현손익의 보정 후 원값만 같으면 월초 확인을 유
 });
 
 test('증권사 실현손익 수정과 다른 기기의 재매수 메모만 겹치면 자동으로 각각 보존한다',()=>{
-  const base=empty(),w={origin:'2030-01',start:'2030-01',asOf:'2030-01-20',amount:310,carry:0};
+  const base=empty(),w={start:'2029-02',asOf:'2030-01-20',amount:310,carry:0,averages:[]};
   base.futures={...base.futures,baselinePnl:310,baselinePnlWindow:w,
     positions:[{month:'203001',contracts:2,settlementPrice:1100}],rebuy:{cuts:[],note:'가상 메모'}};
   const local=structuredClone(base),remote=structuredClone(base);

@@ -163,22 +163,22 @@ const externalData = (()=>{
     const path="futures.baselinePnlWindow",w=f.baselinePnlWindow;
     if(w===undefined)return;
     record(w,path);
-    const {origin,start,asOf,amount,carry,months,adjustment}=w;
-    if(!futuresWindowMonth(origin)||!futuresWindowMonth(start)||!futuresWindowDay(asOf)||
-       origin>start||start>asOf.slice(0,7)||futuresWindowIndex(asOf.slice(0,7))-futuresWindowIndex(start)>11||
+    const {start,asOf,amount,carry,months,adjustment,averages}=w;
+    if(Object.keys(w).some(k=>!["start","asOf","amount","carry","months","adjustment","averages"].includes(k))||
+       !futuresWindowMonth(start)||!futuresWindowDay(asOf)||
+       futuresWindowIndex(new Date(Date.parse(asOf+"T00:00:00Z")+864e5).toISOString().slice(0,7))-futuresWindowIndex(start)!==11||
        ![amount,carry,f.baselinePnl].every(futuresWindowAmount)||!futuresWindowAmount(amount+carry)||
-       (start===origin&&carry!==0)||
-       (adjustment!==undefined&&(!futuresWindowAmount(adjustment)||!futuresWindowAmount(f.baselinePnl-adjustment))))fail(path);
-    const expected=Math.min(futuresWindowEvidenceLimit,futuresWindowIndex(start)-futuresWindowIndex(origin));
-    if(expected||months!==undefined){
+       (adjustment!==undefined&&(!futuresWindowAmount(adjustment)||!futuresWindowAmount(f.baselinePnl-adjustment)))||
+       !Array.isArray(averages)||averages.length>250||averages.some(row=>!Array.isArray(row)||row.length!==3||
+         !futuresPnlContract(row[0])||!Number.isSafeInteger(row[1])||row[1]<1||!futuresWindowAmount(row[2])||row[2]<=0))fail(path);
+    if(months!==undefined){
       record(months,path);
-      const entries=Object.entries(months);
-      if(entries.length!==expected||entries.some(([m,item])=>
-        !futuresWindowMonth(m)||m<origin||m>=start||futuresWindowIndex(start)-futuresWindowIndex(m)>futuresWindowEvidenceLimit||
-        !object(item)||!futuresWindowAmount(item.amount)||!["ledger","manual"].includes(item.source)))fail(path);
-      if(expected===futuresWindowIndex(start)-futuresWindowIndex(origin)&&
-         entries.sort(([a],[b])=>a.localeCompare(b)).reduce((sum,[,item])=>sum+item.amount,0)!==carry)fail(path);
-    }
+      const entries=Object.entries(months).sort(([a],[b])=>a.localeCompare(b));
+      if(!entries.length||entries.length>futuresWindowEvidenceLimit||entries.some(([m,value],i)=>
+        !futuresWindowMonth(m)||!futuresWindowAmount(value)||
+        futuresWindowIndex(start)-futuresWindowIndex(m)!==entries.length-i)||
+        (entries.length<futuresWindowEvidenceLimit&&entries.reduce((sum,[,value])=>sum+value,0)!==carry))fail(path);
+    }else if(carry!==0)fail(path);
   }
   function futuresPnlRawValid(v){
     return object(v)&&typeof v.baselinePnl==="number"&&Math.abs(v.baselinePnl)<=Number.MAX_SAFE_INTEGER&&
