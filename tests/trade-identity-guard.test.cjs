@@ -10408,7 +10408,7 @@ test('플래너·자산 쌍 동기화는 구형 기기의 자동 선물값을 �
 });
 
 test('선물 메모만 저장하는 실제 쌍 동기화는 시세 대기 중 물리적 회차의 알림 근거를 지우지 않는다',async t=>{
-  for(const unavailable of ['현물 지연','종료 주봉 부족','종료 주봉 부족·일봉 갱신','알림 끄기','기준가 직접 수정','옛 sparse 기록'])await t.test(unavailable,async()=>{
+  for(const unavailable of ['현물 지연','종료 주봉 부족','종료 주봉 부족·일봉 갱신','알림 끄기','기준가 직접 수정','옛 sparse 기록','교차 뒤 현물 지연','교차 뒤 주봉 부족','교차 뒤 주봉 부족·일봉 하락'])await t.test(unavailable,async()=>{
     const seed=makeStorageSale(),base=readPair(seed),day='2026-12-16',month='202612';
     const at=n=>day+`T0${n}:00:00Z`,prices=(n,mode)=>({format:7,updatedAt:at(n),stocks:{},futures:{},
       fx:{USDKRW:{kind:'현물환율',asOf:day,close:1360,ma:{},closes:{D:[mode==='종료 주봉 부족·일봉 갱신'?1510:1480,1320,1340],W:mode?.startsWith('종료 주봉 부족')?[1380]:[1380,1400]},...(mode&&!mode.startsWith('종료 주봉 부족')?{stale:true}:{})}}});
@@ -10425,11 +10425,19 @@ test('선물 메모만 저장하는 실제 쌍 동기화는 시세 대기 중 �
     const server=gitRecords(base),
       h=makeStorageSale(true,makeStorage({[plannerTradeKey]:JSON.stringify(base[0]),[assetTradeKey]:JSON.stringify(base[1])}));
     connectRecords(h,server,base);
-    h.ctx.fixtureRecordsRepo=recordsRepo;h.ctx.fixturePrices=prices(2,unavailable);h.ctx.fixtureGood=prices(3);h.ctx.fixtureInitial=prices(1);
+    h.ctx.fixtureRecordsRepo=recordsRepo;h.ctx.fixturePrices=prices(2,unavailable.startsWith('교차 뒤 주봉 부족')?'종료 주봉 부족':unavailable);h.ctx.fixtureGood=prices(4);if(unavailable.startsWith('교차'))h.ctx.fixturePrices.updatedAt=at(3);
+    if(unavailable==='교차 뒤 주봉 부족·일봉 하락')h.ctx.fixturePrices.fx.USDKRW.closes.D=[1160,1120,1140];h.ctx.fixtureInitial=prices(1);
     runTrade(h,'priceData={...fixtureInitial,marginCalendarRepo:fixtureRecordsRepo}');
     await runTrade(h,'syncPlannerRecords(false,true)');
+    if(unavailable.startsWith('교차')){
+      h.ctx.fixtureCross=prices(2);h.ctx.fixtureCross.fx.USDKRW.closes.W=[1280,1300];
+      runTrade(h,'priceData={...fixtureCross,marginCalendarRepo:fixtureRecordsRepo}');
+      assert.equal(await runTrade(h,'state.futures.note="교차 시 메모";save()'),true);
+      await runTrade(h,'syncPlannerRecords(false,true)');
+      assert.equal(server.record(recordsFiles[0]).futures.buyPlan.endPrice,1290);
+    }
     const start=server.published.length,legacy=server.record(recordsFiles[0]).futures;
-    assert.equal(legacy.buyPlan.endPrice,1390);
+    assert.equal(legacy.buyPlan.endPrice,unavailable.startsWith('교차')?1290:1390);
     if(unavailable==='옛 sparse 기록')server.change({[recordsFiles[0]]:base[0]});
     runTrade(h,'priceData={...fixturePrices,marginCalendarRepo:fixtureRecordsRepo}');
     await runTrade(h,'syncPlannerRecords(false,true)');
@@ -10457,6 +10465,7 @@ test('선물 메모만 저장하는 실제 쌍 동기화는 시세 대기 중 �
     assert.ok(published.futures.levels.slice(want.length).every(x=>x.price===0&&!x.contracts&&!x.tranches.length));
     assert.deepEqual(published.futures.buyPlan,legacy.buyPlan,'현물 시세가 빠졌을 때 기존 알림 이력 근거를 기기 메모 저장과 함께 지우지 않는다');
     assert.equal(readPair(h)[0].futures.buyPlan.endPrice,0);
+    if(unavailable==='교차 뒤 주봉 부족·일봉 하락')assert.equal(readPair(h)[0].futures.levels[0].price,1130);
     await runTrade(h,'syncPlannerRecords(false,true)');
     assert.equal(server.published.length,parked+1,'같은 대기 상태를 다시 게시하지 않는다');
     h.ctx.fixturePublished=published;
@@ -10465,6 +10474,7 @@ test('선물 메모만 저장하는 실제 쌍 동기화는 시세 대기 중 �
       updatedAt:"2026-12-16T00:00:00Z",fx:{USDKRW:{...fixturePrices.fx.USDKRW,stale:false,closes:{D:[1320,1340]}}}}))`)),[],
       '은행 현물가는 있어도 수집 시각이 뒤진 시세에서 빠진 주봉으로 알리지 않는다');
     const rules=JSON.parse(runTrade(h,'JSON.stringify(buildTradeAlertRules(fixturePublished,fixtureGood))'));
+    if(unavailable.startsWith('교차'))h.ctx.fixturePublished=base[0];
     const before=JSON.parse(runTrade(h,'JSON.stringify(buildTradeAlertRules(fixturePublished,null))'));
     assert.equal(rules.length,unavailable==='알림 끄기'?2:3);assert.deepEqual(rules.map(x=>x.id),before.map(x=>x.id));
   });

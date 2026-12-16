@@ -161,7 +161,10 @@ function preserveUnavailableFutureBuyPlan(chosen,raw,prices){
   const oldShape=copyPlannerFutures(raw),projected=copyPlannerFutures(raw);
   if(!fillPrices({futures:projected},prices)||!same(scope(chosen),scope(projected)))return chosen;
   const oldPlan=futureAutoBuyPlan(raw),newPlan=futureAutoBuyPlan(projected);
-  if(oldPlan.error||oldPlan.waiting||!(newPlan.error||newPlan.waiting))return chosen;
+  if(!newPlan.error&&!newPlan.waiting)return chosen;
+  const quoteAt=Date.parse(prices.updatedAt),oldPaused=oldPlan.error||oldPlan.waiting;
+  const evidence=oldPaused?futurePausedBuyPlanEvidence(raw,quoteAt):null;
+  if(oldPaused&&!evidence)return chosen;
   const next=copyPlannerFutures(chosen),spot=futureDecisionEntry(prices);let lost=false;
   if(oldShape.levels.length!==projected.levels.length)return chosen;
   const matchValue=(row,actual,wire,field,key,line,derived)=>{
@@ -183,9 +186,19 @@ function preserveUnavailableFutureBuyPlan(chosen,raw,prices){
   oldShape.auto=projected.auto;
   // 원본과 현재 스냅샷의 회차·수량·완료·사용자 가격 설정이 같은 경우만 복원한다.
   if(!lost||!same(scope(oldShape),scope(projected)))return chosen;
-  const check=copyPlannerFutures(next);
-  fillPrices({futures:check},prices);
-  return same(scope(check),scope(chosen))?next:chosen;
+  const reproduces=wire=>{
+    if(evidence&&futurePausedBuyPlanEvidence(wire,quoteAt)?.priorEnd!==evidence.priorEnd)return false;
+    const check=copyPlannerFutures(wire);fillPrices({futures:check},prices);
+    return same(scope(check),scope(chosen));
+  };
+  if(reproduces(next))return next;
+  if(!evidence)return chosen;
+  // 다른 선의 최신 양수와 섞어 교차 근거가 사라지면 이미 확인한 원격의 자동가를 한 묶음으로 남긴다.
+  // 편집값은 보존하며 바로 위와 똑같이 재투영할 수 있을 때만 이 게시 사본을 쓴다.
+  const held=copyPlannerFutures(chosen);
+  raw.levels.forEach((l,i)=>{if(held.levels[i])held.levels[i].price=l.price;});
+  held.buyPlan.endPrice=raw.buyPlan.endPrice;held.auto=raw.auto;
+  return reproduces(held)?held:chosen;
 }
 // 옛 탭은 같은 MA 자동 칸에 선물값을 쓴다. 화면과 원격의 차이가 전부 시세뿐이면 원격을 다시 쓰지 않는다.
 function preserveRemoteFutureSignals(chosen,raw,prices){

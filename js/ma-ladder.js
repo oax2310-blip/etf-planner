@@ -234,3 +234,24 @@ function applyFutureAutoBuyPlan(f, input=f?.buyPlan){
   if(JSON.stringify(f.buyPlan)===JSON.stringify(plan.config)&&JSON.stringify(f.levels)===JSON.stringify(levels))return false;
   f.buyPlan=plan.config;f.levels=levels;return true;
 }
+
+// 기준선 교차·배분 대기로 정지한 순간에도 보존된 미완료 물리 회차로 이전 규칙의 정체를 대조한다.
+// 이 근거는 현물 도달이나 새 회차 계산에 쓰지 않는다.
+function futurePausedBuyPlanEvidence(f,quoteAt){
+  const persisted=futureAutoBuyPlan(f),cfg=f?.buyPlan;
+  if(!cfg?.endLine||!persisted.config||!persisted.remaining)return null;
+  const end=Number(cfg.endPrice),start=persisted.startPrice,levels=f.levels||[];
+  const ends=levels.filter(l=>l?.planEnd===true),priorEnd=Number(ends[0]?.price),autoAt=typeof f.auto?.at==="string"?Date.parse(f.auto.at):NaN;
+  if(![start,end,priorEnd].every(x=>Number.isFinite(x)&&x>0)||!Number.isFinite(autoAt)||!Number.isFinite(quoteAt)||autoAt>quoteAt||
+      ends.length!==1||levels.some(l=>Number(l.contracts||0)!==(l.tranches||[]).length))return null;
+  const open=levels.flatMap(l=>(l.tranches||[]).filter(t=>!t.completed));
+  if(!open.length||open.length!==persisted.remaining)return null;
+  const fixed=levels.flatMap(l=>(l.tranches||[]).filter(t=>!t.completed)
+    .map(t=>futureFixedBuyPrice(l,t)).filter(price=>price!==null));
+  if(fixed.some(price=>!Number.isFinite(price)||!(price>0)||price>priorEnd))return null;
+  const endFromAuto=f.auto?.["buyPlanEnd:"+cfg.endLine]===end,endMoved=endFromAuto&&end<priorEnd;
+  const startTrusted=f.auto?.[cfg.startLine]===start&&(end===priorEnd||endFromAuto);
+  const crossed=end<=start&&(endMoved||startTrusted);
+  const exhaustedFixed=end>start&&fixed.some(price=>endMoved&&price>end||startTrusted&&price<start);
+  return crossed||exhaustedFixed||!!persisted.waiting&&end>start?{priorEnd}:null;
+}
