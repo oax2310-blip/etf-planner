@@ -600,3 +600,5 @@
 .purchase-account-link .btn{flex:none}
 .purchase-link-preview{margin-top:10px;font-size:13px;line-height:1.5;color:var(--text-2);word-break:keep-all}
 .purchase-link-preview p{margin:4px 0}
+.purchase-link-status{margin:0;font-size:13px;color:var(--text-2)}
+.purchase-link-status:not(:empty){margin-top:10px}

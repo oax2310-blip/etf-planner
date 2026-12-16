@@ -17,7 +17,7 @@ const estimatedValue=(r,i)=>{
 const roundedWon=value=>`${Math.round(value).toLocaleString('ko-KR')}원`;
 
 // 실제 렌더·입력 핸들러와 자산 반영 코드를 함께 실행한다. DOM은 입력값·이벤트를 담는 최소 대역이다.
-function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,manual=false,manualShares=8,manualAmount=8.9,ma=null,names=['25선'],wait=null,tracking=false,trackingPrice=10000,trackingCurrency='KRW',missingTracking=false,manualTrackingPrice=null,fx=1000,bitcoin=false,realStore=false,storageFailure=false,dismissed=null,cachedPrices=false,interactiveFocus=false,completionHistory=false,seed=null,snapshotWrites=null,locks=null,changeOnDetach=false,inspectAverage=null,inspectCurveSide=null}={}){
+function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,manual=false,manualShares=8,manualAmount=8.9,ma=null,names=['25선'],wait=null,tracking=false,trackingPrice=10000,trackingCurrency='KRW',missingTracking=false,manualTrackingPrice=null,fx=1000,bitcoin=false,realStore=false,storageFailure=false,dismissed=null,cachedPrices=false,interactiveFocus=false,completionHistory=false,seed=null,snapshotWrites=null,locks=null,changeOnDetach=false,inspectAverage=null,inspectCurveSide=null,fixturePrices=null}={}){
   const ticker=bitcoin?'BTC-USD':currency==='USD'?'AAA':'111111',item={id:'a',name:'테스트 종목',ticker,shares:bitcoin?0.01:legacy?19:10,amount:0,
     buyPlan:wait?{wait:{line:wait},notify:{stages:true}}:manual?{stages:[{id:'s',price,...(manualShares===null?{}:{shares:manualShares}),amount:manualAmount}]}:{lines:{names,...(end===null?{}:{end}),budget}}};
   if(currency==='USD')item.buyPlan.currency='USD';
@@ -27,6 +27,7 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
   if(legacy){item.buyPlan.buys={end:{actual:8.9,price}};doc.allocation.trades={'buy:a:end':{qty:null,price,value:8.9,items:[{id:'a',shares:9}]}};}
   const prices={fx:{close:fx,asOf:'2026-01-02'},stocks:{[ticker]:{kind:bitcoin?'코인':currency==='USD'?'해외':'국내',close:price,asOf:'2026-01-02',...(ma?{ma}:{})}},futures:{}};
   if(tracking&&!missingTracking)prices.stocks[item.tradeTicker]={kind:trackingCurrency==='USD'?'해외':'국내',close:trackingPrice,asOf:'2026-01-02'};
+  if(fixturePrices)Object.assign(prices.stocks,fixturePrices);
   const elements=new Map(),rendered=new Map(),classList={add(){},remove(){},toggle(){}};
   let chartParts=new Map();
   const inputListeners=[],documentEvents=new Map();let htmlWrites=0;
@@ -90,6 +91,7 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
     }))];}};
   const purchaseForm=document.getElementById('purchaseForm');
   const accountForm=document.getElementById('purchaseAccountForm');for(const name of ['group','accountName'])accountForm[name]=element();
+  document.getElementById('purchaseLinkForm').item=element();
   for(const name of ['item','mode','waitPeriod','waitUnit','waitNotify','lineStartPeriod','lineStartUnit','lineSet','lineTarget','lineEnd','lineLastPeriod','lineLastUnit','lineBudget','manualCurrency','cardName','note'])purchaseForm[name]=element();
   const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8');
   for(const name of ['lineBudget','lineEnd']){
@@ -99,7 +101,7 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
   const dialog=document.getElementById('purchaseDialog');dialog.showModal=()=>{dialog.open=true;};dialog.close=()=>{dialog.open=false;};
   const listeners=new Set(),store={doc,prices,status:{state:'off'},saveSection(){},saveAllocationTrade:change=>change(),recovery:()=>[],start(){},subscribe:fn=>listeners.add(fn)};
   let warningRenders=0;
-  const alerts=[],toasts=[],renameDialogs=[],ctx={document,assetStore:store,renderLocalSaveWarning:()=>warningRenders++,priceData:prices,PENCIL:'',id:()=>'',alert:text=>alerts.push(text),openNameDialog:(id,options)=>renameDialogs.push({id,...options}),priceText:(v,cur)=>`${cur==='USD'?'$':'₩'}${v}`,
+  const alerts=[],toasts=[],renameDialogs=[],ctx={document,AbortController,assetStore:store,renderLocalSaveWarning:()=>warningRenders++,priceData:prices,PENCIL:'',id:()=>'',alert:text=>alerts.push(text),openNameDialog:(id,options)=>renameDialogs.push({id,...options}),priceText:(v,cur)=>`${cur==='USD'?'$':'₩'}${v}`,
     tradeAlertToggle:(on,attrs)=>`<label><input type="checkbox" ${attrs}${on?' checked':''}></label>`,esc:v=>String(v),$:document.getElementById.bind(document),$$:document.querySelectorAll.bind(document),setTimeout:()=>1,clearTimeout(){},matchMedia:()=>({matches:false}),state:{tab:'buys'}};
   const appendToBody=document.body.append;
   document.body.append=function(child){
@@ -138,7 +140,7 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
     return f==='purchases.js'&&inspectAverage?source.replace('return {render:renderPurchases,',
       'const originalAverage=purchaseAverages;purchaseAverages=args=>{const value=originalAverage(args);inspectAverage(value);return value;};\nreturn {render:renderPurchases,'):source;
   }).join('\n;\n');
-  const api=vm.runInNewContext(`${code}\n;({purchasePlanner,purchaseLineSelection,purchaseAlertRules,syncPurchaseTargets,assetStore,allocLink,purchaseChartData,rebuyAssetBuyFill,split:typeof splitPreview==='function'&&{splitPreview,applySplit,appendSplitLog}})`,ctx);
+  const api=vm.runInNewContext(`${code}\n;({purchasePlanner,purchaseLineSelection,purchaseAlertRules,syncPurchaseTargets,purchaseAllocationSummary,allocationSummary,assetStore,allocLink,purchaseChartData,rebuyAssetBuyFill,split:typeof splitPreview==='function'&&{splitPreview,applySplit,appendSplitLog}})`,ctx);
   const chartRepo='fake/quotes',chartData=api.purchaseChartData;
   ctx.plannerPurchaseHistory=ticker=>chartData.forTicker(chartData.parse(storage.get(chartData.key)),chartRepo,ticker);
   ctx.plannerPurchaseQuoteState=()=>"same";
@@ -146,7 +148,7 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
   ctx.ResizeObserver=class{observe(){}disconnect(){}};
   const before=JSON.stringify(doc);api.purchasePlanner.render();assert.equal(JSON.stringify(doc),before,'화면을 여는 것만으로 기록을 바꾸지 않음');
   function change(selector,value){const node=document.querySelectorAll(selector)[0];assert.ok(node,selector);if(typeof value==='boolean')node.checked=value;else node.value=String(value);node.onchange();}
-  return {ctx,doc,item,prices,purchaseLines:()=>api.purchaseLineSelection(item.buyPlan,prices.stocks[ticker]),rebuyAssetBuyFill:api.rebuyAssetBuyFill,split:api.split,at:iso=>{clock=Date.parse(iso);},dispatch:type=>documentEvents.get(type)?.forEach(fn=>fn({type})),store:api.assetStore,link:api.allocLink,storage,htmlWrites:()=>htmlWrites,warningRenders:()=>warningRenders,change,alerts,toasts,names:renameDialogs,form:purchaseForm,edit:()=>document.querySelectorAll('[data-purchase-edit]')[0].onclick(),submit:()=>purchaseForm.onsubmit({preventDefault(){}}),rules:()=>api.purchaseAlertRules(doc,prices),sync:before=>api.syncPurchaseTargets(before,doc.allocation,prices),render:api.purchasePlanner.render,initialize:api.purchasePlanner.initialize,emit:(type='change')=>listeners.forEach(fn=>fn(type)),element:document.getElementById.bind(document),html:()=>document.getElementById('buysView').innerHTML,input:selector=>document.querySelectorAll(selector)[0],inputs:selector=>document.querySelectorAll(selector),type(node,value){node.value=value;inputListeners.forEach(fn=>fn({target:node}));node.oninput?.();},
+  return {ctx,doc,item,prices,summary:()=>api.purchaseAllocationSummary(api.assetStore.doc.allocation,api.assetStore.prices,api.assetStore.doc.allocation.groups[0].items[0]),valuation:id=>api.allocationSummary(api.assetStore.doc.allocation,api.assetStore.prices).items.get(id)?.value,purchaseLines:()=>api.purchaseLineSelection(item.buyPlan,prices.stocks[ticker]),rebuyAssetBuyFill:api.rebuyAssetBuyFill,split:api.split,at:iso=>{clock=Date.parse(iso);},dispatch:type=>documentEvents.get(type)?.forEach(fn=>fn({type})),store:api.assetStore,link:api.allocLink,storage,htmlWrites:()=>htmlWrites,warningRenders:()=>warningRenders,change,alerts,toasts,names:renameDialogs,form:purchaseForm,edit:()=>document.querySelectorAll('[data-purchase-edit]')[0].onclick(),submit:()=>purchaseForm.onsubmit({preventDefault(){}}),rules:()=>api.purchaseAlertRules(doc,prices),sync:before=>api.syncPurchaseTargets(before,doc.allocation,prices),render:api.purchasePlanner.render,initialize:api.purchasePlanner.initialize,emit:(type='change')=>listeners.forEach(fn=>fn(type)),element:document.getElementById.bind(document),html:()=>document.getElementById('buysView').innerHTML,input:selector=>document.querySelectorAll(selector)[0],inputs:selector=>document.querySelectorAll(selector),type(node,value){node.value=value;inputListeners.forEach(fn=>fn({target:node}));node.oninput?.();},
     chartPart:name=>chartParts.get(name),chartSource(raw){storage.set(chartData.key,JSON.stringify(chartData.extract(raw,chartRepo,'fake-etag',[item.ticker])));}};
 }
 
@@ -8215,4 +8217,100 @@ test('이탈용 분할매수 메모 판정은 다른 카드를 열어도 초안�
   write('취소할 초안');r.element('purchaseMemoCancel').onclick();assert.equal(pending(),false);
   open();write('새로 저장할 메모');r.element('savePurchaseNote').onclick();
   assert.equal(r.item.buyPlan.note,'새로 저장할 메모');assert.equal(pending(),false);
+});
+
+const linkAssetKey='etf-planner-assets-v1';
+function purchaseLinkPage({mode='breakout', candidate={}, extras=[], setupOptions={}, quoteKind='국내'}={}){
+  const r=setup({realStore:true,cachedPrices:true,...(mode==='manual'?{manual:true}:{wait:mode==='wait'?'25선':null}),...setupOptions,
+    fixturePrices:{'333333':{kind:quoteKind,close:20000,asOf:'2026-01-02'},'222222':{kind:'국내',close:25000,asOf:'2026-01-02'}},
+    seed:(d,item)=>{
+      item.target=25;
+      d.allocation.groups.push({id:'other',name:'가상 계좌',items:[
+        {id:'b',name:'연결 후보',ticker:'333333',shares:2,base:15000,target:10,note:'예시 메모',...candidate},...extras]});
+    }});
+  const form=r.element('purchaseLinkForm'), dialog=r.element('purchaseLinkDialog'), submit=r.element('purchaseLinkSubmit');
+  return {...r,linkForm:form,dialog,save:()=>form.onsubmit({preventDefault(){}}),
+    open:()=>{r.element('purchaseAccountAdd').onclick();r.element('purchaseAccountLinkOpen').onclick();assert.equal(dialog.open,true);},
+    select:(id='b')=>{form.item.value=id;form.item.onchange();},
+    candidate:()=>r.store.doc.allocation.groups[1].items.find(x=>x.id==='b'),
+    preview:()=>r.element('purchaseLinkPreview').innerHTML, submit,
+    stored:()=>r.storage.get(linkAssetKey)};
+}
+
+for(const mode of ['breakout','manual','wait'])test(`기존 항목 연결: ${mode} 카드에서 연결·취소하고 계좌 합계가 2개가 된다`,async()=>{
+  const r=purchaseLinkPage({mode,candidate:{ticker:'BBB',tradeTicker:'333333',averagePrice:18000}}), before=r.stored();
+  assert.deepEqual(Array.from(r.summary().rows,r=>r.it.id),['a']);
+  r.open();r.select();assert.match(r.preview(),/전체 계좌 2개.*목표 35%/);
+  r.element('purchaseLinkCancel').onclick();assert.equal(r.stored(),before);
+  r.open();r.select();assert.equal(await r.save(),true);assert.equal(r.dialog.open,false);
+  assert.deepEqual(Array.from(r.summary().rows,r=>r.it.id),['a','b']);
+  assert.equal(r.candidate().ticker,'111111');
+  assert.equal(r.candidate().tradeTicker,'333333');
+  assert.equal(r.candidate().averagePrice,18000);
+  if(mode==='breakout')assert.equal(r.store.doc.allocation.groups[0].items[0].buyPlan.lines.budget,21,'35만원 목표 − 14만원 평가액');
+  if(mode!=='wait'){
+    if(mode==='breakout')r.element('purchaseAccountSort').onclick?.();
+    const up=r.inputs('[data-purchase-priority]').find(x=>x.dataset.purchasePriority==='b'&&x.dataset.purchaseDirection==='-1'&&!x.disabled);
+    assert.ok(up);up.onclick();
+    const next=r.input(mode==='manual'?'[data-purchase-done][data-stage="0"]':'[data-purchase-buy][data-key="end"]');
+    assert.ok(next);next.checked=true;await next.onchange();
+    assert.equal(r.store.doc.allocation.groups[0].items[0].shares,10);
+    assert.ok(r.candidate().shares>2);
+  }
+});
+
+test('기존 항목 연결: 실제 코드가 없던 금액 종목의 거래 코드·평가액·기준가를 보존하고 수동 시세를 정리한다',async()=>{
+  const r=purchaseLinkPage({candidate:{shares:undefined,amount:3,tradePrice:25000,tradePriceAt:'2026-01-01T00:00:00Z'}}), value=r.valuation('b');
+  r.open();r.select();assert.equal(await r.save(),true);
+  assert.equal(r.candidate().tradeTicker,'333333');assert.equal(r.candidate().base,15000);
+  assert.equal(r.candidate().amount,3);assert.equal(r.candidate().note,'예시 메모');assert.equal(r.valuation('b'),value);
+  assert.equal(Object.hasOwn(r.candidate(),'tradePrice'),false);assert.equal(Object.hasOwn(r.candidate(),'tradePriceAt'),false);
+});
+
+for(const [name,options,reason] of [
+  ['별도 계획',{candidate:{buyPlan:{stages:[{id:'else',price:1000}]}}},/분할매수 계획 있음/],
+  ['이전 연결에 다른 계획',{extras:[{id:'c',ticker:'333333',buyPlan:{stages:[{id:'else',price:1000}]}}]},/다른 계획과 겹침/],
+  ['기존 연결의 기준 코드만 공유',{candidate:{ticker:'BBB',tradeTicker:'333333'},extras:[{id:'c',ticker:'BBB',buyPlan:{stages:[{id:'else',price:1000}]}}]},/다른 계획과 겹침/],
+  ['새 연결에 다른 계획',{extras:[{id:'c',ticker:'222222',buyPlan:{stages:[{id:'else',price:1000}]}}],setupOptions:{tracking:true}},/다른 계획과 겹침/],
+  ['코드 없음',{candidate:{ticker:''}},/코드 없음/],
+  ['지원하지 않는 코드',{candidate:{ticker:'BTC-USD'}},/지원하지 않는 코드/],
+  ['중복 ID',{extras:[{id:'b',ticker:'444444'}]},/ID 확인 필요/],
+  ['빈 ID',{candidate:{id:''}},/ID 확인 필요/],
+  ['평가액 차이',{quoteKind:'지수'},/평가액 달라짐/]
+])test(`기존 항목 연결 거부: ${name}`,async()=>{
+  const r=purchaseLinkPage(options),before=r.stored();r.open();
+  assert.match(r.linkForm.item.innerHTML,new RegExp(`<option value="[^"]*" disabled>[^<]*${reason.source}`));
+  r.select();assert.equal(r.submit.disabled,true);await r.save();assert.equal(r.stored(),before);
+});
+
+for(const change of ['edit','delete'])test(`기존 항목 연결: 미리보기 뒤 다른 탭 ${change} 뒤 첫 저장 보류, 재확인 후 적용`,async()=>{
+  const r=purchaseLinkPage();r.open();r.select();
+  const other=JSON.parse(r.stored()),items=other.allocation.groups[1].items;
+  if(change==='edit')items[0].note='다른 탭 메모';else items.pop();
+  const remote=JSON.stringify(other);r.storage.set(linkAssetKey,remote);
+  await r.save();assert.equal(r.stored(),remote);assert.equal(r.dialog.open,true);
+  assert.match(r.alerts.at(-1),/동기화로 연결 내용이 바뀌었습니다/);
+  if(change==='edit'){
+    assert.equal(await r.save(),true);assert.equal(r.candidate().note,'다른 탭 메모');
+  }else assert.equal(r.submit.disabled,true);
+});
+
+test('기존 항목 연결: 실제 체결 ETF는 그대로 두고 분할매도와 재매수 연결 변경을 표시한다',()=>{
+  const r=purchaseLinkPage({candidate:{ticker:'BBB',tradeTicker:'333333'}});
+  r.ctx.state.plans=[{ticker:'BBB',title:'가상 매도'},{ticker:'111111',title:'새로운 매도'},{ticker:'333333',title:'유지하는 매도'}];
+  r.ctx.state.rebuy={items:[{ticker:'BBB',name:'가상 재매수'}]};
+  r.open();r.select();
+  assert.match(r.preview(),/가상 매도.*연결이 끊깁니다/);
+  assert.match(r.preview(),/가상 재매수.*연결이 끊깁니다/);
+  assert.match(r.preview(),/새로운 매도.*연결됩니다/);
+  assert.doesNotMatch(r.preview(),/유지하는 매도/);
+});
+
+test('기존 항목 연결: 기기 쓰기 실패 시 원본과 열린 창을 보존하고 재시도할 수 있다',async()=>{
+  let fail=true;
+  const r=purchaseLinkPage({setupOptions:{snapshotWrites:key=>{if(fail&&key===linkAssetKey)throw Error('test failed write');}}}),before=r.stored();
+  r.open();r.select();assert.equal(await r.save(),false);
+  assert.equal(r.dialog.open,true);assert.equal(r.stored(),before);assert.equal(r.candidate().ticker,'333333');
+  assert.match(r.alerts.at(-1),/연결을 저장하지 못했습니다/);
+  fail=false;assert.equal(await r.save(),true);assert.equal(r.candidate().ticker,'111111');
 });
