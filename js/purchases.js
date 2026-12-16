@@ -284,7 +284,155 @@ function openPurchaseAccount(target){
     for(const key of ["ticker","section","tradeTicker","tradePrice","tradePriceAt"])if(source[key]!==undefined)added[key]=source[key];
     g.items.push(added);purchaseAccountDeletingId=null;saveSection("allocation");dialog.close();render();
   };
-  el("purchaseAccountCancel").onclick=()=>dialog.close();dialog.showModal();
+  el("purchaseAccountCancel").onclick=()=>dialog.close();
+  el("purchaseAccountLinkOpen").onclick=()=>{dialog.close();openPurchaseLink(opened);};
+  dialog.showModal();
+}
+// 기존 항목 연결: 같은 지수를 다른 ETF로 보유한 자산 배분 항목(예: 다른 계좌의 다른 운용사 ETF)을 사용자가 골라 분할매수 계획과 묶는다.
+// 연결 규칙(purchaseAllocationSummary의 코드 일치)은 그대로 두고, 고른 항목의 기준 티커만 계획의 연결 코드(기준 티커, 없으면 실제 매수 코드)로 바꾼다.
+// 실제 보유 ETF(assetTradeTicker)·수량·평균가·금액 기준가(base)·목표·메모는 그대로다. 실제 매수 코드가 없던 항목은 기존 코드를 tradeTicker로 옮기고,
+// 실제 매수 코드가 바뀌면 자산 화면 수정 창처럼 직접 시세(tradePrice·tradePriceAt)를 지운다. 새 필드는 만들지 않는다.
+// 막는 경우: 계획 코드·실제 보유 코드가 국내 종목 코드·미국 심볼이 아님(자산 화면 수정 창과 같은 검사), 고른 항목이나 함께 묶이는 항목에 다른 분할매수 계획이 있음,
+// 같은 ID 항목이 있음, 바꾼 뒤 그 항목의 평가액·손익 통화가 달라짐. 계획 목표는 연결 계좌 목표 합계(linkedAllocationTarget)가 되며 저장 때 syncPurchaseTargets가 맞춘다.
+// 플래너 분할매도·재매수가 옛 기준 티커로만 이 항목과 이어져 있었다면(assets-calc.js linkedItems) 연결이 끊긴다고 미리 알린다.
+const purchaseLinkCode=it=>String(it?.ticker||"").trim().toUpperCase()||String(it?.tradeTicker||"").trim().toUpperCase();
+const purchaseLinkTradable=code=>["국내","해외"].includes(purchaseQuoteKind(code));
+function plannerCodeRecords(){
+  if(typeof state!=="object"||!state)return [];
+  const plans=Array.isArray(state.plans)?state.plans:[],rb=state.rebuy,rebuys=Array.isArray(rb?.items)?rb.items:rb&&typeof rb==="object"?[rb]:[];
+  return [...plans.filter(p=>p&&typeof p==="object").map(p=>({code:p.ticker,label:`분할매도 '${String(p.cardName||p.title||p.ticker||"이름 없음")}'`})),
+    ...rebuys.filter(r=>r&&typeof r==="object").map(r=>({code:r.ticker,label:`재매수 '${String(r.name||r.ticker||"이름 없음")}'`}))];
+}
+// 결과 {error, short}(막힘: 창 안내·목록 꼬리표) 또는 {draft, added, lost, before, after, from, undo}.
+function purchaseLinkResult(alloc,planIt,cand,quotes){
+  const code=purchaseLinkCode(planIt),actual=assetTradeTicker(cand),fail=(short,error=short)=>({error,short});
+  if(!code)return fail("계획 코드 없음","계획 종목에 코드가 없습니다.");
+  if(!purchaseLinkTradable(code))return fail("계획 코드 미지원","이 계획의 기준 코드는 국내 종목 코드·미국 심볼이 아니라 다른 ETF 계좌를 연결할 수 없습니다.");
+  if(!cand||cand===planIt)return fail("항목 없음","연결할 항목을 고르세요.");
+  if(cand.buyPlan)return fail("분할매수 계획 있음","분할매수 계획이 있는 항목은 연결할 수 없습니다.");
+  if(!actual)return fail("코드 없음","코드가 없는 항목입니다. 자산 배분에서 실제 보유 종목 코드를 먼저 입력하세요.");
+  if(!purchaseLinkTradable(actual))return fail("지원하지 않는 코드","실제 보유 코드가 국내 종목 코드·미국 심볼이 아니라 연결할 수 없습니다.");
+  const ids=new Map();
+  for(const {items=[]} of alloc?.groups||[])for(const it of items)ids.set(it.id,(ids.get(it.id)||0)+1);
+  const validId=it=>typeof it.id==="string"&&!!it.id.trim()&&ids.get(it.id)===1;
+  const ambiguous=()=>fail("ID 확인 필요","같은 ID이거나 ID가 없는 항목이 있어 연결할 수 없습니다.");
+  if(!validId(cand)||!validId(planIt))return ambiguous();
+  const draft={...cand};draft.ticker=code;
+  if(linkTicker(actual)===linkTicker(code))delete draft.tradeTicker;else if(!String(cand.tradeTicker||"").trim())draft.tradeTicker=actual;
+  if(linkTicker(draft.tradeTicker)!==linkTicker(cand.tradeTicker)){delete draft.tradePrice;delete draft.tradePriceAt;}
+  const after=JSON.parse(JSON.stringify(alloc)),swap=allocItemById(after,cand.id);
+  for(const key of Object.keys(swap))if(!Object.hasOwn(draft,key))delete swap[key];Object.assign(swap,JSON.parse(JSON.stringify(draft)));
+  const was=allocationSummary(alloc,quotes),now=allocationSummary(after,quotes),fx=assetFx(quotes,alloc);
+  const oldProfit=itemProfit(cand,quotes,fx),newProfit=itemProfit(swap,quotes,fx);
+  if(linkTicker(assetTradeTicker(swap))!==linkTicker(actual))return fail("실제 보유 코드 달라짐","실제로 보유한 종목 코드가 바뀌어 연결할 수 없습니다.");
+  if(Math.abs((was.items.get(cand.id)?.value||0)-(now.items.get(cand.id)?.value||0))>1e-9||
+    oldProfit.currency!==newProfit.currency||oldProfit.profit!==newProfit.profit)
+    return fail("평가액 달라짐","기준 티커를 바꾸면 이 항목의 평가액이 달라져 연결할 수 없습니다. 자산 배분에서 실제 매수 ETF 코드를 확인하세요.");
+  const before=purchaseAllocationSummary(alloc,quotes,planIt,planIt.buyPlan,was),plan=allocItemById(after,planIt.id),linked=purchaseAllocationSummary(after,quotes,plan,plan.buyPlan,now);
+  if(!linked.rows.some(r=>r.it.id===cand.id))return fail("연결 안 됨","연결 코드가 맞지 않아 연결할 수 없습니다.");
+  // 기존 연결망을 끊는 쪽과 새로 합쳐지는 쪽을 모두 확인한다.
+  const source=purchaseAllocationSummary(alloc,quotes,cand,null,was);
+  if([...before.rows,...source.rows,...linked.rows].some(r=>!validId(r.it)))return ambiguous();
+  const other=[...source.rows,...linked.rows].find(r=>r.it.id!==planIt.id&&r.it.buyPlan);
+  if(other)return fail("다른 계획과 겹침",`'${itemName(other.it)}'의 분할매수 계획과 같은 종목으로 묶여 연결할 수 없습니다.`);
+  const known=new Set(before.rows.map(r=>r.it.id)),added=linked.rows.filter(r=>!known.has(r.it.id));
+  const affects=(record,list)=>linkedItems(list,record.code).some(r=>r.it.id===cand.id);
+  const lost=[],gained=[];
+  for(const record of plannerCodeRecords()){
+    const previously=affects(record,alloc),next=affects(record,after);
+    if(previously&&!next)lost.push(record.label);
+    if(!previously&&next)gained.push(record.label);
+  }
+  const from=String(cand.ticker||"").trim(),had=String(cand.tradeTicker||"").trim();
+  const undo=!from?"기준 티커를 비우세요":had?`기준 티커를 원래 값(${from})으로 고치세요`:`기준 티커를 ${from}, 실제 매수 ETF를 빈칸으로 고치세요`;
+  return {draft,added,lost,gained,before,after:linked,from:{ticker:from,actual},undo};
+}
+// 창을 연 뒤 다른 탭·기기의 기록이 오면 제출 때 다시 계산하고, 보여 준 안내와 다르면 저장하지 않고 새 안내를 보인다.
+function openPurchaseLink(opened){
+  const first=resolveOpenedPurchase(opened);if(!first){alert("동기화에서 분할매수 계획이 바뀌었거나 삭제되었습니다. 다시 열어 주세요.");return;}
+  const f=el("purchaseLinkForm"),dialog=el("purchaseLinkDialog"),preview=el("purchaseLinkPreview"),submit=el("purchaseLinkSubmit");
+  const status=el("purchaseLinkStatus");
+  let shown=null,pending=null;
+  const candidates=live=>{
+    const linked=new Set(purchaseAllocationSummary(doc.allocation,prices,live.it,live.it.buyPlan).rows.map(r=>r.it.id));
+    const rows=purchaseItems().filter(({it})=>!linked.has(it.id)).map(({g,it})=>({g,it,res:purchaseLinkResult(doc.allocation,live.it,it,prices)}));
+    const groups=[...new Set([live.g,...rows.map(r=>r.g)])].filter(g=>rows.some(r=>r.g===g));
+    return {rows,groups};
+  };
+  const inspect=()=>{
+    doc=assetStore.doc;prices=assetStore.prices;
+    const live=resolveOpenedPurchase(opened),picked=live?uniqueItem(f.item.value):null,res=live&&picked?purchaseLinkResult(doc.allocation,live.it,picked.it,prices):null;
+    // 문구가 같아도 후보 속성·그룹 또는 정확한 합계가 달라졌다면 다시 확인한다.
+    const rows=result=>result.rows.map(({g,it,value})=>[g.id,g.name,it,value]);
+    const signature=res&&!res.error?JSON.stringify([live.g.id,live.it,picked.g.id,picked.it,res.draft,res.after.target,res.after.scope,res.after.base,res.lost,res.gained,rows(res.before),rows(res.after)]):null;
+    return {live,picked,res,signature};
+  };
+  const show=()=>{
+    const {live,picked,res,signature}=inspect();
+    const lines=!live?["동기화에서 분할매수 계획이 바뀌었거나 삭제되었습니다. 창을 닫고 다시 열어 주세요."]:!picked?["연결할 항목을 고르세요."]:res.error?[res.error]:[
+      `기준 티커 ${res.from.ticker||"없음"} → ${res.draft.ticker} · 실제 보유 ${res.from.actual} 그대로`,
+      res.added.length>1?`함께 연결되는 항목: ${res.added.map(r=>`${r.g.name} ${itemName(r.it)}`).join(", ")}`:"",
+      `연결 뒤 전체 계좌 ${res.after.rows.length}개 · 현재 ${pc(res.after.pct)}${res.after.target!==null?` · 목표 ${pc(res.after.target)}${res.after.scope==="item"&&res.after.rows.filter(r=>finite(r.it.target)!==null).length>1?"(연결 계좌 목표 합계)":""}`:" · 목표 없음"}`,
+      res.after.assetTarget!==res.before.assetTarget&&live.it.buyPlan?.lines?"목표 비중이 바뀌어 저장할 때 총 매수 금액을 다시 계산합니다.":"",
+      ...res.lost.map(label=>`플래너 ${label}은 기준 티커 ${res.from.ticker}로 이 항목과 이어져 있어 연결이 끊깁니다.`),
+      ...res.gained.map(label=>`이 항목이 플래너 ${label}에도 연결됩니다.`),
+      `되돌리려면 자산 배분에서 이 항목의 ${res.undo}.`].filter(Boolean);
+    preview.innerHTML=lines.map(t=>`<p>${escA(t)}</p>`).join("");
+    submit.disabled=!!pending||!signature;
+    shown=signature;
+  };
+  const fill=()=>{
+    doc=assetStore.doc;prices=assetStore.prices;
+    const live=resolveOpenedPurchase(opened);if(!live)return show();
+    const {rows,groups}=candidates(live),before=f.item.value,ok=rows.filter(r=>!r.res.error);
+    f.item.innerHTML=`<option value="">${ok.length?"항목 선택":"연결할 수 있는 항목 없음"}</option>`+groups.map(g=>`<optgroup label="${escA(g.name)}">${rows.filter(r=>r.g===g).map(r=>
+      `<option value="${escA(r.it.id)}"${r.res.error?" disabled":""}>${escA(itemName(r.it))} · ${escA(assetTradeTicker(r.it)||"코드 없음")}${r.res.error?` — ${escA(r.res.short)}`:""}</option>`).join("")}</optgroup>`).join("");
+    f.item.value=ok.some(r=>r.it.id===before)?before:"";
+    return show();
+  };
+  f.item.onchange=show;
+  const changed=()=>{alert("동기화로 연결 내용이 바뀌었습니다. 바뀐 안내를 확인한 뒤 다시 눌러 주세요.");fill();};
+  const cancel=()=>pending?.abort();
+  dialog.onbeforetoggle=e=>{if(e.newState==="closed")cancel();};
+  dialog.onclose=()=>{if(!dialog.open)cancel();};
+  const submitLink=e=>{e.preventDefault();
+    if(pending||!dialog.open||!shown)return;
+    const reviewed=shown;
+    assetStore.absorbLocal();
+    if(inspect().signature!==reviewed)return changed();
+    const request=new AbortController(), current=()=>!request.signal.aborted&&dialog.open&&f.onsubmit===submitLink;
+    pending=request;f.item.disabled=true;submit.disabled=true;
+    const allowClose=typeof pageLeave==="object"?pageLeave.allowDraftClose?.(dialog):null;
+    const reset=()=>{
+      allowClose?.();pending=null;
+      if(f.onsubmit===submitLink){f.item.disabled=false;status.textContent="";if(dialog.open)show();}
+    };
+    const settle=saved=>{
+      doc=assetStore.doc;
+      if(!current())return false;
+      if(!saved){
+        if(inspect().signature!==reviewed)changed();
+        else alert("연결을 저장하지 못했습니다. 기록과 저장 상태를 확인한 뒤 다시 시도해 주세요.");
+        return false;
+      }
+      dialog.close();render();return true;
+    };
+    let saved;
+    try{
+      saved=assetStore.saveSectionEdit("allocation",()=>{
+        const {picked,res,signature}=inspect();
+        if(signature!==reviewed)return false;
+        const it=picked.it;
+        for(const key of Object.keys(it))if(!Object.hasOwn(res.draft,key))delete it[key];
+        Object.assign(it,res.draft);return true;
+      },current,request.signal,waiting=>{if(current())status.textContent=waiting?"저장 대기 중…":"";});
+    }catch{saved=false;}
+    if(saved?.then)return saved.then(settle,()=>settle(false)).finally(reset);
+    try{return settle(saved);}finally{reset();}
+  };
+  f.onsubmit=submitLink;
+  el("purchaseLinkCancel").onclick=()=>{cancel();dialog.close();};
+  f.item.disabled=false;status.textContent="";f.item.value="";fill();dialog.showModal();
 }
 // 분할매수 화면의 목표·누적 수량·체결가만 버튼 동작 전에 저장한다. 창 안 입력 등 다른 편집은 가로채지 않는다.
 function focusedPurchaseEdit(){

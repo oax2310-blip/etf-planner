@@ -23,15 +23,15 @@
   <meta name="apple-mobile-web-app-title" content="매매 플래너" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
-  <script src="js/theme.js?v=838"></script>
+  <script src="js/theme.js?v=840"></script>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
-  <link rel="stylesheet" href="css/safe-area.css?v=838" />
-  <link rel="stylesheet" href="css/app.css?v=838" />
-  <link rel="stylesheet" href="css/purchases.css?v=838" />
-  <link rel="stylesheet" href="css/page-leave.css?v=838" />
-  <script src="js/repo-security.js?v=838" defer></script>
-  <script src="js/gold-estimate.js?v=838" defer></script>
-  <script src="js/money-input.js?v=838" defer></script>
+  <link rel="stylesheet" href="css/safe-area.css?v=840" />
+  <link rel="stylesheet" href="css/app.css?v=840" />
+  <link rel="stylesheet" href="css/purchases.css?v=840" />
+  <link rel="stylesheet" href="css/page-leave.css?v=840" />
+  <script src="js/repo-security.js?v=840" defer></script>
+  <script src="js/gold-estimate.js?v=840" defer></script>
+  <script src="js/money-input.js?v=840" defer></script>
 </head>
 <body class="planner-page">
   <header class="top">
@@ -100,7 +100,16 @@
       <label class="field"><span>그룹</span><select name="group"></select></label>
       <label class="field"><span>계좌 이름</span><input name="accountName" maxlength="80" required placeholder="예: 연금저축, 퇴직연금" /></label>
     </div>
+    <div class="purchase-account-link"><span>같은 지수를 다른 ETF로 이미 보유한 계좌가 있나요?</span><button class="btn mini" type="button" id="purchaseAccountLinkOpen">기존 항목 연결</button></div>
     <div class="dialog-foot"><button class="btn" type="button" id="purchaseAccountCancel">취소</button><button class="btn primary" type="submit">추가</button></div>
+  </form></dialog>
+  <dialog id="purchaseLinkDialog" aria-labelledby="purchaseLinkTitle"><form class="dialog-inner" id="purchaseLinkForm">
+    <div class="dialog-head"><h2 id="purchaseLinkTitle">기존 항목 연결</h2></div>
+    <p class="hint">고른 자산 배분 항목의 기준 티커를 이 계획과 같게 바꿔 함께 매수할 계좌로 묶습니다. 실제 보유 ETF·수량·평가액은 그대로입니다. 같은 지수를 따르는지 직접 확인하세요.</p>
+    <label class="field"><span>자산 배분 항목</span><select name="item"></select></label>
+    <div class="purchase-link-preview" id="purchaseLinkPreview" aria-live="polite"></div>
+    <p class="purchase-link-status" id="purchaseLinkStatus" role="status"></p>
+    <div class="dialog-foot"><button class="btn" type="button" id="purchaseLinkCancel" data-close>취소</button><button class="btn primary" type="submit" id="purchaseLinkSubmit">연결</button></div>
   </form></dialog>
 
   <dialog id="goldEstimateDialog" aria-labelledby="goldEstimateTitle">
@@ -360,44 +369,44 @@
   <dialog id="futureRebuyStartDialog" aria-labelledby="futureRebuyStartTitle"></dialog>
   <dialog id="rebuyRuleDialog" aria-labelledby="rebuyRuleTitle"></dialog>
 
-  <script src="js/ma-ladder.js?v=838" defer></script>
-  <script src="js/split-auto.js?v=838" defer></script>
-  <script src="js/data-validation.js?v=838" defer></script>
-  <script src="js/trade-storage.js?v=838" defer></script>
-  <script src="js/records-sync.js?v=838" defer></script>
-  <script src="js/linked-records.js?v=838" defer></script>
-  <script src="js/futures-holdings.js?v=838" defer></script>
-  <script src="js/core.js?v=838" defer></script>
-  <script src="js/price-collection.js?v=838" defer></script>
-  <script src="js/page-leave.js?v=838" defer></script>
-  <script src="js/price-chart.js?v=838" defer></script>
-  <script src="js/sync.js?v=838" defer></script>
-  <script src="js/prices.js?v=838" defer></script>
-  <script src="js/assets-calc.js?v=838" defer></script>
-  <script src="js/purchase-history.js?v=838" defer></script>
-  <script src="js/assets-store.js?v=838" defer></script>
-  <script src="js/alloc-link.js?v=838" defer></script>
-  <script src="js/stock-names.js?v=838" defer></script>
-  <script src="js/item-search.js?v=838" defer></script>
-  <script src="js/price-chart-view.js?v=838" defer></script>
-  <script src="js/purchases.js?v=838" defer></script>
-  <script src="js/trade-alerts.js?v=838" defer></script>
-  <script src="js/plans.js?v=838" defer></script>
-  <script src="js/futures.js?v=838" defer></script>
-  <script src="js/futures-plan.js?v=838" defer></script>
-  <script src="js/futures-rebuy.js?v=838" defer></script>
-  <script src="js/rebuy.js?v=838" defer></script>
-  <script src="js/alerts.js?v=838" defer></script>
-  <script src="js/alert-target.js?v=838" defer></script>
-  <script src="js/alert-history-store.js?v=838" defer></script>
-  <script src="js/alert-history.js?v=838" defer></script>
-  <script src="js/push-notification-icon.js?v=838" defer></script>
-  <script src="js/push.js?v=838" defer></script>
-  <script src="js/member-link.js?v=838" defer></script>
-  <script src="js/member-go.js?v=838" defer></script>
-  <script src="js/split-adjust.js?v=838" defer></script>
-  <script src="js/split-dialog.js?v=838" defer></script>
-  <script src="js/split-notices.js?v=838" defer></script>
-  <script src="js/start.js?v=838" defer></script>
+  <script src="js/ma-ladder.js?v=840" defer></script>
+  <script src="js/split-auto.js?v=840" defer></script>
+  <script src="js/data-validation.js?v=840" defer></script>
+  <script src="js/trade-storage.js?v=840" defer></script>
+  <script src="js/records-sync.js?v=840" defer></script>
+  <script src="js/linked-records.js?v=840" defer></script>
+  <script src="js/futures-holdings.js?v=840" defer></script>
+  <script src="js/core.js?v=840" defer></script>
+  <script src="js/price-collection.js?v=840" defer></script>
+  <script src="js/page-leave.js?v=840" defer></script>
+  <script src="js/price-chart.js?v=840" defer></script>
+  <script src="js/sync.js?v=840" defer></script>
+  <script src="js/prices.js?v=840" defer></script>
+  <script src="js/assets-calc.js?v=840" defer></script>
+  <script src="js/purchase-history.js?v=840" defer></script>
+  <script src="js/assets-store.js?v=840" defer></script>
+  <script src="js/alloc-link.js?v=840" defer></script>
+  <script src="js/stock-names.js?v=840" defer></script>
+  <script src="js/item-search.js?v=840" defer></script>
+  <script src="js/price-chart-view.js?v=840" defer></script>
+  <script src="js/purchases.js?v=840" defer></script>
+  <script src="js/trade-alerts.js?v=840" defer></script>
+  <script src="js/plans.js?v=840" defer></script>
+  <script src="js/futures.js?v=840" defer></script>
+  <script src="js/futures-plan.js?v=840" defer></script>
+  <script src="js/futures-rebuy.js?v=840" defer></script>
+  <script src="js/rebuy.js?v=840" defer></script>
+  <script src="js/alerts.js?v=840" defer></script>
+  <script src="js/alert-target.js?v=840" defer></script>
+  <script src="js/alert-history-store.js?v=840" defer></script>
+  <script src="js/alert-history.js?v=840" defer></script>
+  <script src="js/push-notification-icon.js?v=840" defer></script>
+  <script src="js/push.js?v=840" defer></script>
+  <script src="js/member-link.js?v=840" defer></script>
+  <script src="js/member-go.js?v=840" defer></script>
+  <script src="js/split-adjust.js?v=840" defer></script>
+  <script src="js/split-dialog.js?v=840" defer></script>
+  <script src="js/split-notices.js?v=840" defer></script>
+  <script src="js/start.js?v=840" defer></script>
 </body>
 </html>

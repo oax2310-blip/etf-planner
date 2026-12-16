@@ -594,3 +594,11 @@
 #purchaseTable.btc .purchase-row.next .purchase-round{color:var(--planner-blue)}
 
 .buy-wait .buy-wait-alert,.rebuy-card-alert{justify-content:flex-end}
+
+/* 매수 계좌 추가 창의 '기존 항목 연결' 줄과 연결 창의 미리보기(js/purchases.js openPurchaseLink) */
+.purchase-account-link{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;font-size:13px;line-height:1.45;color:var(--text-2);word-break:keep-all}
+.purchase-account-link .btn{flex:none}
+.purchase-link-preview{margin-top:10px;font-size:13px;line-height:1.5;color:var(--text-2);word-break:keep-all}
+.purchase-link-preview p{margin:4px 0}
+.purchase-link-status{margin:0;font-size:13px;color:var(--text-2)}
+.purchase-link-status:not(:empty){margin-top:10px}
