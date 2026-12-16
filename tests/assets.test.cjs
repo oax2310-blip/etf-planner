@@ -863,6 +863,42 @@ test('기기 간 병합: 두 기기가 각각 체크한 체결로 같은 종목 
   r = c.mergeAssets(local, remote, null);assert.equal(shares(r), 918, '지난 동기화 기준이 없으면 합치지 않음');
 });
 
+test('기기 간 병합: 다른 기기가 반영 이력을 본 뒤 지운 계좌 행은 남은 반영 기록과 함께 받고, 지운 행의 반영이 달라지면 보류한다(가짜 기록)', () => {
+  const sale = (n, at = 'T') => ({label: 'sell', at, qty: n, items: [{id: 'x', shares: -n}]});
+  const doc = (items, trades, savedAt) => ({version: 1, allocation: {savedAt, classes: [], cash: [], groups: [{id: 'g', name: '가상 계좌', items}], trades}});
+  const x = {id: 'x', name: '가상 ETF', ticker: '111111', shares: 880}, y = {id: 'y', name: '가상 금액', amount: 100};
+  const base = doc([x, y], {'sell:p:0': sale(20)}, 'T1'), removed = doc([y], {'sell:p:0': sale(20)}, 'T2');
+  // 동기화 선택(overlap.select)은 계획을 지운 쪽의 바뀌지 않은 반영 기록도 고른 값으로 넘긴다.
+  const chosen = new Map([['sell:p:0', sale(20)]]);
+  for (const [local, remote, name] of [[base, removed, '다른 기기가 지움'], [removed, base, '이 기기가 지움']]) {
+    const r = c.mergeAssets(structuredClone(local), structuredClone(remote), structuredClone(base), chosen);
+    assert.deepEqual(r.doc.allocation.groups[0].items.map(it => it.id), ['y'], name);
+    assert.deepEqual(r.doc.allocation.trades, base.allocation.trades, name);
+  }
+  // 지운 행에 다른 기기가 새 반영을 더했으면 삭제는 그 반영을 본 적이 없으므로 보유량을 맞출 수 없다.
+  const added = doc([x, y], {'sell:p:0': sale(20), 'sell:p:1': sale(10, 'T3')}, 'T3');
+  assert.throws(() => c.mergeAssets(added, removed, base, new Map([['sell:p:1', sale(10, 'T3')]])), /직접 수정한 보유량을 함께 맞출 수 없어/);
+  // 같은 회차의 반영 수량만 바꿔도 지운 쪽 이력과 달라 보류한다.
+  const edited = doc([x, y], {'sell:p:0': sale(30)}, 'T3');
+  assert.throws(() => c.mergeAssets(edited, removed, base, new Map([['sell:p:0', sale(30)]])), /직접 수정한 보유량을 함께 맞출 수 없어/);
+  // 매수 20주·매도 20주로 증감 합계가 0인 행: 다른 기기가 매도 회차를 취소하고 다른 회차에 같은 수량을 반영해도
+  // 지운 쪽이 보지 못한 회차 변경이므로 합계가 같아도 보류한다.
+  const buy = (n, at = 'T') => ({label: 'buy', at, qty: n, items: [{id: 'x', shares: n}]});
+  const flat = {...x, shares: 0}, zeroBase = doc([flat, y], {'buy:x:s1': buy(20), 'sell:p:0': sale(20)}, 'T1');
+  const zeroRemoved = doc([y], {'buy:x:s1': buy(20), 'sell:p:0': sale(20)}, 'T2');
+  const moved = doc([flat, y], {'buy:x:s1': buy(20), 'sell:p:1': sale(20, 'T3')}, 'T3');
+  assert.throws(() => c.mergeAssets(moved, zeroRemoved, zeroBase, new Map([['sell:p:0', null], ['sell:p:1', sale(20, 'T3')]])), /직접 수정한 보유량을 함께 맞출 수 없어/, '회차 이동');
+  assert.throws(() => c.mergeAssets(zeroRemoved, moved, zeroBase, new Map([['sell:p:0', null], ['sell:p:1', sale(20, 'T3')]])), /직접 수정한 보유량을 함께 맞출 수 없어/, '이 기기가 지움');
+  // 지운 행의 반영을 모두 취소하면 병합 결과에 남는 반영이 없어 맞출 보유량도 없다.
+  const cancelled = doc([flat, y], {}, 'T3');
+  let r = c.mergeAssets(cancelled, zeroRemoved, zeroBase, new Map([['sell:p:0', null], ['buy:x:s1', null]]));
+  assert.deepEqual([r.doc.allocation.groups[0].items.map(it => it.id), r.doc.allocation.trades ?? {}], [['y'], {}], '전체 취소');
+  // 시각(at)이 없는 옛 반영 기록도 지운 쪽 이력과 같으면 받는다.
+  const old = n => ({label: 'sell', qty: n, items: [{id: 'x', shares: -n}]});
+  r = c.mergeAssets(doc([x, y], {'sell:p:0': old(20)}, 'T1'), doc([y], {'sell:p:0': old(20)}, 'T2'), doc([x, y], {'sell:p:0': old(20)}, 'T1'), new Map([['sell:p:0', old(20)]]));
+  assert.deepEqual(r.doc.allocation.groups[0].items.map(it => it.id), ['y'], '옛 기록');
+});
+
 test('기기 간 병합: 월별 손익은 연·월, 저축 실적은 연월로 합치고 키 없는 목록은 한 칸으로 본다(가짜 기록)', () => {
   const month = (m, pnl, balances = [1, 2]) => ({m, pnl, balances});
   const base = {version: 1, ledger: {savedAt: 'T1', years: [{year: 2026, accounts: [{name: '가상 계좌'}], months: [month(1, 10), month(2, 20)]}]},

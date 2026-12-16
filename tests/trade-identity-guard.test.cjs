@@ -2086,6 +2086,65 @@ test('자산에서 지운 계좌로 체결을 반영한 분할매도 계획을 �
   }
 });
 
+test('다른 기기가 체결을 반영한 계좌 행을 지운 기록은 지우기 전 기준의 기기도 받고, 그 행의 반영을 새로 고쳤으면 보류한다',async()=>{
+  const base=readPair(makeStorageSale());
+  for(const shape of ['계좌 행만 삭제','계획과 계좌 행 삭제']){
+    const deleted=plain(base);deleted[1].allocation.groups[0].items=[];
+    if(shape==='계획과 계좌 행 삭제')deleted[0].plans=[];
+    // 지운 기기의 반영 이력은 기준과 같다. 지우기 전 기준을 가진 기기가 받을 때 행 삭제와 남은 반영을 함께 받아들인다.
+    const received=await syncTradePair(base,base,undefined,deleted);
+    assert.doesNotMatch(received.h.nodes.syncStatus.textContent,/보류/,shape);
+    const [planner,assets]=readPair(received.h);
+    assert.equal(planner.plans.length,deleted[0].plans.length,shape);
+    assert.deepEqual(assets.allocation.groups[0].items,[],shape);
+    assert.deepEqual(assets.allocation.trades,base[1].allocation.trades,shape);
+  }
+});
+
+test('다른 기기가 지운 계좌 행의 반영을 이 기기가 다른 회차로 옮기거나 고쳤으면 게시하지 않고 양쪽 기록을 그대로 둔다',async()=>{
+  // 매수 10주·매도 10주가 반영돼 보유량이 0인 계좌 행. 다른 기기는 이 행을 지웠다.
+  const make=storage=>makePlanHarness({realStorage:true,storage,
+    plans:[makeSellPlan('stable','111111',{checked:[true,false],fills:{0:{plannedQty:10,qty:10,price:10000}}})],
+    alloc:testAllocation([testAsset('a','111111',0)],{'buy:a:s1':tradeRecord('a',10,1),[saleKey]:tradeRecord('a')})});
+  const base=readPair(make()),deleted=plain(base);deleted[1].allocation.groups[0].items=[];
+  for(const [name,change] of [
+    // 매도 회차를 취소하고 다른 회차에 같은 수량을 반영하면 증감 합계는 그대로 0이다.
+    ['다른 회차로 옮김',h=>{cancelSale(h);h.ctx.recordPlanFill(h.ctx.state.plans[0],1,10);}],
+    ['반영 수량 정정',h=>h.ctx.recordPlanQuantity(h.ctx.state.plans[0],0,8)],
+  ]){
+    const h=make(makeStorage({[plannerTradeKey]:JSON.stringify(base[0]),[assetTradeKey]:JSON.stringify(base[1])}));
+    const server=gitRecords(deleted);connectRecords(h,server,base);
+    change(h);
+    const before=readPair(h);
+    assert.notDeepEqual(before[1].allocation.trades,base[1].allocation.trades,name);
+    await h.ctx.syncNow();
+    assert.match(h.nodes.syncStatus.textContent,/직접 수정한 보유량을 함께 맞출 수 없어/,name);
+    assert.equal(server.published.length,0,name);
+    assert.deepEqual(recordsFiles.map(server.record),deleted,name);
+    assert.deepEqual(readPair(h),before,name);
+  }
+});
+
+test('지운 계좌 행과 계획을 이 기기에서 고친 계획과 겨뤄 충돌 창에서 저장소 기록을 고르면 동기화를 마친다',async()=>{
+  for(const keep of ['keepRemote','keepLocal']){
+    const phone=makeStorageSale(),pc=makeStorageSale(),base=readPair(phone);
+    const deleted=plain(base);deleted[0].plans=[];deleted[1].allocation.groups[0].items=[];
+    const server=gitRecords(deleted);
+    connectRecords(pc,server,base);
+    pc.ctx.state.plans[0].title='이 기기 수정';pc.ctx.save();
+    const wait=pc.ctx.syncNow();await eventually(()=>pc.nodes.conflictDialog?.open);
+    pc.nodes[keep].dispatch('click');await wait;
+    assert.doesNotMatch(pc.nodes.syncStatus.textContent,/보류|맞출 수 없어/,keep);
+    assert.equal(server.published.length,1,keep);
+    const [planner,assets]=recordsFiles.map(server.record);
+    // 공용 병합은 삭제보다 수정을 남긴다. 남은 계획의 체결과 계좌 반영은 같은 쌍이고, 지운 계좌 행은 되살리지 않는다.
+    assert.equal(planner.plans.length,1,keep);
+    assert.deepEqual(planner.plans[0].fills,base[0].plans[0].fills,keep);
+    assert.deepEqual(assets.allocation.trades,base[1].allocation.trades,keep);
+    assert.deepEqual(assets.allocation.groups[0].items,[],keep);
+  }
+});
+
 test('15차 assets.html(syncAssetRecords) 진입점도 원격 불일치 쌍을 보류하고 정상 누적 분할은 게시한다',async()=>{
   const baseH=makeStorageSale(),[bp,ba]=readPair(baseH);
   // 1) 원격에 수량 불일치(10/5)가 이미 있을 때 assets.html에서 무관한 savings만 수정해도 assertPaired로 보류
