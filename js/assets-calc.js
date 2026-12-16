@@ -1082,9 +1082,16 @@ function mergeHoldings(m, section, local, remote, base, linkedChoices, newer, de
       }
       return history;
     });
+    // 계좌 행을 지운 쪽의 반영 이력이 병합 결과와 같으면 그 삭제는 이미 이 반영을 본 뒤의 결정이다.
+    // 다른 쪽이 지운 행에 새 반영을 더했거나 고쳤으면 이력이 달라 기존대로 보류한다.
+    const historyOf=(a,id)=>JSON.stringify(Object.keys(a.trades||{}).sort().flatMap(key=>{
+      const rows=entries(a.trades[key]).filter(entry=>entry?.id===id);
+      return rows.length?[[key,a.trades[key].at??null,rows]]:[];
+    }));
     for(const [id,affected] of missing){
       if(!absentIds.has(id)){
-        if([...affected].some(field=>moved(deltas[3],id,field)))throw ambiguous();
+        const removedAfterSameHistory=[[local,L],[remote,R]].some(([a,items])=>!items.has(id)&&historyOf(a,id)===historyOf(m.value,id));
+        if(!removedAfterSameHistory&&[...affected].some(field=>moved(deltas[3],id,field)))throw ambiguous();
         continue;
       }
       const maps=histories.map(history=>history.get(id)||new Map());
