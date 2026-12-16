@@ -124,22 +124,23 @@ test('현물 환율이 없거나 잘못됐으면 마지막 환율을 유지하�
   assert.equal(ctx.fillPrices({plans: [p]}, stale), false, '조회 실패 시 보관한 현물 값은 그대로 쓴다');
 });
 
-test('달러선물: 보유 근월물 이동평균으로 N일선 구간 기준가와 안 산 계약 매수가를 채운다', () => {
+test('달러선물: 현물 이동평균으로 N일선 구간 기준가와 안 산 계약 매수가를 채운다', () => {
   const ctx = load();
   const tranche = (completed, price) => ({price, completed, executionPrice: completed ? price : null});
   const f = {positions: [{month: '202703', contracts: 1}, {month: '202612', contracts: 2}, {month: '202611', contracts: 0}],
-    levels: [{days: 25, price: 1390, contracts: 2, tranches: [tranche(true, 1390), tranche(false, 1390)]},
+    auto: {at: AT, "25일선": 1390}, levels: [{days: 25, price: 1390, contracts: 2, tranches: [tranche(true, 1390), tranche(false, 1390)]},
       {days: 150, price: 1350, contracts: 1, tranches: [tranche(false, 1350)]},
       {days: 0, label: '추가 매수 1', price: 1300, contracts: 1, tranches: [tranche(false, 1300)]}]};
   assert.equal(vm.runInContext('priceMonth', ctx)(f), '202612');
-  assert.equal(ctx.fillPrices({plans: [], futures: f}, prices()), true);
+  const q=withFx();q.fx.USDKRW.ma["25일선"]=1401.234;
+  assert.equal(ctx.fillPrices({plans: [], futures: f}, q), true);
   assert.deepEqual(plain(f.levels.map(l => [l.price, l.tranches.map(t => [t.price, t.completed, t.executionPrice])])), [
     [1401.23, [[1390, true, 1390], [1401.23, false, null]]], // 체크한 계약은 그대로
     [1350, [[1350, false, null]]], // 봉이 모자라 이동평균이 없으면(null) 그대로
     [1300, [[1300, false, null]]], // 직접 추가한 구간은 채우지 않는다
   ]);
   assert.deepEqual(plain(f.auto), {at: AT, '25일선': 1401.23});
-  assert.equal(ctx.fillPrices({plans: [], futures: {positions: [], levels: f.levels}}, prices()), false, '보유 월물이 없으면 채우지 않는다');
+  assert.equal(ctx.fillPrices({futures: {...f,positions:[]}}, q), false, '보유 월물이 없어도 같은 현물 값은 다시 쓰지 않는다');
 });
 
 test('재매수: 종목 코드를 넣었을 때만 현재가와 N일선 단계 기준가를 채운다(국내는 원, 미국은 달러 센트까지)', () => {
@@ -165,7 +166,7 @@ test('재매수 N선(60분봉 이동평균): 시세 파일 ma의 N선으로 채�
     ['25선', '150선', '25선', '', '', '', '', '']);
   const q = prices();
   Object.assign(q.stocks['900001'].ma, {'25선': 10180.26, '150선': null});
-  q.futures['202612'].ma['25선'] = 1399.456;
+  q.fx=withFx().fx;q.fx.USDKRW.ma['25선']=1399.456;
   const r = {ticker: '900001', currentPrice: 0, stages: [{name: '25분봉', price: 0}, {name: '150선', price: 9999}, {name: '25일선', price: 0}]};
   const f = {positions: [{month: '202612', contracts: 1}], levels: [], rebuy: {stages: [{name: '25선', price: 0}, {name: '32선', price: 1390}]}};
   assert.equal(ctx.fillPrices({plans: [], rebuy: {items: [r]}, futures: f}, q), true);
@@ -202,7 +203,7 @@ test('시세 파일에서 채우기·표시에 쓰는 값만 남기고, 형식�
   const ctx = load();
   const slim = plain(ctx.slimPrices({updatedAt: AT, columns: [], stocks: {AAA: {kind: '해외', market: 'NAS', asOf: '2026-09-29', close: 1, ma: {'60일선': 1}, daily: [[1]], monthly: [[1]]},
     BAD: {error: '조회 실패'}, OLD: {kind: '국내', asOf: '2026-09-01', close: 2, ma: {}, stale: true, error: 'x'}}}));
-  assert.deepEqual(slim, {format: 6, updatedAt: AT, stocks: {AAA: {kind: '해외', asOf: '2026-09-29', close: 1, ma: {'60일선': 1}}, BAD: {}, OLD: {kind: '국내', asOf: '2026-09-01', close: 2, ma: {}, stale: true}}, futures: {}, fx: {}});
+  assert.deepEqual(slim, {format: 7, updatedAt: AT, stocks: {AAA: {kind: '해외', asOf: '2026-09-29', close: 1, ma: {'60일선': 1}}, BAD: {}, OLD: {kind: '국내', asOf: '2026-09-01', close: 2, ma: {}, stale: true}}, futures: {}, fx: {}});
   assert.equal(vm.runInContext('stockEntry', ctx)(slim, 'bad'), null, '기준일 없는 항목(조회만 실패)은 쓰지 않는다');
   assert.throws(() => ctx.slimPrices({plans: []}), /형식/);
 });
@@ -233,18 +234,18 @@ test('현물 환율 월봉은 기준일 달에서 끝나는 연속 월봉 종가
   assert.equal(slimFx(base).closes, undefined);
 });
 
-test('분할매수 이동평균 종료선은 보유 근월물 값을 먼저 쓰고, 봉이 모자란 N개월선만 현물 환율 월봉으로 채운다', () => {
+test('분할매수 이동평균 종료선은 현물 봉만 쓰고, 보유 월물이 없어도 계산한다', () => {
   const ctx = load(), value = vm.runInContext('futureEndLineValue', ctx);
   const raw = {updatedAt: AT, columns: COLUMNS, stocks: {}, futures: {'202612': {kind: '달러선물', asOf: '2026-09-30', close: 1398.2, ma: ma(),
-    monthly: fxMonths(12, 2026, 9, () => 1300)}}, fx: {USDKRW: {kind: '현물환율', asOf: '2026-09-30', close: 1450, ma: {}, monthly: fxMonths(125, 2026, 9, i => 1300 + i)}}};
+    monthly: fxMonths(12, 2026, 9, () => 1300)}}, fx: {USDKRW: {kind: '현물환율', asOf: '2026-09-30', close: 1450, ma: {'25일선': 1401.234}, monthly: fxMonths(125, 2026, 9, i => 1300 + i)}}};
   const q = ctx.slimPrices(raw), fe = q.futures['202612'];
   const spot25 = Math.round(([...Array(24)].reduce((n, _, i) => n + 1300 + 100 + i, 0) + 1450) / 25 * 1e4) / 1e4;
   assert.deepEqual(plain(value(q, fe, '25개월선')), {value: spot25, spot: true});
-  assert.deepEqual(plain(value(q, fe, '12개월선')), {value: 1300, spot: false}, '보유 근월물로 계산되면 선물 값');
-  assert.deepEqual(plain(value(q, fe, '25일선')), {value: 1401.234, spot: false});
+  assert.notEqual(value(q, fe, '12개월선').value,1300,'보유 근월물이 제공하는 값으로 대체하지 않는다');
+  assert.deepEqual(plain(value(q, fe, '25일선')), {value: 1401.234, spot: true});
   assert.equal(value(q, fe, '60주선'), null, '일선·주선은 현물로 채우지 않는다');
   assert.equal(value(q, fe, '126개월선'), null, '현물 월봉도 모자라면 없음');
-  assert.equal(value(q, null, '25개월선'), null, '보유 월물 시세가 없으면 현물만으로 채우지 않는다');
+  assert.deepEqual(plain(value(q, null, '25개월선')), {value: spot25,spot:true});
   assert.equal(value({...q, fx: {}}, fe, '25개월선'), null);
   // 서버(buildTradeAlertRules)처럼 원본 시세를 줄인 뒤 채워도 같은 종료가로 남은 계약을 배분한다.
   const f = {positions: [{month: '202612', contracts: 1, settlementPrice: 1390}], levels: [{days: 25, unit: '일선', price: 0, contracts: 0, tranches: []}],
@@ -348,4 +349,46 @@ test('비트코인 분할매도의 새 주·개월선도 종가 캐시에서 계
   }}), p = {ticker: 'BTC-USD', currency: 'USD', startAuto: true, startLabel: '2주선', endLabel: '2개월선', startPrice: 1, endPrice: 1};
   assert.equal(ctx.fillPrices({plans: [p]}, doc), true);
   assert.deepEqual([p.startPrice, p.endPrice], [14, 25]);
+});
+
+test('현물 150주선·150월선은 150개 연속 봉만 사용한다. 월물이 달라도 체결가와 보유는 유지한다',()=>{
+  const ctx=load(),q=withFx();
+  const row=(date,v)=>[date,null,null,null,v,null];
+  const dates=n=>Array.from({length:n},(_,i)=>new Date(Date.parse('2026-09-30')-(n-1-i)*6048e5).toISOString().slice(0,10));
+  const doc=(n,gap=false)=>ctx.slimPrices({...q,fx:{USDKRW:{...q.fx.USDKRW,
+    weekly: dates(n).filter((_,i)=>!gap||i!==12).map(d=>row(d,1300)),monthly: fxMonths(n,2026,9,()=>1350)}}});
+  const f={positions:[{month:'202612',contracts:3,settlementPrice:1310}],
+    auto:{at:AT,'150주선':1240,'150개월선':1280},levels:[
+      {days:150,unit:'주선',price:1240,contracts:2,tranches:[{price:1240,executionPrice:1330,completed:true},{price:1240,priceOverride:1340}]},
+      {days:150,unit:'개월선',price:1280},{days:149,unit:'개월선',price:1300}],
+    rebuy:{lowPrice:1520,currentPrice:1440,floorLine:'150개월선',floorPrice:1300,stages:[{name:'150주선',price:0}]}
+  };
+  assert.equal(ctx.futureSpotLine(ctx.futureDecisionEntry(doc(149)),'150주선'),null);
+  assert.equal(ctx.futureSpotLine(ctx.futureDecisionEntry(doc(149)),'150개월선'),null);
+  assert.equal(ctx.futureSpotLine(ctx.futureDecisionEntry(doc(150,true)),'150주선'),null);
+  assert.equal(ctx.fillPrices({futures:f},doc(150)),true);
+  assert.deepEqual(plain(f.levels.map(l=>l.price)),[1300.59,1350.26,1300]);
+  assert.deepEqual(plain(f.levels[0].tranches.map(t=>[t.price,t.executionPrice,t.priceOverride])),[[1240,1330,null],[1340,null,1340]]);
+  assert.deepEqual(f.positions,[{month:'202612',contracts:3,settlementPrice:1310}]);
+  assert.equal(f.rebuy.currentPrice,1388.46);
+  assert.equal(f.rebuy.floorPrice,1350.26);
+  assert.equal(f.rebuy.lowPrice,1520);
+  assert.equal(ctx.fillPrices({futures:f},doc(149)),true,'옛 자동값은 봉이 부족하면 비우되 직접 가격은 보존한다');
+  assert.deepEqual(plain(f.levels.map(l=>l.price)),[0,0,1300]);
+  assert.equal(f.levels[0].tranches[0].executionPrice,1330);
+  assert.equal(ctx.fillPrices({futures:f},doc(150)),true,'연속 봉을 다시 받으면 자동 값은 복구한다');
+  assert.equal(ctx.fillPrices({futures:f},doc(150)),false,'같은 현물에서 재실행해도 저장이 바뀌지 않는다');
+});
+test('게시 시각보다 현물 자체 날짜가 역행하면 달러 계획에 옛 환율을 채우지 않는다',()=>{
+  const ctx=load(),p={ticker:'ZZZ',currency:'USD'},older=withFx(),newer=withFx();
+  newer.fx.USDKRW.asOf='2026-10-01';newer.fx.USDKRW.close=1410;
+  ctx.fillPrices({plans:[p]},newer);
+  older.updatedAt='2026-10-02T08:00:00+09:00';
+  const gap=ctx.keepNewerFx({...newer,fx:{}},newer);
+  assert.equal(ctx.futureDecisionEntry(gap),null,"현물이 없는 응답의 수동 환율 편집은 막지 않는다");
+  const defended=ctx.keepNewerFx(older,gap);
+  assert.equal(defended.fx.USDKRW.asOf,'2026-10-01');
+  assert.equal(ctx.fillPrices({plans:[p]},defended),false);
+  assert.equal(p.fx,1410);
+  assert.equal(vm.runInContext("futureSignalPrice",ctx)(defended),null);
 });

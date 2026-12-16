@@ -2,7 +2,7 @@
 // 대상/기준선 변경은 데이터 저장소 scripts/kis_prices.py도 수정(plans[].ticker·rebuy.items[].ticker/옛 rebuy.ticker·보유 월물 수집).
 // 화면 없는 계산/테스트에서도 읽으므로 함수 밖에서 DOM을 건드리지 않는다.
 const PRICE_STALE_DAYS = 3; // 시세 기준일이 이보다 오래되면 경고
-const PRICE_FORMAT = 6; // slimPrices 형식을 바꾸면 증가; 옛 캐시는 ETag 없이 다시 받는다(sync.js readPrices). 6: 재매수 중지 기록(rebuyStops)
+const PRICE_FORMAT = 7; // slimPrices 형식을 바꾸면 증가; 옛 캐시는 ETag 없이 다시 받는다(sync.js readPrices). 7: 현물 D·W·M 및 시간축별 시세 상태
 // 기준선 이름 → 시세 파일 ma 이름. 데이터 저장소 scripts/kis_prices.py의 LABEL_RE·ma_name과 같게("60 일선"→"60일선", "12달선"→"12개월선")
 function maKey(label){ const m=/(\d{1,3})\s*(일|주|개월|월|달)\s*선/.exec(String(label||"")); return m&&Number(m[1])>=1?`${Number(m[1])}${{일:"일선",주:"주선",개월:"개월선",월:"개월선",달:"개월선"}[m[2]]}`:""; }
 // 60분봉 종가 N개 평균('N선', 옛 'N분봉') → ma['N선']; scripts/kis_prices.py HOUR_RE와 같은 이름.
@@ -62,15 +62,27 @@ function barCloses(e, cols){
   if(monthly.length)out.M=monthly.map(b=>Number(b[ci]));
   return Object.keys(out).length?out:null;
 }
-// 현물 환율 월봉 종가 {M}(수집기 kis_prices.py fill_fx_monthly_ma가 배당 환산용으로 받는 연속 125개월, 이번 달 봉 = 최신 현물). 기준일(asOf) 달에서 끝나는 연속 월봉만 거꾸로 모으고
-// 이번 달 종가는 현재가로 맞춘다. 월봉 조회가 실패해 지난 달에서 끝나면 버린다(한 달 밀린 평균을 만들지 않게).
-function fxMonthCloses(e, cols){
+// 현물 주·월선은 기준일을 포함하는 연속 봉 꼬리만 쓴다. 빈 주를 일봉으로 추정하지 않는다.
+function fxCloses(e, cols){
   const at=(name,i)=>Array.isArray(cols)&&cols.includes(name)?cols.indexOf(name):i, ci=at("close",4), di=at("date",0);
-  const month=s=>{const m=/^(\d{4})-(\d{2})-\d{2}$/.exec(String(s));return m?Number(m[1])*12+Number(m[2]):NaN;};
-  const rows=Array.isArray(e.monthly)?e.monthly:[], out=[];let want=month(e.asOf);
-  for(let i=rows.length-1;i>=0;i--){const b=rows[i];if(!Array.isArray(b)||month(b[di])!==want||!(Number(b[ci])>0))break;out.unshift(Number(b[ci]));want--;}
-  if(out.length&&Number(e.close)>0)out[out.length-1]=Number(e.close);
-  return out.length?{M:out}:null;
+  const period=(s,unit)=>{
+    if(!rebuyStopDateValid(s))return NaN;
+    const t=Date.parse(s);
+    return unit==="M"?Number(s.slice(0,4))*12+Number(s.slice(5,7)):(t-(new Date(t).getUTCDay()+6)%7*864e5)/6048e5;
+  };
+  const out={};
+  for(const [unit,key] of [["D","daily"],["W","weekly"],["M","monthly"]]){
+    const rows=Array.isArray(e[key])?e[key]:[], values=[];
+    let want=period(e.asOf,unit),before=null;
+    for(let i=rows.length-1;i>=0&&values.length<150;i--){
+      const b=rows[i],v=Number(b?.[ci]);
+      if(!Array.isArray(b)||!Number.isFinite(v)||!(v>0)||!rebuyStopDateValid(b[di])||
+        (unit==="D"?before?b[di]>=before:b[di]!==e.asOf:period(b[di],unit)!==want))break;
+      values.unshift(v);before=b[di];want--;
+    }
+    if(values.length&&Number(e.close)>0){values[values.length-1]=Number(e.close);out[unit]=values;}
+  }
+  return Object.keys(out).length?out:null;
 }
 const REBUY_STOP_LIMIT = 1024;
 const rebuyStopEpochValid = v => typeof v==="string"&&/^[a-z0-9][a-z0-9-]{7,63}$/.test(v);
@@ -114,13 +126,13 @@ function cleanRebuyStops(raw){
   }
   return out;
 }
-// 채우기·표시 값만 남김(종목/선물 D·W·M 종가와 현물 환율 월봉 종가는 closes, 원본 봉은 버림). 형식이 다르면 오류.
+// 채우기·표시 값만 남김(종목/선물 D·W·M 종가와 현물 환율 D·W·M 종가는 closes, 원본 봉은 버림). 형식이 다르면 오류.
 function slimPrices(doc){
   if(!doc||typeof doc!=="object"||!doc.stocks||typeof doc.stocks!=="object")throw Error("시세 파일 형식을 확인할 수 없습니다.");
   const pick=(group,bars)=>Object.fromEntries(Object.entries(group&&typeof group==="object"?group:{}).filter(([,e])=>e&&typeof e==="object")
-    .map(([k,e])=>{const closes=bars&&bars(e,doc.columns);return [k,{kind:e.kind,asOf:e.asOf,close:e.close,ma:e.ma,...(closes?{closes}:{}),...(e.stale?{stale:true}:{})}];}));
+    .map(([k,e])=>{const closes=bars&&bars(e,doc.columns);return [k,{kind:e.kind,asOf:e.asOf,close:e.close,ma:e.ma,...(closes?{closes}:{}),...(e.stale?{stale:true}:{}),...(e.maAsOf?{maAsOf:e.maAsOf}:{}),...(e.maStale?{maStale:true}:{}),...Object.fromEntries(["weeklyStale","monthlyStale","hourlyStale"].filter(key=>e[key]===true).map(key=>[key,true]))}];}));
   const rebuyStops=cleanRebuyStops(doc.rebuyStops);
-  return {format:PRICE_FORMAT,updatedAt:String(doc.updatedAt||""),stocks:pick(doc.stocks,barCloses),futures:pick(doc.futures,barCloses),fx:pick(doc.fx,fxMonthCloses),...(rebuyStops?{rebuyStops}:{})};
+  return {format:PRICE_FORMAT,updatedAt:String(doc.updatedAt||""),stocks:pick(doc.stocks,barCloses),futures:pick(doc.futures,barCloses),fx:pick(doc.fx,fxCloses),...(rebuyStops?{rebuyStops}:{})};
 }
 // N일·N주·N개월선: ma 우선, 없으면 closes 단순평균(진행 중 주·월 봉 포함, 스크립트처럼 소수 넷째 자리). 봉 부족은 null.
 // N선(60분봉)은 시세 파일 ma 값만(이 기기에는 60분봉을 두지 않음).
@@ -133,13 +145,44 @@ function maValue(e, label){
   let sum=0;for(const v of c.slice(-n))sum+=Number(v);
   return sum>0?Math.round(sum/n*1e4)/1e4:null;
 }
-// 달러선물 분할매수 이동평균 종료선 값 {value, spot}: 보유 근월물(fe) 이동평균이 먼저이고, 그 월물의 봉이 모자라 비는 N개월선만
-// 현물 환율 월봉(fxMonthCloses) N개 평균으로 채운다(spot=true, 화면에 '현물'로 표시). 시세 조회·수집은 늘리지 않는다. 둘 다 없으면 null.
-// 매수 기준선·손절 하단선 등 다른 선물 선은 쓰지 않는다(보유 월물 기준 유지).
-function futureEndLineValue(prices, fe, line){
-  const own=maValue(fe,line);if(own>0)return {value:own,spot:false};
-  const key=maKey(line),spot=fe&&key.endsWith("개월선")?maValue(fxEntry(prices),key):null;
-  return spot>0?{value:spot,spot:true}:null;
+// 달러선물의 판단선은 현물 전용. 옛 125개월선은 같은 기준일에 계산된 값만 허용한다.
+function futureSpotLine(e,line){
+  if(!e||e.kind!=="현물환율"||e.stale)return null;
+  const hour=hourKey(line),key=maKey(line);
+  if(hour)return !e.hourlyStale?maValue(e,hour):null;
+  if(!key)return null;
+  if(key.endsWith("주선")&&e.weeklyStale||key.endsWith("개월선")&&e.monthlyStale)return null;
+  const n=parseInt(key),unit=key.endsWith("개월선")?"M":key.endsWith("주선")?"W":"D",closes=e.closes?.[unit];
+  if(Array.isArray(closes)&&closes.length>=n)return maValue({...e,ma:{}},key);
+  return unit==="D"&&!closes||unit==="M"&&n===125&&e.maAsOf===e.asOf&&!e.maStale?maValue(e,key):null;
+}
+function futureDecisionEntry(prices){return fxEntry(prices);}
+const futureSignalPrice = prices => {const e=fxEntry(prices);return e&&!e.stale?Number(e.close):null;};
+// 현물의 해당 단위 봉 수가 부족하면 받은 범위만 알려 준다.
+// 실제 받은 봉 개수만 안내한다. 수집기 제한이나 거래소 상장 기간을 추정하지 않는다.
+function futureUnavailableLine(fe,line){
+  const short=futureFloorShort(fe,line);return short?`계산 불가 · ${short.max}까지`:"현물 시세 없음";
+}
+function futureFloorShort(fe,line){
+  if(!fe)return null;
+  const unit=movingLineUnit(line),n=parseInt(line),c=fe.closes?.[{일선:"D",주선:"W",개월선:"M"}[unit]],hours=unit==="선"?Object.keys(fe.ma||{}).filter(k=>hourKey(k)&&Number(fe.ma[k])>0).map(k=>parseInt(k)):[];
+  const have=unit==="선"?Math.max(0,...hours):c?.length||0;
+  return have>0&&n>have?{have,max:movingLineText(`${have}${unit}`)}:null;
+}
+function futureEndLineValue(prices, entry, line){
+  const value=futureSpotLine(fxEntry(prices),line);
+  return value>0?{value,spot:true}:null;
+}
+// 수동 값은 자동 표식과 다른 양수다. 옛 자동 값은 같은 시각에도 현물로 다시 계산하며
+// 봉이 없으면 그 회차를 판단에 쓰지 않도록 지운다(기존 필드·완료 체결은 유지).
+const futureAutoValue=(owner,key,current,v)=>Number(current)>0&&Number(owner.auto?.[key])!==Number(current)?null:(v??(Number(current)>0?0:null));
+// 시세 파일의 게시 시각이 더 늦어도 현물 자체의 기준일은 되돌리지 않는다.
+function keepNewerFx(prices,previous){
+  const next=fxEntry(prices),old=fxEntry(previous)??previous?.fxRemembered;
+  if(!old)return prices;
+  // 시세 파일에 현물이 없는 동안에는 수동 환율 편집이 가능해야 한다. 기준일 보호용으로만 기억한다.
+  if(!next)return {...prices,fxRemembered:old};
+  return next.asOf<old.asOf?{...prices,fx:{...prices.fx,USDKRW:{...old,stale:true}}}:prices;
 }
 const priceRound = (v, digits) => Number(v)>0 ? Math.round(Number(v)*10**digits)/10**digits : null;
 // rows = [auto 키, 값, 넣기]. null·지난 자동값과 같은 시세는 건너뛰고 새 시세만 직접 입력값을 덮어쓴다.
@@ -148,42 +191,48 @@ function fillMarked(obj, at, rows){
   const prev=obj.auto&&typeof obj.auto==="object"?obj.auto:null;
   if(prev&&(Date.parse(prev.at)||0)>(Date.parse(at)||0))return false;
   const mark={at,...prev};let hit=false;
-  for(const [key,value,put] of rows){ if(value==null||mark[key]===value)continue; mark[key]=value; put(value); hit=true; }
+  for(const [key,value,put,force] of rows){ if(value==null||mark[key]===value&&!force)continue; mark[key]=value; put(value); hit=true; }
   if(hit)obj.auto={...mark,at};
   return hit;
+}
+// 시세 회차 갱신과 저장 시세 표식 재생은 같은 변환을 적용한다.
+function fillFutureSignals(f,at,line,close,clearMissing=true){
+  const missing=clearMissing?0:null,round=value=>value===0?0:priceRound(value,2);let changed=false;
+  if(f&&Array.isArray(f.levels)){
+    const rows=f.levels.flatMap(l=>{
+      const name=futureLineName(l);if(!name||!clearMissing&&line(name)==null)return [];
+      return [[name,futureAutoValue(f,name,l.price,round(line(name))),v=>l.price=v,!(Number(l.price)>0)&&line(name)>0]];
+    });
+    if(f.buyPlan?.endLine)rows.push([`buyPlanEnd:${f.buyPlan.endLine}`,round(line(f.buyPlan.endLine,true))??(Number(f.buyPlan.endPrice)>0?missing:null),v=>f.buyPlan.endPrice=v]);
+    const filled=fillMarked(f,at,rows);
+    if(filled){refreshFutureBuyPrices(f);if(f.buyPlan)applyFutureAutoBuyPlan(f);}
+    changed=filled||changed;
+  }
+  if(f?.rebuy&&typeof f.rebuy==="object"&&!Array.isArray(f.rebuy)){
+    const r=f.rebuy,stages=Array.isArray(r.stages)?r.stages:[],floor=autoKey(r.floorLine);
+    changed=fillMarked(r,at,[["currentPrice",round(close)??(Number(r.auto?.currentPrice)>0?missing:null),v=>r.currentPrice=v],...(floor?[["floorPrice",round(line(floor,false,true))??(Number(r.floorPrice)>0?missing:null),v=>r.floorPrice=v]]:[]),
+      ...stages.filter(x=>x&&autoKey(x.name)&&(clearMissing||line(x.name)!=null)).map(x=>[autoMark(x.name),futureAutoValue(r,autoMark(x.name),x.price,round(line(x.name))),v=>x.price=v])])||changed;
+  }
+  return changed;
 }
 // data = {plans,futures,rebuy}(state/원격 기록); 바꾼 칸이 있으면 true. 채우기 대상:
 // plans: 통화에 맞는 stocks 종료 MA; 시작 MA는 startAuto=true만('직접'/옛 auto.startPrice는 안 씀).
 // 달러 계획 환율은 보유 선물과 무관한 fx.USDKRW 현물; 없으면 기존 값 유지.
-// futures: 보유 근월물 MA 구간 + 미매수 가격. buyPlan.endLine은 같은 캐시의 ma·closes만 사용한다(추가 수집 없음, 모자란 N개월선은 현물 환율 월봉: futureEndLineValue).
+// futures: 현물 환율 시세와 MA 구간으로 판단선을 채운다. 보유·체결 월물의 선물 시세는 futuresEntry에서 따로 읽는다.
 // 이동평균 종료가가 잘못되면 이전 회차·직접 수정값은 유지하며 화면·알림에서 추가 매수를 막는다.
-// futures.rebuy가 있을 때만 현재가·자동 단계도 같은 월물로 채움. 손절 하단선(floorLine: N일선·N주선·N개월선)을 고른 기록만 floorPrice도 채운다.
+// futures.rebuy가 있을 때만 현재가·자동 단계도 현물로 채움. 손절 하단선(floorLine: 시·일·주·월)을 고른 기록만 floorPrice도 채운다.
 // 선물 재매수 신저점·이탈 전 계약 수와 하단선이 없는 하단은 직접 입력. ETF rebuy.items(옛 단일 종목도)은 국내 원/해외 달러만.
 // 분할매도·선물 현재가와 분할매도 평가액(planWorth)은 화면 전용. 단계 MA가 null이면 직접 입력값 유지.
 function fillPrices(data, prices){
   if(!prices||!data)return false;
   const at=String(prices.updatedAt||"");let changed=false;
-  const f=data.futures, fe=futuresEntry(prices,f), fx=priceRound(fxEntry(prices)?.close,2);
+  const f=data.futures, spot=fxEntry(prices),fx=spot&&!spot.stale?priceRound(spot.close,2):null;
   for(const p of Array.isArray(data.plans)?data.plans:[]){
     if(!p||typeof p!=="object")continue;
     const usd=p.currency!=="KRW", e=stockEntry(prices,planTicker(p.ticker)), ok=e?.kind===planQuoteKind(p.ticker,p.currency), ma=label=>ok?priceRound(maValue(e,label),quoteDigits(p.ticker,usd?"USD":"KRW")):null;
     changed=fillMarked(p,at,[...(p.startAuto===true?[["startPrice",ma(p.startLabel),v=>p.startPrice=v]]:[]),["endPrice",ma(p.endLabel),v=>p.endPrice=v],...(usd?[["fx",fx,v=>p.fx=v]]:[])])||changed;
   }
-  if(fe&&Array.isArray(f.levels)){
-    const names=[...new Set(f.levels.map(futureLineName).filter(Boolean))],updated=[];
-    const rows=names.map(name=>[name,priceRound(maValue(fe,name),2),v=>{
-      updated.push(name);f.levels.forEach(l=>{if(futureLineName(l)===name)l.price=v;});
-    }]);
-    if(f.buyPlan?.endLine)rows.push([`buyPlanEnd:${f.buyPlan.endLine}`,priceRound(futureEndLineValue(prices,fe,f.buyPlan.endLine)?.value,2),v=>f.buyPlan.endPrice=v]);
-    const filled=fillMarked(f,at,rows);
-    if(filled){refreshFutureBuyPrices(f,updated);if(f.buyPlan)applyFutureAutoBuyPlan(f);}
-    changed=filled||changed;
-  }
-  if(fe&&f.rebuy&&typeof f.rebuy==="object"&&!Array.isArray(f.rebuy)){
-    const r=f.rebuy,stages=Array.isArray(r.stages)?r.stages:[],floor=maKey(r.floorLine);
-    changed=fillMarked(r,at,[["currentPrice",priceRound(fe.close,2),v=>r.currentPrice=v],...(floor?[["floorPrice",priceRound(maValue(fe,floor),2),v=>r.floorPrice=v]]:[]),
-      ...stages.filter(x=>x&&autoKey(x.name)).map(x=>[autoMark(x.name),priceRound(maValue(fe,x.name),2),v=>x.price=v])])||changed;
-  }
+  changed=fillFutureSignals(f,at,name=>futureSpotLine(spot,name),futureSignalPrice(prices))||changed;
   const rb=data.rebuy, items=rb&&typeof rb==="object"?(Array.isArray(rb.items)?rb.items:[rb]):[];
   for(const r of items){
     const re=r&&typeof r==="object"?stockEntry(prices,r.ticker):null;

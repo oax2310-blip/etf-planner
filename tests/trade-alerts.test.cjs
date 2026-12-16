@@ -89,10 +89,12 @@ test('원시 봉과 브라우저 종가 캐시로 계산한 기준가가 같다'
   assert.deepEqual(plain(ctx.buildTradeAlertRules({plans:[p]},q)),plain(ctx.buildTradeAlertRules({plans:[p]},ctx.slimPrices(q))));
   assert.equal(ctx.buildTradeAlertRules({plans:[p]},q)[0].targetPrice,100);
 });
-test('달러선물은 실제 보유 근월물 시세를 사용하고 매수 완료·OFF 일선을 제외한다',()=>{
+test('달러선물은 현물 시세를 판단에 쓰고 보유 월물을 보존하며 매수 완료·OFF 일선을 제외한다',()=>{
   const ctx=load(),f={positions:[{month:'202611',contracts:2},{month:'202610',contracts:0},{month:'202612',contracts:1}],notify:{levels:true},levels:[{days:25,price:1,contracts:0,tranches:[]},{days:60,price:2,notify:false,tranches:[]},{days:80,price:3,contracts:1,tranches:[{completed:true}]}]},q=quote();
   q.futures['202611']={kind:'달러선물',asOf:'2026-10-02',close:1300,ma:{'25일선':1350.126}};
-  const rules=plain(ctx.buildTradeAlertRules({futures:f},q));assert.equal(rules.length,1);assert.deepEqual([rules[0].ticker,rules[0].targetPrice,rules[0].quoteGroup],['202611',1350.13,'futures']);
+  q.fx={USDKRW:{kind:'현물환율',asOf:'2026-10-02',close:1320,ma:{'25일선':1350.126}}};
+  f.auto={at:q.updatedAt,'25일선':1};
+  const rules=plain(ctx.buildTradeAlertRules({futures:f},q));assert.equal(rules.length,1);assert.deepEqual([rules[0].ticker,rules[0].targetPrice,rules[0].quoteGroup,rules[0].quoteKey,rules[0].quoteKind],['202611',1350.13,'fx','USDKRW','현물환율']);
   f.positions=[];assert.equal(ctx.buildTradeAlertRules({futures:f},q).length,0);
 });
 // 회차·시세 모두 가상 데이터. 32일선은 25일선 구간의 끝 가격으로만 사용한다.

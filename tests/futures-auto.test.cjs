@@ -8,7 +8,7 @@ const source=['ma-ladder.js','prices.js','assets-calc.js','rebuy.js','trade-aler
 const load=()=>{const ctx=vm.createContext({contractSize:10000});vm.runInContext(source,ctx);return ctx;};
 const plain=value=>JSON.parse(JSON.stringify(value));
 const level=(days,unit,price)=>({days,unit,price,contracts:0,tranches:[]});
-const futures=()=>({targetPrice:1500,baselinePnl:0,positions:[{month:'202612',contracts:5,settlementPrice:1300}],notify:{levels:true},levels:[level(32,'일선',1320),level(42,'일선',1380)]});
+const futures=()=>({auto:{'32일선':1320,'42일선':1380},targetPrice:1500,baselinePnl:0,positions:[{month:'202612',contracts:5,settlementPrice:1300}],notify:{levels:true},levels:[level(32,'일선',1320),level(42,'일선',1380)]});
 const config=extra=>({startLine:'32일선',endPrice:1380,contracts:7,units:['일선'],...extra});
 const pending=f=>f.levels.flatMap((l,li)=>l.tranches.map((t,ti)=>({l,li,t,ti}))).filter(x=>!x.t.completed);
 const unitOf=name=>String(name).replace(/^\d+/,'');
@@ -79,7 +79,7 @@ test('일선 자동 배분·시세 갱신은 시선 미체결 계약을 없애�
       assert.equal(JSON.stringify(f),before,'알림 계산은 기록을 바꾸지 않는다');
     };
     assert.equal(ctx.applyFutureAutoBuyPlan(f),true);verify();
-    const data={updatedAt:'2026-10-08T01:00:00Z',stocks:{},futures:{'202612':{kind:'달러선물',asOf:'2026-10-08',close:1390,ma:{'32일선':1323,'42일선':1380,'42선':1348,'60선':1370,'19일선':1380}}}};
+    const data={updatedAt:'2026-10-08T01:00:00Z',stocks:{},fx:{USDKRW:{kind:'현물환율',asOf:'2026-10-08',close:1390,ma:{'32일선':1323,'42일선':1380,'42선':1348,'60선':1370,'19일선':1380}}}};
     assert.equal(ctx.fillPrices({futures:f},data),true);verify();
     const snapshot=JSON.stringify(f);assert.equal(ctx.applyFutureAutoBuyPlan(f),false);assert.equal(JSON.stringify(f),snapshot);
   }
@@ -137,7 +137,7 @@ test('역배열에서도 높은 가격의 다음 선까지 나눠 계약 증가�
     ctx.refreshFutureBuyPrices(f);assert.deepEqual(openPrices(),preview,'렌더링 재계산도 미리보기와 같은 가격을 쓴다');
     const snapshot=JSON.stringify(f),rules=plain(ctx.buildTradeAlertRules({futures:f},null,true));
     assert.deepEqual(rules.map(r=>r.targetPrice).sort((a,b)=>a-b),plain(plan.rows).map(r=>r.price));
-    assert.ok(rules.every(r=>r.condition==='up'&&r.quoteKind==='달러선물'));
+    assert.ok(rules.every(r=>r.condition==='up'&&r.quoteKind==='현물환율'));
     assert.equal(JSON.stringify(f),snapshot,'알림 조회는 기록을 바꾸지 않는다');
     assert.equal(ctx.applyFutureAutoBuyPlan(f),false,'같은 설정의 재배분은 멱등이다');
   }
@@ -172,7 +172,7 @@ test('이미 매수한 계약을 포함해 남은 수량만 배분하고 체결�
 test('새 시세는 미매수 수량·범위만 다시 배분하며 완료 기록과 종료가격을 고정한다',()=>{
   const ctx=load(),f=futures();ctx.applyFutureAutoBuyPlan(f,config());
   const record=f.levels[0].tranches[0];Object.assign(record,{completed:true,executionPrice:1319.9,mergedMonth:'202612'});const bought=plain(record);
-  const prices=(at,start,next)=>({updatedAt:at,stocks:{},futures:{'202612':{kind:'달러선물',asOf:'2026-10-08',close:1390,ma:{'32일선':start,'42일선':next}}}});
+  const prices=(at,start,next)=>({updatedAt:at,stocks:{},fx:{USDKRW:{kind:'현물환율',asOf:'2026-10-08',close:1390,ma:{'32일선':start,'42일선':next}}}});
   assert.equal(ctx.fillPrices({futures:f},prices('2026-10-08T01:00:00Z',1350,1410)),true);
   assert.equal(pending(f).length,6);assert.ok(pending(f).every(x=>x.t.price>=1350&&x.t.price<=1380));
   assert.deepEqual(plain(f.levels[0].tranches.find(t=>t.completed)),bought);assert.equal(f.buyPlan.endPrice,1380);
@@ -197,7 +197,7 @@ test('자동 알림은 배분한 회차만 가격 상승으로 판단하고 종�
 test('시작선 시세 대기 설정은 저장할 수 있고 실제 시세가 채워질 때 총 계약 수를 배분한다',()=>{
   const ctx=load(),f=futures();f.levels[0].price=0;
   assert.equal(ctx.applyFutureAutoBuyPlan(f,config()),true);assert.equal(pending(f).length,0);assert.equal(f.buyPlan.contracts,7);
-  const prices={updatedAt:'2026-10-08T01:00:00Z',stocks:{},futures:{'202612':{kind:'달러선물',asOf:'2026-10-08',close:1300,ma:{'32일선':1320,'42일선':1380}}}};
+  const prices={updatedAt:'2026-10-08T01:00:00Z',stocks:{},fx:{USDKRW:{kind:'현물환율',asOf:'2026-10-08',close:1300,ma:{'32일선':1320,'42일선':1380}}}};
   assert.equal(ctx.fillPrices({futures:f},prices),true);assert.equal(pending(f).length,7);
   const same=ctx.futureAutoBuyPlan(f,config({endPrice:1320}));assert.equal(same.rows.length,1);assert.equal(same.rows[0].key,'end');assert.equal(same.rows[0].contracts,7);
   f.levels.forEach(l=>l.tranches.forEach(t=>t.completed=true));f.levels[0].price=0;
@@ -225,10 +225,10 @@ test('잘못된 자동 설정과 자동 설정이 없는 옛 계획은 기록에
 
 test('종료 이동평균은 네 시간축·임의 기간의 기존 시세를 사용하고 직접 입력값을 따로 보존한다',()=>{
   const ctx=load();
-  const entry={asOf:'2026-10-20',ma:{'17선':1370},closes:{D:Array(19).fill(1371),W:Array(11).fill(1372),M:Array(9).fill(1373)}};
+  const entry={kind:'현물환율',close:1400,asOf:'2026-10-20',ma:{'17선':1370},closes:{D:Array(19).fill(1371),W:Array(11).fill(1372),M:Array(9).fill(1373)}};
   for(const [endLine,endPrice] of [['17선',1370],['19일선',1371],['11주선',1372],['9개월선',1373]]){
-    const f=futures(),before=JSON.stringify(f),input=config({endLine,manualEndPrice:1380});
-    const source=ctx.futureAutoSource(f,input,entry),plan=ctx.futureAutoBuyPlan(source);
+    const f=futures();delete f.auto;const before=JSON.stringify(f),input=config({endLine,manualEndPrice:1380});
+    const source=ctx.futureAutoSource(f,input,entry,'',{fx:{USDKRW:entry}}),plan=ctx.futureAutoBuyPlan(source);
     assert.equal(JSON.stringify(f),before);assert.equal(plan.config.endLine,endLine);assert.equal(plan.config.endPrice,endPrice);
     assert.equal(plan.config.manualEndPrice,1380);assert.equal(plan.rows.at(-1).price,endPrice);
     assert.equal(ctx.applyFutureAutoBuyPlan(source),true);
@@ -243,13 +243,13 @@ test('종료 이동평균은 네 시간축·임의 기간의 기존 시세를 �
 test('보유 근월물 봉보다 긴 종료선은 계산할 수 있는 가장 긴 선을 알리고 기록은 바꾸지 않는다',()=>{
   const ctx=load();
   // 수집기가 150월선까지 요청하고도 월봉이 12개만 온 월물(상장 후 기간 한계)
-  const entry={asOf:'2026-10-20',ma:{'32일선':1320,'150개월선':null},closes:{D:Array(200).fill(1371),M:Array(12).fill(1373)}};
-  const f=futures(),before=JSON.stringify(f),source=ctx.futureAutoSource(f,config({endLine:'25개월선'}),entry);
+  const entry={kind:'현물환율',close:1400,asOf:'2026-10-20',ma:{'32일선':1320,'150개월선':null},closes:{D:Array(200).fill(1371),M:Array(12).fill(1373)}};
+  const f=futures(),before=JSON.stringify(f),source=ctx.futureAutoSource(f,config({endLine:'25개월선'}),entry,'',{fx:{USDKRW:entry}});
   assert.match(ctx.futureAutoBuyPlan(source).error,/종료 이동평균선의 기간/,'계산 규칙의 오류는 그대로');
-  assert.deepEqual({...ctx.futureEndLineShort(entry,source.buyPlan)},{short:'25월선 계산 불가 · 12월선까지',
-    long:'보유 근월물은 월봉이 12개뿐이라 종료 25월선을 계산할 수 없습니다. 12월선 이하로 고르거나 종료가격을 직접 입력하세요.'});
+  assert.deepEqual({...ctx.futureEndLineShort(entry,source.buyPlan,{fx:{USDKRW:entry}})},{short:'25월선 계산 불가 · 12월선까지',
+    long:'현물 환율의 봉이 12개뿐이라 종료 25월선을 계산할 수 없습니다. 12월선 이하로 고르거나 종료가격을 직접 입력하세요.'});
   assert.equal(JSON.stringify(f),before);
-  const ok=ctx.futureAutoSource(futures(),config({endLine:'12개월선'}),entry);
+  const ok=ctx.futureAutoSource(futures(),config({endLine:'12개월선'}),entry,'',{fx:{USDKRW:entry}});
   assert.equal(ok.buyPlan.endPrice,1373);assert.equal(ctx.futureEndLineShort(entry,ok.buyPlan),null,'계산되는 선');
   assert.equal(ctx.futureEndLineShort(entry,config()),null,'직접 입력 종료가');
   assert.equal(ctx.futureEndLineShort(null,source.buyPlan),null,'시세 파일 전은 기존 문구');
@@ -259,18 +259,18 @@ test('보유 근월물 봉보다 긴 종료선은 계산할 수 있는 가장 �
 test('보유 근월물 월봉이 모자란 종료 N월선은 현물 환율 월봉으로 계산하고 현물로 표시한다',()=>{
   const ctx=load();
   const entry={kind:'달러선물',asOf:'2026-10-20',close:1340,ma:{'32일선':1320,'150개월선':null},closes:{D:Array(200).fill(1371),M:Array(12).fill(1373)}};
-  const prices={format:6,updatedAt:'2026-10-20T06:00:00Z',stocks:{},futures:{'202612':entry},fx:{USDKRW:{kind:'현물환율',asOf:'2026-10-20',close:1430,ma:{},closes:{M:Array(125).fill(1430)}}}};
+  const prices={format:7,updatedAt:'2026-10-20T06:00:00Z',stocks:{},futures:{'202612':entry},fx:{USDKRW:{kind:'현물환율',asOf:'2026-10-20',close:1430,ma:{'32일선':1320,'42일선':1380},closes:{M:Array(125).fill(1430)}}}};
   const f=futures(),before=JSON.stringify(f),source=ctx.futureAutoSource(f,config({endLine:'25개월선'}),entry,prices.updatedAt,prices),plan=ctx.futureAutoBuyPlan(source);
   assert.equal(source.buyPlan.endPrice,1430);assert.equal(plan.error,undefined);assert.equal(plan.rows.at(-1).price,1430);
   assert.equal(ctx.futureEndSpot(prices,entry,source.buyPlan),true);assert.equal(ctx.futureEndLineShort(entry,source.buyPlan,prices),null);
   assert.equal(JSON.stringify(f),before,'미리보기는 기록을 바꾸지 않는다');
   const own=ctx.futureAutoSource(futures(),config({endLine:'12개월선'}),entry,prices.updatedAt,prices);
-  assert.equal(own.buyPlan.endPrice,1373);assert.equal(ctx.futureEndSpot(prices,entry,own.buyPlan),false,'선물로 계산되면 현물 표시 없음');
+  assert.equal(own.buyPlan.endPrice,1430);assert.equal(ctx.futureEndSpot(prices,entry,own.buyPlan),true,'선물보다 현물 기준');
   assert.equal(ctx.futureEndSpot(prices,entry,config()),false,'직접 입력 종료가');
   // 현물 월봉보다 긴 선은 둘 중 긴 쪽까지 고를 수 있다고 알린다
   const long=ctx.futureAutoSource(futures(),config({endLine:'130개월선'}),entry,prices.updatedAt,prices);
   assert.deepEqual({...ctx.futureEndLineShort(entry,long.buyPlan,prices)},{short:'130월선 계산 불가 · 125월선까지',
-    long:'보유 근월물 월봉 12개와 현물 환율 월봉 125개로는 종료 130월선을 계산할 수 없습니다. 125월선 이하로 고르거나 종료가격을 직접 입력하세요.'});
+    long:'현물 환율의 봉이 125개뿐이라 종료 130월선을 계산할 수 없습니다. 125월선 이하로 고르거나 종료가격을 직접 입력하세요.'});
   // 이 기기 시세가 기록의 마지막 채움보다 오래됐으면 현물도 쓰지 않는다
   const newer={...futures(),auto:{at:'2026-10-21T00:00:00Z'}};
   assert.equal(ctx.futureAutoSource(newer,config({endLine:'25개월선'}),entry,prices.updatedAt,prices).buyPlan.endPrice,0);
@@ -282,7 +282,7 @@ test('종료선만 바뀐 시세도 미매수 계약만 배분하고 수동 가�
   const bought=plain(record),manual=f.levels[0].tranches[1];Object.assign(manual,{price:1335,priceOverride:1335,month:'202701',notify:false});
   pending(f).forEach((x,i)=>x.t.memo=`가상 ${i}`);const fixed=plain(manual);
   const marked=pending(f).map(x=>x.t.memo).sort(),positions=JSON.stringify(f.positions);
-  const quote=(hour,end)=>({updatedAt:`2026-10-20T${hour}:00:00Z`,stocks:{},futures:{'202612':{kind:'달러선물',asOf:'2026-10-20',ma:{'19일선':end}}}});
+  const quote=(hour,end)=>({updatedAt:`2026-10-20T${hour}:00:00Z`,stocks:{},fx:{USDKRW:{kind:'현물환율',close:1390,asOf:'2026-10-20',ma:{'19일선':end}}}});
   assert.equal(ctx.fillPrices({futures:f},quote('01',1365)),true);
   assert.equal(f.buyPlan.endPrice,1365);assert.equal(f.buyPlan.manualEndPrice,1390);assert.equal(f.buyPlan.customSetting,'보존');
   assert.equal(pending(f).length,6);assert.equal(f.levels.reduce((n,l)=>n+l.contracts,0),7);
@@ -316,7 +316,7 @@ test('이동평균 종료가 갱신 실패 후 복구해도 완료 내역·계�
   const ctx=load(),f=futures();ctx.applyFutureAutoBuyPlan(f,config({endLine:'19일선'}));
   f.levels[0].tranches.filter(t=>t.slot===0).forEach(t=>Object.assign(t,{completed:true,executionPrice:1321,mergedMonth:'202612'}));
   const bought=plain(f.levels[0].tranches.filter(t=>t.completed));
-  const data=end=>({updatedAt:`2026-10-20T${end===1310?'01':'02'}:00:00Z`,stocks:{},futures:{'202612':{kind:'달러선물',asOf:'2026-10-20',ma:{'19일선':end,'32일선':1320,'42일선':1395}}}});
+  const data=end=>({updatedAt:`2026-10-20T${end===1310?'01':'02'}:00:00Z`,stocks:{},fx:{USDKRW:{kind:'현물환율',close:1390,asOf:'2026-10-20',ma:{'19일선':end,'32일선':1320,'42일선':1395}}}});
   const before=JSON.stringify(f.levels.map(l=>l.tranches));
   ctx.fillPrices({futures:f},data(1310));assert.equal(JSON.stringify(f.levels.map(l=>l.tranches)),before);assert.ok(ctx.futureAutoBuyPlan(f).error);
   ctx.fillPrices({futures:f},data(1390));assert.equal(ctx.futureAutoBuyPlan(f).error,undefined);
@@ -392,7 +392,7 @@ test('회차를 체결해도 시세가 같으면 남은 회차의 가격·계약
   Object.assign(pending(f)[0].t,{completed:true,executionPrice:1320});ctx.applyFutureAutoBuyPlan(f);
   assert.deepEqual(open(f),[[1320,1],[1340,2],[1360,2],[1380,1]]);
   // 이평선이 움직이면 같은 회차(32일선 3차 = 1,326 + 54 × ⅔)의 가격이 선을 따라 움직인다.
-  const prices=(at,start,next)=>({updatedAt:at,stocks:{},futures:{'202612':{kind:'달러선물',asOf:'2026-10-08',close:1390,ma:{'32일선':start,'42일선':next}}}});
+  const prices=(at,start,next)=>({updatedAt:at,stocks:{},fx:{USDKRW:{kind:'현물환율',asOf:'2026-10-08',close:1390,ma:{'32일선':start,'42일선':next}}}});
   f=futures();ctx.applyFutureAutoBuyPlan(f,config({contracts:3}));Object.assign(pending(f)[0].t,{completed:true,executionPrice:1320});
   ctx.fillPrices({futures:f},prices('2026-10-08T01:00:00Z',1326,1380));
   assert.deepEqual(open(f),[[1362,1],[1380,1]]);

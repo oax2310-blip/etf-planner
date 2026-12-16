@@ -8,14 +8,14 @@ const futureShown = v => Number.isFinite(Number(v)) ? moneyInputText(Math.round(
 // 목표 환율 기준: 이평선을 고르면 그 이름을 targetLine에 저장(입력 때만)하고, 목표 환율은 그 선의 현재 값을 표시·수동 입력과 같은 0.1원 단위로 반올림해 따라간다(futureTargetOf).
 // 고를 때 그 값을 targetPrice에도 저장해 선 시세가 없을 때·옛 버전 기기의 대체값으로 쓴다. 렌더·시세 갱신만으로는 targetPrice·targetLine을 바꾸거나 저장하지 않는다.
 // 목표 환율을 직접 입력(양수만, 빈 값·0·음수는 저장하지 않음)하거나 '직접 입력'을 고르면 targetLine을 지워 그 숫자로 고정한다.
-// 기존 종료선과 같이 보유 근월물 우선, 월봉 부족 때만 현물 월선으로 보완한다. 없는 시세는 선택할 수 없다.
-function futureTargetLines(prices,entry){
-  const names=[...new Set([...MA_LINES,...Object.keys(entry?.ma||{}),...Object.keys(fxEntry(prices)?.ma||{})].map(movingLineName).filter(Boolean))];
+// 종료선과 같이 현물 이동평균만 사용한다. 없는 시세는 선택할 수 없다.
+function futureTargetLines(prices,entry,f=null){
+  const names=[...new Set([...MA_LINES,...Object.keys(fxEntry(prices)?.ma||{}),...(Array.isArray(f?.levels)?f.levels.map(futureLineName):[]),f?.targetLine].map(movingLineName).filter(Boolean))];
   return names.flatMap(name=>{const found=futureEndLineValue(prices,entry,name);return found&&Number.isFinite(found.value)&&found.value>0?[{name,...found}]:[];});
 }
 function futureTargetOf(f,prices=typeof priceData==="object"?priceData:null){
-  const line=typeof f.targetLine==="string"&&f.targetLine?f.targetLine:"",row=line&&prices?futureTargetLines(prices,futuresEntry(prices,f)).find(x=>x.name===line):null;
-  return row?priceRound(row.value,1):Number(f.targetPrice);
+  const line=typeof f.targetLine==="string"&&f.targetLine?f.targetLine:"",value=line?futureSpotLine(futureDecisionEntry(prices),line):null;
+  return value>0?priceRound(value,1):Number(f.targetPrice);
 }
 const nearestMonth = f => f.positions.filter(p=>Number(p.contracts)>0 && monthOk(String(p.month))).map(p=>String(p.month)).sort()[0] || "";
 const sortPositions = f => f.positions.sort((a,b)=>String(a.month).localeCompare(String(b.month)));
@@ -317,21 +317,20 @@ function futureLadder(f,now=null){
   return {rows:[...rows,...marks].sort((a,b)=>b.price-a.price||order.indexOf(a.kind)-order.indexOf(b.kind)),beHeld,beBuy,unpriced:s.unpriced};
 }
 // 상단 환율 사다리 화면: 가는 세로선 하나에 작은 점으로 행을 놓고, 손익분기는 마름모 한 줄(지금과의 거리), 지금 행은 시세 시각(futureQuoteTime, 수집 날짜·시각은 위 '최근 수집'에 있음).
-// 지금 = prices.js priceMonth 월물(보유 근월물, 손절로 보유를 모두 팔았으면 마지막 손절 월물 또는 그 다음 월물)의 달러선물 시세. 현물 환율(fx.USDKRW)은 쓰지 않고 월물 이름은 툴팁에만 둔다.
+// 현재가는 현물 환율. 달러선물 시세는 체결 참고와 현재 보유 손익에만 쓴다.
 // 아래 줄 손익은 회차 가격의 소수 때문에 끝자리가 흩어져 100원 단위로 반올림해 보인다(큰 숫자는 그대로).
 // 확인 환율은 가격을 눌러 그 자리에서 고친다(#flossPrice 저장은 renderFutures). 시세가 없으면 지금 행 대신 futureQuote 안내를 보인다.
 // 세로선은 목록 전체에 한 줄로 긋고, 첫·끝 행 점 중심(행 종류별 높이의 절반, CSS와 맞춤)에서 시작·끝낸다.
 function futureLadderHtml(f,fe){
-  const now=Number(fe?.close)>0?Number(fe.close):null,{rows,unpriced}=futureLadder(f,now);
+  const prices=typeof priceData==="object"?priceData:null, spot=futureDecisionEntry(prices),now=spot?Number(spot.close):null,{rows,unpriced}=futureLadder(f,now),executionQuote=Number(fe?.close)||null;
   const sign=v=>`${Math.round(v)>0?"+":""}${won.format(Math.round(v))}`,half=r=>r?r.kind.startsWith("be-")?15:r.kind==="now"?30:26:0;
-  const nowText=()=>{const prices=typeof priceData==="object"?priceData:null,q=futureQuoteTime(fe,prices?.updatedAt),text=esc(q.text.replace(/^\d{1,2}\/\d{1,2} \d{2}:\d{2} 수집 · /,"")).replace("지연",'<b class="future-ladder-late">지연</b>');
-    return `<span class="future-quote-time${q.old?" old":""}" title="한국투자증권 달러선물 ${esc(priceMonth(f,prices))} 시세(기준일 ${esc(fe.asOf)}). 예약·즉시 수집 때 받은 값으로 실시간 시세가 아닙니다. 거래 시간이 아니면 수집하지 않습니다.">지금 · ${text}</span>`;};
+  const nowText=()=>`<span class="future-quote-time${spot.stale?" old":""}" title="한국투자증권 원·달러 현물 환율 · 실시간 시세가 아닙니다.">현물 · ${esc(spot.asOf)}${spot.stale?" · 지난 값":""}</span>`;
   const label=r=>r.kind==="now"?nowText():esc({target:"목표 환율",avg:`보유 평균 · ${r.contracts}계약`,check:"확인 환율",floor:`손절 하단 · ${r.rounds}회`}[r.kind]);
   const price=r=>r.kind==="check"?`<label class="future-tap-price future-ladder-edit" title="확인 환율 수정"><span class="price" aria-hidden="true">${fmtPrice(r.price)}원</span>${PENCIL}<input id="flossPrice" type="text" inputmode="decimal" autocomplete="off" data-money data-money-min="0" data-money-step="any" value="${moneyInputText(shown(r.price))}" aria-label="손익을 확인할 환율 (원)"></label>`:`${fmtPrice(r.price)}원`;
   const sub=x=>x?`<small>${x.type==="buy"?"분할매수":"손절"} ${x.count}계약 ${sign(Math.round(x.pnl/100)*100)}</small>`:"";
-  const row=r=>r.kind.startsWith("be-")?`<div class="future-ladder-mark is-${r.kind}"><i></i><span><b>${fmtPrice(r.price)}원</b>손익분기 · ${r.kind==="be-held"?"보유만":"분할매수"}</span>${now?`<em>${r.price>now?"+":""}${(r.price-now).toFixed(1)}원</em>`:""}</div>`
-    :`<div class="future-ladder-row is-${r.kind}"><i></i><div class="future-ladder-l"><b>${price(r)}</b><small>${label(r)}</small></div><div class="future-ladder-r"><strong${Math.round(r.pnl)<0?' class="neg"':""}>${sign(r.pnl)}원</strong>${sub(r.sub)}</div></div>`;
-  return `<section class="card future-ladder" id="futureLadder"><div class="future-ladder-head"><h2>환율별 총손익</h2><span>누적 정산 포함</span></div>${futureQuote(f,fe)}<div class="future-ladder-rows" style="--axis-top:${half(rows[0])}px;--axis-bottom:${half(rows.at(-1))}px">${rows.map(row).join("")}</div>${unpriced?`<p class="future-ladder-hint">가격 미입력 ${unpriced}계약은 분할매수 계산에서 뺍니다.</p>`:""}</section>`;
+  const row=r=>{const pnl=r.kind==="now"?(executionQuote?futuresSummary(f,executionQuote).current:null):r.pnl;return r.kind.startsWith("be-")?`<div class="future-ladder-mark is-${r.kind}"><i></i><span><b>${fmtPrice(r.price)}원</b>손익분기 · ${r.kind==="be-held"?"보유만":"분할매수"}</span>${executionQuote?`<em title="선물 시세와의 거리">${r.price>executionQuote?"+":""}${(r.price-executionQuote).toFixed(1)}원</em>`:""}</div>`
+    :`<div class="future-ladder-row is-${r.kind}"><i></i><div class="future-ladder-l"><b>${price(r)}</b><small>${label(r)}</small></div><div class="future-ladder-r"><strong${Math.round(pnl)<0?' class="neg"':""}>${pnl===null?"—":`${sign(pnl)}원`}</strong>${sub(r.sub)}</div></div>`;};
+  return `<section class="card future-ladder" id="futureLadder"><div class="future-ladder-head"><h2>환율별 총손익</h2><span>누적 정산 포함</span></div>${futureQuote(f,spot)}${Number(fe?.close)>0?`<p class="hint" title="${esc(futureQuoteTime(fe,prices?.updatedAt).text)}">선물 ${fmtPrice(fe.close)}원 · 체결 참고 / 현재 보유 손익 기준</p>`:""}<div class="future-ladder-rows" style="--axis-top:${half(rows[0])}px;--axis-bottom:${half(rows.at(-1))}px">${rows.map(row).join("")}</div>${unpriced?`<p class="future-ladder-hint">가격 미입력 ${unpriced}계약은 분할매수 계산에서 뺍니다.</p>`:""}</section>`;
 }
 // 매수 완료는 기본 접기하되 정렬한 표 순서의 마지막 완료 1개(last-done)는 그릴 때마다 골라 남긴다. 펼침 상태도 저장·동기화하지 않는다.
 let futureCompletedOpen=false;
@@ -366,15 +365,23 @@ function futureQuoteTime(fe, updatedAt, now=new Date()){
   const delayed=!!session&&openTime>=limit;
   return {text:`${md(kst)} ${kst.slice(11)} 수집 · ${ago}${!session?" · 장 마감":delayed?" · 지연":""}`,old,delayed};
 }
-// 환율 사다리의 시세 안내: 보유 월물이 없거나 그 월물 시세가 없을 때만 문구를 돌려준다(있으면 "" — 사다리 '지금' 행이 현재가를 보인다).
-function futureQuote(f,fe){
-  if(!priceMonth(f,typeof priceData==="object"?priceData:null))return tradeQuoteLine({round:"보유 월물을 입력하면 현재가를 표시합니다."});
-  return !fe||!(Number(fe.close)>0)?tradeQuoteLine({round:"시세 없음 · 시세를 불러오면 표시합니다."}):"";
+// 현물 현재가 없음은 보유 월물과 무관하다.
+function futureQuote(f,spot){
+  return !spot||!(Number(spot.close)>0)?tradeQuoteLine({round:"현물 시세 없음 · 시세를 불러오면 표시합니다."}):"";
 }
-
+// 판단선 가격으로 체결을 기록하지 않는다. 실제 선물 체결가를 확인할 때만 보유·정산손익에 반영한다.
+function futureConfirmExecution(prices,month){
+  const quote=priceEntry(prices?.futures?.[month]);
+  const suggested=quote&&!quote.stale&&Number(quote.close)>0?String(quote.close):"";
+  const raw=prompt("실제 달러선물 체결가를 입력하세요. 현물 기준가는 체결가로 저장하지 않습니다.",suggested);
+  if(raw===null)return null;
+  const n=moneyInputNumber(raw);
+  if(!validFuturePositionAverage(n)){alert("0보다 큰 선물 체결가를 입력하세요.");return null;}
+  return n;
+}
 function futureBuyTable(f){
-  // 도달 표시는 환율 사다리·알림과 같은 월물 시세와 futureLadderBuys의 방향을 쓴다. 완료·시세 없음·추가 매수 중지 상태는 제외하며 기록·알림 설정을 바꾸지 않는다.
-  const prices=typeof priceData==="object"?priceData:null,current=Number(futuresEntry(prices,f)?.close);
+  // 도달 표시는 환율 사다리·알림과 같은 현물 시세와 futureLadderBuys의 방향을 쓴다. 완료·시세 없음·추가 매수 중지 상태는 제외하며 기록·알림 설정을 바꾸지 않는다.
+  const prices=typeof priceData==="object"?priceData:null,current=Number(futureSignalPrice(prices));
   const near=priceMonth(f,typeof priceData==="object"?priceData:null),targetPrice=futureTargetOf(f),target=decimal.format(targetPrice),rows=f.levels.flatMap((l,li)=>(l.tranches||[]).map((t,ti)=>({l,li,t,ti}))),completed=rows.filter(x=>x.t.completed).length,auto=f.buyPlan?futureAutoBuyPlan(f):null;
   const allAlerts=typeof tradeCardSwitch==="function"?tradeCardSwitch("future",near,"달러선물 분할매수"):"";
   if(auto)rows.sort((a,b)=>Number(a.t.completed?(a.t.executionPrice??a.t.price):a.t.price)-Number(b.t.completed?(b.t.executionPrice??b.t.price):b.t.price)||a.li-b.li||a.ti-b.ti);
@@ -418,10 +425,11 @@ function futureBuyArchiveCard(plans,open){
 // 누적 정산손익·스프레드는 음수가 흔해 '-'와 '.'이 있는 키패드(text + inputmode=numeric)를 쓴다. 삼성 키보드의 type=number 키패드에는 '-' 키가 없다.
 // 목표 환율 기준 선택: '직접 입력'(고정)과 시세가 있는 이평선(추종). 저장된 선의 시세가 없으면 '시세 없음'으로 선택된 채 보이고 targetPrice를 쓴다.
 function futureTargetSelect(f,fe){
-  const lines=futureTargetLines(priceData,fe),line=typeof f.targetLine==="string"?f.targetLine:"",missing=line&&!lines.some(x=>x.name===line);
+  const lines=futureTargetLines(priceData,fe,f),line=typeof f.targetLine==="string"?f.targetLine:"",missing=line&&!lines.some(x=>x.name===line);
+  const limit=missing&&futureFloorShort(futureDecisionEntry(priceData),line);
   const options=[`<option value=""${line?"":" selected"}>${lines.length||line?"직접 입력 (고정)":"직접 입력 · 이평선 시세 없음"}</option>`,
     ...lines.map(x=>`<option value="${esc(x.name)}"${x.name===line?" selected":""}>${esc(movingLineText(x.name))} 따라가기 · ${fmtPrice(x.value)}원${x.spot?" · 현물":""}</option>`),
-    ...(missing?[`<option value="${esc(line)}" selected>${esc(movingLineText(line))} 따라가기 · 시세 없음</option>`]:[])];
+    ...(missing?[`<option value="${esc(line)}" selected>${esc(movingLineText(line))} 따라가기 · ${limit?`계산 불가 · ${limit.max}까지`:"시세 없음"}</option>`]:[])];
   return `<select id="ftargetLine" aria-label="목표 환율 기준"${lines.length||line?"":" disabled"}>${options.join("")}</select>`;
 }
 const futureMarginHint="KRX 미국달러선물 위탁증거금률(스프레드 증거금률 아님)을 입력하세요. 비우면 자산 평가손익 합계에서 제외합니다.";
@@ -551,7 +559,7 @@ function renderFutures(){
   onEdit("#fmarginRate",(_v,el)=>setFutureMarginRate(f,el),renderFutures);
   const marginConfirm=$("fmarginConfirm");
   if(marginConfirm)marginConfirm.onclick=()=>{if(setFutureMarginRate(f,$("fmarginRate")))save(undefined,"futures");renderFutures();};
-  onEdit("#ftargetLine",value=>{if(!value){if(!f.targetLine)return false;f.targetPrice=futureTargetOf(f);delete f.targetLine;return;}const row=futureTargetLines(priceData,futuresEntry(priceData,f)).find(row=>row.name===value);if(!row)return false;f.targetLine=row.name;f.targetPrice=priceRound(row.value,1);},renderFutures,()=>save(undefined,"futures"));
+  onEdit("#ftargetLine",value=>{if(!value){if(!f.targetLine)return false;f.targetPrice=futureTargetOf(f);delete f.targetLine;return;}const row=futureTargetLines(priceData,futuresEntry(priceData,f),f).find(row=>row.name===value);if(!row)return false;f.targetLine=row.name;f.targetPrice=priceRound(row.value,1);},renderFutures,()=>save(undefined,"futures"));
   onEdit("#flossPrice",(v,el)=>{if(!moneyInputValidate(el)){el.reportValidity();return false;}v=moneyInputNumber(v);if(!(v>0))delete f.lossPrice;else f.lossPrice=v;},renderFutures,()=>save(undefined,"futures"));
   onEdit("#frollSpread",(v,el)=>{if(!moneyInputValidate(el)){el.reportValidity();return false;}v=moneyInputNumber(v);if(v===null)delete f.rollSpread;else f.rollSpread=v;},renderFutures,()=>save(undefined,"futures"));$("fSave").onclick=()=>{f.note=$("fNote").value;save(undefined,"futures");renderFutures();};$("fNote").oninput=e=>f.note=e.target.value;
   $("addPosition").onclick=()=>{f.positions.push({month:nextFuturePositionMonth(f),contracts:0,settlementPrice:1});save(undefined,"futures");renderFutures();};
@@ -566,9 +574,10 @@ function renderFutures(){
   onEdit("[data-tranche-month]",(v,el)=>{const [li,ti]=el.dataset.trancheMonth.split(":").map(Number);f.levels[li].tranches[ti].month=v.trim();});
   $$("[data-tranche-check]").forEach(input=>input.onchange=()=>{const key=input.dataset.trancheCheck,[li,ti]=key.split(":").map(Number),t=f.levels[li].tranches[ti];
     if(input.checked&&f.buyPlan?.endLine){const plan=futureAutoBuyPlan(f);if(t.completed||plan.error||plan.waiting||plan.completed>=plan.config.contracts){input.checked=!!t.completed;if(plan.error)alert(plan.error);return;}}
-    if(input.checked){const month=monthOf(key),price=Number(t.price);
+    if(input.checked){const month=monthOf(key);
       if(!monthOk(month)){alert("합칠 월물을 YYYYMM 형식으로 입력하세요. 예: 202611");input.checked=false;return;}
-      if(!(price>0)){alert("매수가를 먼저 입력하세요.");input.checked=false;return;}
+      const price=futureConfirmExecution(typeof priceData==="object"?priceData:null,month);
+      if(price===null){input.checked=false;return;}
       const pos=f.positions.find(p=>String(p.month)===month);
       if(!validFuturePositionAverage(futurePositionAverageAfterBuy(pos,1,price))){alert(futureRejectMessage(f,month));input.checked=false;return;}
       const next=typeof futureNextCutPrice==="function"?futureNextCutPrice(f):null; // 체결 반영 전 표의 다음 손절 회차(futures-rebuy.js)

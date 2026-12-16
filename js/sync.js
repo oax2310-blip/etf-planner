@@ -142,49 +142,30 @@ const futureBuyRestartBackupReason="달러선물 새로 시작 취소 전 기록
 const copyPlannerFutures=f=>JSON.parse(JSON.stringify(f));
 const orderedPlannerFutures=f=>JSON.stringify(f,(_,v)=>v&&typeof v==="object"&&!Array.isArray(v)
   ?Object.fromEntries(Object.keys(v).sort().map(key=>[key,v[key]])):v);
+// 옛 탭은 같은 MA 자동 칸에 선물값을 쓴다. 원격 기록을 현물로 투영해 선택한 기록 전체와
+// 일치할 때는 원격 원본을 유지한다. 화면·알림의 현물 값은 계산하되 원격에서 자동값만 왕복시키지 않는다.
+function preserveRemoteFutureSignals(chosen,raw,prices){
+  if(!chosen?.futures||!raw?.futures||!prices)return chosen;
+  if(orderedPlannerFutures(chosen.futures)===orderedPlannerFutures(raw.futures))return chosen;
+  const projected=copyPlannerFutures(raw.futures);
+  if(!fillPrices({futures:projected},prices)||orderedPlannerFutures(projected)!==orderedPlannerFutures(chosen.futures))return chosen;
+  return {...chosen,futures:raw.futures};
+}
 // 다른 기기가 더 새 시세를 받았다면 이 기기의 캐시만으로는 base를 같은 값으로 채울 수 없다.
 // 기록에 남은 자동값으로 기존 시세 반영 함수를 재생한다. 전체 결과가 같을 때만 시세 갱신으로 인정한다.
 function replayPlannerFuturesQuotes(source,observed){
   const next=copyPlannerFutures(source);
-  const replay=(f,mark,ma,close,spotMa)=>{
+  const replay=(f,mark,line,close)=>{
     if(typeof mark?.at!=="string"||!Number.isFinite(Date.parse(mark.at)))return;
-    const prices={updatedAt:mark.at};
-    const month=priceMonth(f,prices);
-    if(!month)return;
-    const asOf=new Date(mark.at).toISOString().slice(0,10);
-    prices.futures={[month]:{asOf,ma,close}};
-    if(spotMa)prices.fx={USDKRW:{kind:"현물환율",asOf,close:Object.values(spotMa)[0],ma:spotMa}};
-    fillPrices({plans:[],futures:f},prices);
+    fillFutureSignals(f,mark.at,line,close,false);
   };
-  const ma={};
-  for(const l of next.levels||[]){
-    const name=futureLineName(l),v=observed.auto?.[name];
-    if(name&&Number.isFinite(v)&&v>0)ma[name]=v;
-  }
-  const endLine=next.buyPlan?.endLine,end=observed.auto?.[`buyPlanEnd:${endLine}`];
-  const endKey=autoKey(endLine);
-  let spotMa;
-  if(endKey&&endLine===observed.buyPlan?.endLine&&Number.isFinite(end)&&end>0){
-    // 월봉 종료값은 현물로 보충할 수 있다. 같은 이름의 회차 표식과 다르면 그 회차 표식은
-    // 이전 선물 시세다. 이를 다시 넣지 않아야 실제 현물 보충과 같은 경로로 종료값만 바뀐다.
-    if(endKey.endsWith("개월선")&&observed.auto?.[endKey]!==end){
-      delete ma[endKey];
-      spotMa={[endKey]:end};
-    }else ma[endKey]=end;
-  }
-  const {rebuy,...plan}=next;
-  // 보유가 0이면 마지막 손절 월물로 MA를 고른다. 그 월물 정보만 계획 쪽 재생에 넘긴다.
-  if(rebuy?.cuts)plan.rebuy={cuts:rebuy.cuts};
-  replay(plan,observed.auto,ma,undefined,spotMa);
+  const endLine=next.buyPlan?.endLine,{rebuy,...plan}=next;
+  replay(plan,observed.auto,(name,end)=>end
+    ?(endLine===observed.buyPlan?.endLine?observed.auto?.[`buyPlanEnd:${name}`]:null)
+    :observed.auto?.[name]);
   if(rebuy){
-    const marks=observed.rebuy?.auto, rebuyMa={};
-    const floor=maKey(rebuy.floorLine),floorPrice=marks?.floorPrice;
-    if(floor&&Number.isFinite(floorPrice)&&floorPrice>0)rebuyMa[floor]=floorPrice;
-    for(const stage of rebuy.stages||[]){
-      const name=autoKey(stage.name),v=marks?.[name];
-      if(name&&Number.isFinite(v)&&v>0)rebuyMa[name]=v;
-    }
-    replay({positions:next.positions,rebuy},marks,rebuyMa,marks?.currentPrice);
+    const marks=observed.rebuy?.auto,floor=autoKey(rebuy.floorLine);
+    replay({rebuy},marks,(name,end,isFloor)=>isFloor&&name===floor?marks?.floorPrice:marks?.[autoMark(name)],marks?.currentPrice);
     plan.rebuy=rebuy;
   }
   return Object.assign(next,plan);
@@ -665,7 +646,7 @@ function acceptPlannerPrices(cfg,doc,etag,chartDiskAtRequest=plannerChartDisk,re
   const applied=assets?.priceReadStamp?.(cfg)??futuresPriceReadStamp(futuresPriceReadOf(priceData));
   const observed=manual?Math.max(read,assets?.latestPriceRequest?.(cfg)??0):read;
   // 원본에서 검증한 차트용 봉은 이 기기에 따로 둔다. prices.js의 축약 결과는 기존대로 사용한다.
-  const slim=slimPrices(doc),sameCalendar=priceData?.marginCalendarRepo===cfg.repo?priceData:null,
+  const sameCalendar=priceData?.marginCalendarRepo===cfg.repo?priceData:null,slim=keepNewerFx(slimPrices(doc),sameCalendar),
     calendar=futuresCalendarSnapshot(doc.usdFuturesCalendar,sameCalendar?.usdFuturesCalendar,doc.updatedAt,doc.usdCalendarDisputedDays,
       assets?.latestPriceFile?.(cfg),sameCalendar),
     next={...(typeof goldEstimate==="object"?goldEstimate.attach(slim,doc):slim),...calendar,
@@ -820,6 +801,7 @@ function installRecords(cfg,next,expected,assetMerge){
   return plannerTradeStorage.run(()=>{
     recordsSync.verify(expected);
     const planner={...state,...next.planner};normalize(planner);
+    fillPrices({futures:planner.futures},plannerPricesForRecords(cfg.repo));
     const beforePlanner=plannerLocalRaw(),beforeAssets=tradeStorage.read(recordsSync.localKeys.assets);
     const plannerChanged=dataSnapshot()!==snapshotOf(planner),assetChanged=!recordsSync.same(next.assets,assetStore.doc);
     const changes=[];
@@ -831,7 +813,7 @@ function installRecords(cfg,next,expected,assetMerge){
     // 현재 기기에 두 문서를 반영한 뒤 원격 기준도 한 키에 함께 기록한다.
     recordsSync.markBase(cfg,next);
     setLocalSaveFailed(false);
-    markSynced(snapshotOf(next.planner),"");
+    markSynced(snapshotOf(planner),"");
     assetStore.acceptRecords(cfg,assetChanged?next.assets:null,written.at(-1),assetMerge);
     sync.blocked=false;
     return true;
@@ -927,7 +909,7 @@ function syncPlannerRecords(beforePriceCollection=false,skipPrices=false,options
       if(priceWork()&&assetMerge.doc.allocation&&fillBases(assetMerge.doc.allocation,assetStore.prices))assetMerge.doc.allocation.savedAt=new Date().toISOString();
       const changesLocal=!recordsSync.same(L.planner,planner)||!recordsSync.same(L.assets,assetMerge.doc);
       if(changesLocal&&holdForTyping())return null;
-      const next={planner,assets:assetMerge.doc};
+      const next={planner:preserveRemoteFutureSignals(planner,raw.planner,prices),assets:assetMerge.doc};
       await linkedRecords.assertPairedForSync(next,{base:B,remote:R},()=>recordsSync.verify(expected));
       if(!same()||(changesLocal&&holdForTyping()))return null;
       if(restartDiscarded)await plannerTradeStorage.run(()=>{recordsSync.verify(expected);backupFutureBuyRestart(restartDiscarded);});
@@ -986,7 +968,8 @@ async function syncNow(beforePriceCollection=false,options){
       const align=()=>{if(plannerTradeStorage)checkPlannerStorage(expected);return alignAlertHistorySnapshots(dataSnapshot(),remote,base);};
       ({local,remote,base}=plannerTradeStorage?await plannerTradeStorage.run(align):align());
     }
-    const settle=async json=>{verify();if(json===raw)markSynced(json,sha);else{await writeRemote(json,sha,expected,options);if(!same())return;markSynced(json);}sync.blocked=false;};
+    const publishSnapshot=json=>raw?snapshotOf(preserveRemoteFutureSignals(JSON.parse(json),JSON.parse(raw),prices)):json;
+    const settle=async json=>{verify();const actual=publishSnapshot(json);if(actual===raw)markSynced(json,sha);else{await writeRemote(actual,sha,expected,options);if(!same())return;markSynced(json);}sync.blocked=false;};
     if(remote===local)await settle(local);
     else if(remote===null){
       const last=localStorage.getItem(LAST_REPO_KEY);
@@ -1028,7 +1011,7 @@ async function syncNow(beforePriceCollection=false,options){
         if(!same())return;
         backupRecord(raw,"이 기기 기록을 선택하기 전 저장소 기록");
         const current=selectFutures(dataSnapshot());backupFutureBuyRestart(restartDiscarded);
-        await writeRemote(current,latest.sha,expected,options);if(!same())return;
+        await writeRemote(publishSnapshot(current),latest.sha,expected,options);if(!same())return;
         if(current!==dataSnapshot())await applyRemote(current,expected);
         markSynced(current);sync.blocked=false;
       }

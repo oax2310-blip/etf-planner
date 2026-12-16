@@ -47,7 +47,7 @@ function futureBuyConfigured(f){
 }
 function futureRebuyConfigured(f){
   const r=futureRebuyOf(f),s=futureRebuySummary(f),on=(kind,key)=>futureRebuyAlertEnabled(f,kind,key);
-  const waitingFloor=!s.ready&&Number(r.lowPrice)>0&&maKey(r.floorLine)&&s.goal>s.cutSold;
+  const waitingFloor=!s.ready&&Number(r.lowPrice)>0&&autoKey(r.floorLine)&&s.goal>s.cutSold;
   if(!s.started&&(s.ready||waitingFloor)&&on("breakdown"))return true;
   if(s.cuts.some(c=>futureCutRest(c)>0&&on("cuts",c.k-1)))return true;
   if(waitingFloor){
@@ -143,7 +143,7 @@ function buildTradeAlertRules(data,priceDoc,quiet=false){
   const stopHistory=rebuyStopHistory(d,prices);
   const rules=[],add=(key,ticker,label,price,condition,basis,group="stocks",kind="국내",on=true,notify)=>{
     price=Number(price);if(!on&&!quiet||!Number.isFinite(price)||price<=0||!ticker)return;
-    rules.push({id:key,kind:"trade",ticker:String(ticker).trim().toUpperCase(),label,targetPrice:price,condition,quoteGroup:group,quoteKey:String(ticker).trim().toUpperCase(),quoteKind:kind,enabled:true,revision:JSON.stringify(basis),...(on?typeof notify?.onAt==="string"&&notify.onAt.length<=40?{onAt:notify.onAt}:{}:{notify:false})});
+    rules.push({id:key,kind:"trade",ticker:String(ticker).trim().toUpperCase(),label,targetPrice:price,condition,quoteGroup:group,quoteKey:group==="fx"?"USDKRW":String(ticker).trim().toUpperCase(),quoteKind:kind,enabled:true,revision:JSON.stringify(basis),...(on?typeof notify?.onAt==="string"&&notify.onAt.length<=40?{onAt:notify.onAt}:{}:{notify:false})});
   };
   for(const p of Array.isArray(d.plans)?d.plans:[]){
     if(!p?.id||!Number.isInteger(Number(p.stages))||p.stages<2||p.stages>250)continue;
@@ -159,7 +159,7 @@ function buildTradeAlertRules(data,priceDoc,quiet=false){
   const buyEpoch=futureBuyAlertEpoch(f);
   const addFutureBuy=(id,label,price,condition,basis,on)=>add(
     buyEpoch?id+`:epoch:${buyEpoch}`:id,month,label,price,condition,
-    buyEpoch?[...basis,["buyPlanEpoch",buyEpoch]]:basis,"futures","달러선물",on,f.notify);
+    buyEpoch?[...basis,["buyPlanEpoch",buyEpoch]]:basis,"fx","현물환율",on,f.notify);
   const maEndPlan=f?.buyPlan?.endLine?futureAutoBuyPlan(f):null;
   if(f&&month)for(const [i,l] of (Array.isArray(f.levels)?f.levels:[]).entries()){
     if(maEndPlan?.error||maEndPlan?.waiting)continue;
@@ -199,11 +199,11 @@ function buildTradeAlertRules(data,priceDoc,quiet=false){
     }
   }
   if(f?.rebuy&&month){
-    const r=futureRebuyOf(f),s=futureRebuySummary(f,stopHistory.future),addF=(key,label,price,condition,basis,on=true)=>add(`trade:future-rebuy:${key}`,month,label,price,condition,rebuyTradeEpochBasis(r,basis),"futures","달러선물",on,r.notify);
+    const r=futureRebuyOf(f),s=futureRebuySummary(f,stopHistory.future),addF=(key,label,price,condition,basis,on=true)=>add(`trade:future-rebuy:${key}`,month,label,price,condition,rebuyTradeEpochBasis(r,basis),"fx","현물환율",on,r.notify);
     // 손절 회차 기준: 신저점·하단·회차 수·회차. 하단선(floorLine)은 선 이름이라 시세로 하단만 움직이면 같은 알림 이력이다.
     if(s.ready){
       if(!s.started&&futureRebuyAlertEnabled(f,"breakdown"))addF("breakdown","달러선물 신저점 손절 시작",r.lowPrice,"down",[r.lowPrice]);
-      for(const c of s.cuts)if(futureCutRest(c)>0)addF(`cut:${c.k-1}`,`달러선물 손절 ${c.round??c.k}회`,c.price,"down",[r.lowPrice,maKey(r.floorLine)||r.floorPrice,s.cuts.length,c.k],futureRebuyAlertEnabled(f,"cuts",c.k-1));
+      for(const c of s.cuts)if(futureCutRest(c)>0)addF(`cut:${c.k-1}`,`달러선물 손절 ${c.round??c.k}회`,c.price,"down",[r.lowPrice,autoKey(r.floorLine)||r.floorPrice,s.cuts.length,c.k],futureRebuyAlertEnabled(f,"cuts",c.k-1));
     }
     for(const x of tradeTranchesToSend(s)){
       const stage=s.stages[x.i],basis=tradeTrancheBasis(r,s,x),condition=futureRebuyCondition(x);

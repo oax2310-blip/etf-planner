@@ -628,7 +628,13 @@ test('분할 손절 표는 분할매도 회차표로 그리고, 부분 체결·�
   assert.match(html,/<div class="stage-price"><label class="future-tap-price" title="1회 손절 체결 환율 수정"><span class="price" aria-hidden="true">1,400원<\/span><input data-fcut-price="0"[^>]*value="1,400"[^>]*><\/label><span class="krw future-row-warn">202609 보유 없음<\/span><\/div>/,'체결 환율은 그 자리에서 고치고, 기록한 월물이 지금 보유에 없을 때만 작은 줄');
   assert.match(html,/<div class="stage-price"><span class="price">1,300원<\/span><\/div>/,'체결 전 회차는 회차 환율만');
   assert.doesNotMatch(html.slice(html.indexOf('id="frCuts"'),html.indexOf('id="frBuys"')),/sale-row|class="table-head"|계획상 남은|purchase-sub/,'회차마다 한 줄, 옛 손절 줄 모양을 쓰지 않는다');
+  ctx.prompt=()=>null;const pending=JSON.stringify(f);
+  assert.equal(handlers['[data-fcut-qty]']('2',{dataset:{fcutQty:'1'}}),false);
+  assert.equal(JSON.stringify(f),pending,'체결가 입력 취소는 계획·손익·보유를 유지');
+  ctx.prompt=()=> '1299';
   handlers['[data-fcut-qty]']('2',{dataset:{fcutQty:'1'}});
+  assert.equal(f.rebuy.cuts[1].price,1299,'손절 현물 기준가가 실제 선물 체결가로 저장되지 않는다');
+  assert.equal(f.rebuy.cuts[1].targetPrice,1300);
   assert.deepEqual([f.rebuy.cuts[1].contracts,f.rebuy.cuts[1].month,Object.hasOwn(f.rebuy.cuts[1],'partial')],[2,'202612',false]);
   handlers['[data-fcut-qty]']('2',{dataset:{fcutQty:'0'}});
   ctx.renderFutureRebuy(f);html=els.futureRebuyPanel.innerHTML;
@@ -707,7 +713,7 @@ test('손절 기준 창의 하단선은 신저점보다 먼저 적용하고, 하
   // 옛 직접 하단(1,300원)보다 낮은 신저점도 새 하단선과 함께면 저장된다(하단선이 하단 가격을 지우고 시세를 기다림).
   let g=ctx.applyFutureRebuyEdits(f,{floorLine:'60주선',lowPrice:'1280'});
   assert.deepEqual([g.rebuy.lowPrice,g.rebuy.floorLine,Object.hasOwn(g.rebuy,'floorPrice')],[1280,'60주선',false]);assert.equal(JSON.stringify(f),before);
-  assert.equal(ctx.applyFutureRebuyEdits(f,{floorLine:'25선'}),null,'시선은 하단선으로 받지 않는다');
+  assert.equal(ctx.applyFutureRebuyEdits(f,{floorLine:'25선'}).rebuy.floorLine,'25선','현물 시선도 하단선으로 선택한다');
   g.rebuy.floorPrice=1250;g=ctx.applyFutureRebuyEdits(g,{floorLine:''});
   assert.deepEqual([Object.hasOwn(g.rebuy,'floorLine'),g.rebuy.floorPrice],[false,1250],'하단선을 끄면 마지막 하단을 직접 하단으로 남긴다');
   assert.match(ctx.futureRebuyEditError(f,{lowPrice:'1300',floorPrice:'1310',floorLine:'60주선',contracts:'4',sellPct:'',steps:'2'}),/^손절 하단 60주선\(1,310원\)이 신저점 환율 이상입니다/);
@@ -721,7 +727,7 @@ test('손절 기준 창의 하단선은 신저점보다 먼저 적용하고, 하
   line.rebuy.floorPrice=1310.46;line.rebuy.floorLine='20개월선';const kept=JSON.stringify(line);v=view();
   assert.equal(v.fold,'실행 전 · 1,400원 → 20월선 · 최대 2계약');assert.match(v.basis,/^<span class="quote-state">1,400원 → 20월선 1,310\.5원<\/span><span>이탈 전/);
   // 채운 뒤 그 선 시세가 빠지면 마지막 하단으로 회차를 이어 가고 기준 줄에만 알린다(시세 파일을 받기 전·직접 하단은 표시 안 함).
-  const quote=ma=>({updatedAt:'2026-10-05T00:00:00Z',stocks:{},fx:{},futures:{'202612':{kind:'달러선물',asOf:'2026-10-05',close:1405,ma}}});
+  const quote=ma=>({updatedAt:'2026-10-05T00:00:00Z',stocks:{},fx:{USDKRW:{kind:'현물환율',asOf:'2026-10-05',close:1405,ma,...(ma['20개월선']?{closes:{M:Array(20).fill(ma['20개월선'])}}:{})}}});
   const cuts=()=>ctx.futureRebuySummary(line).cuts.map(c=>[c.price,c.qty]),planned=cuts();
   assert.equal(ctx.futureFloorStale(line,line.rebuy),false,'시세 파일 전');
   ctx.priceData=quote({'20개월선':1310.46});v=view();
@@ -734,16 +740,16 @@ test('손절 기준 창의 하단선은 신저점보다 먼저 적용하고, 하
   const direct=futures();assert.equal(ctx.futureFloorStale(direct,direct.rebuy),false,'직접 하단');
   // 보유 근월물의 월봉이 12개뿐인데 20월선을 고르면(수집기가 150개월선까지 요청하고도 12개만 받음) 계산할 수 없다고 알리고 고를 수 있는 길이를 보인다
   const young=futures({floorLine:'20개월선'});delete young.rebuy.floorPrice;
-  const quote12=ma=>({updatedAt:'2026-10-05T00:00:00Z',stocks:{},fx:{},futures:{'202612':{kind:'달러선물',asOf:'2026-10-05',close:1405,ma,closes:{M:Array(12).fill(1300)}}}});
+  const quote12=ma=>({updatedAt:'2026-10-05T00:00:00Z',stocks:{},fx:{USDKRW:{kind:'현물환율',asOf:'2026-10-05',close:1405,ma,closes:{M:Array(12).fill(1300)}}}});
   ctx.priceData=quote12({'150개월선':null});
-  const fe=vm.runInContext('futuresEntry',ctx)(ctx.priceData,young),ys=ctx.futureRebuySummary(young);
+  const fe=ctx.futureDecisionEntry(ctx.priceData),ys=ctx.futureRebuySummary(young);
   assert.deepEqual({...ctx.futureFloorShort(fe,'20개월선')},{have:12,max:'12월선'});assert.equal(ctx.futureFloorShort(fe,'12개월선'),null,'12월선은 계산 가능');
   assert.equal(ctx.futureRebuyFoldLine(young.rebuy,ys,1410,false,null,null,fe).text,'하단 20월선 계산 불가 · 12월선까지 · 펼쳐서 확인하세요');
-  assert.match(ctx.futureRebuyTrack(young.rebuy,ys,1410,'',x=>x,fe),/보유 근월물은 봉이 12개뿐이라 손절 하단 20월선을 계산할 수 없습니다\. 제목 옆 연필에서 12월선 이하로/);
+  assert.match(ctx.futureRebuyTrack(young.rebuy,ys,1410,'',x=>x,fe),/현물 환율은 봉이 12개뿐이라 손절 하단 20월선을 계산할 수 없습니다\. 제목 옆 연필에서 12월선 이하로/);
   ctx.priceData=quote12({'12개월선':1310});
-  assert.equal(ctx.futureFloorShort(vm.runInContext('futuresEntry',ctx)(ctx.priceData,young),'20개월선'),null,'수집기가 그 길이까지 요청하지 않았으면(덜 받은 봉) 한계로 보지 않는다');
+  assert.equal(ctx.futureFloorShort(ctx.futureDecisionEntry(ctx.priceData),'20개월선').have,12,'현물 파일에 실제 들어온 봉 수를 안내한다');
   ctx.priceData=quote12({'25개월선':null});
-  assert.ok(ctx.futureFloorShort(vm.runInContext('futuresEntry',ctx)(ctx.priceData,young),'20개월선'));
+  assert.ok(ctx.futureFloorShort(ctx.futureDecisionEntry(ctx.priceData),'20개월선'));
   assert.equal(ctx.futureFloorShort(null,'20개월선'),null,'시세 파일 전');
   ctx.priceData=null;
   assert.equal(JSON.stringify(line),kept,'화면은 기록을 바꾸지 않는다');
@@ -1162,4 +1168,12 @@ test('이미 반영한 손절을 포함한 증권사 합계는 중복 없이 교
     return [same.baselinePnl,same.baselinePnlWindow.amount,after,newer.baselinePnl,newer.baselinePnlWindow.amount];
   })()`,{contractSize:10000});
   assert.deepEqual(Array.from(result),[5000,5000,-5000,5000,-5000]);
+});
+
+test('시세 없이 다시 열었을 때 옛 자동 현재가로 현물 도달을 표시하지 않는다',()=>{
+  const c=load(),r={currentPrice:1380,auto:{currentPrice:1380}};
+  assert.equal(c.futureRebuySpotNow(r,null),0);
+  assert.equal(c.futureRebuySpotNow(r,{futures:{202612:{close:1350}}}),0);
+  assert.equal(c.futureRebuySpotNow(r,{fx:{USDKRW:{kind:'현물환율',asOf:'2026-12-01',close:1400,ma:{}}}}),1400);
+  assert.equal(c.futureRebuySpotNow({currentPrice:1390},null),1390,'사용자가 직접 입력한 값은 유지');
 });
