@@ -150,6 +150,16 @@ const pageLeave = (()=>{
     "#purchaseAccountCancel","#purchaseNoteCancel","#splitClose","#splitDismissCancel","#closeAlerts",
     "#closeSaves","button[formmethod=dialog]"
   ].join(",");
+  // 취소 시 폐기되는 자산 편집 초안만 모달 닫기를 허용한다. 탭 이동 보호는 유지한다.
+  const cancellableDrafts=new WeakMap();
+  function allowDraftClose(dialog){
+    const token={};
+    cancellableDrafts.set(dialog,token);notifySyncState();
+    return ()=>{
+      if(cancellableDrafts.get(dialog)!==token)return;
+      cancellableDrafts.delete(dialog);notifySyncState();
+    };
+  }
   const openOrder=[];
   let guard=null,waitKind=null;
   let offline=typeof navigator==="object"&&navigator.onLine===false;
@@ -212,7 +222,7 @@ const pageLeave = (()=>{
   function notifySyncState(){
     const kind=modalWaitKind();
     if(kind!==waitKind){waitKind=kind;expiredDialogs=new WeakSet();}
-    const top=topDialog(),dialog=top&&!excluded.has(top.id)&&kind?top:null;
+    const top=topDialog(),dialog=top&&!excluded.has(top.id)&&!cancellableDrafts.has(top)&&kind?top:null;
     if(guard?.dialog===dialog&&guard.kind===kind)return;
     clearGuard();
     if(dialog)activate(dialog,kind);
@@ -267,6 +277,6 @@ const pageLeave = (()=>{
   addEventListener("pageshow",event=>{if(event.persisted){waitId++;clearWaiting();assignEpoch++;internalAssign=false;clearGuard();expiredDialogs=new WeakSet();}});
   return {register:handler=>{handlers.push(handler);notifySyncState();},wait:runWaiting,
     markPending:(scope,repo)=>writePending(scope,repo,true),
-    clearPending:(scope,repo)=>writePending(scope,repo,false),hasPending,notifySyncState,trackLocalSave,onLocalSavesIdle,
+    clearPending:(scope,repo)=>writePending(scope,repo,false),hasPending,notifySyncState,trackLocalSave,onLocalSavesIdle,allowDraftClose,
     blockLocalClose:(event,dialog)=>localSaves>0&&blockClose(event,dialog)};
 })();
