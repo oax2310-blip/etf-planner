@@ -1064,6 +1064,13 @@ function openGroup(id){
       refreshClassSelects(a,groupCid,sectionCids,new Set(deletedSections));
       return;
     }
+    // 연결된 기기는 다른 기기의 종목을 확인할 수 있을 때만 소분류를 지운다.
+    // 오프라인 일반 편집은 그대로 저장하되 빈 설정의 자동 정리만 다음 그룹 저장으로 미룬다.
+    const deferSectionCleanup=globalThis.navigator?.onLine===false&&!!assetStore.config?.();
+    if(deferSectionCleanup&&[...removedSections].some(name=>latestSectionNames.has(name))){
+      alert("다른 기기의 종목을 확인할 수 없습니다. 온라인에서 다시 저장하세요.");
+      return;
+    }
     const resolveClassId=cid=>tempChina&&cid===tempChina.id?(existingChina?.id||tempChina.id):cid;
     const nextClasses=a.classes.map(c=>({...c}));
     const ensureClass=cid=>{
@@ -1089,7 +1096,7 @@ function openGroup(id){
           if(!input.disabled&&targetChanged(i))setNum(o,"target",input.value);
           if(cid&&cid!==t.classId&&(currentClasses.some(x=>x.id===cid)||tempChina&&!existingChina&&cid===tempChina.id)){ensureClass(cid);o.classId=cid;}else delete o.classId;
           return o;
-        }).filter(s=>hasSectionItems(t,s.name)||s.target!=null||!!s.classId||!!s.note);
+        }).filter(s=>deferSectionCleanup||hasSectionItems(t,s.name)||s.target!=null||!!s.classId||!!s.note);
       }
       if(!t.sections?.length)delete t.sections;
     }

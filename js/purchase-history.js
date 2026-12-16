@@ -1,4 +1,4 @@
-// 분할매수 완료 기록의 보존·무효화. shared mergeAssets에는 손대지 않고 브라우저 저장 경로에서만 쓴다.
+// 분할매수 완료 기록과 소분류 삭제 경합의 보존. 공용 mergeAssets는 변경하지 않고 브라우저 저장에서만 보완한다.
 const purchaseHistory=(()=>{
   const same=(a,b)=>JSON.stringify(a??null)===JSON.stringify(b??null);
   const list=v=>Array.isArray(v)?v:[];
@@ -171,43 +171,60 @@ const purchaseHistory=(()=>{
         delete f.b.completionSnapshot;
     }
   }
-  // 이름이 키인 옛 소분류 배열은 공용 mergeAssets에서 한 칸이다. 삭제와 다른 소분류
-  // 편집을 함께 보존하고, 경합으로 종목이 남은 소분류의 설정은 지우지 않는다.
-  function keepSectionEdits(result,local,remote,base){
-    const groups=[local,remote,base].map(doc=>list(doc?.allocation?.groups));
+  // 삭제와 겹친 소분류만 이름으로 병합한다. 합친 값을 공용 병합에도 넘겨
+  // 서로 다른 이름을 고친 경우 배열 전체를 고친 충돌로 세지 않는다.
+  function sectionMergeInputs(local,remote,base){
+    const docs=[local,remote,base], groups=docs.map(doc=>list(doc?.allocation?.groups));
     const newer=String(local?.allocation?.savedAt||"")>=String(remote?.allocation?.savedAt||"");
-    let guarded=false;
-    const alloc=result.doc.allocation;
-    if(!alloc)return;
-    const updated=alloc.groups.map(g=>{
+    const resolved=new Map(), rejected=new Set();
+    const genericLoser=newer?remote?.allocation:local?.allocation;
+    let conflicts=0;
+    const valid=ss=>ss.every(s=>typeof s?.name==="string"&&s.name)&&new Set(ss.map(s=>s.name)).size===ss.length;
+    const keyed=ss=>[...ss].map(s=>({id:s.name,section:s}));
+    for(const g of groups[2]){
       const peers=groups.map(gs=>gs.filter(x=>x.id===g.id));
-      if(peers.some(gs=>gs.length!==1))return g;
-      const [L,R,B]=peers.map(gs=>list(gs[0].sections));
-      const valid=ss=>ss.every(s=>typeof s?.name==="string"&&s.name)&&new Set(ss.map(s=>s.name)).size===ss.length;
-      if(!B.length||![L,R,B].every(valid)||!B.some(s=>!L.some(x=>x.name===s.name)||!R.some(x=>x.name===s.name)))return g;
+      if(peers.some(gs=>gs.length!==1))continue;
+      const [lg,rg,bg]=peers.map(gs=>gs[0]);
+      const [L,R,B]=[lg,rg,bg].map(group=>list(group.sections));
+      if(!B.length||![L,R,B].every(valid)||!B.some(s=>!L.some(x=>x.name===s.name)||!R.some(x=>x.name===s.name)))continue;
       const left=new Map(L.map(s=>[s.name,s])),right=new Map(R.map(s=>[s.name,s]));
-      const occupied=new Set(list(g.items).map(it=>it.section));
-      for(const before of B){
-        const n=before.name;
-        if(!occupied.has(n)||left.has(n)&&right.has(n))continue;
-        const stillUsed=left.get(n)||right.get(n)||before;
-        // 양쪽 배열 원본을 만지지 않고 기존 순서에 복원할 때는 기준 배열의 순서를 쓴다.
-        if(!left.has(n))insertSection(left,B,n,stillUsed);
-        if(!right.has(n))insertSection(right,B,n,stillUsed);
-        guarded=true;
+      const mergedItems=list(mergeThreeWay(list(lg.items),list(rg.items),list(bg.items),newer).value);
+      let guarded=0;
+      for(const {name} of B){
+        // 이미 있던 종목은 삭제 경합의 근거가 아니다(이전 백업 복원·첫 동기화 선택).
+        // 설정을 남긴 쪽이 새로 넣거나 옮긴 종목이 병합 뒤에도 이 소분류에 있을 때만 보호한다.
+        if(left.has(name)===right.has(name))continue;
+        const retained=left.has(name)?lg:rg;
+        const entered=list(retained.items).some(it=>it.section===name&&
+          !list(bg.items).some(old=>old.id===it.id&&old.section===name)&&
+          mergedItems.some(now=>now.id===it.id&&now.section===name));
+        if(!entered)continue;
+        rejected.add(left.has(name)?remote.allocation:local.allocation);
+        if(left.has(name))insertSection(right,B,name,left.get(name));
+        else insertSection(left,B,name,right.get(name));
+        guarded++;
       }
-      const keyed=ss=>[...ss].map(s=>({id:s.name,section:s}));
-      const value=mergeThreeWay(keyed(left.values()),keyed(right.values()),keyed(B),newer).value.map(x=>x.section);
-      if(same(value,list(g.sections)))return g;
-      const out={...g};
-      if(value.length)out.sections=value;else delete out.sections;
-      return out;
-    });
-    if(updated.some((g,i)=>g!==alloc.groups[i]))result.doc.allocation={...alloc,groups:updated};
-    if(guarded&&!result.lost.some(entry=>entry.section==="allocation")){
-      result.conflicts++;
-      result.lost.push({section:"allocation",data:newer?remote.allocation:local.allocation});
+      const [l,r,b]=[lg,rg,bg].map(group=>group.sections);
+      // 한쪽만 바뀐 경우에는 기존 병합을 그대로 써 선택 필드의 부재와 빈 배열도 보존한다.
+      if(!guarded&&(same(l,r)||same(l,b)||same(r,b)))continue;
+      const merged=mergeThreeWay(keyed(left.values()),keyed(right.values()),keyed(B),newer);
+      resolved.set(g.id,merged.value.map(x=>x.section));
+      conflicts+=guarded+merged.conflicts.length;
+      for(const [name,...path] of merged.conflicts){
+        // 삭제와 수정의 경합은 시각에 관계없이 수정이 남으므로, 실제로 버린 쪽을 보관한다.
+        rejected.add(!path.length&&!left.has(name)?local.allocation:
+          !path.length&&!right.has(name)?remote.allocation:genericLoser);
+      }
     }
+    if(!resolved.size)return {docs,conflicts,rejected,genericLoser:null};
+    return {conflicts,rejected,genericLoser,docs:docs.map((doc,i)=>({...doc,allocation:{
+      ...doc.allocation,groups:groups[i].map(g=>{
+        if(!resolved.has(g.id))return g;
+        const sections=resolved.get(g.id),out={...g};
+        if(sections.length)out.sections=sections;else delete out.sections;
+        return out;
+      })
+    }}))};
   }
   function insertSection(map,base,name,value){
     const rest=[...map],pos=base.findIndex(s=>s.name===name);
@@ -218,8 +235,14 @@ const purchaseHistory=(()=>{
     for(const [n,section] of rest)map.set(n,section);
   }
   function merge(local,remote,base,choices,detachedProof){
-    const result=mergeAssets(local,remote,base,choices,detachedProof),merged=result.doc;
-    keepSectionEdits(result,local,remote,base);
+    const inputs=sectionMergeInputs(local,remote,base);
+    const result=mergeAssets(...inputs.docs,choices,detachedProof),merged=result.doc;
+    const loss=result.lost.find(entry=>entry.section==="allocation");
+    if(loss&&inputs.genericLoser)loss.data=inputs.genericLoser;
+    result.conflicts+=inputs.conflicts;
+    for(const rejected of inputs.rejected){
+      if(rejected!==loss?.data)result.lost.push({section:"allocation",data:rejected});
+    }
     if(!local?.allocation||!remote?.allocation||!merged.allocation)return result;
     const M=fills(merged.allocation),L=fills(local.allocation),R=fills(remote.allocation),B=fills(base?.allocation);
     if(![M,L,R].some(map=>[...map.values()].some(f=>valid(f?.b.completionSnapshot))))return result;

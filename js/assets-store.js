@@ -2,7 +2,7 @@
 const assetStore = (()=>{
 const A_KEY="etf-planner-assets-v1", A_PLANNER_KEY="etf-exit-planner-standalone-v1", A_BASE_KEY="etf-planner-assets-sync-base:", A_RECOVERY_KEY="etf-planner-assets-recovery";
 const A_PRICE_KEY="etf-planner-assets-prices", P_PRICE_KEY="etf-planner-prices", A_FILE="etf-planner-assets.json", A_PRICE_FILE="etf-planner-prices.json";
-const A_NOTICE_KEY="etf-planner-assets-merge-notice"; // 겹친 칸을 나중 값으로 정리한 칸 수 {count, at}. 이 기기에만 두고 안내에서 '확인'하면 지운다
+const A_NOTICE_KEY="etf-planner-assets-merge-notice"; // 다른 기기와 변경이 겹친 칸 수 {count, at}. 이 기기에만 두고 안내에서 '확인'하면 지운다
 const A_PRICE_FORMAT=2; // 125개월 평균선을 버리던 옛 시세 캐시는 ETag 없이 한 번 다시 받는다.
 const A_REPO_KEY="etf-planner-data-repo", A_TOKEN_KEY="etf-planner-github-token";
 const linkedStorage=typeof tradeStorage==="object"?tradeStorage:null;
@@ -548,7 +548,7 @@ function renderNotice(box,download){
   const show=(text,...buttons)=>{const p=Object.assign(document.createElement("p"),{textContent:text}),row=Object.assign(document.createElement("div"),{className:"notice-actions"});row.append(...buttons);box.replaceChildren(p,row);};
   if(n.kind==="choose")show(`분할매수·자산 기록이 이 기기와 저장소에서 다릅니다. 이 기기: ${n.local} / 저장소: ${n.remote}. 어느 쪽을 쓸까요? 고르지 않은 쪽은 이 기기에 보관합니다.`,
     btn("저장소 기록 사용",()=>choose("remote")),btn("이 기기 기록 사용",()=>choose("local")));
-  else show(`다른 기기와 같은 칸을 함께 고친 ${n.count}곳은 나중에 저장한 값을 썼습니다. 이전 값은 이 기기에 보관했습니다.`,btn("보관 기록 내려받기",download),btn("확인",()=>{localStorage.removeItem(A_NOTICE_KEY);emit("recovery");}));
+  else show(`다른 기기와 변경이 겹친 ${n.count}곳을 정리했습니다. 반영하지 않은 기록은 이 기기에 보관했습니다.`,btn("보관 기록 내려받기",download),btn("확인",()=>{localStorage.removeItem(A_NOTICE_KEY);emit("recovery");}));
 }
 function acceptRecords(cfg,next,raw,result){
   if(next){acceptLocal(next,raw);emit("change");}

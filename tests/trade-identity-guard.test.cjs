@@ -1988,16 +1988,18 @@ test('15차 분할 이력(planner:true,assets:true)과 동일가 정정은 매�
   }
 });
 
-async function syncAssetOnly(localPair,remotePair,basePair,setup,skipPrices=true,realLeave=false){
+async function syncAssetOnly(localPair,remotePair,basePair,setup,skipPrices=true,realLeave=false,side){
   const storage=makeStorage({
     [plannerTradeKey]:JSON.stringify(localPair[0]),
     [assetTradeKey]:JSON.stringify(localPair[1]),
     'etf-planner-data-repo':recordsRepo,
     'etf-planner-github-token':dataToken,
     'etf-planner-collection-request-token':issuesToken,
+    ...(basePair?{
     ['etf-planner-sync-base:'+recordsRepo]:JSON.stringify(basePair[0]),
     ['etf-planner-assets-sync-base:'+recordsRepo]:JSON.stringify(basePair[1]),
     ['etf-planner-records-sync-base:'+recordsRepo]:JSON.stringify({planner:basePair[0],assets:basePair[1]}),
+    }:{}),
   });
   const server=gitRecords(remotePair);
   const listeners=new Map();
@@ -2013,9 +2015,14 @@ async function syncAssetOnly(localPair,remotePair,basePair,setup,skipPrices=true
   setup?.(ctx,storage,server,(type,event)=>listeners.get(type)?.(event));
   ctx.skipPrices=skipPrices;
   await vm.runInContext('assetStore.sync(false,{skipPrices})',ctx);
+  if(side){
+    assert.equal(vm.runInContext('assetStore.status.state',ctx),'choose');
+    await vm.runInContext(`assetStore.choose("${side}")`,ctx);
+  }
+  const notice=vm.runInContext('assetStore.notice',ctx);
   const {state,message,timer}=vm.runInContext('assetStore.status',ctx);
   clearTimeout(timer);
-  return {server,status:{state,message}};
+  return {server,status:{state,message},notice,recoveries:JSON.parse(storage.getItem("etf-planner-assets-recovery")||"[]")};
 }
 
 test('두 화면 동기화는 삭제 계좌의 양쪽 동일 원장 변경을 보류하고 정상 전체 취소를 보존한다',async()=>{
@@ -9778,17 +9785,21 @@ test('소분류 삭제 3방향 병합: 무관한 설정 수정과 삭제를 합�
     if(mode==='move-item')rg.items[0].section='빈 분류';
     const [left,right]=reverse?[other,deleted]:[deleted,other];
     const setup=ctx=>vm.runInContext(loadFile('purchase-history.js'),ctx);
-    let server;
+    let server,notice,recoveries;
     if(path==='assets'){
       const r=await syncAssetOnly(left,right,base,setup);
-      assert.equal(r.status.state,'done',mode);server=r.server;
+      assert.equal(r.status.state,'done',mode);server=r.server;notice=r.notice;recoveries=r.recoveries;
     }else{
       const r=await syncTradePair(left,base,h=>setup(h.ctx),right);
-      assert.doesNotMatch(r.h.nodes.syncStatus.textContent,/보류/,mode);server=r.server;
+      assert.doesNotMatch(r.h.nodes.syncStatus.textContent,/보류/,mode);server=r.server;notice=r.h.assetStore.notice;
+      recoveries=JSON.parse(r.h.storage.getItem("etf-planner-assets-recovery")||"[]");
     }
     const saved=subsectionGroup(recordsFiles.map(server.record)),target=saved.sections.find(s=>s.name==='빈 분류');
     assert.equal(saved.sections.find(s=>s.name==='다른 분류').target,mode==='other-edit'?30:15,mode);
     assert.equal(target?.target,mode==='same-edit'?31:['new-item','move-item'].includes(mode)?25:undefined,mode);
+    assert.equal(notice?.kind??null,['same-edit','new-item','move-item'].includes(mode)?'merged':null,[path,mode,reverse].join('/'));
+    assert.equal(recoveries.length,notice?1:0,mode);
+    if(notice)assert.deepEqual({...recoveries[0].data,classes:[],cash:[]},{...deleted[1].allocation,classes:[],cash:[]},mode);
     if(['new-item','move-item'].includes(mode)){
       assert.ok(saved.items.some(i=>i.section==='빈 분류'),mode);
       assert.equal(target.note,'합성 설정');
@@ -9852,4 +9863,50 @@ test('소분류 저장이 잠금을 기다리는 동안 연결이 바뀌면 기�
   assert.equal(saved,false);
   assert.deepEqual(readPair(h)[1],base[1]);
   assert.equal(server.published.length,0);
+});
+
+test('첫 동기화에서 소분류 설정 없는 옛 기록을 고르면 두 화면 모두 설정을 되살리지 않는다',async()=>{
+  for(const path of ['assets','planner'])for(const side of ['local','remote']){
+    const current=subsectionFixture(),legacy=plain(current);
+    delete subsectionGroup(legacy).sections;
+    const [local,remote]=side==='local'?[legacy,current]:[current,legacy];
+    let server;
+    if(path==='assets'){
+      const r=await syncAssetOnly(local,remote,null,ctx=>vm.runInContext(loadFile('purchase-history.js'),ctx),true,false,side);
+      assert.equal(r.status.state,'done');server=r.server;
+    }else{
+      const h=makeStorageSale(true,makeStorage({[plannerTradeKey]:JSON.stringify(local[0]),[assetTradeKey]:JSON.stringify(local[1])}));
+      server=gitRecords(remote);connectRecords(h,server,null);
+      vm.runInContext(loadFile('purchase-history.js'),h.ctx);
+      const task=h.ctx.syncNow();await eventually(()=>h.nodes.conflictDialog?.open);
+      h.nodes[side==='local'?'keepLocal':'keepRemote'].dispatch('click');await task;
+      assert.equal('sections' in subsectionGroup(readPair(h)),false,`${side} 기기`);
+    }
+    assert.equal('sections' in subsectionGroup(recordsFiles.map(server.record)),false,[path,side].join('/'));
+  }
+});
+
+test('소분류 설정 없는 옛 백업을 복원하고 동기화해도 두 화면 모두 설정을 되살리지 않는다',async()=>{
+  for(const path of ['assets','planner']){
+    const current=subsectionFixture(),legacy=plain(current);
+    delete subsectionGroup(legacy).sections;
+    let server;
+    if(path==='assets'){
+      // 실제 복원 API를 거친 뒤 syncAssetRecords에 이어 준다.
+      const h=makeStorageSale(true,makeStorage({[plannerTradeKey]:JSON.stringify(current[0]),[assetTradeKey]:JSON.stringify(current[1])}));
+      vm.runInContext(loadFile('purchase-history.js'),h.ctx);
+      assert.equal(await h.assetStore.restore(legacy[1]),true);
+      const r=await syncAssetOnly(readPair(h),current,current,ctx=>vm.runInContext(loadFile('purchase-history.js'),ctx));
+      assert.equal(r.status.state,'done');server=r.server;
+    }else{
+      const h=makeStorageSale(true,makeStorage({[plannerTradeKey]:JSON.stringify(current[0]),[assetTradeKey]:JSON.stringify(current[1])}));
+      server=gitRecords(current);connectRecords(h,server,current);
+      vm.runInContext(loadFile('purchase-history.js'),h.ctx);
+      assert.equal(await h.assetStore.restore(legacy[1]),true);
+      await h.ctx.syncNow();
+      assert.equal('sections' in subsectionGroup(readPair(h)),false);
+    }
+    assert.equal('sections' in subsectionGroup(recordsFiles.map(server.record)),false,path);
+    assert.equal(server.published.length,1,path);
+  }
 });
