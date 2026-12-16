@@ -9911,10 +9911,11 @@ test('소분류 설정 없는 옛 백업을 복원하고 동기화해도 두 화
   }
 });
 
-function subsectionEditPage({connected=true,online=true,occupied,fail,beforeReply,failWrite=false}={}){
+function subsectionEditPage({connected=true,online=true,occupied,fail,beforeReply,failWrite=false,prepare}={}){
   const base=subsectionFixture(),group=subsectionGroup(base);
   Object.assign(base[1].allocation,{classes:[{id:'c',name:'기본',region:'국내'}],cash:[]});
   group.classId='c';group.sections.push({name:'자동 정리 1'},{name:'자동 정리 2'});
+  prepare?.(group);
   const remote=plain(base);
   if(occupied)subsectionGroup(remote).items.push({...testAsset('remote','069500',4),section:occupied});
   const server=gitRecords(remote),storage=makeStorage({
@@ -9949,6 +9950,7 @@ function subsectionEditPage({connected=true,online=true,occupied,fail,beforeRepl
   const remove=()=>form.querySelector('[data-sec-remove="0"]').dispatch('click');
   const revision=JSON.parse(storage.getItem(assetTradeKey));
   const read=()=>subsectionGroup([null,JSON.parse(storage.getItem(assetTradeKey))]);
+  const reopen=()=>vm.runInContext('doc=assetStore.doc;openGroup(groupId)',ctx);
   async function submit(){
     form.name.value='일반 그룹 편집';
     const write=storage.setItem;
@@ -9960,7 +9962,7 @@ function subsectionEditPage({connected=true,online=true,occupied,fail,beforeRepl
     assert.equal(server.published.length,0,'원격 확인은 쓰기가 아니다');
     assert.ok(requests.every(method=>method==='GET'));
   }
-  return {submit,remove,read,alerts,form,ctx,requests,revision,storage,open:()=>node('groupDialog').open};
+  return {submit,remove,read,reopen,alerts,form,ctx,requests,revision,storage,open:()=>node('groupDialog').open};
 }
 
 test('2차 원격 조회 실패·자동 후보 원격 사용 중에도 실제 그룹 편집은 기기에 저장한다',async()=>{
@@ -10023,5 +10025,91 @@ test('2차 자동 정리 조회 실패가 다른 탭·연결 변경 또는 기�
     assert.equal(h.read().name,mode==='assets'?'다른 탭 기록':subsectionGroup([null,h.revision]).name,mode);
     assert.deepEqual(h.read().sections,subsectionGroup([null,h.revision]).sections,mode);
     assert.equal(h.alerts.length,1,mode);
+  }
+});
+
+function groupFieldFixture({automatic=true,linked=false}={}){
+  return group=>{
+    group.target=18;group.note='합성 그룹 메모';
+    for(const section of group.sections)delete section.target;
+    if(linked)group.items[0].target=12;
+    if(!automatic)group.sections=group.sections.filter(s=>!s.name.startsWith('자동 정리'));
+    group.sections.find(s=>s.name==='다른 분류').note='다른 소분류 메모';
+  };
+}
+test('3차 비운 그룹 메모와 직접 목표는 기기 저장본과 다시 연 창에서 사라진다',async()=>{
+  for(const [options,automatic,explicit] of [
+    [{},false,false],[{},true,false],[{fail:'http'},true,false],[{online:false},true,false],
+    [{occupied:'자동 정리 1'},true,true],[{connected:false,online:false},false,true],
+  ]){
+    const h=subsectionEditPage({...options,prepare:groupFieldFixture({automatic})});
+    const before=subsectionGroup([null,h.revision]);
+    assert.equal(h.form.target.disabled,false);
+    h.form.target.value='';h.form.note.value='   ';
+    if(explicit)h.remove();
+    await h.submit();
+    const after=h.read();
+    assert.equal(h.open(),false);
+    for(const key of ['target','note'])assert.equal(Object.hasOwn(after,key),false,key);
+    assert.deepEqual(after.items,before.items);
+    const expected=before.sections.filter(s=>!(explicit&&s.name==='빈 분류')&&
+      (!s.name.startsWith('자동 정리')||options.fail||options.online===false||s.name===options.occupied));
+    assert.deepEqual(after.sections,expected);
+    assert.equal(after.classId,before.classId);
+    h.reopen();
+    assert.equal(String(h.form.target.value),'');
+    assert.equal(h.form.note.value,'');
+  }
+});
+
+test('3차 그룹 목표·메모의 지정과 한 칸씩 비우기, 자동 합산 목표 보호',async()=>{
+  for(const target of [null,0,23.5]){
+    const h=subsectionEditPage({prepare:groupFieldFixture()});
+    h.form.target.value=target===null?'':String(target);
+    h.form.note.value='새 메모';
+    await h.submit(); h.reopen();
+    assert.equal(h.read().target,target===null?undefined:target);
+    assert.equal(h.form.note.value,'새 메모');
+    h.form.note.value='';
+    await h.submit(); h.reopen();
+    assert.equal(h.read().target,target===null?undefined:target);
+    assert.equal(Object.hasOwn(h.read(),'note'),false);
+    assert.equal(String(h.form.target.value),target===null?'':String(target));
+  }
+  const empty=subsectionEditPage({prepare:group=>{group.sections=[];}});
+  empty.form.target.value='8.5';empty.form.note.value='처음 넣은 메모';
+  await empty.submit();empty.reopen();
+  assert.equal(empty.read().target,8.5);
+  assert.equal(empty.read().note,'처음 넣은 메모');
+  const linked=subsectionEditPage({prepare:groupFieldFixture({linked:true})});
+  assert.equal(linked.form.target.disabled,true);
+  linked.form.target.value='';linked.form.note.value='';
+  await linked.submit();linked.reopen();
+  assert.equal(linked.read().target,18,'하위 합산 중 입력 불가인 기존 목표는 수정하지 않는다');
+  assert.equal(Object.hasOwn(linked.read(),'note'),false);
+  assert.equal(linked.form.target.disabled,true);
+  assert.equal(String(linked.form.target.value),'12');
+});
+
+test('3차 그룹 선택 필드 삭제의 기기 쓰기 실패와 원격 읽기 중 경합은 저장본을 보존한다',async()=>{
+  const prepare=groupFieldFixture();
+  for(const options of [
+    {failWrite:true},
+    {beforeReply:storage=>{
+      const next=JSON.parse(storage.getItem(assetTradeKey));
+      subsectionGroup([null,next]).note='다른 탭의 메모';
+      storage.setItem(assetTradeKey,JSON.stringify(next));
+    }},
+    {occupied:'빈 분류'},
+  ]){
+    const h=subsectionEditPage({...options,prepare});
+    h.form.target.value='';h.form.note.value='';
+    if(options.occupied)h.remove();
+    await h.submit();
+    assert.equal(h.open(),true);
+    assert.equal(h.read().target,18);
+    assert.equal(h.read().note,options.beforeReply?'다른 탭의 메모':'합성 그룹 메모');
+    assert.deepEqual(h.read().sections,subsectionGroup([null,h.revision]).sections);
+    assert.equal(h.alerts.length,1);
   }
 });

@@ -1101,8 +1101,10 @@ function openGroup(id){
         const current=alloc.groups.find(x=>x.id===id);
         const {items,...settings}=t;
         const sections=settings.sections?.filter(s=>!safeAuto.has(s.name));
+        if(sections?.length)settings.sections=sections;else delete settings.sections;
+        // 그룹 편집본에서 비운 선택 필드는 삭제까지 반영한다. 종목은 편집 대상이 아니다.
+        for(const key of Object.keys(current))if(key!=="items"&&!Object.hasOwn(settings,key))delete current[key];
         Object.assign(current,settings);
-        if(sections?.length)current.sections=sections;else delete current.sections;
       }else alloc.groups.push(t);
       return saveSection("allocation")!==false;
     };
