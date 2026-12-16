@@ -9815,7 +9815,7 @@ test('소분류 저장 직전 원격 종목이 있으면 쓰기 없이 거절하
     const server=gitRecords(remote);connectRecords(h,server,base);
     vm.runInContext(loadFile('purchase-history.js'),h.ctx);
     h.ctx.groupId=initial.id;
-    const save=()=>vm.runInContext(`assetStore.saveGroupSectionEdit(groupId,["빈 분류"],a=>{
+    const save=()=>vm.runInContext(`assetStore.saveGroupSectionEdit(groupId,{explicit:["빈 분류"],automatic:[]},a=>{
       a.groups[0].sections.shift();return assetStore.saveSection("allocation");
     },()=>true)`,h.ctx);
     if(occupied){
@@ -9838,7 +9838,7 @@ test('소분류 사전 확인은 groups 또는 items가 비어 있는 옛 원격
     const h=makeStorageSale(true,makeStorage({[plannerTradeKey]:JSON.stringify(base[0]),[assetTradeKey]:JSON.stringify(base[1])}));
     const server=gitRecords(remote);connectRecords(h,server,base);
     h.ctx.groupId=subsectionGroup(base).id;
-    assert.equal(await vm.runInContext(`assetStore.saveGroupSectionEdit(groupId,["빈 분류"],a=>{
+    assert.equal(await vm.runInContext(`assetStore.saveGroupSectionEdit(groupId,{explicit:["빈 분류"],automatic:[]},a=>{
       a.groups[0].sections.shift();return assetStore.saveSection("allocation");
     },()=>true)`,h.ctx),true,sparse);
     assert.equal(server.published.length,0);
@@ -9857,7 +9857,7 @@ test('소분류 저장이 잠금을 기다리는 동안 연결이 바뀌면 기�
     if(name===journalTradeKey&&options?.ifAvailable)h.storage.setItem('etf-planner-data-repo','owner/new-repo');
     return original(name,options,callback);
   };
-  const saved=await vm.runInContext(`assetStore.saveGroupSectionEdit(groupId,["빈 분류"],a=>{
+  const saved=await vm.runInContext(`assetStore.saveGroupSectionEdit(groupId,{explicit:["빈 분류"],automatic:[]},a=>{
     a.groups[0].sections.shift();return assetStore.saveSection("allocation");
   },()=>true)`,h.ctx);
   assert.equal(saved,false);
@@ -9908,5 +9908,120 @@ test('소분류 설정 없는 옛 백업을 복원하고 동기화해도 두 화
     }
     assert.equal('sections' in subsectionGroup(recordsFiles.map(server.record)),false,path);
     assert.equal(server.published.length,1,path);
+  }
+});
+
+function subsectionEditPage({connected=true,online=true,occupied,fail,beforeReply,failWrite=false}={}){
+  const base=subsectionFixture(),group=subsectionGroup(base);
+  Object.assign(base[1].allocation,{classes:[{id:'c',name:'기본',region:'국내'}],cash:[]});
+  group.classId='c';group.sections.push({name:'자동 정리 1'},{name:'자동 정리 2'});
+  const remote=plain(base);
+  if(occupied)subsectionGroup(remote).items.push({...testAsset('remote','069500',4),section:occupied});
+  const server=gitRecords(remote),storage=makeStorage({
+    [assetTradeKey]:JSON.stringify(base[1]),[plannerTradeKey]:JSON.stringify(base[0]),
+    ...(connected?{'etf-planner-data-repo':recordsRepo,'etf-planner-github-token':dataToken}:{})
+  });
+  const alerts=[],nodes=new Map(),controls=new Map(),requests=[];
+  const node=id=>{if(!nodes.has(id))nodes.set(id,makeEl(id));return nodes.get(id);};
+  const form=node('groupForm');
+  Object.assign(form,{name:{},note:{},classId:{},target:{},
+    querySelector(sel){if(!controls.has(sel))controls.set(sel,makeEl());return controls.get(sel);}
+  });
+  const ctx=vm.createContext({
+    console,Response,URL,URLSearchParams,AbortController,AbortSignal,TextEncoder,TextDecoder,btoa,atob,crypto,
+    document:{hidden:false,activeElement:null,getElementById:node,querySelector:node,querySelectorAll:()=>[],addEventListener(){}},
+    navigator:{onLine:online,locks:storage.locks},localStorage:storage,addEventListener(){},removeEventListener(){},
+    location:{hash:'#alloc'},history:{replaceState(){}},scrollTo(){},alert:m=>alerts.push(m),
+    setTimeout:()=>0,clearTimeout(){},
+    async fetch(url,options){
+      requests.push(options?.method||'GET');
+      beforeReply?.(storage);
+      if(fail==='network')throw new TypeError('Failed to fetch');
+      if(fail==='http')return new Response('{}',{status:503});
+      return server.fetch(url,options);
+    }
+  });
+  for(const file of ['ma-ladder.js','prices.js','futures-holdings.js','assets-calc.js','member-link.js','money-input.js','data-validation.js','repo-security.js','trade-storage.js','records-sync.js','linked-records.js','assets-store.js','assets.js']){
+    vm.runInContext(loadFile(file),ctx,{filename:file});
+  }
+  ctx.groupId=group.id;
+  vm.runInContext('openGroup(groupId)',ctx);
+  const remove=()=>form.querySelector('[data-sec-remove="0"]').dispatch('click');
+  const revision=JSON.parse(storage.getItem(assetTradeKey));
+  const read=()=>subsectionGroup([null,JSON.parse(storage.getItem(assetTradeKey))]);
+  async function submit(){
+    form.name.value='일반 그룹 편집';
+    const write=storage.setItem;
+    if(failWrite)storage.setItem=(k,v)=>{if(k===assetTradeKey)throw Error('local fixture');return write(k,v);};
+    try{
+      form.dispatch('submit');
+      await eventually(()=>!form.inert);
+    }finally{storage.setItem=write;}
+    assert.equal(server.published.length,0,'원격 확인은 쓰기가 아니다');
+    assert.ok(requests.every(method=>method==='GET'));
+  }
+  return {submit,remove,read,alerts,form,ctx,requests,revision,storage,open:()=>node('groupDialog').open};
+}
+
+test('2차 원격 조회 실패·자동 후보 원격 사용 중에도 실제 그룹 편집은 기기에 저장한다',async()=>{
+  for(const [options,kept] of [
+    [{fail:'http'},['자동 정리 1','자동 정리 2']],
+    [{fail:'network'},['자동 정리 1','자동 정리 2']],
+    [{online:false},['자동 정리 1','자동 정리 2']],
+    [{occupied:'자동 정리 1'},['자동 정리 1']],
+    [{},[]],
+    [{connected:false,online:false},[]],
+  ]){
+    const h=subsectionEditPage(options);
+    await h.submit();
+    const g=h.read();
+    assert.equal(g.name,'일반 그룹 편집',JSON.stringify(options));
+    assert.deepEqual(g.sections.filter(s=>s.name.startsWith('자동 정리')).map(s=>s.name),kept);
+    assert.deepEqual(h.alerts,[]);
+    assert.equal(h.open(),false);
+    assert.equal(h.requests.length>0,options.connected!==false&&options.online!==false);
+  }
+});
+
+test('2차 명시 삭제는 필요 근거만 확인하며 다른 이름의 자동 정리 보류와 구분한다',async()=>{
+  for(const [options,ok] of [
+    [{occupied:'자동 정리 1'},true],
+    [{occupied:'빈 분류'},false],
+    [{fail:'http'},false],
+    [{fail:'network'},false],
+    [{online:false},false],
+  ]){
+    const h=subsectionEditPage(options);
+    h.remove();
+    await h.submit();
+    assert.equal(h.read().name==='일반 그룹 편집',ok,JSON.stringify(options));
+    assert.equal(h.open(),!ok);
+    if(ok){
+      assert.deepEqual(h.read().sections.map(s=>s.name),['다른 분류','보유 분류','자동 정리 1']);
+      assert.deepEqual(h.alerts,[]);
+    }else{
+      assert.deepEqual(h.read(),subsectionGroup([null,h.revision]));
+      assert.equal(h.alerts.length,1);
+    }
+  }
+});
+
+test('2차 자동 정리 조회 실패가 다른 탭·연결 변경 또는 기기 쓰기 실패를 우회하지 않는다',async()=>{
+  for(const mode of ['planner','assets','repo','token','local-write']){
+    const h=subsectionEditPage(mode==='local-write'?{failWrite:true}:{fail:'network',beforeReply:storage=>{
+      if(mode==='assets'||mode==='planner'){
+        const key=mode==='assets'?assetTradeKey:plannerTradeKey,value=JSON.parse(storage.getItem(key));
+        if(mode==='assets')subsectionGroup([null,value]).name='다른 탭 기록';
+        else value.plans.push({id:'synthetic'});
+        storage.setItem(key,JSON.stringify(value));
+      }else{
+        storage.setItem(mode==='repo'?'etf-planner-data-repo':'etf-planner-github-token',mode==='repo'?'owner/another':'바뀐 토큰');
+      }
+    }});
+    await h.submit();
+    assert.equal(h.open(),true,mode);
+    assert.equal(h.read().name,mode==='assets'?'다른 탭 기록':subsectionGroup([null,h.revision]).name,mode);
+    assert.deepEqual(h.read().sections,subsectionGroup([null,h.revision]).sections,mode);
+    assert.equal(h.alerts.length,1,mode);
   }
 });

@@ -1064,13 +1064,6 @@ function openGroup(id){
       refreshClassSelects(a,groupCid,sectionCids,new Set(deletedSections));
       return;
     }
-    // 연결된 기기는 다른 기기의 종목을 확인할 수 있을 때만 소분류를 지운다.
-    // 오프라인 일반 편집은 그대로 저장하되 빈 설정의 자동 정리만 다음 그룹 저장으로 미룬다.
-    const deferSectionCleanup=globalThis.navigator?.onLine===false&&!!assetStore.config?.();
-    if(deferSectionCleanup&&[...removedSections].some(name=>latestSectionNames.has(name))){
-      alert("다른 기기의 종목을 확인할 수 없습니다. 온라인에서 다시 저장하세요.");
-      return;
-    }
     const resolveClassId=cid=>tempChina&&cid===tempChina.id?(existingChina?.id||tempChina.id):cid;
     const nextClasses=a.classes.map(c=>({...c}));
     const ensureClass=cid=>{
@@ -1096,25 +1089,28 @@ function openGroup(id){
           if(!input.disabled&&targetChanged(i))setNum(o,"target",input.value);
           if(cid&&cid!==t.classId&&(currentClasses.some(x=>x.id===cid)||tempChina&&!existingChina&&cid===tempChina.id)){ensureClass(cid);o.classId=cid;}else delete o.classId;
           return o;
-        }).filter(s=>deferSectionCleanup||hasSectionItems(t,s.name)||s.target!=null||!!s.classId||!!s.note);
+        });
       }
       if(!t.sections?.length)delete t.sections;
     }
-    const removals=(g?.sections||[]).filter(s=>!t.sections?.some(next=>next.name===s.name)).map(s=>s.name);
-    const apply=alloc=>{
+    const explicit=(g?.sections||[]).filter(s=>removedSections.has(s.name)).map(s=>s.name);
+    const automatic=(t.sections||[]).filter(s=>!hasSectionItems(t,s.name)&&s.target==null&&!s.classId&&!s.note).map(s=>s.name);
+    const apply=(alloc,safeAuto=new Set(automatic))=>{
       alloc.classes=nextClasses;
       if(g){
         const current=alloc.groups.find(x=>x.id===id);
         const {items,...settings}=t;
-        Object.assign(current,settings);if(!settings.sections)delete current.sections;
+        const sections=settings.sections?.filter(s=>!safeAuto.has(s.name));
+        Object.assign(current,settings);
+        if(sections?.length)current.sections=sections;else delete current.sections;
       }else alloc.groups.push(t);
       return saveSection("allocation")!==false;
     };
     const finish=()=>{groupDialog.close();render();};
-    if(!removals.length||!assetStore.saveGroupSectionEdit){apply(a);finish();return;}
+    if(!(explicit.length||automatic.length)||!assetStore.saveGroupSectionEdit){apply(a);finish();return;}
     // 원격 읽기를 기다리는 동안 다른 버튼이나 입력이 같은 초안을 바꾸지 못하게 한다.
     savingSections=true;f.inert=true;
-    Promise.resolve(assetStore.saveGroupSectionEdit(id,removals,apply,()=>groupDialog.open&&f.onsubmit===submitGroup)).then(saved=>{
+    Promise.resolve(assetStore.saveGroupSectionEdit(id,{explicit,automatic},apply,()=>groupDialog.open&&f.onsubmit===submitGroup)).then(saved=>{
       if(saved)finish();
       else if(groupDialog.open&&f.onsubmit===submitGroup)alert("자산 기록이 바뀌었거나 저장하지 못했습니다. 다시 확인해 주세요.");
     },error=>{if(groupDialog.open&&f.onsubmit===submitGroup)alert(error.message);})

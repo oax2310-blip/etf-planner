@@ -90,27 +90,40 @@ function saveAllocationTrade(change,{onWait=()=>{},onDeferred=()=>{}}={}){
     return saved?.then?saved.catch(rejected):saved;
   }catch(error){return rejected(error);}
 }
-// 빈 소분류 삭제가 든 저장만 원격의 최신 종목을 읽는다. 읽기는 게시하지 않으며
-// 실제 기기 쓰기는 기존 잠금 아래서 같은 초안인지 다시 확인한다.
-async function saveGroupSectionEdit(groupId,names,apply,isCurrent){
-  const expected=JSON.stringify(doc.allocation), cfg=assetConfig();
-  if(cfg){
-    const stamp=recordsSync.stamp();
-    await recordsSync.run(cfg,stamp,remote=>{
-      const group=(remote.assets?externalData.assets(remote.assets):null)?.allocation?.groups?.find(g=>g.id===groupId);
-      if(group?.items?.some(it=>names.includes(it.section)))
-        throw Error("다른 기기에서 이 소분류에 종목을 추가해 저장하지 않았습니다. 동기화한 뒤 종목의 소분류를 먼저 바꾸세요.");
-      return null;
-    },()=>{});
-    if(!sameConfig(cfg))return false;
-  }
-  if(!isCurrent()||expected!==JSON.stringify(doc.allocation))return false;
-  return saveAllocationTrade(()=>{
+// 명시 삭제는 원격에서 쓰는 소분류가 아니어야 한다. 빈 설정 자동 정리는 선택 사항으로,
+// 원격 확인에 성공한 이름만 정리하고 나머지 그룹 편집은 기기에 저장한다.
+async function saveGroupSectionEdit(groupId,{explicit,automatic},apply,isCurrent){
+  const expected=JSON.stringify(doc.allocation), cfg=assetConfig(), stamp=cfg?recordsSync.stamp():null;
+  let safeAuto=cfg?new Set():new Set(automatic);
+  const stillCurrent=()=>{
     if(!isCurrent()||expected!==JSON.stringify(doc.allocation)||(cfg?!sameConfig(cfg):!!assetConfig()))return false;
-    // 보류 중인 다른 탭 변경은 saveAllocationTrade가 쓰기 전에 읽어 구분한다.
+    // 원격 요청이 실패했다고 같은 탭·다른 탭의 기록 경합까지 읽기 실패로 넘기지 않는다.
+    try{if(stamp)recordsSync.verify(stamp);}catch{return false;}
+    return true;
+  };
+  if(cfg&&assetOnline()){
+    try{
+      await recordsSync.run(cfg,stamp,remote=>{
+        const group=(remote.assets?externalData.assets(remote.assets):null)?.allocation?.groups?.find(g=>g.id===groupId);
+        const occupied=new Set((group?.items||[]).map(it=>it.section));
+        if(explicit.some(name=>occupied.has(name)))
+          throw Error("다른 기기에서 이 소분류에 종목을 추가해 저장하지 않았습니다. 동기화한 뒤 종목의 소분류를 먼저 바꾸세요.");
+        safeAuto=new Set(automatic.filter(name=>!occupied.has(name)));
+        return null;
+      },()=>{});
+    }catch(error){
+      if(error?.stale||explicit.length)throw error;
+      safeAuto.clear();
+    }
+  }else if(cfg&&explicit.length){
+    throw Error("다른 기기의 종목을 확인할 수 없습니다. 온라인에서 다시 저장하세요.");
+  }
+  if(!stillCurrent())return false;
+  return saveAllocationTrade(()=>{
+    if(!stillCurrent())return false;
     const group=doc.allocation?.groups.find(g=>g.id===groupId);
-    if(!group||group.items.some(it=>names.includes(it.section)))return false;
-    return apply(doc.allocation);
+    if(!group||group.items.some(it=>explicit.includes(it.section)||safeAuto.has(it.section)))return false;
+    return apply(doc.allocation,safeAuto);
   });
 }
 function afterAllocationSave(show){
