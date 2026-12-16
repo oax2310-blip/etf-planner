@@ -881,6 +881,22 @@ test('기기 간 병합: 다른 기기가 반영 이력을 본 뒤 지운 계좌
   // 같은 회차의 반영 수량만 바꿔도 지운 쪽 이력과 달라 보류한다.
   const edited = doc([x, y], {'sell:p:0': sale(30)}, 'T3');
   assert.throws(() => c.mergeAssets(edited, removed, base, new Map([['sell:p:0', sale(30)]])), /직접 수정한 보유량을 함께 맞출 수 없어/);
+  // 매수 20주·매도 20주로 증감 합계가 0인 행: 다른 기기가 매도 회차를 취소하고 다른 회차에 같은 수량을 반영해도
+  // 지운 쪽이 보지 못한 회차 변경이므로 합계가 같아도 보류한다.
+  const buy = (n, at = 'T') => ({label: 'buy', at, qty: n, items: [{id: 'x', shares: n}]});
+  const flat = {...x, shares: 0}, zeroBase = doc([flat, y], {'buy:x:s1': buy(20), 'sell:p:0': sale(20)}, 'T1');
+  const zeroRemoved = doc([y], {'buy:x:s1': buy(20), 'sell:p:0': sale(20)}, 'T2');
+  const moved = doc([flat, y], {'buy:x:s1': buy(20), 'sell:p:1': sale(20, 'T3')}, 'T3');
+  assert.throws(() => c.mergeAssets(moved, zeroRemoved, zeroBase, new Map([['sell:p:0', null], ['sell:p:1', sale(20, 'T3')]])), /직접 수정한 보유량을 함께 맞출 수 없어/, '회차 이동');
+  assert.throws(() => c.mergeAssets(zeroRemoved, moved, zeroBase, new Map([['sell:p:0', null], ['sell:p:1', sale(20, 'T3')]])), /직접 수정한 보유량을 함께 맞출 수 없어/, '이 기기가 지움');
+  // 지운 행의 반영을 모두 취소하면 병합 결과에 남는 반영이 없어 맞출 보유량도 없다.
+  const cancelled = doc([flat, y], {}, 'T3');
+  let r = c.mergeAssets(cancelled, zeroRemoved, zeroBase, new Map([['sell:p:0', null], ['buy:x:s1', null]]));
+  assert.deepEqual([r.doc.allocation.groups[0].items.map(it => it.id), r.doc.allocation.trades ?? {}], [['y'], {}], '전체 취소');
+  // 시각(at)이 없는 옛 반영 기록도 지운 쪽 이력과 같으면 받는다.
+  const old = n => ({label: 'sell', qty: n, items: [{id: 'x', shares: -n}]});
+  r = c.mergeAssets(doc([x, y], {'sell:p:0': old(20)}, 'T1'), doc([y], {'sell:p:0': old(20)}, 'T2'), doc([x, y], {'sell:p:0': old(20)}, 'T1'), new Map([['sell:p:0', old(20)]]));
+  assert.deepEqual(r.doc.allocation.groups[0].items.map(it => it.id), ['y'], '옛 기록');
 });
 
 test('기기 간 병합: 월별 손익은 연·월, 저축 실적은 연월로 합치고 키 없는 목록은 한 칸으로 본다(가짜 기록)', () => {

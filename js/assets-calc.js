@@ -1082,16 +1082,19 @@ function mergeHoldings(m, section, local, remote, base, linkedChoices, newer, de
       }
       return history;
     });
-    // 계좌 행을 지운 쪽의 반영 이력이 병합 결과와 같으면 그 삭제는 이미 이 반영을 본 뒤의 결정이다.
-    // 다른 쪽이 지운 행에 새 반영을 더했거나 고쳤으면 이력이 달라 기존대로 보류한다.
+    // 한쪽에서 지운 계좌 행은 지운 쪽이 본 반영 이력(회차 키·시각·행)이 병합 결과와 같을 때만 받아들인다.
+    // 다른 쪽이 그 행의 회차를 고치거나 옮겼으면 증감 합계가 0이어도 삭제가 보지 못한 변경이므로 보류한다.
+    // 그 행의 반영을 모두 취소해 병합 결과에 남은 반영이 없으면 맞출 보유량도 없다.
     const historyOf=(a,id)=>JSON.stringify(Object.keys(a.trades||{}).sort().flatMap(key=>{
       const rows=entries(a.trades[key]).filter(entry=>entry?.id===id);
       return rows.length?[[key,a.trades[key].at??null,rows]]:[];
     }));
     for(const [id,affected] of missing){
       if(!absentIds.has(id)){
-        const removedAfterSameHistory=[[local,L],[remote,R]].some(([a,items])=>!items.has(id)&&historyOf(a,id)===historyOf(m.value,id));
-        if(!removedAfterSameHistory&&[...affected].some(field=>moved(deltas[3],id,field)))throw ambiguous();
+        const removers=[[local,L],[remote,R]].filter(([,items])=>!items.has(id)).map(([a])=>a), mergedHistory=historyOf(m.value,id);
+        const accepted=mergedHistory==="[]"||removers.some(a=>historyOf(a,id)===mergedHistory);
+        // 양쪽에 행이 있는데 병합에서 빠진 경우는 삭제한 쪽을 알 수 없어 이전 판정(남은 증감)을 쓴다.
+        if(removers.length?!accepted:!accepted&&[...affected].some(field=>moved(deltas[3],id,field)))throw ambiguous();
         continue;
       }
       const maps=histories.map(history=>history.get(id)||new Map());

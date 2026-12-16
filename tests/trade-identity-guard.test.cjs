@@ -2101,6 +2101,30 @@ test('다른 기기가 체결을 반영한 계좌 행을 지운 기록은 지우
   }
 });
 
+test('다른 기기가 지운 계좌 행의 반영을 이 기기가 다른 회차로 옮기거나 고쳤으면 게시하지 않고 양쪽 기록을 그대로 둔다',async()=>{
+  // 매수 10주·매도 10주가 반영돼 보유량이 0인 계좌 행. 다른 기기는 이 행을 지웠다.
+  const make=storage=>makePlanHarness({realStorage:true,storage,
+    plans:[makeSellPlan('stable','111111',{checked:[true,false],fills:{0:{plannedQty:10,qty:10,price:10000}}})],
+    alloc:testAllocation([testAsset('a','111111',0)],{'buy:a:s1':tradeRecord('a',10,1),[saleKey]:tradeRecord('a')})});
+  const base=readPair(make()),deleted=plain(base);deleted[1].allocation.groups[0].items=[];
+  for(const [name,change] of [
+    // 매도 회차를 취소하고 다른 회차에 같은 수량을 반영하면 증감 합계는 그대로 0이다.
+    ['다른 회차로 옮김',h=>{cancelSale(h);h.ctx.recordPlanFill(h.ctx.state.plans[0],1,10);}],
+    ['반영 수량 정정',h=>h.ctx.recordPlanQuantity(h.ctx.state.plans[0],0,8)],
+  ]){
+    const h=make(makeStorage({[plannerTradeKey]:JSON.stringify(base[0]),[assetTradeKey]:JSON.stringify(base[1])}));
+    const server=gitRecords(deleted);connectRecords(h,server,base);
+    change(h);
+    const before=readPair(h);
+    assert.notDeepEqual(before[1].allocation.trades,base[1].allocation.trades,name);
+    await h.ctx.syncNow();
+    assert.match(h.nodes.syncStatus.textContent,/직접 수정한 보유량을 함께 맞출 수 없어/,name);
+    assert.equal(server.published.length,0,name);
+    assert.deepEqual(recordsFiles.map(server.record),deleted,name);
+    assert.deepEqual(readPair(h),before,name);
+  }
+});
+
 test('지운 계좌 행과 계획을 이 기기에서 고친 계획과 겨뤄 충돌 창에서 저장소 기록을 고르면 동기화를 마친다',async()=>{
   for(const keep of ['keepRemote','keepLocal']){
     const phone=makeStorageSale(),pc=makeStorageSale(),base=readPair(phone);
