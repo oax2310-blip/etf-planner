@@ -17,7 +17,7 @@ const recordsSync=(()=>{
   };
   const request=(cfg,expected,method,path,body,write=false,options)=>
     tradeStorage.request(signal=>repoSecurity.recordsRequest(cfg,method,path,body,signal,options),
-      {expected:expected[0],write,beforeSend:()=>{
+      {expected:expected[0],write,draftRead:method==="GET"?options?.draftRead:undefined,beforeSend:()=>{
         verify(expected);
         if(write)repoSecurity.assertRecordsRequest(cfg,method,path);
       }});
@@ -50,12 +50,15 @@ const recordsSync=(()=>{
     return {head,tree,shas};
   }
   async function readPair(cfg,expected,{shas},options){
-    const entries=await Promise.all(parts.map(async part=>{
+    const read=async part=>{
       if(!shas[part])return [part,null];
       const blob=await json(cfg,expected,"GET",`/git/blobs/${shas[part]}`,undefined,options);
       if(blob.encoding!=="base64")throw Error("기록 파일 인코딩을 확인할 수 없습니다.");
       return [part,JSON.parse(repoSecurity.decodeBase64Text(blob.content))];
-    }));
+    };
+    // 취소 가능한 확인은 한 번에 한 읽기만 대기시킨다. 남은 조회의 상태가 기기 저장 안내를 지우지 않게 한다.
+    const entries=options?.draftRead?[]:await Promise.all(parts.map(read));
+    if(options?.draftRead)for(const part of parts)entries.push(await read(part));
     return Object.fromEntries(entries);
   }
   async function transaction(cfg,expected,decide,accept,options){
@@ -101,6 +104,8 @@ const recordsSync=(()=>{
   function run(cfg,expected,decide,accept,options){
     const previous=active, work={};
     work.promise=Promise.resolve(previous?.promise).catch(()=>{}).then(()=>{
+      const signal=options?.draftRead?.signal;
+      if(signal?.aborted)throw signal.reason??stale();
       verify(expected);return transaction(cfg,expected,decide,accept,options);
     }).finally(()=>{if(active===work)active=null;});
     active=work;

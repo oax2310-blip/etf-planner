@@ -7,8 +7,8 @@ const tradeStorage = (()=>{
   const timeout=30000, deferred="동기화 응답이 늦어 체결 저장을 보류했습니다. 기록을 확인한 뒤 다시 입력해 주세요.";
   let held=false, publishFailures=0;
   const deferredErrors=new WeakSet();
-  function deferredError(){
-    const error=Error(deferred);deferredErrors.add(error);return error;
+  function deferredError(reason=deferred){
+    const error=Error(reason);deferredErrors.add(error);return error;
   }
   const isDeferred=error=>deferredErrors.has(error);
   const raw=()=>localStorage.getItem(key);
@@ -65,6 +65,42 @@ const tradeStorage = (()=>{
   const runLocalWrite=change=>trackLocalWrite(run(change));
   const saveWhenReady=(change,onWait,signal)=>trackLocalWrite(waitForWritableLock(change,onWait,signal));
   function requireExclusive(){if(!held)throw Error(unavailable);}
+  // 대기 중 닫힌 편집 초안은 자신의 잠금 요청만 취소한다. 기존 게시나 다른 저장은 건드리지 않는다.
+  function queueLock(change,onWait,signal,error,deadline){
+    if(signal?.aborted)return false;
+    const controller=new AbortController();
+    let timer, cancel;
+    const canceled=signal&&new Promise(resolve=>{
+      cancel=()=>{resolve(false);controller.abort();};
+      signal.addEventListener("abort",cancel,{once:true});
+    });
+    const expire=new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort(error);reject(error);},Math.max(0,deadline-Date.now()));});
+    onWait(true);
+    const queued=Promise.resolve().then(()=>run(()=>{
+      if(signal?.aborted)return false;
+      if(controller.signal.aborted)throw error;
+      return change();
+    },false,controller.signal));
+    return Promise.race(canceled?[queued,expire,canceled]:[queued,expire]).finally(()=>{
+      signal?.removeEventListener("abort",cancel);
+      clearTimeout(timer);onWait(false);
+    });
+  }
+  async function waitForDraftRead(change,{signal,onWait=()=>{}}){
+    const verifyOpen=()=>{if(signal?.aborted)throw signal.reason??Error(message);};
+    verifyOpen();
+    const error=deferredError("다른 저장을 기다리다 시간이 지나 저장을 보류했습니다. 다시 시도해 주세요."),deadline=Date.now()+timeout;
+    const read=()=>{
+      verifyOpen();
+      if(Date.now()>=deadline)throw error;
+      return change();
+    };
+    const attempt=await run(read,true);
+    if(attempt!==false)return attempt;
+    const result=await queueLock(read,onWait,signal,error,deadline);
+    verifyOpen();
+    return result;
+  }
   function waitForWritableLock(change,onWait,signal){
     if(signal?.aborted)return false;
     if(held)return change();
@@ -87,24 +123,7 @@ const tradeStorage = (()=>{
     const wait=result=>{
       if(result!==false)return result.value;
       if(signal?.aborted)return false;
-      const controller=new AbortController();
-      let timer, cancel;
-      // 팝업에서 폐기한 초안은 자기 잠금 대기만 취소한다. 다른 저장·게시의 종료까지 기다리지 않는다.
-      const canceled=signal&&new Promise(resolve=>{
-        cancel=()=>{resolve(false);controller.abort();};
-        signal.addEventListener("abort",cancel,{once:true});
-      });
-      const expire=new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort(error);reject(error);},Math.max(0,deadline-Date.now()));});
-      onWait(true);
-      const queued=Promise.resolve().then(()=>run(()=>{
-        if(signal?.aborted)return false;
-        if(controller.signal.aborted)throw error;
-        return save();
-      },false,controller.signal));
-      return Promise.race(canceled?[queued,expire,canceled]:[queued,expire]).finally(()=>{
-        signal?.removeEventListener("abort",cancel);
-        clearTimeout(timer);onWait(false);
-      });
+      return queueLock(save,onWait,signal,error,deadline);
     };
     return attempt?.then?attempt.then(wait):wait(attempt);
   }
@@ -204,7 +223,7 @@ const tradeStorage = (()=>{
     return revision();
   }
   // 같은 기록을 읽어 판단한 요청만 잠금 안에서 발송한다. PUT은 응답까지 잠금을 유지한다.
-  async function request(send,{expected=revision(),write=false,beforeSend,dispatch}={}){
+  async function request(send,{expected=revision(),write=false,beforeSend,dispatch,draftRead}={}){
     const start=()=>{
       if(pending())throw Error(message);
       if(revision()!==expected)throw Object.assign(Error("다른 탭의 체결 기록이 바뀌었습니다."),{stale:true});
@@ -212,14 +231,16 @@ const tradeStorage = (()=>{
       beforeSend?.();
       return write?publish(send):{response:send()};
     };
-    const result=await run(()=>{
+    const startLocked=()=>{
       // 시세 GET은 두 잠금 안에서 실제 발송까지 시작하되, 감싼 응답은 두 잠금 밖에서 기다린다.
       if(!write)return dispatch?dispatch(start):start();
       requireExclusive();
       // Web Lock은 이 Promise가 끝날 때까지 보유한다. 네트워크 호출은 동기 작업의
       // 잠금 재사용 구역 밖에서 시작하며, 검증과 전송 사이의 별도 비동기 단계는 없다.
       return Promise.resolve().then(start);
-    });
+    };
+    // 편집의 사전 조회만 취소할 수 있다. 읽기 대기는 기기 쓰기나 원격 게시로 추적하지 않는다.
+    const result=await (!write&&draftRead?waitForDraftRead(startLocked,draftRead):run(startLocked));
     if(result===false)throw Error(message);
     return write?result:result.response;
   }
