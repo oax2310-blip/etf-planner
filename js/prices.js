@@ -176,6 +176,61 @@ function futureEndLineValue(prices, entry, line){
 // 수동 값은 자동 표식과 다른 양수다. 옛 자동 값은 같은 시각에도 현물로 다시 계산하며
 // 봉이 없으면 그 회차를 판단에 쓰지 않도록 지운다(기존 필드·완료 체결은 유지).
 const futureAutoValue=(owner,key,current,v)=>Number(current)>0&&Number(owner.auto?.[key])!==Number(current)?null:(v??(Number(current)>0?0:null));
+// 이전 앱은 이름 있는 선에 자동값·직접값을 모두 표식 없이 저장했다.
+const futureUnmarkedLine=(owner,key,value)=>Number(value)>0&&!Object.hasOwn(owner?.auto||{},key);
+// 직접 다시 확인한 값은 기존 자동 표식과 다르게 유지한다. 새 필드나 값의 변환은 없다.
+function markFutureManualLine(owner,key,value){
+  if(key&&value>0)(owner.auto||={})[key]=0;
+}
+// 옛 값은 편집·백업·동기화에 그대로 남겨 둔다. 판단할 때만 현물로 읽고 없으면 비운다.
+// 표식이 없다는 이유로 자동 모드 밖의 명시적인 가격이나 완료 체결을 수정하지 않는다.
+const futureHasUnmarkedLevel=f=>(Array.isArray(f?.levels)?f.levels:[]).some(l=>futureLineName(l)&&futureUnmarkedLine(f,futureLineName(l),l.price));
+function futureHasUnmarkedPlan(f){
+  const start=movingLineName(f.buyPlan?.startLine),startUnit=movingLineUnit(start);
+  if(!start)return false;
+  return f.levels.some(l=>{
+    const name=futureLineName(l),unit=movingLineUnit(name);
+    return name&&futureUnmarkedLine(f,name,l.price)&&(name===start||unit&&Array.isArray(f.buyPlan.units)&&f.buyPlan.units.includes(unit)&&MA_UNITS.indexOf(unit)>=MA_UNITS.indexOf(startUnit));
+  });
+}
+
+// 저장할 회차가는 자신의 선과 보간에 쓰는 다음 선 모두 확인될 때만 다시 계산한다.
+function refreshFutureTrustedBuyPrices(f){
+  if(!futureHasUnmarkedLevel(f))return refreshFutureBuyPrices(f);
+  if(f.buyPlan?.endLine)return;
+  for(const [i,l] of f.levels.entries()){
+    const name=futureLineName(l),next=nextFutureLine(f.levels,i);
+    const uncertain=name&&(futureUnmarkedLine(f,name,l.price)||next&&futureUnmarkedLine(f,next.name,next.level.price));
+    for(const [j,t] of (l.tranches||[]).entries()){
+      if(!Number.isInteger(t.slot)||t.slot<0||t.slot>2)t.slot=futureTrancheSlot(l,t,j);
+      if(!t.completed&&(!uncertain||Number(t.priceOverride)>0))t.price=futureTranchePrice(f.levels,i,t,j);
+    }
+  }
+}
+function futureSignalView(f,prices,parts="both"){
+  if(!f)return f;
+  const marked=(part)=>parts==="both"||parts===part;
+  const levels=marked("levels")&&futureHasUnmarkedLevel(f);
+  const stages=marked("stages")&&(Array.isArray(f.rebuy?.stages)?f.rebuy.stages:[]).some(x=>x&&autoKey(x.name)&&futureUnmarkedLine(f.rebuy,autoMark(x.name),x.price));
+  if(!levels&&!stages)return f;
+  const out=JSON.parse(JSON.stringify(f)),spot=futureDecisionEntry(prices),quote=n=>priceRound(futureSpotLine(spot,n),2)||0;
+  if(levels){
+    for(const l of out.levels){const n=futureLineName(l);if(n&&futureUnmarkedLine(f,n,l.price)){l.price=quote(n);(out.auto||={})[n]=l.price;}}
+    if(out.buyPlan?.endLine){out.buyPlan.endPrice=quote(out.buyPlan.endLine);applyFutureAutoBuyPlan(out);}
+    else refreshFutureBuyPrices(out);
+  }
+  if(stages)for(const x of out.rebuy.stages)if(x&&autoKey(x.name)&&futureUnmarkedLine(f.rebuy,autoMark(x.name),x.price)){x.price=quote(x.name);(out.rebuy.auto||={})[autoMark(x.name)]=x.price;}
+  return out;
+}
+// 저장된 회차와 다르면 미리보기만 보여 준다. 알림과 체크에 새 회차 번호를 먼저 배정하지 않는다.
+function futureDecisionPlanPending(source,view){
+  if(view===source||!source.buyPlan)return false;
+  const plan=futureAutoBuyPlan(view);
+  if(plan.error||plan.waiting)return true;
+  if(!source.buyPlan.endLine)return false;
+  const identity=f=>f.levels.map(l=>[futureLineName(l),!!l.planEnd,(l.tranches||[]).map((t,i)=>[futureTrancheSlot(l,t,i),!!t.completed,t.priceOverride??null])]);
+  return JSON.stringify(identity(source))!==JSON.stringify(identity(view));
+}
 // 시세 파일의 게시 시각이 더 늦어도 현물 자체의 기준일은 되돌리지 않는다.
 function keepNewerFx(prices,previous){
   const next=fxEntry(prices),old=fxEntry(previous)??previous?.fxRemembered;
@@ -205,7 +260,7 @@ function fillFutureSignals(f,at,line,close,clearMissing=true){
     });
     if(f.buyPlan?.endLine)rows.push([`buyPlanEnd:${f.buyPlan.endLine}`,round(line(f.buyPlan.endLine,true))??(Number(f.buyPlan.endPrice)>0?missing:null),v=>f.buyPlan.endPrice=v]);
     const filled=fillMarked(f,at,rows);
-    if(filled){refreshFutureBuyPrices(f);if(f.buyPlan)applyFutureAutoBuyPlan(f);}
+    if(filled){refreshFutureTrustedBuyPrices(f);if(f.buyPlan&&!futureHasUnmarkedPlan(f))applyFutureAutoBuyPlan(f);}
     changed=filled||changed;
   }
   if(f?.rebuy&&typeof f.rebuy==="object"&&!Array.isArray(f.rebuy)){

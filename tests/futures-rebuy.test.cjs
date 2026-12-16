@@ -272,7 +272,7 @@ test('예전 손절 환율 복귀 방식 기록은 다음 반등 단계에서 �
 });
 
 test('손절 시작·회차·반등 단계 회차 알림은 보유 근월물과 절반 계획에 연결되고 완료·미배분 회차를 제외한다',()=>{
-  const ctx=load(),f=futures({stages:[{name:'25분봉',price:1380},{name:'25일선',price:1410}],notify:{breakdown:true,cuts:true,buys:true,deadlines:true}}),data={futures:f},before=JSON.stringify(data);
+  const ctx=load(),f=futures({auto:{'25선':0,'25일선':0},stages:[{name:'25분봉',price:1380},{name:'25일선',price:1410}],notify:{breakdown:true,cuts:true,buys:true,deadlines:true}}),data={futures:f},before=JSON.stringify(data);
   let rules=plain(ctx.buildTradeAlertRules(data,quote()));
   assert.deepEqual(rules.map(x=>x.targetPrice),[1400,1400,1350,1300],'손절 전에는 배분이 없어 재매수 알림을 만들지 않는다');
   assert.ok(rules.every(x=>x.quoteGroup==='fx'&&x.quoteKey==='USDKRW'&&x.ticker==='202612'&&x.condition==='down'));
@@ -286,11 +286,11 @@ test('손절 시작·회차·반등 단계 회차 알림은 보유 근월물과 
   assert.ok(!JSON.stringify(rules).includes('contracts'),'발송 규칙에 보유·거래 수량을 담지 않는다');
 });
 test('회차 알림은 비운 기준가의 추정 환율을 쓰지 않고 다 복원하면 끈다',()=>{
-  const ctx=load(),f=futures({currentPrice:1390,stages:[{name:'25분봉',price:1390},{name:'32분봉',price:0},{name:'25일선',price:1500}],notify:{buys:true}});
+  const ctx=load(),f=futures({currentPrice:1390,auto:{'25선':0,'25일선':0},stages:[{name:'25분봉',price:1390},{name:'32분봉',price:0},{name:'25일선',price:1500}],notify:{buys:true}});
   ctx.setFutureCutDone(f,0,true);
   let rules=plain(ctx.buildTradeAlertRules({futures:f},quote(1390)));
   assert.deepEqual(rules.map(x=>x.id),['trade:future-rebuy:buy:stage:0'],'32선 기준가가 비어 2·3차 환율은 추정이라 알리지 않는다');
-  f.rebuy.stages[1].price=1405;rules=plain(ctx.buildTradeAlertRules({futures:f},quote(1390)));
+  f.rebuy.stages[1].price=1405;ctx.markFutureManualLine(f.rebuy,'32선',1405);rules=plain(ctx.buildTradeAlertRules({futures:f},quote(1390)));
   assert.deepEqual(rules.map(x=>[x.id,x.targetPrice]),[['trade:future-rebuy:buy:stage:0',1390],['trade:future-rebuy:buy:stage:0:2',1395],['trade:future-rebuy:buy:stage:0:3',1400]]);
   for(const t of [0,1,2])ctx.setFutureBuyDone(f,0,t,true);
   assert.equal(ctx.futureRebuySummary(f).rest,0);assert.equal(ctx.buildTradeAlertRules({futures:f},quote(1400)).length,0);

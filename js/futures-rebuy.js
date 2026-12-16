@@ -158,13 +158,14 @@ function setFutureCutPrice(f,i,text){
 }
 // 재매수 체크·해제. 기록 월물이 없거나 계약이 부족하면 detach일 때만 체크를 푼다(보유는 직접 수정).
 // 부분 체결 회차를 체크하면 남은 계약까지 채운다(setFutureBuyCount와 같은 반영 — 보유에는 더한 계약만 넣는다).
-function setFutureBuyChecked(f,i,t,on,detach=false,executionPrice=null){
+function setFutureBuyChecked(f,i,t,on,detach=false,executionPrice=null,prices=undefined){
   if(on){
-    const part=futureRebuySummary(f).tranches.find(y=>y.i===i&&y.t===t&&y.partial);
+    const basis=prices===undefined?f:futureSignalView(f,prices,"stages");
+    const part=futureRebuySummary(basis).tranches.find(y=>y.i===i&&y.t===t&&y.partial);
     if(part)return part.amount<1||setFutureBuyCount(f,i,t,String(part.qty+part.amount))===false?false:futureFillOf(f,i,t)?.[0]?.month?true:"unlinked"; // 늘린 재매수는 setFutureBuyCount가 다시 짠다
     // 공용 계산이 만든 체결 수량·환율을 사용하되, 평균가를 확인할 때까지 체결 기록은 사본에만 둔다.
     const draft={...f,rebuy:JSON.parse(JSON.stringify(futureRebuyOf(f)))},next=futureNextCutPrice(f); // 체결 전 표의 다음 회차
-    if(setFutureBuyDone(draft,i,t,true,executionPrice)===false)return false;
+    if(setFutureBuyDone(draft,i,t,true,executionPrice,basis)===false)return false;
     const linked=linkFutureRebuy(draft,futureFillRec(draft,i,t));
     if(linked===false)return false;
     f.rebuy=draft.rebuy;futureRestartOnBuy(f,next);
@@ -496,7 +497,7 @@ function openFutureRebuyStartDialog(mode){
     error.textContent="";
     const latest=state.futures,spot=futureDecisionEntry(futureRebuyEditPrices()),g=futureRebuyWithStart(latest,line(),spot,endChoice());
     if(!g){$("futureRebuyStartPreview").innerHTML='<p class="hint">기간은 1~400으로, 종료선은 시작선과 같거나 뒤로 선택하세요. 종료 기준가는 시작 기준가 이상이어야 합니다.</p>';return;}
-    const s=futureRebuySummary(g),start=s.stages[s.active[0]],rows=s.tranches.filter(x=>!x.done&&x.amount>0);
+    const s=futureRebuySummary(futureSignalView(g,futureRebuyEditPrices(),"stages")),start=s.stages[s.active[0]],rows=s.tranches.filter(x=>!x.done&&x.amount>0);
     $("futureRebuyStartPrice").textContent=Number(start?.price)>0?`시작 기준가 ${fmtPrice(start.price)}원`:`시작 기준선 · ${futureUnavailableLine(spot,line())}`;
     $("futureRebuyStartLimit").textContent=s.endLine?s.waitingEnd?`${futureRebuyLineText(s.endLine)} · ${futureUnavailableLine(spot,s.endLine)}`:`종료 기준가 ${fmtPrice(s.endPrice)}원`:s.endPrice?"직접 입력한 가격에서 종료":s.sellAvg>0?`자동 기준 ${fmtPrice(s.sellAvg)}원`:"손절 체결 후 자동 계산";
     const hint=s.rangeError|| (s.waitingStart?"선택한 시작선의 시세를 기다립니다.":s.waitingEnd?"선택한 종료선의 시세를 기다립니다. 시세가 채워지면 해당 선의 도달 회차까지 계산합니다.":!s.sold?"손절하면 판 계약만큼 선택한 범위에 재매수 회차를 나눕니다.":!s.rest?"판 계약을 모두 재매수했습니다.":"");
@@ -621,7 +622,7 @@ function futureRebuyFoldLine(r,s,cur,locked,cutDue,buyDue,fe=null){
 }
 function renderFutureRebuy(f){
   const fe=futureDecisionEntry(typeof priceData==="object"?priceData:null); // 하단선 봉 부족 안내(futureFloorShort)
-  const r=futureRebuyOf(f),cur=futureRebuySpotNow(r,typeof priceData==="object"?priceData:null),s=futureRebuySummary(f,futureRebuyPriceStop(),cur),locked=futureRebuyLocked(f),pctText=shown(s.sellPct),opt=v=>Number(v)>0?futureShown(v):"",px=v=>Number(v)>0?`${fmtPrice(v)}원`:"—";
+  const r=futureRebuyOf(f),cur=futureRebuySpotNow(r,typeof priceData==="object"?priceData:null),view=futureSignalView(f,typeof priceData==="object"?priceData:null,"stages"),s=futureRebuySummary(view,futureRebuyPriceStop(),cur),locked=futureRebuyLocked(f),pctText=shown(s.sellPct),opt=v=>Number(v)>0?futureShown(v):"",px=v=>Number(v)>0?`${fmtPrice(v)}원`:"—";
   const cutPx=v=>Number(v)>0?`${decimal.format(v)}원`:"—";
   const nextTr=s.tranches.find(x=>!x.paused&&!x.done&&x.amount>0);
   const trName=x=>`<span class="tr-name">${esc(futureRebuyStageText(s.stages[x.i]))}${s.stages[x.i].done||s.stages[x.i].rebuyEnd||s.stages[x.i].directRebuy?"":`<span class="tr-no">${x.t+1}</span>`}</span>`,trText=x=>`${esc(futureRebuyStageText(s.stages[x.i]))}${s.stages[x.i].done||s.stages[x.i].rebuyEnd||s.stages[x.i].directRebuy?"":` ${x.t+1}회차`}`;
@@ -752,7 +753,7 @@ function renderFutureRebuy(f){
       if(month?!confirm(`${month} 보유분에서 재매수 ${qty}계약(체결 환율 ${fmtPrice(rec[fill[1]])}원)을 빼고 단순평균가를 되돌릴까요?\n그 사이 이 월물의 단순평균가를 직접 고쳤다면, 되돌린 뒤 값을 확인하세요.`):!(detach=confirm(`기록한 ${rec.month} 월물이 없거나 보유 계약이 부족합니다.\n보유를 그대로 두고 재매수 체크만 해제할까요?`))){renderFutures();return;}}
     const fresh=input.checked&&!rec,executionPrice=fresh?futureConfirmExecution(futureRebuyEditPrices(),priceMonth(f,futureRebuyEditPrices())):null;
     if(fresh&&executionPrice===null){renderFutures();return;}
-    const done=setFutureBuyChecked(f,i,t,input.checked,detach,executionPrice);
+    const done=setFutureBuyChecked(f,i,t,input.checked,detach,executionPrice,futureRebuyEditPrices());
     // 부분 체결 회차(기록 월물 있음)는 체크도 기록 월물·기록 체결가로 반영하므로 그 기준으로 안내한다(setFutureBuyChecked → setFutureBuyCount).
     if(done===false){const msg=input.checked&&!rec?.month?futureRejectMessage(f,priceMonth(f,typeof priceData==="object"?priceData:null)):futureRejectMessage(f,rec?.month,Number(rec?.[fill?.[1]]));
       alert(input.checked&&msg===futurePositionAverageWarning?`판 계약 수와 배분된 재매수 수량을 확인하세요. ${msg}`:msg);}
@@ -760,7 +761,7 @@ function renderFutureRebuy(f){
     renderFutures();});
   onEdit("[data-fbuy-qty]",(v,el)=>{const [i,t]=trKey(el.dataset.fbuyQty);if(setFutureBuyCount(f,i,t,v)===false){const fill=futureFillOf(f,i,t),rec=fill?.[0],msg=rec?.month?futureRejectMessage(f,rec.month,Number(rec[fill[1]])):futurePositionAverageWarning;
     alert(msg===futurePositionAverageWarning?`계약 수는 1 이상 정수로, 판 계약 수 안에서 입력하세요. 기록한 월물의 보유 계약을 확인하세요. ${msg}`:msg);return false;}},renderFutures,()=>save(undefined,"futures"));
-  onEdit("[data-fbuy-price]",(v,el)=>{if(!moneyInputValidate(el)){el.reportValidity();return false;}const n=moneyInputNumber(v)??0;editFutureRebuy(f).stages[Number(el.dataset.fbuyPrice)].price=n;},renderFutures,()=>save(undefined,"futures"));
+  onEdit("[data-fbuy-price]",(v,el)=>{if(!moneyInputValidate(el)){el.reportValidity();return false;}const n=moneyInputNumber(v)??0;const r=editFutureRebuy(f),stage=r.stages[Number(el.dataset.fbuyPrice)];stage.price=n;markFutureManualLine(r,autoKey(stage.name),n);},renderFutures,()=>save(undefined,"futures"));
   onEdit("[data-fbuy-exec]",(v,el)=>{if(!moneyInputValidate(el)){el.reportValidity();return false;}const [i,t]=trKey(el.dataset.fbuyExec),n=moneyInputNumber(v);
     let done=setFutureBuyExec(f,i,t,n);
     if(done==="old-price"){if(!confirm(futureOldPriceConfirm))return false;done=setFutureBuyExec(f,i,t,n,true);}

@@ -160,6 +160,7 @@ test('달러선물 가격 글자·입력칸은 소수 첫째 자리까지만 보
   // 25일선 1,370 → 다음 32일선 1,375의 ⅓ 회차(1,371.6666…)는 매수가 칸과 체크한 회차 모두 첫째 자리까지
   const f={targetPrice:1480,positions:[{month:'202612',contracts:3,settlementPrice:1372.3333333333333}],levels:[level(25,1370),level(32,1375)]};
   ctx.refreshFutureBuyPrices(f);Object.assign(f.levels[0].tranches[2],{completed:true,executionPrice:f.levels[0].tranches[2].price,mergedMonth:'202612'});
+  f.auto={"25일선":0,"32일선":0};
   const before=JSON.stringify(f),html=ctx.futureBuyTable(f);
   assert.equal(JSON.stringify(f),before,'표시는 기록을 바꾸지 않는다');
   assert.match(html,/data-tranche-price="0:1"[^>]*value="1,371\.7"/);assert.match(html.replace(/<[^>]*>/g,''),/1,373\.3원 · 1계약/);
@@ -208,6 +209,7 @@ test('분할매수 도달은 평균선·종료가 이상과 직접 매수가 이
   const ctx=buyTableContext(),manual=price=>({label:'가상 직접 매수',price,contracts:1,tranches:[{price,completed:false}]}),f=buyTableFutures([
     level(25,1360,1),level(32,1365,1),level(42,1370,1),level(60,1380,1),manual(1360),manual(1380),manual(1370),{...manual(1370),planEnd:true}
   ]);
+  f.auto=Object.fromEntries(f.levels.filter(l=>l.days).map(l=>[`${l.days}일선`,0])); // 사용자가 직접 확인한 기준가
   Object.assign(f.levels[0].tranches[0],{completed:true,executionPrice:1360,mergedMonth:'202612'});
   f.levels[1].notify=false;f.levels[2].tranches[0].notify=false;
   ctx.priceData=buyTableQuote(1370);
@@ -219,6 +221,7 @@ test('분할매수 도달은 평균선·종료가 이상과 직접 매수가 이
 
 test('분할매수 도달은 현물 시세를 쓰고 보유·편입 월물로 대체하지 않는다',()=>{
   const ctx=buyTableContext(),f=buyTableFutures([level(25,1370,1)]);
+  f.auto=Object.fromEntries(f.levels.filter(l=>l.days).map(l=>[`${l.days}일선`,0])); // 사용자가 직접 확인한 기준가
   f.levels[0].tranches[0].month='202701';
   ctx.priceData=buyTableQuote(1360);
   ctx.priceData.futures['202701']={kind:'달러선물',asOf:'2026-10-28',close:1500,ma:{}};
@@ -232,6 +235,7 @@ test('분할매수 도달은 현물 시세를 쓰고 보유·편입 월물로 �
 
 test('분할매수 도달은 시세·가격이 없거나 유효하지 않으면 표시하지 않는다',()=>{
   const ctx=buyTableContext(),f=buyTableFutures([level(25,1370,1)]);
+  f.auto=Object.fromEntries(f.levels.filter(l=>l.days).map(l=>[`${l.days}일선`,0])); // 사용자가 직접 확인한 기준가
   for(const doc of [undefined,null,{},buyTableQuote(undefined),buyTableQuote(null),buyTableQuote(''),buyTableQuote(0),buyTableQuote(-1),buyTableQuote(NaN),buyTableQuote(Infinity),buyTableQuote('가격 없음')]){
     ctx.priceData=doc;assertBuyTableDue(ctx.futureBuyTable(f),'0:0',false);
   }
@@ -247,6 +251,7 @@ test('분할매수 도달은 시세·가격이 없거나 유효하지 않으면 
 
 test('분할매수 도달은 소수 첫째 자리 표시 반올림 대신 실제 저장 가격을 비교한다',()=>{
   const ctx=buyTableContext(),f=buyTableFutures([level(25,1371.649,1)]);
+  f.auto=Object.fromEntries(f.levels.filter(l=>l.days).map(l=>[`${l.days}일선`,0])); // 사용자가 직접 확인한 기준가
   ctx.priceData=buyTableQuote(1371.6);
   assertBuyTableDue(ctx.futureBuyTable(f),'0:0',false,'같은 1,371.6원 표시여도 아직 실제 매수가 미만이다');
   ctx.priceData.fx.USDKRW.close=1371.649;
@@ -260,6 +265,7 @@ test('분할매수 도달은 소수 첫째 자리 표시 반올림 대신 실제
 
 test('종료 이동평균 계획이 오류·추가 배분 대기이면 보존한 옛 미매수 회차를 도달로 표시하지 않는다',()=>{
   const ctx=buyTableContext(),f=buyTableFutures([level(25,1400,1),level(42,1450,0)]);
+  f.auto=Object.fromEntries(f.levels.filter(l=>l.days).map(l=>[`${l.days}일선`,0])); // 사용자가 직접 확인한 기준가
   f.buyPlan={startLine:'25일선',endLine:'42일선',endPrice:1450,contracts:1,units:['일선']};
   ctx.priceData=buyTableQuote(1500);
   assertBuyTableDue(ctx.futureBuyTable(f),'0:0',true,'유효한 계획의 매수 회차는 표시한다');
@@ -270,7 +276,7 @@ test('종료 이동평균 계획이 오류·추가 배분 대기이면 보존한
   f.levels=[level(25,1400,3),level(32,1300,1),level(42,1450,0),{planEnd:true,label:'종료가',price:1450,contracts:1,tranches:[{price:1450,completed:true,executionPrice:1450,mergedMonth:'202612'}]}];
   // 새 규칙의 25일선 1·2·3차와 종료가를 모두 산 상태라 새로 배분할 회차가 없다.
   [1400,1400+50/3,1400+100/3].forEach((price,i)=>Object.assign(f.levels[0].tranches[i],{price,completed:true,executionPrice:price,mergedMonth:'202612'}));
-  f.levels[1].tranches[0].price=1410;f.buyPlan.contracts=5;
+  f.auto["32일선"]=0;f.levels[1].tranches[0].price=1410;f.buyPlan.contracts=5;
   assert.ok(ctx.futureAutoBuyPlan(f).waiting,'남은 계약을 배분할 새 기준선이 없다');
   const before=JSON.stringify(f),html=ctx.futureBuyTable(f);
   assertBuyTableDue(html,'1:0',false);
@@ -436,4 +442,22 @@ test('분할매수 체결가 기록만 고치기도 보유가 잘못됐으면 �
   assert.equal(ctx.setFutureTrancheExec(f,0,0,'1460'),false);assert.equal(ctx.setFutureTrancheExec(f,0,0,'1460',true),false);assert.equal(JSON.stringify(f),before);
   f.positions[0].settlementPrice=1400;const kept=JSON.stringify(f);
   assert.equal(ctx.setFutureTrancheExec(f,0,0,String(Number.MAX_SAFE_INTEGER+1),true),false);assert.equal(JSON.stringify(f),kept);
+});
+
+test('표식 없는 옛 추가선은 실제 현물 가격으로만 도달을 표시하고 원본·완료·직접가를 보존한다',()=>{
+  const ctx=buyTableContext(),f=buyTableFutures([level(25,1370,1),level(36,1390,1),level(42,1360,1)]);
+  Object.assign(f.levels[1].tranches[0],{completed:true,executionPrice:1397,mergedMonth:'202612'});
+  Object.assign(f.levels[2].tranches[0],{priceOverride:1360});
+  ctx.priceData=buyTableQuote(1380);const before=JSON.stringify(f);
+  let html=ctx.futureBuyTable(f);assertBuyTableDue(html,'0:0',false);assertBuyTableDue(html,'2:0',true);
+  assert.match(html,/id="futureLegacyLineNotice"/);
+  ctx.priceData.fx.USDKRW.closes={D:Array(25).fill(1390)};
+  html=ctx.futureBuyTable(f);assertBuyTableDue(html,'0:0',false);
+  assert.match(buyTableRow(html,'0:0').html,/value="1,390"/);
+  assert.match(buyTableRow(html,'1:0').html,/value="1,397"/);
+  ctx.priceData.fx.USDKRW.closes.D.fill(1350);
+  assertBuyTableDue(ctx.futureBuyTable(f),'0:0',true);
+  assert.equal(JSON.stringify(f),before);
+  ctx.markFutureManualLine(f,'25일선',1370);
+  assert.match(buyTableRow(ctx.futureBuyTable(f),'0:0').html,/value="1,370"/);
 });

@@ -37,7 +37,7 @@ for(const completed of [[],[2],[0,2]])test(`달러선물 재매수 완료 ${comp
     cuts:[{contracts:10,price:1400,targetPrice:1400},{contracts:10,price:1380,targetPrice:1380}],
     stages:names.map((name,i)=>({name,price:i===4?1600:1300+i*20,
       ...(completed.includes(i)?{done:true,contracts:1,execPrice:1300+i*20}:i===3?{buys:[{contracts:1,price:1360,partial:true,plannedQty:2}]}:{})})),
-    planned:names.map(name=>[name,0])});
+    planned:names.map(name=>[name,0]),auto:Object.fromEntries(names.map(name=>[name,0]))});
   const rows=renderedRows(futureTableView(f),'frBuyTable','data-fbuy');
   assertLastDone(rows,completed.length?'2:0':null);assert.ok(rows.find(x=>x.key==='3:0').classes.includes('partial'));
   assert.ok(rows.some(x=>x.classes.includes('future-buy-dim')),'평균 손절 환율 위 제외 줄도 함께 그린다');
@@ -689,7 +689,7 @@ test('반등 단계별 재매수 표도 회차마다 한 줄로 그리고, 배�
   const el=id=>els[id]||(els[id]={id,innerHTML:'',open:true,classList:{toggle(){}},setAttribute(){},querySelector:()=>({textContent:'',addEventListener(){}}),addEventListener(){}});
   Object.assign(ctx,{$:el,$$:()=>[],onEdit(){},esc:v=>String(v),money:v=>`${Math.round(v)}원`,shown:v=>String(v),PENCIL:'',priceData:null,decimal:new Intl.NumberFormat('ko-KR',{maximumFractionDigits:1}),save(){},renderFutures(){},confirm:()=>true,alert:msg=>{throw Error(msg);}});
   vm.runInContext('futureRebuyExpanded=true',ctx);
-  const f=futures({contracts:4,sellPct:100,steps:2,floorPrice:1380,currentPrice:1385,stages:[{name:'25선',price:1380},{name:'32선',price:1390},{name:'42선',price:1500}]}); // 평균 손절 1,390원
+  const f=futures({contracts:4,sellPct:100,steps:2,floorPrice:1380,currentPrice:1385,auto:{'25선':0,'32선':0,'42선':0},stages:[{name:'25선',price:1380},{name:'32선',price:1390},{name:'42선',price:1500}]}); // 평균 손절 1,390원
   ctx.setFutureCutChecked(f,0,true);ctx.setFutureCutChecked(f,1,true);
   const section=()=>{ctx.renderFutureRebuy(f);const html=els.futureRebuyPanel.innerHTML;return html.slice(html.indexOf('id="frBuys"'));};
   let html=section();

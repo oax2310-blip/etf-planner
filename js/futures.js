@@ -322,7 +322,7 @@ function futureLadder(f,now=null){
 // 확인 환율은 가격을 눌러 그 자리에서 고친다(#flossPrice 저장은 renderFutures). 시세가 없으면 지금 행 대신 futureQuote 안내를 보인다.
 // 세로선은 목록 전체에 한 줄로 긋고, 첫·끝 행 점 중심(행 종류별 높이의 절반, CSS와 맞춤)에서 시작·끝낸다.
 function futureLadderHtml(f,fe){
-  const prices=typeof priceData==="object"?priceData:null, spot=futureDecisionEntry(prices),now=spot?Number(spot.close):null,{rows,unpriced}=futureLadder(f,now),executionQuote=Number(fe?.close)||null;
+  const prices=typeof priceData==="object"?priceData:null, spot=futureDecisionEntry(prices),now=spot?Number(spot.close):null,{rows,unpriced}=futureLadder(futureSignalView(f,prices,"levels"),now),executionQuote=Number(fe?.close)||null;
   const sign=v=>`${Math.round(v)>0?"+":""}${won.format(Math.round(v))}`,half=r=>r?r.kind.startsWith("be-")?15:r.kind==="now"?30:26:0;
   const nowText=()=>`<span class="future-quote-time${spot.stale?" old":""}" title="한국투자증권 원·달러 현물 환율 · 실시간 시세가 아닙니다.">현물 · ${esc(spot.asOf)}${spot.stale?" · 지난 값":""}</span>`;
   const label=r=>r.kind==="now"?nowText():esc({target:"목표 환율",avg:`보유 평균 · ${r.contracts}계약`,check:"확인 환율",floor:`손절 하단 · ${r.rounds}회`}[r.kind]);
@@ -382,24 +382,25 @@ function futureConfirmExecution(prices,month){
 function futureBuyTable(f){
   // 도달 표시는 환율 사다리·알림과 같은 현물 시세와 futureLadderBuys의 방향을 쓴다. 완료·시세 없음·추가 매수 중지 상태는 제외하며 기록·알림 설정을 바꾸지 않는다.
   const prices=typeof priceData==="object"?priceData:null,current=Number(futureSignalPrice(prices));
-  const near=priceMonth(f,typeof priceData==="object"?priceData:null),targetPrice=futureTargetOf(f),target=decimal.format(targetPrice),rows=f.levels.flatMap((l,li)=>(l.tranches||[]).map((t,ti)=>({l,li,t,ti}))),completed=rows.filter(x=>x.t.completed).length,auto=f.buyPlan?futureAutoBuyPlan(f):null;
+  const view=futureSignalView(f,prices,"levels"),unconfirmed=view!==f,pending=futureDecisionPlanPending(f,view),near=priceMonth(f,typeof priceData==="object"?priceData:null),targetPrice=futureTargetOf(f),target=decimal.format(targetPrice),rows=f.levels.flatMap((l,li)=>(l.tranches||[]).map((t,ti)=>({l,li,t,ti}))),completed=rows.filter(x=>x.t.completed).length,auto=f.buyPlan?futureAutoBuyPlan(view):null;
   const allAlerts=typeof tradeCardSwitch==="function"?tradeCardSwitch("future",near,"달러선물 분할매수"):"";
   if(auto)rows.sort((a,b)=>Number(a.t.completed?(a.t.executionPrice??a.t.price):a.t.price)-Number(b.t.completed?(b.t.executionPrice??b.t.price):b.t.price)||a.li-b.li||a.ti-b.ti);
   const lastDone=rows.filter(x=>x.t.completed).at(-1);
   const row=x=>{
     const {l,li,t,ti}=x;
-    const line=futureLineName(l),name=movingLineText(line||l.label||`추가 ${li+1}`),slot=futureTrancheSlot(l,t,ti),part=line?futureBuyPrices(f.levels,li).length>1?slot:0:ti,key=`${li}:${ti}`,price=Number(t.completed?(t.executionPrice??t.price):t.price),title=`${name} ${part+1}회차 ${ti+1}번째 계약`;
-    const due=!t.completed&&!(f.buyPlan?.endLine&&(auto?.error||auto?.waiting))&&Number.isFinite(current)&&current>0&&Number.isFinite(price)&&price>0&&(f.buyPlan?.endLine||line||l.planEnd?current>=price:current<=price);
-    const tag=`<span class="future-buy-name">${esc(name)}</span><span class="tr-no">${part+1}</span>`,priceText=price>0?`${fmtPrice(price)}원`:"—";
+    const line=futureLineName(l),name=movingLineText(line||l.label||`추가 ${li+1}`),slot=futureTrancheSlot(l,t,ti),part=line?futureBuyPrices(f.levels,li).length>1?slot:0:ti,key=`${li}:${ti}`,price=Number(t.completed?(t.executionPrice??t.price):unconfirmed&&!pending?(f.buyPlan?.endLine?view.levels[li].tranches[ti].price:futureTranchePrice(view.levels,li,t,ti)):t.price),title=`${name} ${part+1}회차 ${ti+1}번째 계약`;
+    const wait=(pending||unconfirmed&&!(price>0))&&!t.completed;
+    const due=!wait&&!t.completed&&!(f.buyPlan?.endLine&&(auto?.error||auto?.waiting))&&Number.isFinite(current)&&current>0&&Number.isFinite(price)&&price>0&&(f.buyPlan?.endLine||line||l.planEnd?current>=price:current<=price);
+    const tag=`<span class="future-buy-name">${esc(name)}</span><span class="tr-no">${part+1}</span>`,priceText=wait?"시세 대기":price>0?`${fmtPrice(price)}원`:"—";
     // 산 회차의 매수가는 체결가(점선)라 눌러서 그 자리에서 고친다(setFutureTrancheExec). 자동 배분의 미매수 회차는 계획 창에서 정한다.
     const execPart=`<label class="future-tap-price" title="${esc(title)} 체결가 수정"><span class="price" aria-hidden="true">${priceText}</span><input data-future-exec="${key}" type="text" inputmode="decimal" autocomplete="off" data-money data-money-min="0" data-money-step="any" value="${futureShown(price)}" aria-label="${esc(title)} 체결가"></label>`;
     const pricePart=t.completed?`<strong>${execPart}<span class="future-buy-qty"> · 1계약</span></strong>`:auto?`<strong>${priceText}<span class="future-buy-qty"> · 1계약</span></strong>`:`<label class="future-buy-price"><input data-tranche-price="${key}" type="text" inputmode="decimal" autocomplete="off" data-money data-money-min="0" data-money-step="any" value="${futureShown(price)}" aria-label="${esc(title)} 매수가">원<span class="future-buy-qty"> · 1계약</span></label>`;
     const monthPart=t.completed?t.mergedMonth?`<span class="future-buy-month-state" title="${esc(t.mergedMonth)} 보유 월물에 편입">${esc(t.mergedMonth)}</span>`:'<span class="future-buy-month-state outside" title="보유 월물 밖에서 따로 계산하는 예전 매수">월물 밖</span>':`<label class="future-buy-month"><input data-tranche-month="${key}" list="posMonths" inputmode="numeric" maxlength="6" placeholder="YYYYMM" title="합칠 보유 월물" value="${esc(t.month||near)}" aria-label="${esc(title)} 편입 월물"></label>`;
-    return `<div class="future-buy-row${t.completed?" done":due?" due":""}${x===lastDone?" last-done":""}"><label class="check"><input type="checkbox" data-tranche-check="${key}"${t.completed?" checked":f.buyPlan?.endLine&&(auto?.error||auto?.waiting)?" disabled":""} aria-label="${esc(title)} 매수 완료"><span class="future-buy-round"><b class="tr-name" title="${esc(title)}">${tag}</b>${due?'<small class="future-buy-due">도달</small>':""}</span></label><div class="future-buy-condition">${pricePart}<small>기대손익 ${price>0?money((targetPrice-price)*contractSize):"—"}</small></div>${monthPart}</div>`;
+    return `<div class="future-buy-row${t.completed?" done":due?" due":""}${x===lastDone?" last-done":""}"><label class="check"><input type="checkbox" data-tranche-check="${key}"${t.completed?" checked":wait||f.buyPlan?.endLine&&(auto?.error||auto?.waiting)?" disabled":""} aria-label="${esc(title)} 매수 완료"><span class="future-buy-round"><b class="tr-name" title="${esc(title)}">${tag}</b>${due?'<small class="future-buy-due">도달</small>':""}</span></label><div class="future-buy-condition">${pricePart}<small>기대손익 ${price>0?money((targetPrice-price)*contractSize):"—"}</small></div>${monthPart}</div>`;
   };
   const count=rows.length,planned=Number(auto?.config?.contracts)||Number(f.buyPlan?.contracts)||count,done=planned>0&&completed===planned,summary=planned?`${done?"매수 완료":auto?.waiting?"추가 매수 대기":completed?"매수 진행":"매수 대기"} · ${completed}/${planned}계약`:"계획 미입력";
   const autoInfo=auto?.config?`<p class="purchase-ladder-line"><b>자동 배분</b> ${esc(movingLineText(auto.config.startLine))} → ${auto.config.endLine?`${esc(movingLineText(auto.config.endLine))}${futureEndSpot(prices,futuresEntry(prices,f),f.buyPlan)?"(현물)":""} · `:""}${fmtPrice(auto.config.endPrice)}원 · 총 ${planned}계약</p><div class="future-auto-breakdown">${futureAutoBreakdown(f)}</div>${auto.waiting?`<p class="hint future-auto-hint">${esc(auto.waiting)}</p>`:""}`:"";
-  return `<section class="card future-buy-card" id="futureBuyCard"><div class="purchase-head"><div class="title-row"><h2>분할매수</h2><button class="btn icon-btn" id="editFuturePlan" type="button" aria-label="달러선물 분할매수 계획 수정" title="계획 수정">${PENCIL}</button></div>${autoInfo}<div class="purchase-progress"><span class="purchase-status${done?" done":""}">${summary}</span>${allAlerts}</div></div>
+  return `<section class="card future-buy-card" id="futureBuyCard"><div class="purchase-head"><div class="title-row"><h2>분할매수</h2><button class="btn icon-btn" id="editFuturePlan" type="button" aria-label="달러선물 분할매수 계획 수정" title="계획 수정">${PENCIL}</button></div>${autoInfo}${unconfirmed?'<p class="hint" id="futureLegacyLineNotice">옛 기준가는 보존합니다. 현물 시세가 없거나 회차가 달라지면 도달을 표시하지 않습니다. 계획 수정에서 기준을 확인해 주세요.</p>':""}<div class="purchase-progress"><span class="purchase-status${done?" done":""}">${summary}</span>${allAlerts}</div></div>
     ${f.buyPlan?.endLine&&auto?.error?`<p class="warning" role="alert">${esc(auto.error)}</p>`:""}<div class="future-buy-table${futureCompletedOpen?"":" hide-completed"}" id="futureBuyTable"><div class="future-buy-table-head"><span>기준선 · 회차</span><span>매수가 · 계약</span><span>월물</span></div>${completed?`<button class="completed-fold-bar" id="toggleCompletedFutureBuys" type="button" aria-expanded="${futureCompletedOpen}" aria-controls="futureBuyRows"><span>매수 완료 <b>${completed}계약</b></span><span class="completed-fold-action" data-completed-action>${futureCompletedOpen?"접기":"펼치기"}</span></button>`:""}<div id="futureBuyRows">${rows.map(row).join("")}</div>${done?'<div class="completed-fold-empty">모든 회차의 매수가 완료되었습니다.</div>':""}${!count?`<div class="empty"><h3>${auto?"매수 기준 대기":"매수 계획이 없습니다"}</h3><p>${auto?"시작선 시세가 채워지면 회차를 자동 배분합니다.":"계획 수정에서 시작·종료 기준과 총 계약 수를 입력하세요."}</p><button class="btn primary" type="button" id="startFuturePlan">계획 ${auto?"수정":"입력"}</button></div>`:""}</div>${planned?`<div class="future-buy-foot">목표 환율 ${target}원 기준 · 남은 ${planned-completed}계약</div>`:""}</section>`;
 }
 
@@ -526,7 +527,7 @@ function saveFutureBrokerDraft(futures,fresh,failed){
 }
 
 function renderFutures(){
-  const f=state.futures;refreshFutureBuyPrices(f);const s=futuresSummary(f),target=decimal.format(futureTargetOf(f)),near=nearestMonth(f),months=[...new Set(f.positions.map(p=>String(p.month)).filter(monthOk))].sort();
+  const f=state.futures;refreshFutureTrustedBuyPrices(f);const s=futuresSummary(f),target=decimal.format(futureTargetOf(f)),near=nearestMonth(f),months=[...new Set(f.positions.map(p=>String(p.month)).filter(monthOk))].sort();
   const open=id=>$(id)?.open?' open':"",positionOpen=open("futurePositions"),archivePlans=futureArchivedBuyPlans(f);
   const restartNotice=typeof futureBuyRestartNotice==="string"?futureBuyRestartNotice:"";
   // 월물교체 장기 예상: 마우스 PC에서만 접기 없는 카드, 터치 기기는 접어 두고 펼침 상태를 유지한다(theme.js와 같은 기기 구분).
@@ -573,7 +574,8 @@ function renderFutures(){
   const monthOf=key=>(document.querySelector(`[data-tranche-month="${key}"]`)?.value||"").trim();
   onEdit("[data-tranche-month]",(v,el)=>{const [li,ti]=el.dataset.trancheMonth.split(":").map(Number);f.levels[li].tranches[ti].month=v.trim();});
   $$("[data-tranche-check]").forEach(input=>input.onchange=()=>{const key=input.dataset.trancheCheck,[li,ti]=key.split(":").map(Number),t=f.levels[li].tranches[ti];
-    if(input.checked&&f.buyPlan?.endLine){const plan=futureAutoBuyPlan(f);if(t.completed||plan.error||plan.waiting||plan.completed>=plan.config.contracts){input.checked=!!t.completed;if(plan.error)alert(plan.error);return;}}
+    if(input.checked){const view=futureSignalView(f,typeof priceData==="object"?priceData:null,"levels");if(futureDecisionPlanPending(f,view)||view!==f&&!f.buyPlan?.endLine&&!(futureTranchePrice(view.levels,li,t,ti)>0)){input.checked=!!t.completed;return;}}
+    if(input.checked&&f.buyPlan?.endLine){const plan=futureAutoBuyPlan(futureSignalView(f,typeof priceData==="object"?priceData:null,"levels"));if(t.completed||plan.error||plan.waiting||plan.completed>=plan.config.contracts){input.checked=!!t.completed;if(plan.error)alert(plan.error);return;}}
     if(input.checked){const month=monthOf(key);
       if(!monthOk(month)){alert("합칠 월물을 YYYYMM 형식으로 입력하세요. 예: 202611");input.checked=false;return;}
       const price=futureConfirmExecution(typeof priceData==="object"?priceData:null,month);

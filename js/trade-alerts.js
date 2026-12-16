@@ -155,13 +155,13 @@ function buildTradeAlertRules(data,priceDoc,quiet=false){
       add(`trade:plan:${p.id}:${i}`,ticker,i===0?"분할매도 첫 매도":"분할매도 "+(i+1)+"회",price,Number(p.endPrice)>Number(p.startPrice)?"up":"down",basis,"stocks",kind,tradePlanEnabled(p,i),p.notify);
     }
   }
-  const f=d.futures,month=priceMonth(f,prices);
+  const f=prices?futureSignalView(d.futures,prices):d.futures,month=priceMonth(f,prices),pending=futureDecisionPlanPending(d.futures,f);
   const buyEpoch=futureBuyAlertEpoch(f);
   const addFutureBuy=(id,label,price,condition,basis,on)=>add(
     buyEpoch?id+`:epoch:${buyEpoch}`:id,month,label,price,condition,
     buyEpoch?[...basis,["buyPlanEpoch",buyEpoch]]:basis,"fx","현물환율",on,f.notify);
   const maEndPlan=f?.buyPlan?.endLine?futureAutoBuyPlan(f):null;
-  if(f&&month)for(const [i,l] of (Array.isArray(f.levels)?f.levels:[]).entries()){
+  if(f&&month&&!pending)for(const [i,l] of (Array.isArray(f.levels)?f.levels:[]).entries()){
     if(maEndPlan?.error||maEndPlan?.waiting)continue;
     const tr=Array.isArray(l.tranches)?l.tranches:[],done=Number(l.contracts)>0&&tr.length>=Number(l.contracts)&&tr.every(t=>t.completed===true);
     if(done||f.buyPlan&&!(Number(l.contracts)>0))continue;

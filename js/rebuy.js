@@ -703,12 +703,14 @@ function futureRebuyWithStart(f,name,entry=null,endText=futureRebuyOf(f).endLine
   delete r.directPlan;
   const ensureLine=name=>{let stage=r.stages.find(x=>x.name===name);if(!stage){if(r.stages.length>=80)return null;stage={name,price:0,done:false,execPrice:null,contracts:null};r.stages.push(stage);}const price=futureSpotLine(entry,name);if(!(Number(stage.price)>0)&&price>0){stage.price=priceRound(price,2);(r.auto||={})[autoMark(name)]=stage.price;}return stage;};
   const stage=ensureLine(line);if(!stage)return null;
+  const linePrice=x=>futureUnmarkedLine(r,autoMark(x.name),x.price)?futureSpotLine(entry,x.name):Number(x.price);
+  const startPrice=linePrice(stage);
   r.startLine=line;
   if(endLine){
-    const end=ensureLine(endLine);if(!end||Number(end.price)>0&&Number(stage.price)>Number(end.price))return null;
+    const end=ensureLine(endLine);if(!end||linePrice(end)>0&&startPrice>linePrice(end))return null;
     r.endLine=endLine;delete r.endPrice;
   }else if(endPrice){
-    if(Number(stage.price)>endPrice)return null;
+    if(startPrice>endPrice)return null;
     let end=r.stages.findLast(x=>x.rebuyEnd===true);
     if(!end||changed&&stageTouched(end)){
       if(r.stages.length>=80)return null;
@@ -765,8 +767,8 @@ function setFutureCutQty(f,i,text,executionPrice=null){
 function futureFillRec(f,i,t){const x=editFutureRebuy(f).stages[i];return !x?null:x.done?(t===0?[x,"execPrice"]:null):Array.isArray(x.buys)&&x.buys[t]?[x.buys[t],"price"]:null;}
 // 회차 t를 체크하면 회차 가격(추정치면 현재 환율, 없으면 추정치)으로 기록한다. 첫 재매수 때 회차 계획(r.planned)을 고정한다.
 // 체결 뒤 시작선을 바꿔 시세를 기다렸으면, 새 범위에서 처음 체결할 때 그때 채워진 회차 계획을 고정한다. 부분 체결 회차는 남은 계약까지 채워 완료한다.
-function setFutureBuyDone(f,i,t,on,executionPrice=null){
-  const s=futureRebuySummary(f),x=s.stages[i];if(!x)return false;
+function setFutureBuyDone(f,i,t,on,executionPrice=null,basis=f){
+  const s=futureRebuySummary(basis),x=s.stages[i];if(!x)return false;
   if(on){
     const tr=s.tranches.find(y=>y.i===i&&y.t===t),qty=tr?.amount||0,cur=Number(futureRebuyOf(f).currentPrice)||0,round=v=>Math.round(v*100)/100,price=executionPrice??(tr&&tr.price>0&&!tr.est?round(tr.price):cur>0?cur:tr?.price>0?round(tr.price):0);
     if(tr?.partial){if(qty<1)return false;futureRestartAttribute(f,qty);const rec=futureFillRec(f,i,t)[0];rec.contracts=tr.qty+qty;delete rec.partial;delete rec.plannedQty;return;}

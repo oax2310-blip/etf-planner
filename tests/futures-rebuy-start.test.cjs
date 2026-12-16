@@ -34,7 +34,7 @@ test('50시간선을 새로 선택하면 앞 단계의 시세·알림과 관계�
   assert.equal(pending.reduce((n,x)=>n+x.amount,0),10);assert.ok(s.plan.slice(0,3).every(x=>x===0));
   assert.equal(c.futureBuyDue(s,1349),null);assert.equal(c.futureBuyDue(s,1350).i,6);
   assert.equal(c.setFutureBuyDone(g,0,0,true,1345),false,'시작선 이전 단계는 실제 체결 대상으로도 배정하지 않는다');
-  const rules=plain(c.buildTradeAlertRules({futures:g},quote({'50선':1350}))).filter(x=>x.condition==='up');
+  const rules=plain(c.buildTradeAlertRules({futures:g},quote({'50선':1350,'60선':1360,'80선':1380,'25일선':1420}))).filter(x=>x.condition==='up');
   const expected=pending.filter(x=>c.futureRebuyAlertEnabled(g,'buys',`stage:${x.i}`));
   assert.deepEqual(rules.map(x=>x.targetPrice),plain(expected.map(x=>x.price)));
   assert.ok(rules.every(x=>!/^달러선물 재매수 (25|32|42)선/.test(x.label)));
@@ -130,7 +130,7 @@ test('직접 지정한 종료가격을 마지막 회차로 두고 범위 안에�
   assert.equal(JSON.stringify(f),before);assert.equal(g.rebuy.endPrice,1375);
   assert.equal(s.stages[pending[0].i].name,'50선');assert.equal(pending.at(-1).price,1375);assert.equal(s.stages[pending.at(-1).i].rebuyEnd,true);
   assert.ok(pending.every(x=>x.price<=1375));assert.equal(pending.reduce((n,x)=>n+x.amount,0),10);
-  const rules=plain(c.buildTradeAlertRules({futures:g},quote({'50선':1350}))).filter(x=>x.condition==='up');
+  const rules=plain(c.buildTradeAlertRules({futures:g},quote({'50선':1350,'60선':1360,'80선':1380,'25일선':1420}))).filter(x=>x.condition==='up');
   assert.equal(rules.at(-1).label,'달러선물 재매수 종료가격');assert.equal(rules.at(-1).targetPrice,1375);assert.ok(rules.every(x=>x.targetPrice<=1375));
   for(const x of pending)assert.notEqual(c.setFutureBuyDone(g,x.i,x.t,true,1345),false);
   assert.equal(c.futureRebuySummary(g).rest,0);assert.equal(c.futureBuyDue(c.futureRebuySummary(g),1500),null);
@@ -145,7 +145,7 @@ test('종료가격을 평균 손절 환율보다 높게 저장해도 그 위 회
   assert.ok(above.some(x=>x.price===1450&&s.stages[x.i].rebuyEnd)&&above.every(x=>x.price>1400&&x.amount===0&&!x.done),'종료 회차도 평균 손절 환율 위면 제외');
   assert.equal(s.above+open(s).reduce((n,x)=>n+x.amount,0),s.rest,'뺀 계약은 다른 회차에 다시 나누지 않고 미복원으로 둔다');
   assert.equal(c.futureBuyDue({tranches:above},1500),null,'제외 회차는 재매수 시점이 되지 않는다');
-  const rules=plain(c.buildTradeAlertRules({futures:g},quote({'50선':1350}))).filter(x=>x.condition==='up');
+  const rules=plain(c.buildTradeAlertRules({futures:g},quote({'50선':1350,'60선':1360,'80선':1380,'25일선':1420}))).filter(x=>x.condition==='up');
   assert.ok(rules.length>0&&rules.every(x=>x.targetPrice<=1400));
   const h=c.futureRebuyWithStart(f,'50선',entry,'1360'),t=c.futureRebuySummary(h);
   assert.equal(open(t).filter(x=>x.price===1360).length,1);assert.equal(t.stages[open(t).at(-1).i].rebuyEnd,true);
@@ -238,4 +238,57 @@ test('직접·평균선·자동으로 종료 기준을 바꿔도 체결 기록�
   const direct=c.futureRebuyWithStart(h,'50선',null,'1395');assert.equal(Object.hasOwn(direct.rebuy,'endLine'),false);assert.equal(direct.rebuy.endPrice,1395);
   const cleared=c.futureRebuyWithStart(h,'50선',null,'');assert.equal(Object.hasOwn(cleared.rebuy,'endLine'),false);assert.equal(Object.hasOwn(cleared.rebuy,'endPrice'),false);
   assert.equal(c.futureRebuySummary(cleared).rebought,t.rebought);assert.equal(JSON.stringify(cleared.rebuy.stages[end.i]),record);
+});
+
+test('옛 무표식 재매수 시작·추가 단계는 현물 없을 때 도달·알림에서 빼고 기존 직접값·체결을 유지한다',()=>{
+  const c=load(),f=fixture(),r=f.rebuy;
+  r.startLine='60선';r.stages=[{name:'60선',price:1320},{name:'80선',price:1330},{name:'추가 직접',price:1360}];
+  r.notify={buys:true};r.stages[2].buys=[{contracts:1,price:1311}];
+  const before=JSON.stringify(f),missing=quote(),present=quote({'60선':1350,'80선':1370});
+  assert.equal(c.buildTradeAlertRules({futures:f},missing).filter(x=>x.condition==='up').length,0);
+  const projected=c.futureSignalView(f,present,'stages'),rows=c.buildTradeAlertRules({futures:f},present).filter(x=>x.condition==='up');
+  assert.equal(projected.rebuy.stages[0].price,1350);
+  assert.equal(projected.rebuy.stages[2].buys[0].price,1311);
+  assert.ok(rows.some(x=>x.targetPrice===1350&&x.quoteGroup==='fx'));
+  assert.equal(JSON.stringify(f),before);
+  c.markFutureManualLine(r,'60선',r.stages[0].price);
+  assert.equal(c.futureSignalView(f,present,'stages').rebuy.stages[0].price,1320);
+  assert.equal(c.setFutureBuyDone(f,0,0,true,1315,c.futureSignalView(f,missing,'stages')),undefined);
+  assert.equal(r.stages[0].buys[0].price,1315);
+});
+
+test('옛 자동 계획의 무표식 60선과 종료 기준은 현물 봉 없이는 가동하지 않고 기록은 지우지 않는다',()=>{
+  const c=load(),f=fixture(),config={startLine:'60선',endLine:'2일선',endPrice:1430,contracts:3,units:['선','일선']};
+  delete f.rebuy;f.levels=[{days:60,unit:'선',price:1320,confirmed:false,contracts:0,tranches:[]}];
+  f.notify={levels:true};f.buyPlan=config;
+  // BASE futureAutoSource가 직접 넣던 무표식 가격으로 실제 배분 함수를 실행한다.
+  assert.equal(c.applyFutureAutoBuyPlan(f),true);assert.equal(f.auto,undefined);
+  const before=JSON.stringify(f);
+  assert.equal(c.buildTradeAlertRules({futures:f},quote({'2일선':1430})).length,0);
+  assert.equal(JSON.stringify(f),before);
+  const sameSlots=quote({'60선':1330,'2일선':1430});
+  assert.ok(c.buildTradeAlertRules({futures:f},sameSlots).some(x=>x.targetPrice===1330&&x.quoteGroup==='fx'));
+  assert.equal(JSON.stringify(f),before);
+  const edited=plain(f.levels),invalid=plain(f.levels);
+  invalid[0].price=1320;invalid[1].contracts=-1;
+  assert.equal(c.applyFuturePlanEdits(f,plain(f.levels),invalid,[],[0]),false);
+  assert.equal(JSON.stringify(f),before,'아래 행의 입력 오류가 처음 행의 표식을 만들지 않는다');
+  assert.equal(c.applyFuturePlanEdits(f,plain(f.levels),edited,[],[0]),true);
+  assert.ok(c.buildTradeAlertRules({futures:f},quote({'2일선':1430})).some(x=>x.targetPrice===1320));
+});
+
+test('옛 기준가의 현물 미리보기가 저장 회차 구조를 바꾸면 기존 번호로 알리지 않는다',()=>{
+  const c=load(),f=fixture();
+  delete f.rebuy;f.notify={levels:true};
+  f.levels=[{days:60,unit:'선',price:1320,confirmed:false,contracts:0,tranches:[]},{days:70,unit:'선',price:1300,confirmed:false,contracts:0,tranches:[]}];
+  const q=quote({'60선':1320,'70선':1390,'2일선':1430});
+  f.buyPlan={startLine:'60선',endLine:'2일선',endPrice:1430,contracts:3,units:['선','일선']};assert.equal(c.applyFutureAutoBuyPlan(f),true);
+  assert.equal(c.futureDecisionPlanPending(f,c.futureSignalView(f,q,'levels')),true);
+  assert.equal(c.buildTradeAlertRules({futures:f},q).length,0);
+  const raw=plain(f),tranches=raw.levels.map(x=>x.tranches);
+  raw.auto={'70선':1300};
+  assert.equal(c.fillPrices({futures:raw},q),true);
+  assert.equal(raw.levels[1].price,1390,'확인된 선은 채운다');
+  assert.deepEqual(plain(raw.levels.map(x=>x.tranches)),tranches,'미확인 시작선과 섞어 새 회차를 기기에 저장하지 않는다');
+
 });
