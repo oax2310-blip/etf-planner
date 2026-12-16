@@ -234,6 +234,11 @@ button.alloc-index-pill:focus-visible{outline:2px solid var(--accent);outline-of
 .sub-target-name,.sub-target-class{display:grid;align-items:center;gap:8px;min-width:0}
 .sub-target-name{grid-template-columns:minmax(0,1fr) 88px;color:var(--text);font-weight:600}.sub-target-name>span{min-width:0;overflow-wrap:anywhere}
 .sub-target-class{grid-template-columns:auto minmax(0,1fr);font-size:12px;color:var(--text-3)}.sub-target-class>span{white-space:nowrap}
+.sub-target-actions{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.sub-target-actions small{color:var(--text-2);min-width:0}
+.sub-target-actions .btn{flex:none;min-height:46px;min-width:56px;color:var(--danger)}
+.sub-target-actions .btn:disabled{color:var(--text-3)}
+.sub-target.pending-removal :is(.sub-target-name,.sub-target-class){opacity:.65}
 .sub-target input,.sub-target select{min-height:34px;padding:5px 8px;border:1px solid var(--line-strong);border-radius:8px;background:var(--field);color:var(--text);width:100%;min-width:0;font-size:13px;font-weight:500}
 .assets-page input:disabled{opacity:1;background:var(--surface-2);color:var(--text-3);cursor:default}.assets-page .field-hint{line-height:1.5;word-break:keep-all}
 /* 저축 계획: 토스 에디토리얼 타이포그래피와 택타일 입체감(음각 웰·양각 카드·스텝 바)을 결합한다. */
