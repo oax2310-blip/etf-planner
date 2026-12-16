@@ -383,7 +383,7 @@ test('월별 선물·옵션: 월 손익에 더해 복리 누적하고, 달을 �
 });
 
 // openMonth·openYear의 기존 VM 하네스. 동적 HTML의 칸만 가볍게 읽어 실제 입력·저장 경로를 호출한다.
-function ledgerDialog(year,{popover=true}={}){
+function ledgerDialog(year,{popover=true,real=false,fail=false,locks={request:(_key,_options,callback)=>callback({})}}={}){
   const nodes=new Map(),storage=new Map(),rendered=new Map(),saves=[],listeners=new Map(),rafs=[];
   const decode=value=>String(value).replace(/&(amp|lt|gt|quot|#39);/g,(_,k)=>({amp:'&',lt:'<',gt:'>',quot:'"','#39':"'"}[k]));
   const match=(x,selector)=>selector.split(',').some(part=>{
@@ -426,25 +426,89 @@ function ledgerDialog(year,{popover=true}={}){
   Object.assign(node('monthForm'),{pnl:field(),futures:field(),dividendFx:field()});
   Object.assign(node('yearForm'),{futures:field(),note:field()});
   const document={hidden:false,activeElement:null,getElementById:node,querySelector:sel=>query(sel)[0]||node(sel),querySelectorAll:sel=>query(sel),addEventListener(type,fn){listeners.set(type,fn);}};
-  const store={doc:{version:1,ledger:{savedAt:'',years:year?[year]:[]}},prices:null,absorbLocal(){},saveSection:section=>saves.push(section)};
+  const key="etf-planner-assets-v1";
+  const initial={version:1,ledger:{savedAt:'',years:year?[year]:[]}};
+  storage.set(key,JSON.stringify(initial));
+  const stubStore={doc:initial,prices:null,absorbLocal(){},saveSection:section=>{saves.push(section);return !fail;},
+    saveSectionEdit(section,edit,isCurrent){return isCurrent()&&edit(this.doc[section])&&this.saveSection(section);}};
+  const alerts=[];
   class HTMLElement{};if(popover)HTMLElement.prototype.popover='auto';
-  const ctx=vm.createContext({Date,document,assetStore:store,splitNotices:{initialize(){}},HTMLElement,crypto:require('node:crypto').webcrypto,
-    localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,String(v))},addEventListener(){},setInterval(){},setTimeout:fn=>{fn();return 1;},
+  const ctx=vm.createContext({Date,document,...(real?{}:{assetStore:stubStore}),splitNotices:{initialize(){}},HTMLElement,crypto:require('node:crypto').webcrypto,
+    navigator:{locks},AbortController,localStorage:{getItem:k=>storage.get(k)??null,setItem(k,v){
+      if(real&&k===key&&fail)throw Error('disk full');
+      if(real&&k===key)saves.push('ledger');
+      storage.set(k,String(v));
+    },removeItem:k=>storage.delete(k)},addEventListener(){},setInterval(){},clearTimeout(){},setTimeout:(fn,ms)=>{if(ms<10000)fn();return 1;},
     requestAnimationFrame:fn=>{rafs.push(fn);return rafs.length;},
     location:{hash:'#ledger'},history:{replaceState(){}},scrollTo(){},innerWidth:393,innerHeight:852,confirm:()=>true,alert:message=>{throw Error(message);}});
-  vm.runInContext(['js/ma-ladder.js','js/data-validation.js','js/assets-calc.js','js/ledger-benchmark.js','js/money-input.js','js/assets.js','js/assets-ledger.js'].map(read).join('\n;\n'),ctx);
-  vm.runInContext('render=()=>{}',ctx);ctx.year=year;
-  return {ctx,node,saves,query,listeners,rafs,
+  vm.runInContext(['js/ma-ladder.js','js/data-validation.js','js/assets-calc.js',
+    ...(real?['js/trade-storage.js','js/assets-store.js']:[]),
+    'js/ledger-benchmark.js','js/money-input.js','js/assets.js','js/assets-ledger.js'].map(read).join('\n;\n'),ctx);
+  const store=vm.runInContext('render=()=>{};assetStore',ctx);
+  ctx.year=real?store.doc.ledger.years[0]:year;
+  if(real)ctx.alert=message=>alerts.push(message);
+  return {ctx,node,saves,query,listeners,rafs,alerts,
+    store, stored:()=>storage.get(key), setFail:value=>{fail=value;},
     replaceDoc(next){store.doc=next;vm.runInContext('doc=assetStore.doc',ctx);},
     openMonth(n=3){vm.runInContext(`openMonth(year,${n})`,ctx);return node('monthFields').innerHTML;},
     openYear(){vm.runInContext('openYear(year)',ctx);},
     input(name,value){const x=node('monthForm')[name];assert.ok(x,`입력 칸 ${name}`);x.value=String(value);x.oninput?.({target:x});listeners.get('input')?.({target:x});return x;},
-    submit(id='monthForm'){node(id).onsubmit({preventDefault(){}});},
+    submit(id='monthForm'){return node(id).onsubmit({preventDefault(){}});},
   };
 }
 
 const ledgerTabYear=()=>({year:2025,accounts:[{name:'가상 A'}],months:[{m:1,pnl:100,balances:[1000]},{m:2,pnl:200,balances:[1000]}]});
 const ledgerTabDoc=(...years)=>({version:1,ledger:{savedAt:'',years}});
+
+for(const [action,form,run] of [
+  ['월 저장','month',h=>h.submit()],
+  ['월 기록 지우기','month',h=>h.node('monthClear').onclick()],
+  ['연도 설정 저장','year',h=>h.submit('yearForm')],
+  ['연도 지우기','year',h=>h.node('yearDelete').onclick()],
+])test(`${action} 기기 쓰기 실패는 창과 메모리 원본을 유지한다`,()=>{
+  const h=ledgerDialog(ledgerTabYear(),{real:true,fail:true}),before=JSON.stringify(h.store.doc),stored=h.stored();
+  if(form==='month'){h.openMonth(1);h.input('pnl','111');}
+  else{h.openYear();h.node('yearForm').note.value='가상 메모';}
+  run(h);
+  assert.equal(h.node(`${form}Dialog`).open,true);
+  assert.equal(JSON.stringify(h.store.doc),before);
+  assert.equal(h.stored(),stored);
+  assert.equal(h.node(`${form}Form`).inert,false);
+  assert.equal(form==='month'?h.node('monthForm').pnl.value:h.node('yearForm').note.value,form==='month'?'111':'가상 메모');
+  assert.equal(h.alerts.length,1);
+  h.setFail(false);run(h);
+  assert.equal(h.node(`${form}Dialog`).open,false);
+  assert.deepEqual(h.saves,['ledger']);
+  assert.notEqual(JSON.stringify(h.store.doc),before);
+  assert.deepEqual(JSON.parse(h.stored()),JSON.parse(JSON.stringify(h.store.doc)));
+});
+
+test('월 입력은 잠금 대기 중 원본을 유지하고, 창을 닫은 옛 요청은 저장하지 않는다',async()=>{
+  let enter;
+  const h=ledgerDialog(ledgerTabYear(),{real:true,locks:{request(_key,options,callback){
+    if(options.ifAvailable)return Promise.resolve(callback(null));
+    return new Promise(resolve=>{enter=()=>resolve(callback({}));});
+  }}});
+  const before=JSON.stringify(h.store.doc), stored=h.stored();
+  h.openMonth(1);h.input('pnl','111');
+  const pending=h.submit();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(typeof enter,'function');
+  assert.equal(h.node('monthDialog').open,true);
+  assert.equal(h.node('monthForm').inert,true);
+  assert.equal(JSON.stringify(h.store.doc),before);
+  assert.equal(h.stored(),stored);
+  h.node('monthDialog').close();
+  h.openMonth(1);h.input('pnl','222');
+  assert.equal(h.node('monthForm').inert,false,'잠금 대기 중 창을 다시 열면 새 입력을 막지 않는다');
+  enter();await pending;
+  assert.equal(h.node('monthDialog').open,true,'이전 저장 요청이 새 창을 닫지 않는다');
+  assert.equal(h.node('monthForm').pnl.value,'222');
+  assert.equal(h.node('monthForm').inert,false);
+  assert.equal(JSON.stringify(h.store.doc),before);
+  assert.equal(h.stored(),stored);
+  assert.deepEqual(h.saves,[]);
+});
 
 test('월 저장은 창을 연 뒤 다른 탭이 고친 달을 보존한다',()=>{
   const opened=ledgerTabYear(),current=ledgerTabYear(),h=ledgerDialog(opened);

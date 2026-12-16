@@ -67,7 +67,7 @@ function page(data=fixture(),quotes=quoteFixture()){
   node('averagePriceInput').setAttribute('data-money','');
   for(const [,key,value] of averageTag.matchAll(/(data-money-(?:min|max|step))="([^"]*)"/g))node('averagePriceInput').setAttribute(key,value);
   form.checkValidity=()=>Object.values(form.elements).every(input=>input.checkValidity());
-  const store={doc:data,prices:quotes,absorbLocal(){},saveSection(section){writes.push(section);storage.set('etf-planner-assets-v1',JSON.stringify(store.doc));}};
+  const store={doc:data,prices:quotes,absorbLocal(){},saveSectionEdit(section,edit,current){if(!current()||!edit(this.doc[section]))return false;this.saveSection(section);return true;},saveGroupSectionEdit(id,{automatic},apply,current){return !!(current()&&apply(this.doc.allocation,new Set(automatic)));},saveSection(section){writes.push(section);storage.set('etf-planner-assets-v1',JSON.stringify(store.doc));return true;}};
   const ctx=vm.createContext({document,assetStore:store,URLSearchParams,crypto:require('node:crypto').webcrypto,localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,String(v))},
     addEventListener(){},setTimeout:fn=>{fn();return 1;},confirm:()=>true,alert:message=>alerts.push(message)});
   vm.runInContext(source,ctx);ctx.openTab('alloc');
@@ -1976,7 +1976,7 @@ test('평균매수가 수정은 숨긴 금액·평가기준과 같은 ETF의 기
   data.allocation.trades={'buy:a:stage':{at:'2026-01-01',items:[{id:'a',amount:5}]}};
   const before=JSON.parse(JSON.stringify(data)),h=page(data);h.open('a');h.edit('10000');h.submit();
   before.allocation.groups[0].items[0].averagePrice=10000;
-  assert.deepEqual(data,before,'금액만으로 보유하던 기존 종목도 평균매수가 외 필드는 그대로');
+  assert.deepEqual(JSON.parse(JSON.stringify(data)),before,'금액만으로 보유하던 기존 종목도 평균매수가 외 필드는 그대로');
   assert.deepEqual(h.writes,['allocation']);assert.equal(h.node('itemDialog').open,false);
 });
 
@@ -2001,7 +2001,7 @@ test('평균매수가 편집 중 갱신된 보유 수량은 사용자가 수량�
   data.allocation.groups[0].items[0].shares=5;
   data.allocation.trades={'buy:a:new':{at:'2026-01-03',items:[{id:'a',shares:3}]}};
   const before=JSON.parse(JSON.stringify(data));h.submit();before.allocation.groups[0].items[0].averagePrice=50;
-  assert.deepEqual(data,before,'평균매수가만 저장하면서 새 체결 수량·기록을 되돌리지 않음');
+  assert.deepEqual(JSON.parse(JSON.stringify(data)),before,'평균매수가만 저장하면서 새 체결 수량·기록을 되돌리지 않음');
   assert.deepEqual(h.writes,['allocation']);
 });
 
@@ -2025,7 +2025,7 @@ test('동기화가 수정 중 기록 객체를 교체해도 최신 보유 기록
   const latest=JSON.parse(JSON.stringify(h.data));latest.allocation.groups[0].items[0].shares=7;latest.allocation.groups[0].items[0].note='가상 동기화 메모';
   h.store.doc=latest;vm.runInContext('doc=assetStore.doc;render()',h.ctx);
   const before=JSON.parse(JSON.stringify(latest));h.submit();before.allocation.groups[0].items[0].averagePrice=50;
-  assert.deepEqual(latest,before);assert.deepEqual(JSON.parse(h.storage.get('etf-planner-assets-v1')),before);
+  assert.deepEqual(JSON.parse(JSON.stringify(latest)),before);assert.deepEqual(JSON.parse(h.storage.get('etf-planner-assets-v1')),before);
   assert.equal(h.data.allocation.groups[0].items[0].averagePrice,undefined,'교체 전 객체를 고치지 않음');
   assert.deepEqual(h.writes,['allocation']);
 });

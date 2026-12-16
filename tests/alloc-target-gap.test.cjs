@@ -9,9 +9,9 @@ const read = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
 const PLANNER_KEY = 'etf-exit-planner-standalone-v1';
 function page(data, planner, hash = '#alloc', save = null, prices = null) {
   const nodes = new Map(), storage = new Map([[PLANNER_KEY, JSON.stringify(planner)]]);
-  const node = id => { if (!nodes.has(id)) nodes.set(id, {dataset: {}, hidden: false, value: '', innerHTML: '', textContent: '', style: {}, classList: {toggle() {}}, querySelector: sel => node(`${id}:${sel}`), querySelectorAll: () => [], setAttribute() {}, getAttribute() {}, showModal() {}, close() {}}); return nodes.get(id); };
+  const node = id => { if (!nodes.has(id)) nodes.set(id, {dataset: {}, hidden: false, value: '', innerHTML: '', textContent: '', style: {}, classList: {toggle() {}}, querySelector: sel => node(`${id}:${sel}`), querySelectorAll: () => [], setAttribute() {}, getAttribute() {}, showModal() {this.open=true;}, close() {this.open=false;}}); return nodes.get(id); };
   const document = {hidden: false, activeElement: null, getElementById: node, querySelector: node, querySelectorAll: () => [], addEventListener() {}};
-  const store = {doc: data, prices, status: {state: 'off'}, config: () => null, recovery: () => [], subscribe() {}, start() {}, absorbLocal() {}, saveSection(name) { if (!save) throw Error('조회만으로 저장하면 안 된다'); save(name); }};
+  const store = {doc: data, prices, status: {state: 'off'}, config: () => null, recovery: () => [], subscribe() {}, start() {}, absorbLocal() {}, saveSectionEdit(section,edit,current){if(!current()||!edit(this.doc[section]))return false;this.saveSection(section);return true;}, saveGroupSectionEdit(id,{automatic},apply,current){return !!(current()&&apply(this.doc.allocation,new Set(automatic)));}, saveSection(name) { if (!save) throw Error('조회만으로 저장하면 안 된다'); save(name); return true; }};
   const ctx = vm.createContext({document, assetStore: store, splitNotices:{initialize(){}}, URLSearchParams, crypto: require('node:crypto').webcrypto,
     localStorage: {getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v))}, addEventListener() {}, setInterval() {}, setTimeout: fn => { fn(); return 1; },
     location: {hash}, history: {replaceState() {}}, scrollTo() {}});
