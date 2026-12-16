@@ -24,15 +24,15 @@
   <meta name="apple-mobile-web-app-title" content="매매 플래너" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
-  <script src="js/theme.js?v=832"></script>
+  <script src="js/theme.js?v=836"></script>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
-  <link rel="stylesheet" href="css/safe-area.css?v=832" />
-  <link rel="stylesheet" href="css/app.css?v=832" />
-  <link rel="stylesheet" href="css/assets.css?v=832" />
-  <link rel="stylesheet" href="css/page-leave.css?v=832" />
-  <script src="js/repo-security.js?v=832" defer></script>
-  <script src="js/gold-estimate.js?v=832" defer></script>
-  <script src="js/money-input.js?v=832" defer></script>
+  <link rel="stylesheet" href="css/safe-area.css?v=836" />
+  <link rel="stylesheet" href="css/app.css?v=836" />
+  <link rel="stylesheet" href="css/assets.css?v=836" />
+  <link rel="stylesheet" href="css/page-leave.css?v=836" />
+  <script src="js/repo-security.js?v=836" defer></script>
+  <script src="js/gold-estimate.js?v=836" defer></script>
+  <script src="js/money-input.js?v=836" defer></script>
 </head>
 <body class="assets-page">
   <header class="top">
@@ -96,6 +96,7 @@
       <p class="hint dialog-wide" id="itemPurchaseTarget" hidden></p>
       <details class="dialog-wide dialog-help"><summary>추종 ETF 입력 안내</summary><p class="hint" id="itemHint">이미 보유한 추종 ETF라면 해당 계좌·그룹의 기존 종목을 수정하세요. 기준 티커에 미국 ETF, 실제 매수 ETF 코드에 거래할 ETF를 넣습니다. 보유 수량은 실제 ETF 주수이며, 분할매수 체결분은 이 종목의 기존 보유량에 더합니다. 분할매수에 회차별 권장 주수·예상 금액·잔액이 표시됩니다. 평가액과 현재가는 자동 조회·계산합니다.</p></details>
     </div>
+    <p class="asset-save-status" data-asset-save-status role="status"></p>
     <div class="dialog-foot"><button class="btn danger" type="button" id="itemDelete">종목 삭제</button><button class="btn" type="button" data-close>취소</button><button class="btn primary" type="submit">저장</button></div>
   </form></dialog>
 
@@ -108,6 +109,7 @@
       <div class="field" id="sectionTargets"></div>
       <label class="field dialog-wide"><span>메모</span><textarea name="note" maxlength="2000"></textarea></label>
     </div>
+    <p class="asset-save-status" data-asset-save-status role="status"></p>
     <div class="dialog-foot"><button class="btn danger" type="button" id="groupDelete">그룹 삭제</button><button class="btn" type="button" data-close>취소</button><button class="btn primary" type="submit">저장</button></div>
   </form></dialog>
 
@@ -119,6 +121,7 @@
       <label class="field"><span>목표 비중 (%)</span><input name="target" type="number" min="0" max="100" step="any" inputmode="decimal" aria-describedby="classTargetHint" /><small class="field-hint" id="classTargetHint"></small></label>
       <label class="field check-field"><span>현금 합계</span><span class="check"><input name="cash" type="checkbox" aria-describedby="classCashHint" /> 아래 현금 목록 합계를 이 분류에 더함 (한 분류만)</span><small class="field-hint" id="classCashHint" hidden></small></label>
     </div>
+    <p class="asset-save-status" data-asset-save-status role="status"></p>
     <div class="dialog-foot"><button class="btn danger" type="button" id="classDelete">분류 삭제</button><button class="btn" type="button" data-close>취소</button><button class="btn primary" type="submit">저장</button></div>
   </form></dialog>
 
@@ -131,12 +134,14 @@
       <label class="field"><span>통화</span><select name="currency"><option value="KRW">원화 (원)</option><option value="USD">달러 ($)</option></select></label>
       <label class="field check-field dialog-wide"><span>빼는 항목</span><span class="check"><input name="minus" type="checkbox" /> 합계에서 뺌 (예: 선물 예수금)</span></label>
     </div>
+    <p class="asset-save-status" data-asset-save-status role="status"></p>
     <div class="dialog-foot"><button class="btn danger" type="button" id="cashDelete">삭제</button><button class="btn" type="button" data-close>취소</button><button class="btn primary" type="submit">저장</button></div>
   </form></dialog>
 
   <dialog id="monthDialog" aria-labelledby="monthTitle"><form method="dialog" class="dialog-inner" id="monthForm">
     <div class="dialog-head"><h2 id="monthTitle">월</h2><button class="btn ghost" type="button" data-close>닫기</button></div>
     <div class="dialog-grid" id="monthFields"></div>
+    <p class="asset-save-status" data-asset-save-status role="status"></p>
     <div class="dialog-foot"><button class="btn danger" type="button" id="monthClear">이 달 기록 지우기</button><button class="btn" type="button" data-close>취소</button><button class="btn primary" type="submit">저장</button></div>
   </form></dialog>
 
@@ -147,6 +152,7 @@
       <div class="field dialog-wide"><span>계좌</span><div id="accountRows" class="account-rows"></div><button class="btn mini" type="button" id="addAccount">＋ 계좌</button></div>
       <label class="field dialog-wide"><span>메모</span><textarea name="note" maxlength="2000"></textarea></label>
     </div>
+    <p class="asset-save-status" data-asset-save-status role="status"></p>
     <div class="dialog-foot"><button class="btn danger" type="button" id="yearDelete">연도 삭제</button><button class="btn" type="button" data-close>취소</button><button class="btn primary" type="submit">저장</button></div>
   </form></dialog>
 
@@ -161,29 +167,29 @@
     <p class="file-tools">JSON 파일 <button class="text-link" id="exportBtn" type="button">백업</button> · <label class="text-link" for="importInput">복원<input id="importInput" type="file" accept="application/json" hidden /></label></p>
   </div></dialog>
 
-  <script src="js/ma-ladder.js?v=832" defer></script>
-  <script src="js/prices.js?v=832" defer></script>
-  <script src="js/futures-holdings.js?v=832" defer></script>
-  <script src="js/split-auto.js?v=832" defer></script>
-  <script src="js/data-validation.js?v=832" defer></script>
-  <script src="js/assets-calc.js?v=832" defer></script>
-  <script src="js/price-collection.js?v=832" defer></script>
-  <script src="js/page-leave.js?v=832" defer></script>
-  <script src="js/trade-storage.js?v=832" defer></script>
-  <script src="js/records-sync.js?v=832" defer></script>
-  <script src="js/linked-records.js?v=832" defer></script>
-  <script src="js/split-adjust.js?v=832" defer></script>
-  <script src="js/purchase-history.js?v=832" defer></script>
-  <script src="js/assets-store.js?v=832" defer></script>
-  <script src="js/alloc-link.js?v=832" defer></script>
-  <script src="js/member-link.js?v=832" defer></script>
-  <script src="js/stock-names.js?v=832" defer></script>
-  <script src="js/ledger-benchmark.js?v=832" defer></script>
-  <script src="js/assets.js?v=832" defer></script>
-  <script src="js/assets-ledger.js?v=832" defer></script>
-  <script src="js/assets-savings.js?v=832" defer></script>
-  <script src="js/assets-installments.js?v=832" defer></script>
-  <script src="js/split-notices.js?v=832" defer></script>
-  <script src="js/assets-start.js?v=832" defer></script>
+  <script src="js/ma-ladder.js?v=836" defer></script>
+  <script src="js/prices.js?v=836" defer></script>
+  <script src="js/futures-holdings.js?v=836" defer></script>
+  <script src="js/split-auto.js?v=836" defer></script>
+  <script src="js/data-validation.js?v=836" defer></script>
+  <script src="js/assets-calc.js?v=836" defer></script>
+  <script src="js/price-collection.js?v=836" defer></script>
+  <script src="js/page-leave.js?v=836" defer></script>
+  <script src="js/trade-storage.js?v=836" defer></script>
+  <script src="js/records-sync.js?v=836" defer></script>
+  <script src="js/linked-records.js?v=836" defer></script>
+  <script src="js/split-adjust.js?v=836" defer></script>
+  <script src="js/purchase-history.js?v=836" defer></script>
+  <script src="js/assets-store.js?v=836" defer></script>
+  <script src="js/alloc-link.js?v=836" defer></script>
+  <script src="js/member-link.js?v=836" defer></script>
+  <script src="js/stock-names.js?v=836" defer></script>
+  <script src="js/ledger-benchmark.js?v=836" defer></script>
+  <script src="js/assets.js?v=836" defer></script>
+  <script src="js/assets-ledger.js?v=836" defer></script>
+  <script src="js/assets-savings.js?v=836" defer></script>
+  <script src="js/assets-installments.js?v=836" defer></script>
+  <script src="js/split-notices.js?v=836" defer></script>
+  <script src="js/assets-start.js?v=836" defer></script>
 </body>
 </html>

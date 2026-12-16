@@ -63,14 +63,16 @@ const tradeStorage = (()=>{
     return typeof pageLeave==="object"&&pageLeave.trackLocalSave?pageLeave.trackLocalSave(result):result;
   }
   const runLocalWrite=change=>trackLocalWrite(run(change));
-  const saveWhenReady=(change,onWait)=>trackLocalWrite(waitForWritableLock(change,onWait));
+  const saveWhenReady=(change,onWait,signal)=>trackLocalWrite(waitForWritableLock(change,onWait,signal));
   function requireExclusive(){if(!held)throw Error(unavailable);}
-  function waitForWritableLock(change,onWait){
+  function waitForWritableLock(change,onWait,signal){
+    if(signal?.aborted)return false;
     if(held)return change();
     let expectedFailure,expected;
     try{[,expectedFailure]=publication();expected=revision();}catch(error){return Promise.reject(error);}
     const failures=publishFailures,error=deferredError(),deadline=Date.now()+timeout;
     const save=()=>{
+      if(signal?.aborted)return false;
       requireExclusive();
       const current=revision(), [active,failed]=publication();
       // 잠금을 얻었는데 진행 중 표식이 남았다면 게시 결과를 입증할 수 없다.
@@ -84,15 +86,25 @@ const tradeStorage = (()=>{
     try{attempt=run(()=>({value:save()}),true);}catch(error){return Promise.reject(error);}
     const wait=result=>{
       if(result!==false)return result.value;
+      if(signal?.aborted)return false;
       const controller=new AbortController();
-      let timer;
+      let timer, cancel;
+      // 팝업에서 폐기한 초안은 자기 잠금 대기만 취소한다. 다른 저장·게시의 종료까지 기다리지 않는다.
+      const canceled=signal&&new Promise(resolve=>{
+        cancel=()=>{resolve(false);controller.abort();};
+        signal.addEventListener("abort",cancel,{once:true});
+      });
       const expire=new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort(error);reject(error);},Math.max(0,deadline-Date.now()));});
       onWait(true);
       const queued=Promise.resolve().then(()=>run(()=>{
+        if(signal?.aborted)return false;
         if(controller.signal.aborted)throw error;
         return save();
       },false,controller.signal));
-      return Promise.race([queued,expire]).finally(()=>{clearTimeout(timer);onWait(false);});
+      return Promise.race(canceled?[queued,expire,canceled]:[queued,expire]).finally(()=>{
+        signal?.removeEventListener("abort",cancel);
+        clearTimeout(timer);onWait(false);
+      });
     };
     return attempt?.then?attempt.then(wait):wait(attempt);
   }

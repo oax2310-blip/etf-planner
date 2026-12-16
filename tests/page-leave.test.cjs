@@ -7,7 +7,7 @@ const source=fs.readFileSync(path.join(__dirname,'../js/page-leave.js'),'utf8');
 const css=fs.readFileSync(path.join(__dirname,'../css/page-leave.css'),'utf8');
 const turn=()=>new Promise(resolve=>setImmediate(resolve));
 const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};};
-function page({popover=true,popoverError,onAssign,storage=new Map(),blockedStore=false,navigation={canGoForward:false}}={}){
+function page({popover=true,popoverError,onAssign,storage=new Map(),blockedStore=false,locks,navigation={canGoForward:false}}={}){
   const listeners={},timers=new Map(),moves=[],errors=[];
   let now=0,id=0;const historyCalls=[],capture={};
   function element(tagName){
@@ -46,7 +46,7 @@ function page({popover=true,popoverError,onAssign,storage=new Map(),blockedStore
   const localStorage={getItem(k){if(blockedStore)throw Error('read denied');return storage.get(k)??null;},
     setItem(k,v){if(blockedStore)throw Error('write denied');storage.set(k,v);},
     removeItem(k){if(blockedStore)throw Error('write denied');storage.delete(k);}};
-  const context=vm.createContext({URL,location,document,history,navigation,localStorage,queueMicrotask,console:{error:error=>errors.push(error)},
+  const context=vm.createContext({URL,location,document,history,navigation,localStorage,queueMicrotask,AbortController,navigator:{locks},console:{error:error=>errors.push(error)},
     addEventListener:(type,fn)=>listeners[type]=fn,
     setTimeout:(fn,ms)=>{if(ms===0)return setImmediate(fn);timers.set(++id,{fn,at:now+ms});return id;},clearTimeout:key=>timers.delete(key)});
   const leave=vm.runInContext(source+'\npageLeave',context);
@@ -67,7 +67,7 @@ function page({popover=true,popoverError,onAssign,storage=new Map(),blockedStore
     const ev={defaultPrevented:false,stopped:false,preventDefault(){this.defaultPrevented=true;},stopImmediatePropagation(){this.stopped=true;},...extra};
     listeners[type]?.(ev);return ev;
   }
-  return {leave,click,moves,timers,advance,body,document,initialFocus,errors,waiting:()=>findWaiting(body),
+  return {leave,click,moves,timers,advance,body,document,initialFocus,errors,context,waiting:()=>findWaiting(body),
     show:(persisted=true)=>listeners.pageshow({persisted}),history,historyCalls,location,capture,dispatch,storage};
 }
 
@@ -674,4 +674,143 @@ test('로컬 저장이 모두 끝날 때만 유효한 완료 요청을 한 번 �
   const cancelImmediate=h.leave.onLocalSavesIdle(()=>seen.push('cancelled while idle'));
   cancelImmediate();await turn();
   assert.deepEqual(seen,['ready']);
+});
+
+test('폐기 가능한 편집 초안의 창만 대기 중 닫을 수 있고 탭 이탈 보호는 유지한다',async()=>{
+  const h=page(), work=deferred();
+  const g=guarded(h,'cashDialog');
+  const release=h.leave.allowDraftClose(g.dlg);
+  const pending=h.leave.trackLocalSave(work.promise);
+  assert.equal(g.notice(),undefined);
+  assert.equal(h.click({target:g.button}).defaultPrevented,false);
+  assert.equal(h.dispatch('cancel',{target:g.dlg}).defaultPrevented,false);
+  assert.equal(h.dispatch('beforeunload').defaultPrevented,true);
+  const second=guarded(h,'planDialog');
+  assert.equal(h.click({target:second.button}).defaultPrevented,true,'다른 편집 창 보호는 그대로');
+  second.dlg.removeAttribute('open');
+  const newer=h.leave.allowDraftClose(g.dlg);
+  release();
+  assert.equal(h.click({target:g.button}).defaultPrevented,false,'옛 요청이 새 요청의 취소를 막지 않는다');
+  newer();
+  assert.equal(h.click({target:g.button}).defaultPrevented,true,'이후 별개 저장에는 원래 보호를 적용한다');
+  work.resolve(true);await pending;
+  assert.equal(h.dispatch('beforeunload').defaultPrevented,false);
+});
+
+test('취소된 편집 초안의 잠금과 이탈 보호만 해제하고 별개 저장·동기화는 보호한다',async()=>{
+  const queue=[];
+  const locks={request(_name,options,callback){
+    if(options.ifAvailable)return Promise.resolve(callback(null));
+    return new Promise((resolve,reject)=>{
+      queue.push({signal:options.signal,finish:()=>resolve(callback({}))});
+      // 일부 구현에서 늦은 잠금 응답이 와도 실제 저장이 실행되지 않아야 한다.
+      options.signal.addEventListener('abort',()=>reject(options.signal.reason),{once:true});
+    });
+  }};
+  const h=page({locks});
+  const trade=vm.runInContext(fs.readFileSync(path.join(__dirname,'../js/trade-storage.js'),'utf8')+'\ntradeStorage',h.context);
+  let saved=0, canceledWrites=0, remote=false;
+  const draft=new AbortController();
+  const first=guarded(h,'cashDialog');
+  const stop=h.leave.allowDraftClose(first.dlg);
+  h.leave.register({syncing:()=>remote});
+  const job=trade.saveWhenReady(()=>{canceledWrites++;return true;},()=>{},draft.signal);
+  await turn();
+  assert.equal(queue.length,1);
+  assert.equal(h.dispatch('beforeunload').defaultPrevented,true);
+  assert.equal(h.click({target:first.button}).defaultPrevented,false);
+  first.dlg.close();draft.abort();stop();
+  assert.equal(await job,false);
+  assert.equal(queue[0].signal.aborted,true);
+  const reopened=guarded(h,'cashDialog');
+  assert.equal(h.click({target:reopened.button}).defaultPrevented,false);
+  assert.equal(h.dispatch('beforeunload').defaultPrevented,false);
+  queue[0].finish();
+  assert.equal(canceledWrites,0);
+
+  const next=trade.saveWhenReady(()=>{saved++;return true;},()=>{});
+  await turn();
+  remote=true;
+  assert.equal(h.click({target:reopened.button}).defaultPrevented,true);
+  assert.equal(h.dispatch('beforeunload').defaultPrevented,true);
+  queue[1].finish();
+  assert.equal(await next,true);
+  assert.equal(saved,1);
+  assert.equal(h.click({target:reopened.button}).defaultPrevented,true,'별개 원격 동기화 보호는 유지한다');
+  remote=false;
+  assert.equal(h.click({target:reopened.button}).defaultPrevented,false);
+  assert.equal(h.dispatch('beforeunload').defaultPrevented,false);
+});
+
+// 실제 창 저장·원장 저장·잠금·이탈 코드를 함께 실행하고 DOM과 잠금만 대신한다.
+function assetDialogHarness({blocked=true,failWrite=false}={}){
+  const queue=[], alerts=[], key='etf-planner-assets-v1';
+  const h=page({locks:{request(_name,options,callback){
+    if(options.ifAvailable)return Promise.resolve(callback(blocked?null:{}));
+    return new Promise((resolve,reject)=>{
+      queue.push({finish:()=>resolve(callback({})),signal:options.signal});
+      options.signal.addEventListener('abort',()=>reject(options.signal.reason),{once:true});
+    });
+  }},storage:new Map([[key,JSON.stringify({version:1,allocation:{groups:[],classes:[],cash:[]}})]])});
+  const g=guarded(h,'cashDialog'),form=h.document.createElement('form');
+  const grid=h.document.createElement('div'),button=h.document.createElement('button'),status=h.document.createElement('p');
+  status.setAttribute('role','status');status.setAttribute('data-asset-save-status','');
+  g.dlg.append(form);
+  form.append(grid,status,button);
+  form.onsubmit=()=>{};
+  form.querySelector=sel=>({'.dialog-grid':grid,'[data-asset-save-status]':status})[sel]??null;
+  form.querySelectorAll=()=>[button];
+  const query=h.document.querySelectorAll;
+  h.document.querySelectorAll=sel=>sel==="dialog[open]"?query(sel):[];
+  h.document.getElementById=id=>id===g.dlg.id?g.dlg:null;
+  const close=g.dlg.close;
+  g.dlg.close=()=>{g.dlg.emit('beforetoggle',{newState:'closed'});close.call(g.dlg);g.dlg.emit('close');};
+  Object.assign(h.context,{form,after:()=>{},alert:message=>alerts.push(message),URLSearchParams});
+  for(const file of ['ma-ladder.js','prices.js','assets-calc.js','money-input.js','trade-storage.js','assets-store.js','assets.js'])
+    vm.runInContext(fs.readFileSync(path.join(__dirname,'../js',file),'utf8'),h.context,{filename:file});
+  if(failWrite){
+    const set=h.context.localStorage.setItem;
+    h.context.localStorage.setItem=(k,v)=>{if(k===key)throw Error('fixture');set(k,v);};
+  }
+  return {...h,...g,form,grid,saveButton:button,status,queue,alerts,
+    read:()=>h.storage.get(key),save:()=>vm.runInContext(`saveAssetDialog(form,"cashDialog",
+      (current,signal,onWait)=>assetStore.saveSectionEdit("allocation",alloc=>{
+        alloc.cash.push({id:"demo",name:"합성",amount:500,currency:"KRW"});return true;
+      },current,signal,onWait),after)`,h.context)};
+}
+
+for(const method of ['click','cancel'])test(`자산 창의 실제 잠금 대기 중 ${method}로 닫으면 이탈 보호를 푼다`,async()=>{
+  const h=assetDialogHarness(),before=h.read(),saving=h.save();
+  await turn();
+  assert.equal(h.queue.length,1);
+  assert.equal(h.grid.inert,true);
+  assert.equal(h.saveButton.disabled,true);
+  assert.equal(h.dispatch('beforeunload').defaultPrevented,true);
+  const event=h.dispatch(method,{target:method==='click'?h.button:h.dlg,cancelable:true,button:0});
+  assert.equal(event.defaultPrevented,false,method);
+  h.dlg.close();
+  await saving;
+  assert.equal(h.queue[0].signal.aborted,true);
+  assert.equal(h.dispatch('beforeunload').defaultPrevented,false);
+  h.queue[0].finish();
+  assert.equal(h.read(),before);
+  assert.deepEqual(h.alerts,[]);
+});
+
+test('실제 자산 창은 잠금을 기다리는 동안에만 상태를 표시하고 모든 결과에서 지운다',async()=>{
+  for(const mode of ['immediate','success','failure','cancel','timeout']){
+    const h=assetDialogHarness({blocked:mode!=='immediate',failWrite:mode==='failure'});
+    const before=h.read(),saving=h.save();await turn();
+    assert.equal(h.status.textContent,mode==='immediate'?'':'저장 대기 중…',mode);
+    if(mode==='success'||mode==='failure')h.queue[0].finish();
+    if(mode==='cancel')h.dlg.close();
+    if(mode==='timeout')await h.advance(30000);
+    await saving;
+    assert.equal(h.status.textContent,'',mode);
+    const saved=mode==='success'||mode==='immediate';
+    assert.equal(h.read()!==before,saved,mode);
+    assert.equal(h.dlg.open,!saved&&mode!=='cancel',mode);
+    assert.equal(h.alerts.length,Number(mode==='failure'||mode==='timeout'),mode);
+    assert.equal(h.dispatch('beforeunload').defaultPrevented,false,mode);
+  }
 });

@@ -9,6 +9,8 @@ const read=file=>fs.readFileSync(path.join(__dirname,'..',file),'utf8');
 // 계산·화면 코드는 assets.html에 실제 등록된 순서로만 읽는다. 저장소는 아래 대역을 쓰며, 빠진 페이지 의존성을 테스트가 대신 주입하지 않는다.
 const exercised=new Set(['js/gold-estimate.js','js/money-input.js','js/ma-ladder.js','js/assets-calc.js','js/member-link.js','js/alloc-link.js','js/assets.js']);
 const source=[...read('assets.html').matchAll(/<script\b[^>]*src="(js\/[^"?]+)\?v=\d+"/g)].map(m=>m[1]).filter(file=>exercised.has(file)).map(read).join('\n;\n');
+const realAssetDependencies=new Set(['js/repo-security.js','js/prices.js','js/futures-holdings.js','js/split-auto.js','js/data-validation.js','js/price-collection.js','js/trade-storage.js','js/records-sync.js','js/linked-records.js','js/split-adjust.js','js/purchase-history.js','js/assets-store.js',...exercised]);
+const realAssetSource=[...read('assets.html').matchAll(/<script\b[^>]*src="(js\/[^"?]+)\?v=\d+"/g)].map(m=>m[1]).filter(file=>realAssetDependencies.has(file)).map(read).join('\n;\n');
 const fixture=()=>({version:1,allocation:{savedAt:'2026-01-01',total:100,cashFx:1200,memo:'가상 메모',classes:[{id:'stock',region:'미국',name:'주식'}],cash:[],groups:[
   {id:'g1',name:'가상 계좌 1',classId:'stock',items:[{id:'a',name:'가상 해외 ETF',ticker:'AAA',shares:2,amount:20,base:50000,target:10,note:'보존',buyPlan:{stages:[{id:'stage',price:40,shares:1,amount:5,done:true}]}}]},
   {id:'g2',name:'가상 계좌 2',classId:'stock',items:[{id:'b',name:'다른 계좌 ETF',ticker:'AAA',shares:3,averagePrice:100,amount:30,base:60000},{id:'missing',name:'평균가 없는 ETF',ticker:'AAA',shares:1},{id:'domestic',name:'가상 국내 ETF',ticker:'111111',shares:4,averagePrice:10000}]}]}});
@@ -25,18 +27,20 @@ test('체결된 매수의 기준 티커 변경 확인 취소는 저장하지 않
     else{assert.equal(JSON.stringify(data),before);assert.deepEqual(h.writes,[]);assert.equal(h.node('itemDialog').open,true);}
   }
 });
-function page(data=fixture(),quotes=quoteFixture()){
+function page(data=fixture(),quotes=quoteFixture(),real=false){
   const nodes=new Map(),storage=new Map(),writes=[],alerts=[],inputListeners=[];let itemButtons=[],groupButtons=[];
   const document={activeElement:null,getElementById:node,querySelector:node,querySelectorAll:sel=>sel==='[data-item]'?itemButtons:sel==='[data-group]'?groupButtons:sel==='dialog [data-close]'?[node('itemCancel')]:[],addEventListener(type,fn){if(type==='input')inputListeners.push(fn);}};
   function node(id){
     if(nodes.has(id))return nodes.get(id);
-    let html='',value='';const attrs=new Map();
+    let html='',value='';const attrs=new Map(),listeners=new Map();
     const n={id,dataset:{},hidden:false,open:false,textContent:'',style:{},classList:{toggle(){},contains(){return false;}},tagName:'DIV',
-      querySelector:sel=>node(`${id}:${sel}`),querySelectorAll:()=>[],setAttribute:(k,v)=>attrs.set(k,String(v)),getAttribute:k=>attrs.get(k),
+      querySelector:sel=>node(`${id}:${sel}`),querySelectorAll:sel=>real&&id.endsWith('Form')&&sel==='.dialog-foot button:not([data-close])'?[node(id.slice(0,-4)+'Delete'),node(id+':submit')]:[],
+      addEventListener(type,fn){(listeners.get(type)||listeners.set(type,new Set()).get(type)).add(fn);},
+      removeEventListener(type,fn){listeners.get(type)?.delete(fn);},setAttribute:(k,v)=>attrs.set(k,String(v)),getAttribute:k=>attrs.get(k),
       matches:selector=>selector==='input[data-money]'&&attrs.has('data-money'),setSelectionRange(start,end){n.selectionStart=start;n.selectionEnd=end;},
       setCustomValidity(message){n.validationMessage=message;n.validity={valid:!message};},checkValidity:()=>!n.validationMessage,reportValidity(){n.reported=true;},
       focus(){document.activeElement=n;},blur(){if(document.activeElement===n)document.activeElement=null;},
-      showModal(){n.open=true;},close(){n.open=false;document.activeElement=null;},closest:sel=>sel==='dialog'?node('itemDialog'):null,
+      showModal(){n.open=true;},close(){for(const fn of listeners.get('beforetoggle')||[])fn({type:'beforetoggle',newState:'closed'});n.open=false;document.activeElement=null;for(const fn of listeners.get('close')||[])fn({type:'close'});},closest:sel=>sel==='dialog'?node('itemDialog'):null,
       click(){return n.onclick?.();}};
     Object.defineProperty(n,'value',{get:()=>value,set:v=>{value=String(v);}});
     Object.defineProperty(n,'innerHTML',{get:()=>html,set:v=>{
@@ -67,13 +71,25 @@ function page(data=fixture(),quotes=quoteFixture()){
   node('averagePriceInput').setAttribute('data-money','');
   for(const [,key,value] of averageTag.matchAll(/(data-money-(?:min|max|step))="([^"]*)"/g))node('averagePriceInput').setAttribute(key,value);
   form.checkValidity=()=>Object.values(form.elements).every(input=>input.checkValidity());
-  const store={doc:data,prices:quotes,absorbLocal(){},saveSection(section){writes.push(section);storage.set('etf-planner-assets-v1',JSON.stringify(store.doc));}};
-  const ctx=vm.createContext({document,assetStore:store,URLSearchParams,crypto:require('node:crypto').webcrypto,localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,String(v))},
-    addEventListener(){},setTimeout:fn=>{fn();return 1;},confirm:()=>true,alert:message=>alerts.push(message)});
-  vm.runInContext(source,ctx);ctx.openTab('alloc');
+  let store={doc:data,prices:quotes,absorbLocal(){},saveSectionEdit(section,edit,current){if(!current()||!edit(this.doc[section]))return false;this.saveSection(section);return true;},saveGroupSectionEdit(id,{automatic},apply,current){return !!(current()&&apply(this.doc.allocation,new Set(automatic)));},saveSection(section){writes.push(section);storage.set('etf-planner-assets-v1',JSON.stringify(store.doc));return true;}};
+  const assetKey='etf-planner-assets-v1';
+  let failWrite=false, held=null;const waitSignals=[];
+  const holdLock=()=>{
+    let unlock;held=new Promise(resolve=>{unlock=resolve;});
+    return ()=>{held=null;unlock();};
+  };
+  if(real)storage.set(assetKey,JSON.stringify(data));
+  const ctx=vm.createContext({document,...(real?{}:{assetStore:store}),URLSearchParams,crypto:require('node:crypto').webcrypto,localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>{if(k===assetKey&&failWrite)throw Error('synthetic quota');storage.set(k,String(v));},removeItem:k=>storage.delete(k)},
+    navigator:{onLine:false,locks:{request(name,options,callback){
+      if(held&&options.ifAvailable)return Promise.resolve(callback(null));
+      if(held&&options.signal)waitSignals.push(options.signal);
+      return (held??Promise.resolve()).then(()=>callback({name}));
+    }}},AbortController,
+    addEventListener(){},clearTimeout(){},setTimeout:real?()=>1:fn=>{fn();return 1;},confirm:()=>true,alert:message=>alerts.push(message)});
+  vm.runInContext(real?realAssetSource:source,ctx);if(real)store=vm.runInContext('assetStore',ctx);ctx.openTab('alloc');
   const html=()=>node('allocView').innerHTML;
   const row=id=>{const start=html().indexOf(`data-alloc-item="${id}"`);assert.ok(start>=0,`종목 줄 ${id}`);const rest=html().slice(start),end=rest.search(/class="asset-row|class="group-foot"/);return end<0?rest:rest.slice(0,end);};
-  return {ctx,data,store,node,html,row,writes,alerts,storage,input:node('averagePriceInput'),
+  return {ctx,data,store,node,html,row,writes,alerts,storage,holdLock,waitSignals,failWrite:flag=>{failWrite=flag;},input:node('averagePriceInput'),
     replaceDoc(next){store.doc=next;vm.runInContext('doc=assetStore.doc;render()',ctx);},
     saved(){return JSON.parse(storage.get('etf-planner-assets-v1'));},
     type(input,value){input.value=value;input.selectionStart=input.selectionEnd=value.length;inputListeners.forEach(fn=>fn({target:input}));input.oninput?.();},
@@ -1976,7 +1992,7 @@ test('평균매수가 수정은 숨긴 금액·평가기준과 같은 ETF의 기
   data.allocation.trades={'buy:a:stage':{at:'2026-01-01',items:[{id:'a',amount:5}]}};
   const before=JSON.parse(JSON.stringify(data)),h=page(data);h.open('a');h.edit('10000');h.submit();
   before.allocation.groups[0].items[0].averagePrice=10000;
-  assert.deepEqual(data,before,'금액만으로 보유하던 기존 종목도 평균매수가 외 필드는 그대로');
+  assert.deepEqual(JSON.parse(JSON.stringify(data)),before,'금액만으로 보유하던 기존 종목도 평균매수가 외 필드는 그대로');
   assert.deepEqual(h.writes,['allocation']);assert.equal(h.node('itemDialog').open,false);
 });
 
@@ -2001,7 +2017,7 @@ test('평균매수가 편집 중 갱신된 보유 수량은 사용자가 수량�
   data.allocation.groups[0].items[0].shares=5;
   data.allocation.trades={'buy:a:new':{at:'2026-01-03',items:[{id:'a',shares:3}]}};
   const before=JSON.parse(JSON.stringify(data));h.submit();before.allocation.groups[0].items[0].averagePrice=50;
-  assert.deepEqual(data,before,'평균매수가만 저장하면서 새 체결 수량·기록을 되돌리지 않음');
+  assert.deepEqual(JSON.parse(JSON.stringify(data)),before,'평균매수가만 저장하면서 새 체결 수량·기록을 되돌리지 않음');
   assert.deepEqual(h.writes,['allocation']);
 });
 
@@ -2025,7 +2041,7 @@ test('동기화가 수정 중 기록 객체를 교체해도 최신 보유 기록
   const latest=JSON.parse(JSON.stringify(h.data));latest.allocation.groups[0].items[0].shares=7;latest.allocation.groups[0].items[0].note='가상 동기화 메모';
   h.store.doc=latest;vm.runInContext('doc=assetStore.doc;render()',h.ctx);
   const before=JSON.parse(JSON.stringify(latest));h.submit();before.allocation.groups[0].items[0].averagePrice=50;
-  assert.deepEqual(latest,before);assert.deepEqual(JSON.parse(h.storage.get('etf-planner-assets-v1')),before);
+  assert.deepEqual(JSON.parse(JSON.stringify(latest)),before);assert.deepEqual(JSON.parse(h.storage.get('etf-planner-assets-v1')),before);
   assert.equal(h.data.allocation.groups[0].items[0].averagePrice,undefined,'교체 전 객체를 고치지 않음');
   assert.deepEqual(h.writes,['allocation']);
 });
@@ -2329,3 +2345,76 @@ test('객체나 배열이 체결 시각으로 저장된 옛 자산도 종목 수
   assert.equal(JSON.stringify(data),before);
   assert.deepEqual(h.writes,[]);
 });
+
+const tick=()=>new Promise(setImmediate);
+const dialogFixture=()=>{
+  const data=allocationTabFixture();
+  delete data.allocation.groups[0].items[0].buyPlan;
+  return page(data,quoteFixture(),true);
+};
+const dialogCategories=allocationDialogs.filter(({key})=>key!=='group');
+for(const {key,label,id,open,records} of dialogCategories)for(const deleting of [false,true]){
+  test('실제 기기 저장: '+label+' '+(deleting?'삭제':'수정')+' 실패 뒤 열린 창의 같은 입력으로 재시도',async()=>{
+    const h=dialogFixture();open(h,id);
+    const form=h.node(key+'Form'),dialog=h.node(key+'Dialog'),draft='합성 변경 이름';
+    form.name.value=draft;
+    const act=()=>deleting?h.node(key+'Delete').click():saveForm(form);
+    const before=JSON.stringify(h.saved()), visibleBefore=h.html();
+    const release=h.holdLock();h.failWrite(true);
+    try{
+      act();await tick();
+      assert.equal(JSON.stringify(h.saved()),before);
+      assert.equal(dialog.open,true);
+      assert.equal(form.inert??false,false,'닫기까지 form 전체를 비활성화하지 않음');
+      assert.equal(form.querySelector('.dialog-grid').inert,true);
+      assert.equal(h.node(key+'Delete').disabled,true);
+      assert.equal(h.node(key+'Form:submit').disabled,true);
+    }finally{release();await tick();h.failWrite(false);}
+    assert.equal(h.store.localSaveFailed,true);
+    assert.equal(JSON.stringify(h.saved()),before);
+    assert.equal(h.html(),visibleBefore);
+    assert.equal(form.name.value,draft);
+    assert.equal(form.querySelector('.dialog-grid').inert,false);
+    assert.equal(h.node(key+'Delete').disabled,false);
+    assert.equal(h.node(key+'Form:submit').disabled,false);
+    assert.equal(dialog.open,true);
+    assert.ok(h.alerts.length>=1);
+    act();await tick();
+    assert.equal(h.store.localSaveFailed,false);
+    const saved=records(h.saved().allocation).find(row=>row.id===id);
+    assert.equal(saved?.name,deleting?undefined:draft);
+    assert.equal(dialog.open,false);
+  });
+}
+
+for(const cause of ['저장소 변경','다른 탭 기록 변경','닫고 다시 열기']){
+  test('실제 기기 저장: 잠금 대기 중 '+cause+' 뒤 이전 요청을 기록하지 않는다',async()=>{
+    const h=dialogFixture(),{key,id,open,records}=dialogCategories.find(row=>row.key==='cash');
+    const form=h.node(key+'Form'),dialog=h.node(key+'Dialog'),draft='합성 이전 이름';
+    open(h,id);form.name.value=draft;
+    const before=JSON.stringify(h.saved()), release=h.holdLock();
+    try{
+      saveForm(form);await tick();
+      if(cause==='저장소 변경'){
+        h.storage.set('etf-planner-data-repo','example/private-data');
+        h.storage.set('etf-planner-github-token','synthetic-token');
+      }else if(cause==='다른 탭 기록 변경'){
+        h.storage.set('etf-planner-assets-v1',JSON.stringify(otherTabSave(h.saved())));
+      }else{
+        assert.equal(h.waitSignals.at(-1)?.aborted,false,'실제 대기 요청의 신호를 확인한다');
+        dialog.close();open(h,id);form.name.value='합성 새 입력';
+        assert.equal(h.waitSignals.at(-1).aborted,true,'이전 초안의 잠금을 다시 열기 전에 취소한다');
+      }
+      assert.equal(dialog.open,true);
+    }finally{release();await tick();}
+    assert.equal(records(h.saved().allocation).find(row=>row.id===id).name,'가상 현금');
+    assert.equal(dialog.open,true);
+    if(cause==='다른 탭 기록 변경')assert.equal(h.saved().ledger.years[0].months[0].pnl,999);
+    else assert.equal(JSON.stringify(h.saved()),before);
+    assert.equal(form.name.value,cause==='닫고 다시 열기'?'합성 새 입력':draft);
+    if(cause==='닫고 다시 열기')assert.deepEqual(h.alerts,[]);
+    saveForm(form);await tick();
+    assert.equal(records(h.saved().allocation).find(row=>row.id===id).name,cause==='닫고 다시 열기'?'합성 새 입력':draft);
+    assert.equal(dialog.open,false);
+  });
+}

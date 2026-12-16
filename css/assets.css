@@ -1,4 +1,7 @@
 /* 자산 현황 전용 스타일. 공통 토큰·레이아웃 규칙은 app.css, 작업 규칙은 AGENTS.md. */
+.asset-save-status{margin:0;color:var(--text-2);font-size:12.5px;line-height:1.6}
+.asset-save-status:not(:empty){margin-top:12px}
+.asset-save-status:not(:empty)+.dialog-foot{margin-top:8px}
 .assets-page .neg{color:var(--danger)}
 /* 맨 위 요약(js/assets.js renderAlloc, 투자구성·자산 배분 공통): 기준 총자산(수정) · 지역 구성 막대 · 합계·시세·환율 안내.
    지역 색은 지역에 고정한 8색(밝은·어두운 화면을 각각 고른 값): 1 파랑 · 2 주황 · 3 청록 · 4 보라 · 5 하늘 · 6 진보라 · 7 노랑 · 8 분홍. 칸 안 글자는 대비가 더 큰 쪽(먹색 --region-ink, 밝은 화면의 6번만 흰색).
