@@ -741,3 +741,76 @@ test('취소된 편집 초안의 잠금과 이탈 보호만 해제하고 별개 
   assert.equal(h.click({target:reopened.button}).defaultPrevented,false);
   assert.equal(h.dispatch('beforeunload').defaultPrevented,false);
 });
+
+// 실제 창 저장·원장 저장·잠금·이탈 코드를 함께 실행하고 DOM과 잠금만 대신한다.
+function assetDialogHarness({blocked=true,failWrite=false}={}){
+  const queue=[], alerts=[], key='etf-planner-assets-v1';
+  const h=page({locks:{request(_name,options,callback){
+    if(options.ifAvailable)return Promise.resolve(callback(blocked?null:{}));
+    return new Promise((resolve,reject)=>{
+      queue.push({finish:()=>resolve(callback({})),signal:options.signal});
+      options.signal.addEventListener('abort',()=>reject(options.signal.reason),{once:true});
+    });
+  }},storage:new Map([[key,JSON.stringify({version:1,allocation:{groups:[],classes:[],cash:[]}})]])});
+  const g=guarded(h,'cashDialog'),form=h.document.createElement('form');
+  const grid=h.document.createElement('div'),button=h.document.createElement('button'),status=h.document.createElement('p');
+  status.setAttribute('role','status');status.setAttribute('data-asset-save-status','');
+  g.dlg.append(form);
+  form.append(grid,status,button);
+  form.onsubmit=()=>{};
+  form.querySelector=sel=>({'.dialog-grid':grid,'[data-asset-save-status]':status})[sel]??null;
+  form.querySelectorAll=()=>[button];
+  const query=h.document.querySelectorAll;
+  h.document.querySelectorAll=sel=>sel==="dialog[open]"?query(sel):[];
+  h.document.getElementById=id=>id===g.dlg.id?g.dlg:null;
+  const close=g.dlg.close;
+  g.dlg.close=()=>{g.dlg.emit('beforetoggle',{newState:'closed'});close.call(g.dlg);g.dlg.emit('close');};
+  Object.assign(h.context,{form,after:()=>{},alert:message=>alerts.push(message),URLSearchParams});
+  for(const file of ['ma-ladder.js','prices.js','assets-calc.js','money-input.js','trade-storage.js','assets-store.js','assets.js'])
+    vm.runInContext(fs.readFileSync(path.join(__dirname,'../js',file),'utf8'),h.context,{filename:file});
+  if(failWrite){
+    const set=h.context.localStorage.setItem;
+    h.context.localStorage.setItem=(k,v)=>{if(k===key)throw Error('fixture');set(k,v);};
+  }
+  return {...h,...g,form,grid,saveButton:button,status,queue,alerts,
+    read:()=>h.storage.get(key),save:()=>vm.runInContext(`saveAssetDialog(form,"cashDialog",
+      (current,signal,onWait)=>assetStore.saveSectionEdit("allocation",alloc=>{
+        alloc.cash.push({id:"demo",name:"합성",amount:500,currency:"KRW"});return true;
+      },current,signal,onWait),after)`,h.context)};
+}
+
+for(const method of ['click','cancel'])test(`자산 창의 실제 잠금 대기 중 ${method}로 닫으면 이탈 보호를 푼다`,async()=>{
+  const h=assetDialogHarness(),before=h.read(),saving=h.save();
+  await turn();
+  assert.equal(h.queue.length,1);
+  assert.equal(h.grid.inert,true);
+  assert.equal(h.saveButton.disabled,true);
+  assert.equal(h.dispatch('beforeunload').defaultPrevented,true);
+  const event=h.dispatch(method,{target:method==='click'?h.button:h.dlg,cancelable:true,button:0});
+  assert.equal(event.defaultPrevented,false,method);
+  h.dlg.close();
+  await saving;
+  assert.equal(h.queue[0].signal.aborted,true);
+  assert.equal(h.dispatch('beforeunload').defaultPrevented,false);
+  h.queue[0].finish();
+  assert.equal(h.read(),before);
+  assert.deepEqual(h.alerts,[]);
+});
+
+test('실제 자산 창은 잠금을 기다리는 동안에만 상태를 표시하고 모든 결과에서 지운다',async()=>{
+  for(const mode of ['immediate','success','failure','cancel','timeout']){
+    const h=assetDialogHarness({blocked:mode!=='immediate',failWrite:mode==='failure'});
+    const before=h.read(),saving=h.save();await turn();
+    assert.equal(h.status.textContent,mode==='immediate'?'':'저장 대기 중…',mode);
+    if(mode==='success'||mode==='failure')h.queue[0].finish();
+    if(mode==='cancel')h.dlg.close();
+    if(mode==='timeout')await h.advance(30000);
+    await saving;
+    assert.equal(h.status.textContent,'',mode);
+    const saved=mode==='success'||mode==='immediate';
+    assert.equal(h.read()!==before,saved,mode);
+    assert.equal(h.dlg.open,!saved&&mode!=='cancel',mode);
+    assert.equal(h.alerts.length,Number(mode==='failure'||mode==='timeout'),mode);
+    assert.equal(h.dispatch('beforeunload').defaultPrevented,false,mode);
+  }
+});

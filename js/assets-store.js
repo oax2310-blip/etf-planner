@@ -94,13 +94,13 @@ function saveAllocationTrade(change,{onWait=()=>{},onDeferred=()=>{},signal}={})
 }
 // 편집 창을 닫기 전에는 입력을 격리된 초안에만 적용한다. 잠금 대기나 쓰기 실패는
 // 조회 중인 구역과 저장본을 모두 보존하고, 저장 성공 때만 목표·원장 보정을 함께 확정한다.
-function saveSectionEdit(section,edit,isCurrent,signal){
+function saveSectionEdit(section,edit,isCurrent,signal,onWait){
   const cfg=assetConfig();
-  return saveAllocationTrade(()=>isCurrent()&&(cfg?sameConfig(cfg):!assetConfig())&&edit(doc[section])&&saveSectionNow(section),{signal});
+  return saveAllocationTrade(()=>isCurrent()&&(cfg?sameConfig(cfg):!assetConfig())&&edit(doc[section])&&saveSectionNow(section),{signal,onWait});
 }
 // 명시 삭제는 원격에서 쓰는 소분류가 아니어야 한다. 빈 설정 자동 정리는 선택 사항으로,
 // 원격 확인에 성공한 이름만 정리하고 나머지 그룹 편집은 기기에 저장한다.
-async function saveGroupSectionEdit(groupId,{explicit,automatic},apply,isCurrent,signal){
+async function saveGroupSectionEdit(groupId,{explicit,automatic},apply,isCurrent,signal,onWait){
   const expected=JSON.stringify(doc.allocation), cfg=assetConfig(), stamp=cfg?recordsSync.stamp():null;
   let safeAuto=cfg?new Set():new Set(automatic);
   const stillCurrent=()=>{
@@ -132,7 +132,7 @@ async function saveGroupSectionEdit(groupId,{explicit,automatic},apply,isCurrent
     const group=doc.allocation?.groups.find(g=>g.id===groupId);
     if(!group||group.items.some(it=>explicit.includes(it.section)||safeAuto.has(it.section)))return false;
     return apply(doc.allocation,safeAuto);
-  },{signal});
+  },{signal,onWait});
 }
 function afterAllocationSave(show){
   if(tradeDraft?.notices)tradeDraft.notices.push(show);

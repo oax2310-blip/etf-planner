@@ -669,6 +669,7 @@ function saveAssetDialog(form,dialogId,persist,after=render){
   if(assetDialogWrites.has(form))return;
   const dialog=dlg(dialogId), submit=form.onsubmit, request=new AbortController();
   const grid=form.querySelector?.(".dialog-grid"), previousInert=grid?.inert;
+  const status=form.querySelector?.("[data-asset-save-status]");
   const actions=[...(form.querySelectorAll?.(".dialog-foot button:not([data-close])")||[])].filter(button=>!button.disabled);
   let allowClose;
   const cancel=event=>{
@@ -678,6 +679,7 @@ function saveAssetDialog(form,dialogId,persist,after=render){
     if(assetDialogWrites.get(form)!==reset)return;
     assetDialogWrites.delete(form);
     request.abort();
+    if(status)status.textContent="";
     if(grid)grid.inert=!!previousInert;
     actions.forEach(button=>{button.disabled=false;});
     dialog.removeEventListener?.("beforetoggle",cancel);
@@ -685,6 +687,7 @@ function saveAssetDialog(form,dialogId,persist,after=render){
     allowClose?.();
   };
   const isCurrent=()=>assetDialogWrites.get(form)===reset&&dialog.open&&form.onsubmit===submit;
+  const onWait=waiting=>{if(status&&isCurrent())status.textContent=waiting?"저장 대기 중…":"";};
   assetDialogWrites.set(form,reset);
   if(grid)grid.inert=true;
   actions.forEach(button=>{button.disabled=true;});
@@ -703,12 +706,12 @@ function saveAssetDialog(form,dialogId,persist,after=render){
     after();
   };
   let saved;
-  try{saved=persist(isCurrent,request.signal);}catch(error){try{fail(error);}finally{reset();}return;}
+  try{saved=persist(isCurrent,request.signal,onWait);}catch(error){try{fail(error);}finally{reset();}return;}
   if(saved?.then)return saved.then(settle,fail).finally(reset);
   try{settle(saved);}finally{reset();}
 }
 function saveAllocationDialog(form,dialogId,edit){
-  return saveAssetDialog(form,dialogId,(isCurrent,signal)=>assetStore.saveSectionEdit("allocation",edit,isCurrent,signal));
+  return saveAssetDialog(form,dialogId,(isCurrent,signal,onWait)=>assetStore.saveSectionEdit("allocation",edit,isCurrent,signal,onWait));
 }
 const setNum = (obj, key, v) => { const n=numIn(v); if(n===null) delete obj[key]; else obj[key]=n; };
 const setText = (obj, key, v) => { const t=String(v??"").trim(); if(t) obj[key]=t; else delete obj[key]; };
@@ -1177,8 +1180,8 @@ function openGroup(id){
     };
     if(!(explicit.length||automatic.length))return saveAllocationDialog(f,"groupDialog",apply);
     // 원격 확인과 기기 저장에 성공하기 전에는 삭제·일반 편집 모두 미확정이다.
-    return saveAssetDialog(f,"groupDialog",(isCurrent,signal)=>assetStore.saveGroupSectionEdit(id,{explicit,automatic},
-      (allocation,safeAuto)=>apply(allocation,safeAuto)&&saveSection("allocation"),isCurrent,signal));
+    return saveAssetDialog(f,"groupDialog",(isCurrent,signal,onWait)=>assetStore.saveGroupSectionEdit(id,{explicit,automatic},
+      (allocation,safeAuto)=>apply(allocation,safeAuto)&&saveSection("allocation"),isCurrent,signal,onWait));
   };
   dlg("groupDialog").showModal();
 }

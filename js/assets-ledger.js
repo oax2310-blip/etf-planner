@@ -418,7 +418,7 @@ function openMonth(y, n){
   f.pnl.oninput=()=>{manualPnl=f.pnl.value;};
   el("addPnlEntry").onclick=()=>{extra.push({broker:""});draw();el("pnlEntryRows").querySelector(`[data-pnl-entry="${extra.length-1}"][data-k="broker"]`).focus();};
   draw();
-  const saveMonth=edit=>saveAssetDialog(f,"monthDialog",(isCurrent,signal)=>assetStore.saveSectionEdit("ledger",edit,isCurrent,signal));
+  const saveMonth=edit=>saveAssetDialog(f,"monthDialog",(isCurrent,signal,onWait)=>assetStore.saveSectionEdit("ledger",edit,isCurrent,signal,onWait));
   el("monthClear").onclick=()=>{
     if(assetDialogWrites.has(f))return;
     if(!confirm(`${y.year}년 ${n}월 기록을 지울까요?`))return;
@@ -478,7 +478,7 @@ function openYear(y){
     all("[data-acc-name]").forEach(x=>x.oninput=()=>{rows[Number(x.dataset.accName)].name=x.value;});
     all("[data-acc-del]").forEach(x=>x.onclick=()=>{const r=rows[Number(x.dataset.accDel)];if(r.from!==null&&y.months.some(m=>finite(m.balances?.[r.from])!==null)&&!confirm(`'${r.name}' 계좌를 지우면 이 해의 그 계좌 잔액도 지워집니다. 계속할까요?`))return;rows.splice(Number(x.dataset.accDel),1);draw();}); };
   draw(); el("addAccount").onclick=()=>{ rows.push({from:null,name:""}); draw(); el("accountRows").querySelector(`[data-acc-name="${rows.length-1}"]`)?.focus(); };
-  const saveYear=(edit,after)=>saveAssetDialog(f,"yearDialog",(isCurrent,signal)=>assetStore.saveSectionEdit("ledger",edit,isCurrent,signal),after);
+  const saveYear=(edit,after)=>saveAssetDialog(f,"yearDialog",(isCurrent,signal,onWait)=>assetStore.saveSectionEdit("ledger",edit,isCurrent,signal,onWait),after);
   el("yearDelete").onclick=()=>{
     if(assetDialogWrites.has(f))return;
     if(!confirm(`${y.year}년 손익 기록을 모두 지울까요?`))return;
