@@ -281,7 +281,7 @@ function ledgerYearForWrite(opened, checkAccounts=false){
 document.addEventListener("scroll",()=>all(".ledger-tip").forEach(p=>{if(p.matches(":popover-open"))p.hidePopover();}),{capture:true,passive:true});
 function openMonth(y, n){
   const f=el("monthForm"), months=ledgerMonths(y), m=months.get(n)||{m:n}, bal=m.balances||[], accounts=ledgerAccounts(y);
-  f.inert=false;
+  clearAssetDialogWrite(f);
   const supportsPopover=typeof HTMLElement!=="undefined"&&Object.prototype.hasOwnProperty.call(HTMLElement.prototype,"popover");
   const rpHint="영웅문 해외 잔고의 원화추정자산을 넣고, RP는 ‘RP (달러)’ 칸에 달러로 따로 넣습니다. RP는 배당처럼 125개월 평균 환율로 원화 환산합니다.";
   // 저장한 달러 RP는 기록한 환율을 유지하고(금액을 고쳐도 같음), 새 RP와 평균선 갱신 뒤에는 현재 125개월선을 쓴다.
@@ -420,6 +420,7 @@ function openMonth(y, n){
   draw();
   const saveMonth=edit=>saveAssetDialog(f,"monthDialog",isCurrent=>assetStore.saveSectionEdit("ledger",edit,isCurrent));
   el("monthClear").onclick=()=>{
+    if(assetDialogWrites.has(f))return;
     if(!confirm(`${y.year}년 ${n}월 기록을 지울까요?`))return;
     if(!ledgerYearForWrite(y))return;
     return saveMonth(ledger=>{
@@ -429,7 +430,7 @@ function openMonth(y, n){
     });
   };
   f.onsubmit=e=>{
-    e.preventDefault();
+    e.preventDefault();if(assetDialogWrites.has(f))return;
     if(!ledgerYearForWrite(y,true))return;
     update();updateBalances();if(!f.reportValidity())return;if(finite(fixed[4].amount)&&!dividendFx){alert("원·달러 125개월 평균선을 먼저 불러와 주세요.");return;}
     if(accounts.some(({index})=>{const p=rpParts(index);return p.usd!==null&&p.won===null;})){alert("RP를 원화로 환산하려면 원·달러 125개월 평균선을 먼저 불러와 주세요.");return;}
@@ -465,7 +466,7 @@ function openMonth(y, n){
   dlg("monthDialog").showModal();
 }
 function openYear(y){
-  const f=el("yearForm"); f.inert=false; el("yearTitle").textContent=`${y.year}년 설정`;
+  const f=el("yearForm"); clearAssetDialogWrite(f); el("yearTitle").textContent=`${y.year}년 설정`;
   f.futures.value=moneyInputText(y.futures); f.futures.setCustomValidity(""); f.note.value=y.note||"";
   // 월별 선물·옵션(월 입력 창)과 달을 모르는 연 합계(이 칸)는 함께 더한다(assets-calc.js yearSummary).
   const monthly=[...ledgerMonths(y).values()].filter(m=>finite(m.futures)!==null);
@@ -479,6 +480,7 @@ function openYear(y){
   draw(); el("addAccount").onclick=()=>{ rows.push({from:null,name:""}); draw(); el("accountRows").querySelector(`[data-acc-name="${rows.length-1}"]`)?.focus(); };
   const saveYear=(edit,after)=>saveAssetDialog(f,"yearDialog",isCurrent=>assetStore.saveSectionEdit("ledger",edit,isCurrent),after);
   el("yearDelete").onclick=()=>{
+    if(assetDialogWrites.has(f))return;
     if(!confirm(`${y.year}년 손익 기록을 모두 지울까요?`))return;
     if(!ledgerYearForWrite(y))return;
     return saveYear(ledger=>{
@@ -488,7 +490,7 @@ function openYear(y){
     },()=>{setUi({year:null});render();});
   };
   f.onsubmit=e=>{
-    e.preventDefault();if(!f.reportValidity())return;
+    e.preventDefault();if(assetDialogWrites.has(f))return;if(!f.reportValidity())return;
     const current=ledgerYearForWrite(y,true);if(!current)return;
     const futures=f.futures.value, note=f.note.value;
     const kept=[...rows.filter(r=>r.name.trim()),...hidden].map(r=>({from:r.from,name:r.name.trim()}));

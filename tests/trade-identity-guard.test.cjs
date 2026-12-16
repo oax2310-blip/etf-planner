@@ -9956,8 +9956,7 @@ function subsectionEditPage({connected=true,online=true,occupied,fail,beforeRepl
     const write=storage.setItem;
     if(failStorage)storage.setItem=(k,v)=>{if(k===assetTradeKey)throw Error('local fixture');return write(k,v);};
     try{
-      form.dispatch('submit');
-      await eventually(()=>!form.inert);
+      await form.onsubmit({preventDefault(){}});
     }finally{storage.setItem=write;}
     assert.equal(server.published.length,0,'원격 확인은 쓰기가 아니다');
     assert.ok(requests.every(method=>method==='GET'));
@@ -10138,7 +10137,8 @@ test('일반 그룹 저장 잠금 대기 중 발생한 기록·연결 변경이�
     let release;
     const locked=h.storage.locks.request(journalTradeKey,{},()=>new Promise(resolve=>{release=resolve;}));
     const submit=h.submit();
-    assert.equal(h.form.inert,true,mode);
+    assert.notEqual(h.form.inert,true,"닫기와 취소가 든 폼 전체는 잠그지 않는다");
+    assert.equal(h.form.querySelector(".dialog-grid").inert,true,mode);
     if(mode==='records'){
       const latest=JSON.parse(h.storage.getItem(assetTradeKey));
       subsectionGroup([null,latest]).note='다른 탭';

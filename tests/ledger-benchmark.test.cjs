@@ -473,7 +473,7 @@ for(const [action,form,run] of [
   assert.equal(h.node(`${form}Dialog`).open,true);
   assert.equal(JSON.stringify(h.store.doc),before);
   assert.equal(h.stored(),stored);
-  assert.equal(h.node(`${form}Form`).inert,false);
+  assert.equal(h.node(`${form}Form`).querySelector(".dialog-grid").inert,false);
   assert.equal(form==='month'?h.node('monthForm').pnl.value:h.node('yearForm').note.value,form==='month'?'111':'가상 메모');
   assert.equal(h.alerts.length,1);
   h.setFail(false);run(h);
@@ -495,16 +495,16 @@ test('월 입력은 잠금 대기 중 원본을 유지하고, 창을 닫은 옛 
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(typeof enter,'function');
   assert.equal(h.node('monthDialog').open,true);
-  assert.equal(h.node('monthForm').inert,true);
+  assert.equal(h.node('monthForm').querySelector('.dialog-grid').inert,true);
   assert.equal(JSON.stringify(h.store.doc),before);
   assert.equal(h.stored(),stored);
   h.node('monthDialog').close();
   h.openMonth(1);h.input('pnl','222');
-  assert.equal(h.node('monthForm').inert,false,'잠금 대기 중 창을 다시 열면 새 입력을 막지 않는다');
+  assert.equal(h.node('monthForm').querySelector('.dialog-grid').inert,false,'잠금 대기 중 창을 다시 열면 새 입력을 막지 않는다');
   enter();await pending;
   assert.equal(h.node('monthDialog').open,true,'이전 저장 요청이 새 창을 닫지 않는다');
   assert.equal(h.node('monthForm').pnl.value,'222');
-  assert.equal(h.node('monthForm').inert,false);
+  assert.equal(h.node('monthForm').querySelector('.dialog-grid').inert,false);
   assert.equal(JSON.stringify(h.store.doc),before);
   assert.equal(h.stored(),stored);
   assert.deepEqual(h.saves,[]);

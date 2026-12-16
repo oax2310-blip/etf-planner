@@ -675,3 +675,24 @@ test('로컬 저장이 모두 끝날 때만 유효한 완료 요청을 한 번 �
   cancelImmediate();await turn();
   assert.deepEqual(seen,['ready']);
 });
+
+test('폐기 가능한 편집 초안의 창만 대기 중 닫을 수 있고 탭 이탈 보호는 유지한다',async()=>{
+  const h=page(), work=deferred();
+  const g=guarded(h,'cashDialog');
+  const release=h.leave.allowDraftClose(g.dlg);
+  const pending=h.leave.trackLocalSave(work.promise);
+  assert.equal(g.notice(),undefined);
+  assert.equal(h.click({target:g.button}).defaultPrevented,false);
+  assert.equal(h.dispatch('cancel',{target:g.dlg}).defaultPrevented,false);
+  assert.equal(h.dispatch('beforeunload').defaultPrevented,true);
+  const second=guarded(h,'planDialog');
+  assert.equal(h.click({target:second.button}).defaultPrevented,true,'다른 편집 창 보호는 그대로');
+  second.dlg.removeAttribute('open');
+  const newer=h.leave.allowDraftClose(g.dlg);
+  release();
+  assert.equal(h.click({target:g.button}).defaultPrevented,false,'옛 요청이 새 요청의 취소를 막지 않는다');
+  newer();
+  assert.equal(h.click({target:g.button}).defaultPrevented,true,'이후 별개 저장에는 원래 보호를 적용한다');
+  work.resolve(true);await pending;
+  assert.equal(h.dispatch('beforeunload').defaultPrevented,false);
+});

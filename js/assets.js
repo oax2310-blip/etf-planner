@@ -662,13 +662,34 @@ function renderAlloc(tab="alloc"){
 function findItem(id){ for(const g of doc.allocation?.groups||[]){ const it=g.items.find(x=>x.id===id); if(it) return {g,it}; } return null; }
 const dlg = id => el(id);
 all("dialog [data-close]").forEach(b=>b.onclick=()=>b.closest("dialog").close());
-// 입력은 창에 남겨 두고, 실제 기기 쓰기가 끝났을 때만 창을 닫는다.
+const assetDialogWrites=new WeakMap();
+const clearAssetDialogWrite=form=>assetDialogWrites.get(form)?.();
+// 저장 대기 중에는 편집 영역과 쓰기 버튼만 잠근다. 닫기·취소는 초안을 폐기한다.
 function saveAssetDialog(form,dialogId,persist,after=render){
-  if(form.inert)return;
+  if(assetDialogWrites.has(form))return;
   const dialog=dlg(dialogId), submit=form.onsubmit;
-  const isCurrent=()=>dialog.open&&form.onsubmit===submit;
-  form.inert=true;
-  const reset=()=>{if(form.onsubmit===submit)form.inert=false;};
+  const grid=form.querySelector?.(".dialog-grid"), previousInert=grid?.inert;
+  const actions=[...(form.querySelectorAll?.(".dialog-foot button:not([data-close])")||[])].filter(button=>!button.disabled);
+  let allowClose;
+  const cancel=event=>{
+    if(event.type==="beforetoggle"?event.newState==="closed":!dialog.open)reset();
+  };
+  const reset=()=>{
+    if(assetDialogWrites.get(form)!==reset)return;
+    assetDialogWrites.delete(form);
+    if(grid)grid.inert=!!previousInert;
+    actions.forEach(button=>{button.disabled=false;});
+    dialog.removeEventListener?.("beforetoggle",cancel);
+    dialog.removeEventListener?.("close",cancel);
+    allowClose?.();
+  };
+  const isCurrent=()=>assetDialogWrites.get(form)===reset&&dialog.open&&form.onsubmit===submit;
+  assetDialogWrites.set(form,reset);
+  if(grid)grid.inert=true;
+  actions.forEach(button=>{button.disabled=true;});
+  dialog.addEventListener?.("beforetoggle",cancel);
+  dialog.addEventListener?.("close",cancel);
+  allowClose=typeof pageLeave==="object"?pageLeave.allowDraftClose?.(dialog):null;
   const fail=error=>{
     doc=assetStore.doc;
     if(isCurrent())alert(error?.message||"자산 기록이 바뀌었거나 저장하지 못했습니다. 입력을 확인한 뒤 다시 저장하세요.");
@@ -681,7 +702,7 @@ function saveAssetDialog(form,dialogId,persist,after=render){
     after();
   };
   let saved;
-  try{saved=persist(isCurrent);}catch(error){reset();fail(error);return;}
+  try{saved=persist(isCurrent);}catch(error){try{fail(error);}finally{reset();}return;}
   if(saved?.then)return saved.then(settle,fail).finally(reset);
   try{settle(saved);}finally{reset();}
 }
@@ -713,7 +734,7 @@ function allocationForWrite(){
 }
 function openItem(id, groupId){
   const a=doc.allocation, found=id?findItem(id):null, it=found?.it||{}, f=el("itemForm");
-  f.inert=false;
+  clearAssetDialogWrite(f);
   el("itemTitle").textContent=found?"종목 수정":"새 종목";
   f.group.innerHTML=a.groups.map(g=>`<option value="${escA(g.id)}">${escA(g.name)}</option>`).join("");
   f.group.value=found?.g.id||groupId||a.groups[0]?.id||"";
@@ -795,6 +816,7 @@ function openItem(id, groupId){
     return `<li><b>${escA(t.label||"체결")}</b><span>${sign}${finite(e.shares)?`${nf2.format(Math.abs(d))}주`:`${man(Math.abs(d))}${it.base?" (입력 금액)":""}`}</span><small>${escA(Number.isFinite(when)?t.at.slice(5,10).replace("-","/"):"")}</small></li>`;}).join("")}</ul>`:"";
   el("itemDelete").hidden=!found;
   el("itemDelete").onclick=()=>{
+    if(assetDialogWrites.has(f))return;
     const a=allocationForWrite(), current=findItem(id);
     if(!current){alert("이 보유 항목은 이미 삭제되었습니다.");dlg("itemDialog").close();return;}
     const {g,it}=current;
@@ -815,7 +837,7 @@ function openItem(id, groupId){
     });
   };
   f.onsubmit=e=>{
-    e.preventDefault();
+    e.preventDefault();if(assetDialogWrites.has(f))return;
     const a=allocationForWrite();
     preview();if(!input.checkValidity()){input.reportValidity();return;}
     const current=id?findItem(id):null;
@@ -935,7 +957,7 @@ function openGroup(id){
     if(!button)return;
     paintSectionRemoval(i,g);
     button.onclick=()=>{
-      if(f.inert||button.disabled)return;
+      if(assetDialogWrites.has(f)||button.disabled)return;
       if(removedSections.has(name))removedSections.delete(name);else removedSections.add(name);
       paintSectionRemoval(i,doc.allocation?.groups.find(x=>x.id===id));
     };
@@ -1024,6 +1046,7 @@ function openGroup(id){
   };
   el("groupDelete").hidden=!g;
   el("groupDelete").onclick=()=>{
+    if(assetDialogWrites.has(f))return;
     const a=allocationForWrite(), g=a?.groups.find(x=>x.id===id);
     if(!g){alert("이 그룹은 이미 삭제되었습니다.");dlg("groupDialog").close();return;}
     const removed=new Set(g.items), keep=keepBuyPlans(a,removed,true);
@@ -1039,10 +1062,10 @@ function openGroup(id){
       return true;
     });
   };
-  f.inert=false;
+  clearAssetDialogWrite(f);
   const submitGroup=f.onsubmit=e=>{
     e.preventDefault();
-    if(f.inert)return;
+    if(assetDialogWrites.has(f))return;
     const a=allocationForWrite(), g=id?a?.groups.find(x=>x.id===id):null;
     if(id&&!g){alert("이 그룹이 삭제되어 저장하지 않았습니다. 입력한 내용은 이 창에서 확인할 수 있습니다.");return;}
     if(!a){alert("자산 배분 기록이 삭제되어 저장하지 않았습니다.");return;}
@@ -1151,16 +1174,16 @@ function openGroup(id){
       }else alloc.groups.push(t);
       return true;
     };
-    if(!(explicit.length||automatic.length)){saveAllocationDialog(f,"groupDialog",apply);return;}
+    if(!(explicit.length||automatic.length))return saveAllocationDialog(f,"groupDialog",apply);
     // 원격 확인과 기기 저장에 성공하기 전에는 삭제·일반 편집 모두 미확정이다.
-    saveAssetDialog(f,"groupDialog",isCurrent=>assetStore.saveGroupSectionEdit(id,{explicit,automatic},
+    return saveAssetDialog(f,"groupDialog",isCurrent=>assetStore.saveGroupSectionEdit(id,{explicit,automatic},
       (allocation,safeAuto)=>apply(allocation,safeAuto)&&saveSection("allocation"),isCurrent));
   };
   dlg("groupDialog").showModal();
 }
 function openClass(id){
   const a=doc.allocation, c=id?a.classes.find(x=>x.id===id):null, f=el("classForm");
-  f.inert=false;
+  clearAssetDialogWrite(f);
   const classes=allocationClassList(a), display=classes.find(x=>x.id===id);
   el("classTitle").textContent=c?"큰 분류 수정":"새 큰 분류";
   el("regionList").innerHTML=[...new Set([...ASSET_REGIONS,...classes.map(x=>x.region).filter(Boolean)])].map(r=>`<option value="${escA(r)}">`).join("");
@@ -1176,6 +1199,7 @@ function openClass(id){
   el("classTargetHint").textContent=target.linked?"그룹 목표의 합계입니다. 종목별에서 수정하면 자동 반영됩니다.":"하위 목표가 없을 때만 직접 입력합니다. 기준 총자산 대비입니다.";
   el("classDelete").hidden=!c;
   el("classDelete").onclick=()=>{
+    if(assetDialogWrites.has(f))return;
     const a=allocationForWrite(), c=a?.classes.find(x=>x.id===id);
     if(!c){alert("이 큰 분류는 이미 삭제되었습니다.");dlg("classDialog").close();return;}
     const usedGroups=a.groups.filter(g=>g.classId===c.id).length;
@@ -1188,7 +1212,7 @@ function openClass(id){
     saveAllocationDialog(f,"classDialog",alloc=>{alloc.classes=alloc.classes.filter(x=>x.id!==id);return true;});
   };
   f.onsubmit=e=>{
-    e.preventDefault();
+    e.preventDefault();if(assetDialogWrites.has(f))return;
     const a=allocationForWrite(), c=id?a?.classes.find(x=>x.id===id):null;
     if(id&&!c){alert("이 큰 분류가 삭제되어 저장하지 않았습니다. 입력한 내용은 이 창에서 확인할 수 있습니다.");return;}
     if(!a){alert("자산 배분 기록이 삭제되어 저장하지 않았습니다.");return;}
@@ -1206,18 +1230,19 @@ function openClass(id){
 }
 function openCash(id){
   const a=doc.allocation, c=id?a.cash.find(x=>x.id===id):null, f=el("cashForm");
-  f.inert=false;
+  clearAssetDialogWrite(f);
   el("cashTitle").textContent=c?"현금 수정":"새 현금 항목";
   f.place.value=c?.place||""; f.name.value=c?.name||""; f.amount.value=moneyInputText(c?.amount);moneyInputValidate(f.amount); f.currency.value=c?.currency||"KRW"; f.minus.checked=!!c?.minus;
   el("cashDelete").hidden=!c;
   el("cashDelete").onclick=()=>{
+    if(assetDialogWrites.has(f))return;
     const a=allocationForWrite(), c=a?.cash.find(x=>x.id===id);
     if(!c){alert("이 현금 항목은 이미 삭제되었습니다.");dlg("cashDialog").close();return;}
     if(!confirm(`'${c.name}' 항목을 삭제할까요?`))return;
     saveAllocationDialog(f,"cashDialog",alloc=>{alloc.cash=alloc.cash.filter(x=>x.id!==id);return true;});
   };
   f.onsubmit=e=>{
-    e.preventDefault();if(!moneyInputValidate(f.amount)){f.amount.reportValidity();return;}
+    e.preventDefault();if(assetDialogWrites.has(f))return;if(!moneyInputValidate(f.amount)){f.amount.reportValidity();return;}
     const a=allocationForWrite(), c=id?a?.cash.find(x=>x.id===id):null;
     if(id&&!c){alert("이 현금 항목이 삭제되어 저장하지 않았습니다. 입력한 내용은 이 창에서 확인할 수 있습니다.");return;}
     if(!a){alert("자산 배분 기록이 삭제되어 저장하지 않았습니다.");return;}
