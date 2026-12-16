@@ -9946,7 +9946,7 @@ function subsectionEditPage({connected=true,online=true,occupied,fail,beforeRepl
     setTimeout:()=>0,clearTimeout(){},
     async fetch(url,options){
       requests.push(options?.method||'GET');
-      beforeReply?.(storage);
+      if(beforeReply)await beforeReply(storage,url);
       if(fail==='network')throw new TypeError('Failed to fetch');
       if(fail==='http')return new Response('{}',{status:503});
       return server.fetch(url,options);
@@ -10268,4 +10268,48 @@ for(const [explicit,mode] of [[true,'cancel'],[false,'cancel'],[true,'release'],
     assert.deepEqual(whileWaiting,{status:'저장 대기 중…',protectedExit:!connected,requests:0});
     assert.equal(status.textContent,'');
     assert.equal(h.alerts.length,Number(mode==='timeout'||mode==='connection'));
+  });
+
+for(const explicit of [true,false])for(const blob of [false,true])test(
+  `소분류 ${explicit?'명시 삭제':'자동 정리'}: ${blob?'첫 블롭':'첫 GET'} 응답 중 취소하면 후속 조회 없이 새 편집을 유지한다`,async()=>{
+    let release,awaitingResponse=false;
+    const response=new Promise(resolve=>{release=resolve;});
+    const h=subsectionEditPage({realLeave:true,beforeReply(_storage,url){
+      const path=new URL(url).pathname;
+      if(!awaitingResponse&&(blob?path.includes('/git/blobs/'):path===`/repos/${recordsRepo}`)){
+        awaitingResponse=true;
+        return response;
+      }
+    }});
+    const keys=[assetTradeKey,plannerTradeKey], before=keys.map(key=>h.storage.getItem(key)),writes=[];
+    const write=h.storage.setItem;
+    h.storage.setItem=(key,value)=>{if(keys.includes(key))writes.push(key);return write(key,value);};
+    const status=h.form.querySelector('[data-asset-save-status]'),grid=h.form.querySelector('.dialog-grid');
+    if(explicit)h.remove();
+    const saving=h.submit();
+    let reopenedSubmit;
+    try{
+      await eventually(()=>awaitingResponse);
+      assert.equal(h.requests.length,blob?5:1,'지연하는 첫 응답에 도달한다');
+      assert.equal(grid.inert,true,'제출한 초안만 잠근다');
+      assert.equal(status.textContent,'','발송된 응답 대기는 Web Lock 대기와 구별한다');
+      assert.equal(h.protectedExit(),false,'읽기를 기기 쓰기로 간주하지 않는다');
+      h.ctx.document.getElementById('groupDialog').close();
+      assert.equal(h.open(),false);
+      h.reopen();
+      h.form.name.value='다시 연 창의 그룹 이름';
+      h.form.note.value='다시 연 창의 메모';
+      reopenedSubmit=h.form.onsubmit;
+    }finally{release();await saving;}
+    assert.equal(h.requests.length,blob?5:1,'응답 뒤 다음 GET을 보내지 않는다');
+    assert.deepEqual(writes,[]);
+    assert.deepEqual(keys.map(key=>h.storage.getItem(key)),before);
+    assert.equal(h.open(),true);
+    assert.equal(h.form.onsubmit,reopenedSubmit);
+    assert.equal(h.form.name.value,'다시 연 창의 그룹 이름');
+    assert.equal(h.form.note.value,'다시 연 창의 메모');
+    assert.equal(grid.inert,false);
+    assert.equal(status.textContent,'');
+    assert.equal(h.protectedExit(),false);
+    assert.deepEqual(h.alerts,[]);
   });
