@@ -142,14 +142,60 @@ const futureBuyRestartBackupReason="달러선물 새로 시작 취소 전 기록
 const copyPlannerFutures=f=>JSON.parse(JSON.stringify(f));
 const orderedPlannerFutures=f=>JSON.stringify(f,(_,v)=>v&&typeof v==="object"&&!Array.isArray(v)
   ?Object.fromEntries(Object.keys(v).sort().map(key=>[key,v[key]])):v);
-// 옛 탭은 같은 MA 자동 칸에 선물값을 쓴다. 원격 기록을 현물로 투영해 선택한 기록 전체와
-// 일치할 때는 원격 원본을 유지한다. 화면·알림의 현물 값은 계산하되 원격에서 자동값만 왕복시키지 않는다.
+// 게시가 아닌 화면·계산에는 늘 실제 현물 결과를 쓴다. 시세 부족으로 판정이 멈췄을 때
+// 다른 필드를 고친 게시가 기존 회차의 중지 이력 근거까지 지우지 않도록, 같은 계획의
+// 자동값을 실제 시세 투영으로 대조한 뒤 입증된 누락만 원격 사본에 유지한다.
+function preserveUnavailableFutureBuyPlan(chosen,raw,prices){
+  if(!raw.buyPlan?.endLine||!chosen.buyPlan?.endLine||!Array.isArray(raw.levels)||!Array.isArray(chosen.levels)||
+    raw.buyPlanEpoch!==chosen.buyPlanEpoch||
+    priceMonth(raw,prices)!==priceMonth(chosen,prices))return chosen;
+  const same=(a,b)=>orderedPlannerFutures(a)===orderedPlannerFutures(b);
+  // 알림 켜기/끄기는 값 복원과 별개다. 현재 선택의 스위치와 재설정 시각은 그대로 둔다.
+  const scope=f=>{
+    // 기기 normalize는 옛 기록 끝에 기본 빈 선을 붙인다. 비교만 같은 모양으로 만들고 원래 회차 번호는 바꾸지 않는다.
+    const view={levels:[...f.levels]};ensureFutureMovingLines(view);
+    return [view.levels.map(({notify,...l})=>({...l,...(Array.isArray(l.tranches)?{
+      tranches:l.tranches.map(({notify,...t})=>t)
+    }:{})})),f.buyPlan,f.auto];
+  };
+  const oldShape=copyPlannerFutures(raw),projected=copyPlannerFutures(raw);
+  if(!fillPrices({futures:projected},prices)||!same(scope(chosen),scope(projected)))return chosen;
+  const oldPlan=futureAutoBuyPlan(raw),newPlan=futureAutoBuyPlan(projected);
+  if(oldPlan.error||oldPlan.waiting||!(newPlan.error||newPlan.waiting))return chosen;
+  const next=copyPlannerFutures(chosen),spot=futureDecisionEntry(prices);let lost=false;
+  if(oldShape.levels.length!==projected.levels.length)return chosen;
+  const matchValue=(row,actual,wire,field,key,line,derived)=>{
+    const value=Number(row[field]);
+    if(!derived||projected.auto?.[key]!==actual[field]||typeof actual[field]!=="number")return;
+    row[field]=actual[field];
+    // 확인한 양수는 새 값을 그대로 둔다. 표시용 0으로 바뀐 자동값만 옛 값을 원격에 남긴다.
+    if(value>0&&actual[field]===0&&!(futureSpotLine(spot,line)>0)){
+      wire[field]=value;
+      (next.auto||={})[key]=value;lost=true;
+    }
+  };
+  oldShape.levels.forEach((l,i)=>{
+    const line=futureLineName(l);
+    if(line&&next.levels[i])matchValue(l,projected.levels[i],next.levels[i],"price",line,line,Number(raw.auto?.[line])===Number(l.price));
+  });
+  const end=oldShape.buyPlan.endLine;
+  if(end)matchValue(oldShape.buyPlan,projected.buyPlan,next.buyPlan,"endPrice",`buyPlanEnd:${end}`,end,true);
+  oldShape.auto=projected.auto;
+  // 원본과 현재 스냅샷의 회차·수량·완료·사용자 가격 설정이 같은 경우만 복원한다.
+  if(!lost||!same(scope(oldShape),scope(projected)))return chosen;
+  const check=copyPlannerFutures(next);
+  fillPrices({futures:check},prices);
+  return same(scope(check),scope(chosen))?next:chosen;
+}
+// 옛 탭은 같은 MA 자동 칸에 선물값을 쓴다. 화면과 원격의 차이가 전부 시세뿐이면 원격을 다시 쓰지 않는다.
 function preserveRemoteFutureSignals(chosen,raw,prices){
   if(!chosen?.futures||!raw?.futures||!prices)return chosen;
   if(orderedPlannerFutures(chosen.futures)===orderedPlannerFutures(raw.futures))return chosen;
   const projected=copyPlannerFutures(raw.futures);
-  if(!fillPrices({futures:projected},prices)||orderedPlannerFutures(projected)!==orderedPlannerFutures(chosen.futures))return chosen;
-  return {...chosen,futures:raw.futures};
+  if(!fillPrices({futures:projected},prices))return chosen;
+  if(orderedPlannerFutures(projected)===orderedPlannerFutures(chosen.futures))return {...chosen,futures:raw.futures};
+  const futures=preserveUnavailableFutureBuyPlan(chosen.futures,raw.futures,prices);
+  return futures===chosen.futures?chosen:{...chosen,futures};
 }
 // 다른 기기가 더 새 시세를 받았다면 이 기기의 캐시만으로는 base를 같은 값으로 채울 수 없다.
 // 기록에 남은 자동값으로 기존 시세 반영 함수를 재생한다. 전체 결과가 같을 때만 시세 갱신으로 인정한다.

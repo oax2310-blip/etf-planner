@@ -210,13 +210,17 @@ function refreshFutureTrustedBuyPrices(f){
 function futureSignalView(f,prices,parts="both"){
   if(!f)return f;
   const marked=(part)=>parts==="both"||parts===part;
-  const levels=marked("levels")&&futureHasUnmarkedLevel(f);
+  const spot=futureDecisionEntry(prices),quote=n=>priceRound(futureSpotLine(spot,n),2)||0,end=f.buyPlan?.endLine;
+  // 게시용으로 남긴 자동 근거는 오래된 문서가 시세 채우기를 건너뛰어도 부족한 봉을 대신하지 않는다.
+  const older=!!end&&!!prices&&Date.parse(f.auto?.at)>Date.parse(prices.updatedAt);
+  const needsQuote=(l,n)=>n&&(futureUnmarkedLine(f,n,l.price)||older&&l.price>0&&Number(f.auto?.[n])===Number(l.price)&&!quote(n));
+  const levels=marked("levels")&&(older&&!quote(end)||(Array.isArray(f.levels)?f.levels:[]).some(l=>needsQuote(l,futureLineName(l))));
   const stages=marked("stages")&&(Array.isArray(f.rebuy?.stages)?f.rebuy.stages:[]).some(x=>x&&autoKey(x.name)&&futureUnmarkedLine(f.rebuy,autoMark(x.name),x.price));
   if(!levels&&!stages)return f;
-  const out=JSON.parse(JSON.stringify(f)),spot=futureDecisionEntry(prices),quote=n=>priceRound(futureSpotLine(spot,n),2)||0;
+  const out=JSON.parse(JSON.stringify(f));
   if(levels){
-    for(const l of out.levels){const n=futureLineName(l);if(n&&futureUnmarkedLine(f,n,l.price)){l.price=quote(n);(out.auto||={})[n]=l.price;}}
-    if(out.buyPlan?.endLine){out.buyPlan.endPrice=quote(out.buyPlan.endLine);applyFutureAutoBuyPlan(out);}
+    for(const l of out.levels||[]){const n=futureLineName(l);if(needsQuote(l,n)){l.price=quote(n);(out.auto||={})[n]=l.price;}}
+    if(end){if(!older||!quote(end))out.buyPlan.endPrice=quote(end);applyFutureAutoBuyPlan(out);}
     else refreshFutureBuyPrices(out);
   }
   if(stages)for(const x of out.rebuy.stages)if(x&&autoKey(x.name)&&futureUnmarkedLine(f.rebuy,autoMark(x.name),x.price)){x.price=quote(x.name);(out.rebuy.auto||={})[autoMark(x.name)]=x.price;}

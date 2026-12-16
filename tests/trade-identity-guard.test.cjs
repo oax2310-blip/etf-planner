@@ -10406,3 +10406,66 @@ test('플래너·자산 쌍 동기화는 구형 기기의 자동 선물값을 �
   assert.equal(server.record(recordsFiles[0]).futures.levels[0].price,1390);
   assert.equal(server.record(recordsFiles[0]).futures.positions[0].settlementPrice,1300);
 });
+
+test('선물 메모만 저장하는 실제 쌍 동기화는 시세 대기 중 물리적 회차의 알림 근거를 지우지 않는다',async t=>{
+  for(const unavailable of ['현물 지연','종료 주봉 부족','종료 주봉 부족·일봉 갱신','알림 끄기','기준가 직접 수정','옛 sparse 기록'])await t.test(unavailable,async()=>{
+    const seed=makeStorageSale(),base=readPair(seed),day='2026-12-16',month='202612';
+    const at=n=>day+`T0${n}:00:00Z`,prices=(n,mode)=>({format:7,updatedAt:at(n),stocks:{},futures:{},
+      fx:{USDKRW:{kind:'현물환율',asOf:day,close:1360,ma:{},closes:{D:[mode==='종료 주봉 부족·일봉 갱신'?1510:1480,1320,1340],W:mode?.startsWith('종료 주봉 부족')?[1380]:[1380,1400]},...(mode&&!mode.startsWith('종료 주봉 부족')?{stale:true}:{})}}});
+    seed.ctx.fixtureBase=base[0];seed.ctx.fixtureGood=prices(1);
+    base[0]=JSON.parse(runTrade(seed,`(()=>{
+      const f=fixtureBase.futures;
+      Object.assign(f,{positions:[{month:'202612',contracts:1,settlementPrice:1300}],levels:[
+        {days:2,unit:'일선',price:1330,contracts:0,tranches:[]},
+        {days:3,unit:'일선',price:1380,contracts:0,tranches:[]},{days:2,unit:'주선',price:1390,contracts:0,tranches:[]}],auto:{at:fixtureGood.updatedAt,'2일선':1330,'3일선':1380,'2주선':1390,'buyPlanEnd:2주선':1390},
+        buyPlan:{startLine:'2일선',endLine:'2주선',endPrice:1390,contracts:3,units:['일선','주선']},notify:{levels:true},
+        buyPlanEpoch:'test-epoch',buyPlanArchive:[{id:'test-epoch',archivedAt:'2026-12-15T00:00:00Z',rounds:[{line:'2일선',slot:0,executionPrice:1300,mergedMonth:'202612'}]}]});
+      applyFutureAutoBuyPlan(f);return snapshotOf(fixtureBase);
+    })()`));
+    const server=gitRecords(base),
+      h=makeStorageSale(true,makeStorage({[plannerTradeKey]:JSON.stringify(base[0]),[assetTradeKey]:JSON.stringify(base[1])}));
+    connectRecords(h,server,base);
+    h.ctx.fixtureRecordsRepo=recordsRepo;h.ctx.fixturePrices=prices(2,unavailable);h.ctx.fixtureGood=prices(3);h.ctx.fixtureInitial=prices(1);
+    runTrade(h,'priceData={...fixtureInitial,marginCalendarRepo:fixtureRecordsRepo}');
+    await runTrade(h,'syncPlannerRecords(false,true)');
+    const start=server.published.length,legacy=server.record(recordsFiles[0]).futures;
+    assert.equal(legacy.buyPlan.endPrice,1390);
+    if(unavailable==='옛 sparse 기록')server.change({[recordsFiles[0]]:base[0]});
+    runTrade(h,'priceData={...fixturePrices,marginCalendarRepo:fixtureRecordsRepo}');
+    await runTrade(h,'syncPlannerRecords(false,true)');
+    assert.match(h.nodes.syncStatus.textContent,/동기화 완료/);
+    const parked=server.published.length;
+    if(unavailable!=='옛 sparse 기록')assert.equal(parked,start);
+    assert.equal(readPair(h)[0].futures.buyPlan.endPrice,0,'기기 기록의 대기 상태는 풀지 않는다');
+    const edit=unavailable==='알림 끄기'?'state.futures.levels[0].tranches[0].notify=false;':
+      unavailable==='기준가 직접 수정'?'state.futures.levels[0].price=1337;markFutureManualLine(state.futures,"2일선",1337);':'';
+    assert.equal(await runTrade(h,edit+'state.futures.note="가상 메모";save()'),true);
+    await runTrade(h,'syncPlannerRecords(false,true)');
+    assert.match(h.nodes.syncStatus.textContent,/동기화 완료/);
+    assert.equal(server.published.length,parked+1);
+    const published=server.record(recordsFiles[0]);
+    assert.equal(published.futures.note,'가상 메모');
+    const want=structuredClone(unavailable==='옛 sparse 기록'?base[0].futures.levels:legacy.levels);
+    if(unavailable==='기준가 직접 수정'){
+      assert.equal(published.futures.levels[0].price,1337);
+      assert.equal(published.futures.buyPlan.endPrice,0,'사용자가 기준을 바꿨으므로 옛 계획의 자동 종료가를 되살리지 않는다');
+      return;
+    }
+    if(unavailable==='종료 주봉 부족·일봉 갱신')want[1].price=1390;
+    if(unavailable==='알림 끄기')want[0].tranches[0].notify=false;
+    assert.deepEqual(published.futures.levels.slice(0,want.length),want);
+    assert.ok(published.futures.levels.slice(want.length).every(x=>x.price===0&&!x.contracts&&!x.tranches.length));
+    assert.deepEqual(published.futures.buyPlan,legacy.buyPlan,'현물 시세가 빠졌을 때 기존 알림 이력 근거를 기기 메모 저장과 함께 지우지 않는다');
+    assert.equal(readPair(h)[0].futures.buyPlan.endPrice,0);
+    await runTrade(h,'syncPlannerRecords(false,true)');
+    assert.equal(server.published.length,parked+1,'같은 대기 상태를 다시 게시하지 않는다');
+    h.ctx.fixturePublished=published;
+    assert.deepEqual(JSON.parse(runTrade(h,'JSON.stringify(buildTradeAlertRules(fixturePublished,fixturePrices))')),[]);
+    assert.deepEqual(JSON.parse(runTrade(h,`JSON.stringify(buildTradeAlertRules(fixturePublished,{...fixturePrices,
+      updatedAt:"2026-12-16T00:00:00Z",fx:{USDKRW:{...fixturePrices.fx.USDKRW,stale:false,closes:{D:[1320,1340]}}}}))`)),[],
+      '은행 현물가는 있어도 수집 시각이 뒤진 시세에서 빠진 주봉으로 알리지 않는다');
+    const rules=JSON.parse(runTrade(h,'JSON.stringify(buildTradeAlertRules(fixturePublished,fixtureGood))'));
+    const before=JSON.parse(runTrade(h,'JSON.stringify(buildTradeAlertRules(fixturePublished,null))'));
+    assert.equal(rules.length,unavailable==='알림 끄기'?2:3);assert.deepEqual(rules.map(x=>x.id),before.map(x=>x.id));
+  });
+});
