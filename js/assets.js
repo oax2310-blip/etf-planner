@@ -667,7 +667,7 @@ const clearAssetDialogWrite=form=>assetDialogWrites.get(form)?.();
 // 저장 대기 중에는 편집 영역과 쓰기 버튼만 잠근다. 닫기·취소는 초안을 폐기한다.
 function saveAssetDialog(form,dialogId,persist,after=render){
   if(assetDialogWrites.has(form))return;
-  const dialog=dlg(dialogId), submit=form.onsubmit;
+  const dialog=dlg(dialogId), submit=form.onsubmit, request=new AbortController();
   const grid=form.querySelector?.(".dialog-grid"), previousInert=grid?.inert;
   const actions=[...(form.querySelectorAll?.(".dialog-foot button:not([data-close])")||[])].filter(button=>!button.disabled);
   let allowClose;
@@ -677,6 +677,7 @@ function saveAssetDialog(form,dialogId,persist,after=render){
   const reset=()=>{
     if(assetDialogWrites.get(form)!==reset)return;
     assetDialogWrites.delete(form);
+    request.abort();
     if(grid)grid.inert=!!previousInert;
     actions.forEach(button=>{button.disabled=false;});
     dialog.removeEventListener?.("beforetoggle",cancel);
@@ -702,12 +703,12 @@ function saveAssetDialog(form,dialogId,persist,after=render){
     after();
   };
   let saved;
-  try{saved=persist(isCurrent);}catch(error){try{fail(error);}finally{reset();}return;}
+  try{saved=persist(isCurrent,request.signal);}catch(error){try{fail(error);}finally{reset();}return;}
   if(saved?.then)return saved.then(settle,fail).finally(reset);
   try{settle(saved);}finally{reset();}
 }
 function saveAllocationDialog(form,dialogId,edit){
-  return saveAssetDialog(form,dialogId,isCurrent=>assetStore.saveSectionEdit("allocation",edit,isCurrent));
+  return saveAssetDialog(form,dialogId,(isCurrent,signal)=>assetStore.saveSectionEdit("allocation",edit,isCurrent,signal));
 }
 const setNum = (obj, key, v) => { const n=numIn(v); if(n===null) delete obj[key]; else obj[key]=n; };
 const setText = (obj, key, v) => { const t=String(v??"").trim(); if(t) obj[key]=t; else delete obj[key]; };
@@ -1176,8 +1177,8 @@ function openGroup(id){
     };
     if(!(explicit.length||automatic.length))return saveAllocationDialog(f,"groupDialog",apply);
     // 원격 확인과 기기 저장에 성공하기 전에는 삭제·일반 편집 모두 미확정이다.
-    return saveAssetDialog(f,"groupDialog",isCurrent=>assetStore.saveGroupSectionEdit(id,{explicit,automatic},
-      (allocation,safeAuto)=>apply(allocation,safeAuto)&&saveSection("allocation"),isCurrent));
+    return saveAssetDialog(f,"groupDialog",(isCurrent,signal)=>assetStore.saveGroupSectionEdit(id,{explicit,automatic},
+      (allocation,safeAuto)=>apply(allocation,safeAuto)&&saveSection("allocation"),isCurrent,signal));
   };
   dlg("groupDialog").showModal();
 }

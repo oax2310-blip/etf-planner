@@ -73,7 +73,7 @@ function page(data=fixture(),quotes=quoteFixture(),real=false){
   form.checkValidity=()=>Object.values(form.elements).every(input=>input.checkValidity());
   let store={doc:data,prices:quotes,absorbLocal(){},saveSectionEdit(section,edit,current){if(!current()||!edit(this.doc[section]))return false;this.saveSection(section);return true;},saveGroupSectionEdit(id,{automatic},apply,current){return !!(current()&&apply(this.doc.allocation,new Set(automatic)));},saveSection(section){writes.push(section);storage.set('etf-planner-assets-v1',JSON.stringify(store.doc));return true;}};
   const assetKey='etf-planner-assets-v1';
-  let failWrite=false, held=null;
+  let failWrite=false, held=null;const waitSignals=[];
   const holdLock=()=>{
     let unlock;held=new Promise(resolve=>{unlock=resolve;});
     return ()=>{held=null;unlock();};
@@ -82,13 +82,14 @@ function page(data=fixture(),quotes=quoteFixture(),real=false){
   const ctx=vm.createContext({document,...(real?{}:{assetStore:store}),URLSearchParams,crypto:require('node:crypto').webcrypto,localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>{if(k===assetKey&&failWrite)throw Error('synthetic quota');storage.set(k,String(v));},removeItem:k=>storage.delete(k)},
     navigator:{onLine:false,locks:{request(name,options,callback){
       if(held&&options.ifAvailable)return Promise.resolve(callback(null));
+      if(held&&options.signal)waitSignals.push(options.signal);
       return (held??Promise.resolve()).then(()=>callback({name}));
     }}},AbortController,
     addEventListener(){},clearTimeout(){},setTimeout:real?()=>1:fn=>{fn();return 1;},confirm:()=>true,alert:message=>alerts.push(message)});
   vm.runInContext(real?realAssetSource:source,ctx);if(real)store=vm.runInContext('assetStore',ctx);ctx.openTab('alloc');
   const html=()=>node('allocView').innerHTML;
   const row=id=>{const start=html().indexOf(`data-alloc-item="${id}"`);assert.ok(start>=0,`종목 줄 ${id}`);const rest=html().slice(start),end=rest.search(/class="asset-row|class="group-foot"/);return end<0?rest:rest.slice(0,end);};
-  return {ctx,data,store,node,html,row,writes,alerts,storage,holdLock,failWrite:flag=>{failWrite=flag;},input:node('averagePriceInput'),
+  return {ctx,data,store,node,html,row,writes,alerts,storage,holdLock,waitSignals,failWrite:flag=>{failWrite=flag;},input:node('averagePriceInput'),
     replaceDoc(next){store.doc=next;vm.runInContext('doc=assetStore.doc;render()',ctx);},
     saved(){return JSON.parse(storage.get('etf-planner-assets-v1'));},
     type(input,value){input.value=value;input.selectionStart=input.selectionEnd=value.length;inputListeners.forEach(fn=>fn({target:input}));input.oninput?.();},
@@ -2400,7 +2401,9 @@ for(const cause of ['저장소 변경','다른 탭 기록 변경','닫고 다시
       }else if(cause==='다른 탭 기록 변경'){
         h.storage.set('etf-planner-assets-v1',JSON.stringify(otherTabSave(h.saved())));
       }else{
+        assert.equal(h.waitSignals.at(-1)?.aborted,false,'실제 대기 요청의 신호를 확인한다');
         dialog.close();open(h,id);form.name.value='합성 새 입력';
+        assert.equal(h.waitSignals.at(-1).aborted,true,'이전 초안의 잠금을 다시 열기 전에 취소한다');
       }
       assert.equal(dialog.open,true);
     }finally{release();await tick();}

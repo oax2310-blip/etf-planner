@@ -7,7 +7,7 @@ const source=fs.readFileSync(path.join(__dirname,'../js/page-leave.js'),'utf8');
 const css=fs.readFileSync(path.join(__dirname,'../css/page-leave.css'),'utf8');
 const turn=()=>new Promise(resolve=>setImmediate(resolve));
 const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};};
-function page({popover=true,popoverError,onAssign,storage=new Map(),blockedStore=false,navigation={canGoForward:false}}={}){
+function page({popover=true,popoverError,onAssign,storage=new Map(),blockedStore=false,locks,navigation={canGoForward:false}}={}){
   const listeners={},timers=new Map(),moves=[],errors=[];
   let now=0,id=0;const historyCalls=[],capture={};
   function element(tagName){
@@ -46,7 +46,7 @@ function page({popover=true,popoverError,onAssign,storage=new Map(),blockedStore
   const localStorage={getItem(k){if(blockedStore)throw Error('read denied');return storage.get(k)??null;},
     setItem(k,v){if(blockedStore)throw Error('write denied');storage.set(k,v);},
     removeItem(k){if(blockedStore)throw Error('write denied');storage.delete(k);}};
-  const context=vm.createContext({URL,location,document,history,navigation,localStorage,queueMicrotask,console:{error:error=>errors.push(error)},
+  const context=vm.createContext({URL,location,document,history,navigation,localStorage,queueMicrotask,AbortController,navigator:{locks},console:{error:error=>errors.push(error)},
     addEventListener:(type,fn)=>listeners[type]=fn,
     setTimeout:(fn,ms)=>{if(ms===0)return setImmediate(fn);timers.set(++id,{fn,at:now+ms});return id;},clearTimeout:key=>timers.delete(key)});
   const leave=vm.runInContext(source+'\npageLeave',context);
@@ -67,7 +67,7 @@ function page({popover=true,popoverError,onAssign,storage=new Map(),blockedStore
     const ev={defaultPrevented:false,stopped:false,preventDefault(){this.defaultPrevented=true;},stopImmediatePropagation(){this.stopped=true;},...extra};
     listeners[type]?.(ev);return ev;
   }
-  return {leave,click,moves,timers,advance,body,document,initialFocus,errors,waiting:()=>findWaiting(body),
+  return {leave,click,moves,timers,advance,body,document,initialFocus,errors,context,waiting:()=>findWaiting(body),
     show:(persisted=true)=>listeners.pageshow({persisted}),history,historyCalls,location,capture,dispatch,storage};
 }
 
@@ -694,5 +694,50 @@ test('폐기 가능한 편집 초안의 창만 대기 중 닫을 수 있고 탭 
   newer();
   assert.equal(h.click({target:g.button}).defaultPrevented,true,'이후 별개 저장에는 원래 보호를 적용한다');
   work.resolve(true);await pending;
+  assert.equal(h.dispatch('beforeunload').defaultPrevented,false);
+});
+
+test('취소된 편집 초안의 잠금과 이탈 보호만 해제하고 별개 저장·동기화는 보호한다',async()=>{
+  const queue=[];
+  const locks={request(_name,options,callback){
+    if(options.ifAvailable)return Promise.resolve(callback(null));
+    return new Promise((resolve,reject)=>{
+      queue.push({signal:options.signal,finish:()=>resolve(callback({}))});
+      // 일부 구현에서 늦은 잠금 응답이 와도 실제 저장이 실행되지 않아야 한다.
+      options.signal.addEventListener('abort',()=>reject(options.signal.reason),{once:true});
+    });
+  }};
+  const h=page({locks});
+  const trade=vm.runInContext(fs.readFileSync(path.join(__dirname,'../js/trade-storage.js'),'utf8')+'\ntradeStorage',h.context);
+  let saved=0, canceledWrites=0, remote=false;
+  const draft=new AbortController();
+  const first=guarded(h,'cashDialog');
+  const stop=h.leave.allowDraftClose(first.dlg);
+  h.leave.register({syncing:()=>remote});
+  const job=trade.saveWhenReady(()=>{canceledWrites++;return true;},()=>{},draft.signal);
+  await turn();
+  assert.equal(queue.length,1);
+  assert.equal(h.dispatch('beforeunload').defaultPrevented,true);
+  assert.equal(h.click({target:first.button}).defaultPrevented,false);
+  first.dlg.close();draft.abort();stop();
+  assert.equal(await job,false);
+  assert.equal(queue[0].signal.aborted,true);
+  const reopened=guarded(h,'cashDialog');
+  assert.equal(h.click({target:reopened.button}).defaultPrevented,false);
+  assert.equal(h.dispatch('beforeunload').defaultPrevented,false);
+  queue[0].finish();
+  assert.equal(canceledWrites,0);
+
+  const next=trade.saveWhenReady(()=>{saved++;return true;},()=>{});
+  await turn();
+  remote=true;
+  assert.equal(h.click({target:reopened.button}).defaultPrevented,true);
+  assert.equal(h.dispatch('beforeunload').defaultPrevented,true);
+  queue[1].finish();
+  assert.equal(await next,true);
+  assert.equal(saved,1);
+  assert.equal(h.click({target:reopened.button}).defaultPrevented,true,'별개 원격 동기화 보호는 유지한다');
+  remote=false;
+  assert.equal(h.click({target:reopened.button}).defaultPrevented,false);
   assert.equal(h.dispatch('beforeunload').defaultPrevented,false);
 });
