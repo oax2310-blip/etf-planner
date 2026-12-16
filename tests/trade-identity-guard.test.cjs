@@ -9852,15 +9852,24 @@ test('소분류 저장이 잠금을 기다리는 동안 연결이 바뀌면 기�
   const server=gitRecords(base);connectRecords(h,server,base);
   h.ctx.groupId=subsectionGroup(base).id;
   const original=h.storage.locks.request.bind(h.storage.locks);
+  let held,release,waiting=false;
   h.storage.locks.request=(name,options,callback)=>{
-    // 원격 조회의 일반 run과 달리 기기 쓰기의 saveWhenReady는 ifAvailable을 사용한다.
-    if(name===journalTradeKey&&options?.ifAvailable)h.storage.setItem('etf-planner-data-repo','owner/new-repo');
+    // 원격 조회 6개를 마친 첫 기기 쓰기 시도만 다른 탭 대기로 보낸다.
+    if(name===journalTradeKey&&server.requests.length===6){
+      if(options?.ifAvailable&&!held)held=original(name,{},()=>new Promise(resolve=>{release=resolve;}));
+      else if(held&&!options?.ifAvailable)waiting=true;
+    }
     return original(name,options,callback);
   };
-  const saved=await vm.runInContext(`assetStore.saveGroupSectionEdit(groupId,{explicit:["빈 분류"],automatic:[]},a=>{
+  const saving=vm.runInContext(`assetStore.saveGroupSectionEdit(groupId,{explicit:["빈 분류"],automatic:[]},a=>{
     a.groups[0].sections.shift();return assetStore.saveSection("allocation");
   },()=>true)`,h.ctx);
-  assert.equal(saved,false);
+  try{
+    await eventually(()=>waiting);
+    h.storage.setItem('etf-planner-data-repo','owner/new-repo');
+  }finally{release?.();await held;}
+  assert.equal(await saving,false);
+  assert.equal(server.requests.length,6);
   assert.deepEqual(readPair(h)[1],base[1]);
   assert.equal(server.published.length,0);
 });
@@ -10164,8 +10173,8 @@ for(const explicit of [true,false])test(`소분류 ${explicit?'명시 삭제':'�
   let release,taken,queued,finished=false;
   h.storage.locks.request=(name,options,callback)=>{
     if(name!==journalTradeKey)return request(name,options,callback);
-    // 원격 읽기는 정상 완료시킨 뒤, 기기 쓰기 직전에 다른 탭이 잠금을 얻는다.
-    if(options?.ifAvailable&&!taken){
+    // 저장소·ref·커밋·트리·블롭 2개를 읽은 뒤 첫 기기 쓰기에서 다른 탭이 잠금을 얻는다.
+    if(options?.ifAvailable&&h.requests.length===6&&!taken){
       taken=request(name,{},()=>new Promise(resolve=>{release=resolve;}));
     }else if(release&&!options?.ifAvailable){
       queued=options?.signal;
@@ -10195,3 +10204,68 @@ for(const explicit of [true,false])test(`소분류 ${explicit?'명시 삭제':'�
   assert.equal(h.storage.getItem(assetTradeKey),before,'늦은 잠금 콜백으로 쓰지 않는다');
   assert.deepEqual(h.alerts,[]);
 });
+
+for(const [explicit,mode] of [[true,'cancel'],[false,'cancel'],[true,'release'],[false,'release'],[false,'offline'],[true,'timeout'],[false,'timeout'],[true,'connection'],[false,'connection']])test(
+  `소분류 원격 확인 잠금 ${explicit?'명시 삭제':'자동 정리'} ${mode}`,async()=>{
+    const connected=mode!=='offline',h=subsectionEditPage({realLeave:true,connected,online:connected});
+    const request=h.storage.locks.request,before=h.storage.getItem(assetTradeKey);
+    let release,queued,finished=false,expire,queueCount=0;
+    h.ctx.setTimeout=(fn,ms)=>{if(ms>=27500&&ms<=30000)expire=fn;return 0;};
+    const held=request(journalTradeKey,{},()=>new Promise(resolve=>{release=resolve;}));
+    h.storage.locks.request=(name,options,callback)=>{
+      if(name!==journalTradeKey||options?.ifAvailable)return request(name,options,callback);
+      queueCount++;
+      const call={signal:options?.signal};
+      queued??=call;
+      const grant=request(name,options,callback); // 이미 예약된 늦은 콜백도 안전해야 한다.
+      if(!call.signal)return grant;
+      return Promise.race([grant,new Promise((_,reject)=>{
+        const signal=call.signal;
+        signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
+      })]);
+    };
+    if(explicit)h.remove();
+    const saving=h.submit().then(()=>{finished=true;});
+    const status=h.form.querySelector('[data-asset-save-status]');
+    let whileWaiting,afterClose;
+    try{
+      await eventually(()=>queued);
+      whileWaiting={status:status.textContent,protectedExit:h.protectedExit(),requests:h.requests.length};
+      if(mode==='cancel'){
+        h.ctx.document.getElementById('groupDialog').close();
+        await new Promise(resolve=>setImmediate(resolve));
+        afterClose={aborted:queued.signal?.aborted,finished,status:status.textContent,protectedExit:h.protectedExit()};
+        h.reopen();
+        assert.equal(h.open(),true);
+      }else if(mode==='timeout'){
+        assert.equal(typeof expire,'function');
+        expire();
+        await new Promise(resolve=>setImmediate(resolve));
+        afterClose={aborted:queued.signal?.aborted,finished,status:status.textContent,protectedExit:h.protectedExit()};
+      }else if(mode==='connection'){
+        h.storage.setItem('etf-planner-data-repo','owner/new-repo');
+        h.storage.setItem('etf-planner-github-token','synthetic-reconnected-token');
+      }
+    }finally{release();await held;await saving;}
+    if(mode==='cancel'||mode==='timeout'){
+      assert.equal(h.requests.length,0,'취소·시간 초과 뒤 뒤늦게 읽지 않는다');
+      assert.equal(h.storage.getItem(assetTradeKey),before);
+      assert.deepEqual(afterClose,{aborted:true,finished:true,status:'',protectedExit:false});
+      assert.equal(queueCount,1,'취소·시간 초과한 읽기가 기기 쓰기 대기를 새로 만들지 않는다');
+      assert.equal(h.open(),true);
+    }else if(mode==='connection'){
+      assert.equal(h.requests.length,0,'바뀐 연결의 예전 토큰으로 읽지 않는다');
+      assert.equal(h.storage.getItem(assetTradeKey),before);
+      assert.equal(queueCount,1);
+      assert.equal(h.open(),true);
+    }else{
+      assert.equal(h.requests.length>0,connected);
+      assert.equal(h.open(),false);
+      assert.equal(h.read().name,'일반 그룹 편집');
+      assert.equal(h.read().sections.some(section=>section.name==='자동 정리 1'),false);
+      if(explicit)assert.equal(h.read().sections.some(section=>section.name==='빈 분류'),false);
+    }
+    assert.deepEqual(whileWaiting,{status:'저장 대기 중…',protectedExit:!connected,requests:0});
+    assert.equal(status.textContent,'');
+    assert.equal(h.alerts.length,Number(mode==='timeout'||mode==='connection'));
+  });

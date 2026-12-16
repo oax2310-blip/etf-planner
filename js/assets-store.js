@@ -118,9 +118,10 @@ async function saveGroupSectionEdit(groupId,{explicit,automatic},apply,isCurrent
           throw Error("다른 기기에서 이 소분류에 종목을 추가해 저장하지 않았습니다. 동기화한 뒤 종목의 소분류를 먼저 바꾸세요.");
         safeAuto=new Set(automatic.filter(name=>!occupied.has(name)));
         return null;
-      },()=>{});
+      },()=>{},{draftRead:{signal,onWait}});
     }catch(error){
-      if(error?.stale||explicit.length)throw error;
+      if(signal?.aborted)return false;
+      if(error?.stale||linkedStorage?.isDeferred(error)||explicit.length)throw error;
       safeAuto.clear();
     }
   }else if(cfg&&explicit.length){
