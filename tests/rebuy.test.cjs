@@ -303,6 +303,10 @@ function ui(state = {}, env = {}) {
     shown: v => String(v), memoCount: () => '', stockEntry: () => null, priceData: null, priceStamp: () => '', priceWarning: () => '', maKey, hourKey, autoKey, usTicker, cleanRebuyCutUnits, ...env,
   });
   vm.runInContext(source, ctx);
+  if(env.localStorage){
+    ctx.document.querySelectorAll=()=>[];
+    vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../js/ui-folds.js'),'utf8'),ctx);
+  }
   ctx.renderRebuy();
   // 종목 추가(edit 없음) 또는 연필(rEdit)로 연 창에 이름·코드를 넣고 저장
   const submit = (opener, name, ticker = '') => { opener(); const f = els.rebuyForm.elements; f.name.value = name; f.ticker.value = ticker; els.rebuyForm.onsubmit({preventDefault() {}}); };
@@ -641,6 +645,38 @@ test('ETF 전체 재매수 완료·접힘은 줄 묶음에 hidden 없이 마지�
   rows=renderedRows(html(),'rebuyBuyTable','data-tranche-done');
   assertLastDone(rows,'0:1');assert.ok(rows.length>2);assert.ok(rows.some(row=>row.classes.includes('future-buy-dim')));
   ctx.renderRebuy();assert.equal(JSON.stringify(state),before,'접기·펼치기·재렌더 모두 기록 JSON을 바꾸지 않는다');
+});
+
+test('ETF 재매수: 완료·표 상태와 마지막 시점이 새 모듈에도 이어지고 삭제 시 해당 ID만 정리한다',()=>{
+  let stored=null;
+  const localStorage={getItem:()=>stored,setItem:(_,v)=>{stored=v;}};
+  const item={...fillFixture(),currentPrice:9900,cuts:[{shares:2,price:10000}],
+    stages:[{name:'25선',price:9900,done:true,shares:2,execPrice:9900}]};
+  const other={...fillFixture(),id:'other'};
+  const state={selectedRebuy:item.id,rebuy:{items:[item,other]}},env={localStorage};
+  const first=ui(state,env);
+  const expanded=/<button[^>]*id="toggleRebuyBuys"[^>]*aria-expanded="true"/,cutsOpen=/<details[^>]+id="rCuts" open>/;
+  first.els.toggleRebuyBuys.onclick();
+  first.els.rCuts.open=false;first.els.rCuts.ontoggle();
+  const second=ui(state,env);
+  assert.match(second.els.rebuyMain.innerHTML,expanded,'이미 완료된 계획을 다시 열 때 수동으로 펼친 완료 띠를 접지 않는다');
+  assert.doesNotMatch(second.els.rebuyMain.innerHTML,cutsOpen,'같은 시점의 표는 다시 접혀 있다');
+  // 완료가 풀린 뒤 실제 도달 조건을 만든다. 이미 완료된 계획에서는 다음 손절 시점을 자동 펼침 근거로 쓰지 않는다.
+  item.stages[0]={name:'25선',price:9900};
+  item.currentPrice=9800;
+  assert.match(ui(state,env).els.rebuyMain.innerHTML,cutsOpen);
+  const reached=ui(state,env);
+  reached.els.rCuts.open=false;reached.els.rCuts.ontoggle();
+  const same=ui(state,env);
+  assert.doesNotMatch(same.els.rebuyMain.innerHTML,cutsOpen,'지금 회차 키를 보존해 다시 열어도 접힌다');
+  item.currentPrice=20000;same.ctx.renderRebuy();
+  item.currentPrice=9800;
+  assert.match(ui(state,env).els.rebuyMain.innerHTML,cutsOpen);
+  const third=ui(state,env);
+  third.els.rEdit.onclick();third.els.deleteRebuyBtn.onclick();
+  assert.equal(state.rebuy.items.length,1);
+  assert.equal(state.rebuy.items[0].id,other.id);
+  assert.ok(!Object.keys(JSON.parse(stored)).some(k=>k.startsWith("rebuy."+item.id+".")));
 });
 
 test('옛 완료·단일 종목 기록은 조회·화면 복원 때 바꾸지 않고 새 필드를 생성하지 않는다', () => {

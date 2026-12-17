@@ -5,7 +5,7 @@ const path=require('node:path');
 const vm=require('node:vm');
 
 // 가짜 시세·수량만 사용한다. 실제 분할매도 파일의 실시간 입력과 저장 핸들러도 실행한다.
-function load(){
+function load(foldStorage){
   const inputListeners=[],writes=[],nodes=new Map(),node=name=>{
     if(!nodes.has(name)){const classes=new Set();nodes.set(name,{value:'',attrs:{},dataset:{},style:{},readOnly:false,textContent:'',events:{},validityMessage:'',
       addEventListener(kind,handler){this.events[kind]=handler;},getAttribute(key){return this.attrs[key]??null;},setCustomValidity(message){this.validityMessage=message;},
@@ -30,7 +30,8 @@ function load(){
     priceData:{updatedAt:'2026-10-02T12:00:00Z',stocks:{'BTC-USD':{kind:'코인',asOf:'2026-10-02',close:60000,ma:{'25개월선':50000}},
       BTC:{kind:'해외',asOf:'2026-10-02',close:30,ma:{}}}},
     id:()=> 'test-plan',priceText:v=>String(v),fxText:v=>String(v),esc:v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),FormData:class{constructor(f){this.fields=f.elements;}get(key){return this.fields[key]?.disabled?null:this.fields[key]?.value;}}});
-  for(const file of ['money-input.js','ma-ladder.js','prices.js','assets-calc.js','data-validation.js','stock-names.js','item-search.js','plans.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../js',file),'utf8'),ctx);
+  if(foldStorage)ctx.localStorage={getItem:()=>foldStorage.raw??null,setItem:(_key,value)=>{foldStorage.raw=value;}};
+  for(const file of [...(foldStorage?['ui-folds.js']:[]),'money-input.js','ma-ladder.js','prices.js','assets-calc.js','data-validation.js','stock-names.js','item-search.js','plans.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../js',file),'utf8'),ctx);
   // 미연결 테스트는 그대로 두고 체결 대역에는 실제 alloc-link.js의 표시 함수를 함께 넣는다.
   const link=vm.runInContext(`(()=>{${fs.readFileSync(path.join(__dirname,'../js/alloc-link.js'),'utf8')}\n;return allocLink;})()`,ctx);
   const api=vm.runInContext('({sharesAt,sharesLeft,hasPlanShares,planQuantity,planQuote,planLive,planSalePct,saleShares,stagePrice,stageWorth,planTrade,planLink,planStageProgress,recordPlanFill,planQuantityProgress,planSourceQuantityProgress,planSaleExecution,planSaleAccountView,recordPlanQuantity,planSaleRow,planLinkedSaleSchedule,movePlanSalePriority,recordPlanGroupFill,planAllocOptions,fillPlanAllocTicker,openPlanDialog,applyTrade,revertTrade,rescaleTrade})',ctx);
@@ -2250,4 +2251,27 @@ test('연쇄 소수 예약: 4회차의 최초 배정은 먼저 체결한 3회차
     assert.equal(tr(0),undefined);
     assert.equal(siblings(),same);
   }
+});
+
+test('기기 접기: 분할매도 완료 버튼이 다시 열기에서 복원되고 지운 계획 키는 정리된다',()=>{
+  const foldStorage={};
+  const show=()=>{
+    const {ctx,api,node,writes}=load(foldStorage);
+    const p={id:'folding-sale',ticker:'AAA',title:'가상 ETF',currency:'USD',holdings:[{name:'가상 ETF',shares:100}],startPrice:100,endPrice:80,stages:2,checked:[false,false],fx:1000,note:''};
+    Object.assign(ctx,{PENCIL:'',memoCount:()=>'',onEdit(){}});
+    ctx.document.createRange=()=>({selectNodeContents(){},getBoundingClientRect:()=>({width:0})});
+    ctx.state.plans=[p];ctx.state.selectedPlan=p.id;
+    api.recordPlanQuantity(p,0,50,()=>{});
+    ctx.renderPlans();
+    return {ctx,node,writes,p};
+  };
+  const a=show(),read=r=>r.node('planMain').innerHTML;
+  assert.match(read(a),/id="toggleCompletedSales"[^>]+aria-expanded="false"/);
+  a.node('toggleCompletedSales').setAttribute=function(k,v){this.attrs[k]=v;};
+  const priorWrites=a.writes.length;a.node('toggleCompletedSales').onclick();
+  assert.equal(a.writes.length,priorWrites);
+  const b=show();
+  assert.match(read(b),/id="toggleCompletedSales"[^>]+aria-expanded="true"/);
+  b.ctx.state.plans=[];b.ctx.renderPlans();
+  assert.deepEqual(JSON.parse(foldStorage.raw),{});
 });

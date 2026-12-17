@@ -182,7 +182,7 @@ function ledgerPage(data,now,ui=null,fetcher=null,tab="ledger"){
   ctx.flatKrw=flatKrw;
   if(fetcher)ctx.fetch=(url,options)=>url==='data/nasdaq100-tr.json'||url==='data/usdkrw.json'?new Promise(()=>{}):fetcher(url,options);
   if(ui)storage.set('etf-planner-assets-ui',JSON.stringify({tab:'ledger',...ui}));
-  vm.runInContext(['js/ma-ladder.js','js/data-validation.js','js/assets-calc.js','js/ledger-benchmark.js','js/money-input.js','js/assets.js','js/assets-ledger.js','js/assets-savings.js','js/assets-installments.js','js/assets-start.js'].map(read).join('\n;\n'),ctx);
+  vm.runInContext(['js/ma-ladder.js','js/data-validation.js','js/assets-calc.js','js/ledger-benchmark.js','js/money-input.js','js/ui-folds.js','js/assets.js','js/assets-ledger.js','js/assets-savings.js','js/assets-installments.js','js/assets-start.js'].map(read).join('\n;\n'),ctx);
   vm.runInContext('usdKrwData=flatKrw;if(ui.tab==="ledger")renderLedger();',ctx);
   return {ctx,storage,node,buttons,get html(){return node('ledgerView').innerHTML;}};
 }
@@ -452,7 +452,7 @@ function ledgerDialog(year,{popover=true,real=false,fail=false,locks={request:(_
     location:{hash:'#ledger'},history:{replaceState(){}},scrollTo(){},innerWidth:393,innerHeight:852,confirm:()=>true,alert:message=>{throw Error(message);}});
   vm.runInContext(['js/ma-ladder.js','js/data-validation.js','js/assets-calc.js',
     ...(real?['js/trade-storage.js','js/assets-store.js']:[]),
-    'js/ledger-benchmark.js','js/money-input.js','js/assets.js','js/assets-ledger.js'].map(read).join('\n;\n'),ctx);
+    'js/ledger-benchmark.js','js/money-input.js','js/ui-folds.js','js/assets.js','js/assets-ledger.js'].map(read).join('\n;\n'),ctx);
   const store=vm.runInContext('render=()=>{};assetStore',ctx);
   ctx.year=real?store.doc.ledger.years[0]:year;
   if(real)ctx.alert=message=>alerts.push(message);

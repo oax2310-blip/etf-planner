@@ -6,3 +6,4 @@ if(typeof goldEstimate==="object")goldEstimate.initialize({prices:()=>priceData,
 // 조정 시각을 넘긴 채 열린 화면에서도 입력을 건드리지 않고 안내만 갱신한다.
 setInterval(refreshFutureMarginHint,30000);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)refreshFutureMarginHint();});
+if(typeof uiFolds==="object")uiFolds.onReturn(redrawIdle); // 다른 페이지를 다녀오는 동안 바뀐 기기 화면 상태만 다시 읽는다.

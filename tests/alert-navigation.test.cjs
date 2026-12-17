@@ -256,7 +256,7 @@ for(const entry of ['알림내역에서','푸시 해시로'])test(`${entry} 지�
   p.tabs.find(x=>x.dataset.tab==='futures').onclick();p.flush();
   assert.ok(read(newId),'사용자가 달러선물 탭을 직접 열면 기존 읽음 정책을 따른다');
 });
-test('달러선물 탭 재진입은 재매수 섹션만 기본으로 열고 같은 탭에서는 직접 접은 상태를 유지한다',()=>{
+test('달러선물 탭 재진입과 같은 탭 재렌더 모두 재매수 섹션을 직접 접은 상태로 둔다',()=>{
   const p=page({futures:{positions:[],levels:[]}});
   p.ctx.renderAlerts=()=>{};
   p.ctx.document.getElementById=name=>p.nodes[name]??=p.node(name);
@@ -270,7 +270,9 @@ test('달러선물 탭 재진입은 재매수 섹션만 기본으로 열고 같�
   p.ctx.openTab('futures');
   assert.match(panel.innerHTML,/<summary id="frToggle"/);
   p.ctx.openTab('plans');p.ctx.openTab('futures');
-  assert.match(panel.innerHTML,/<button[^>]+id="frToggle" aria-expanded="true"/);
+  assert.match(panel.innerHTML,/<summary id="frToggle">/);
+  toggle.onclick({preventDefault(){}});
+  assert.match(panel.innerHTML,/<button[^>]+id="frToggle" aria-expanded="true">/);
   assert.match(panel.innerHTML,/<details[^>]+id="frCuts">/);
   assert.match(panel.innerHTML,/<details[^>]+id="frBuys">/);
 });
@@ -305,6 +307,21 @@ for(const [side,rule,table,other,attr,key] of [
   assert.deepEqual(p.calls.focused,['alert-row']);
   assert.equal(p.calls.scrolled.length,1);
   assert.equal(p.ctx.location.hash,'#futures');assert.equal(p.records(),before);
+});
+
+test('알림 진입으로 연 달러선물 재매수 섹션과 지정 표는 이 기기의 다음 화면에도 열린 채 남는다',()=>{
+  const p=page({futures:{positions:[{month:'202612',contracts:8}],levels:[],
+    rebuy:{currentPrice:1450,lowPrice:1400,floorPrice:1300,contracts:8,steps:2,sellPct:100}}});
+  for(const file of ['js/ui-folds.js','js/prices.js','js/trade-alerts.js','js/futures-rebuy.js'])vm.runInContext(source(file),p.ctx);
+  p.ctx.setFutureRebuyExpanded(false);p.ctx.setFutureTableOpen("cuts",false);p.ctx.setFutureTableOpen("buys",false);
+  linkAlertRow(p,p.nodes.frCuts,'data-fcut','1');
+  p.open({ticker:'202612',ruleId:'trade:future-rebuy:cut:1',line:'달러선물 손절 2회'});
+  const after=page(p.state());
+  after.ctx.localStorage=p.ctx.localStorage;
+  for(const file of ['js/ui-folds.js','js/futures-rebuy.js'])vm.runInContext(source(file),after.ctx);
+  assert.equal(after.ctx.futureRebuyOpenNow([]),true);
+  assert.equal(after.ctx.futureTableOpen("cuts",""),true);
+  assert.equal(after.ctx.futureTableOpen("buys",""),false);
 });
 
 test('지난 월물의 달러선물 알림은 현재 월물의 같은 번호 대신 표까지만 이동한다',()=>{

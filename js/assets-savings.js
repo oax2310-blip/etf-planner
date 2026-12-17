@@ -24,16 +24,13 @@ function savingsHeroTitleHtml(milestone,sim){
 }
 const savingsIcon=path=>`<svg viewBox="0 0 24 24" aria-hidden="true">${path}</svg>`;
 let savingsTab=null; // 처음 열 때 실제 기록 유무로 선택하고, 이후 선택은 메모리에만 유지한다.
-const savingsOpenDetails=new Set();
 const KEY_AGES = [35,40,45,50,60,70,80,90];
-let savingsAllYears = false; // 모든 연도를 표시하는지(화면 상태, 저장 안 함)
-let savingsPastOpen = false; // 지난 연도 묶음은 메모리에만 유지한다.
 let savingsCurrentYear = new Date().getFullYear();
-// 현재 연도만 기본 펼침. 수동 상태는 메모리에만 유지하고 새로고침·연도 변경 때 초기화한다.
-const savingsOpenYears = new Set([savingsCurrentYear]);
+// 저장된 직접 선택이 없으면 현재 연도만 기본으로 펼친다.
+const savingsYearIsOpen=year=>uiFolds.get(`asset.savings.year.${year}`,year===savingsCurrentYear);
 function syncSavingsCurrentYear(){
   const year=new Date().getFullYear();
-  if(year!==savingsCurrentYear){savingsCurrentYear=year;savingsPastOpen=false;savingsOpenYears.clear();savingsOpenYears.add(year);}
+  savingsCurrentYear=year;
   return year;
 }
 // 열린 화면에서도 해가 바뀌면 갱신한다. 입력 중이면 기존 redrawIdle로 다시 그리기를 미룬다.
@@ -61,7 +58,7 @@ function savingsCurrentSpending(sv,sc,year=savingsCurrentYear){
 let savingsInputSaving=false;
 let savingsStageViews=[]; // 화면 위치와 별개인 단계 객체 연결. 저장 데이터에는 넣지 않는다.
 function savingsYearHtml(r,{simulated,actualByMonth,missing,currentYear}){
-    const open=savingsOpenYears.has(r.year), predicted=simulated.has(r.year)&&!r.actual, hintId=`savings-year-hint-${r.year}`;
+    const open=savingsYearIsOpen(r.year), predicted=simulated.has(r.year)&&!r.actual, hintId=`savings-year-hint-${r.year}`;
     // 본문은 정확한 원 금액, 요약 행은 한 줄 축약 금액을 표시한다.
     const compact=value=>savingsCompactWon(value).replace(/ 원$/,"\u00a0원");
     const months=Array.from({length:12},(_,i)=>{const ym=ymText(r.year*12+i), a=actualByMonth.get(ym);return `<label class="field savings-month"><span>${i+1}월 <small data-savings-result="month-status-${ym}">${finite(a?.total)!==null?"실제":"미기록"}</small></span><input data-actual="${ym}" ${moneyAttrs} value="${moneyText(a?.total)}" placeholder="저축총액 (원)" aria-label="${r.year}년 ${i+1}월 실제 저축총액 (원)" aria-describedby="${hintId}"><small class="field-hint" data-savings-result="month-hint-${ym}"${finite(a?.total)!==null?"":" hidden"}>${finite(a?.total)!==null?eok(a.total):""}</small></label>`;}).join("");
@@ -153,6 +150,7 @@ function savingsOverviewHtml({endRow,ages,compare,best,canSave,scenarios,sc,sim,
       <div class="card savings-milestone-record"><h2>목표 도달 최단 기록</h2><div data-savings-result="milestone"><b>${best?savingsMilestoneHtml(best):"저장된 기록 없음"}</b><small>저장된 시점</small></div><button class="btn mini" id="saveSavingsMilestone" type="button" data-savings-result="save-milestone"${canSave?"":" hidden"}>최단 기록 저장</button><p>지금 예상이 저장된 시점보다 빠를 때 저장할 수 있습니다</p></div>`;
 }
 function savingsMarkup(S,sc,stages){
+  const savingsAllYears=uiFolds.get("asset.savings.all",false),savingsPastOpen=uiFolds.get("asset.savings.past",false);
   const currentYear=savingsCurrentYear,scenarios=S.scenarios.map(scenario=>{const sim=simulateSavings(S,scenario);return {scenario,sim,milestone:savingsMilestone(sim)};}),sim=scenarios.find(x=>x.scenario===sc)?.sim??null;
   const field=(key,label,unit,attrs="")=>`<label class="field"><span>${label}</span><span class="unit-input"><input data-param="${key}" ${unit==="원"?moneyAttrs:key==="growth"||key==="returnRate"?signedNumAttrs:'type="number" step="any" inputmode="decimal"'} value="${unit==="원"?moneyText(sc[key]):escA(sc[key]??"")}" ${attrs}><em>${unit}</em></span>${unit==="원"?`<small class="field-hint" data-savings-result="param-${key}"${finite(sc[key])?"":" hidden"}>${finite(sc[key])?eok(sc[key]):""}</small>`:""}</label>`;
   const spending=sc?savingsCurrentSpending(S,sc):null;
@@ -181,7 +179,7 @@ function savingsMarkup(S,sc,stages){
     return {...(simulated.get(year)||{year,age:startAge+year-startYear,actual:!!last,end:last?.total??null,endYm:last?.ym}),recordCount:records.length};
   });
   const past=yearData.filter(r=>r.year<currentYear),future=yearData.filter(r=>r.year>currentYear);
-  const shownFuture=future.filter((r,i)=>savingsAllYears||r.recordCount||savingsOpenYears.has(r.year)||i<10||i===future.length-1||r.age%5===0);
+  const shownFuture=future.filter((r,i)=>savingsAllYears||r.recordCount||savingsYearIsOpen(r.year)||i<10||i===future.length-1||r.age%5===0);
   const yearRows=yearData.filter(r=>r.year===currentYear||shownFuture.includes(r)).map(r=>savingsYearHtml(r,{simulated,actualByMonth,missing,currentYear})).join("");
   const pastGaps=missing.filter(ym=>Math.floor(ymNum(ym)/12)<currentYear).length,lastPast=past[past.length-1];
   const pastRange=past.length?`${past[0].year}–${lastPast.year} · ${past.length}년`:"";
@@ -208,7 +206,7 @@ function savingsMarkup(S,sc,stages){
       <h2 class="savings-group-title">수익</h2><div class="param-grid">${field("returnRate","연 수익률","%")}</div>
       <h3 class="sub-title">나이별 변경</h3><p class="savings-stage-help">그 나이(그해)부터 적용 · 회색은 적용값<br>사용금액은 그해 월 사용금액으로 적용</p><div class="plan-lines">${stages.map(({stage},i)=>stageRow(stage,i)).join("")||`<p class="hint">없음</p>`}</div><button class="btn mini" type="button" id="addStage">＋ 단계</button>
       <label class="field scenario-note"><span>메모</span><textarea data-param="note" maxlength="2000">${escA(sc.note||"")}</textarea></label>
-      <div class="savings-details"><details data-savings-detail="method"${savingsOpenDetails.has("method")?" open":""}><summary>계산 방식<i aria-hidden="true"></i></summary><p>매달 월급 − 기부 − 사용금액을 더하고, 12월에 전년 12월 저축총액 × 연 수익률(수익의 기부 뺌)을 더합니다. 마지막 실제 기록 다음 달부터 계산합니다.</p></details></div>
+      <div class="savings-details"><details data-savings-detail="method"${uiFolds.get("asset.savings.method",false)?" open":""}><summary>계산 방식<i aria-hidden="true"></i></summary><p>매달 월급 − 기부 − 사용금액을 더하고, 12월에 전년 12월 저축총액 × 연 수익률(수익의 기부 뺌)을 더합니다. 마지막 실제 기록 다음 달부터 계산합니다.</p></details></div>
       ${S.scenarios.length>=2?'<button class="btn mini danger" type="button" id="deleteScenario">시나리오 삭제</button>':""}</div>`:""}
     </section>
     <section id="savingsPaneRecords" class="savings-pane" role="tabpanel" aria-labelledby="savingsTabRecords"${activeTab==="records"?"":" hidden"}>
@@ -327,7 +325,7 @@ function renderSavings(){
   syncSavingsCurrentYear();
   const S=doc.savings, view=el("savingsView");
   if(!S){ view.innerHTML=emptyCard("저축 계획을 시작하세요","매달 말 저축총액을 기록하면 목표 5억 도달 시점을 예상합니다. 다른 기기에서 쓰던 기록은 동기화하면 불러옵니다.",`<button class="btn primary" id="startSavings" type="button">새로 시작</button>`);
-    el("startSavings").onclick=()=>{ const y=new Date().getFullYear(); doc.savings={savedAt:"",startYear:y,startAge:30,actual:[],scenarios:[{id:newId(),name:"기본",salary:0,giving:0,spending:0,spendingYear:y,growth:2,returnRate:5,endAge:60,stages:[]}]}; savingsTab="records";savingsAllYears=false;savingsPastOpen=false;savingsOpenYears.clear();savingsOpenYears.add(y);saveSection("savings"); render(); }; return; }
+    el("startSavings").onclick=()=>{ const y=new Date().getFullYear(); doc.savings={savedAt:"",startYear:y,startAge:30,actual:[],scenarios:[{id:newId(),name:"기본",salary:0,giving:0,spending:0,spendingYear:y,growth:2,returnRate:5,endAge:60,stages:[]}]}; savingsTab="records";saveSection("savings"); render(); }; return; }
   if(savingsTab===null)savingsTab=S.actual.some(a=>ymNum(a.ym)!==null&&finite(a.total)!==null)?"overview":"records";
   const sc=S.scenarios.find(x=>x.id===ui.scenario)||S.scenarios[0];
   if(ui.scenario&&!S.scenarios.some(x=>x.id===ui.scenario))setUi({scenario:sc?.id??null});
@@ -356,19 +354,20 @@ function bindSavings(S,sc){
     const button=el(`savingsTab${id}`);bindTabChoice(button,key);
     button.onkeydown=e=>{let next;if(e.key==="ArrowRight")next=(index+1)%tabs.length;else if(e.key==="ArrowLeft")next=(index+tabs.length-1)%tabs.length;else if(e.key==="Home")next=0;else if(e.key==="End")next=tabs.length-1;else return;e.preventDefault();showTab(tabs[next][0],true);};
   });
-  all("[data-savings-detail]").forEach(detail=>detail.ontoggle=()=>{if(detail.open)savingsOpenDetails.add(detail.dataset.savingsDetail);else savingsOpenDetails.delete(detail.dataset.savingsDetail);});
+  all('[data-savings-detail="method"]').forEach(detail=>bindAssetDetailFold(detail,open=>uiFolds.set("asset.savings.method",open)));
   if(el("saveSavingsMilestone"))el("saveSavingsMilestone").onclick=()=>{
     const savings=doc.savings, scenario=savings.scenarios.find(x=>x.id===ui.scenario)||savings.scenarios[0];
     const current=savingsMilestone(simulateSavings(savings,scenario));if(current)assetStore.saveSavingsMilestone(current);renderSavings();
   };
-  if(el("toggleYears")) el("toggleYears").onclick=()=>{ savingsAllYears=!savingsAllYears; renderSavings(); };
+  if(el("toggleYears")) el("toggleYears").onclick=()=>{ uiFolds.set("asset.savings.all",!savingsAllYears); renderSavings(); };
   if(el("toggleSavingsPast"))el("toggleSavingsPast").onclick=()=>{
-    savingsPastOpen=!savingsPastOpen;el("savingsPastYears").hidden=!savingsPastOpen;
-    const button=el("toggleSavingsPast");button.setAttribute("aria-expanded",String(savingsPastOpen));
+    const button=el("toggleSavingsPast"),savingsPastOpen=button.getAttribute("aria-expanded")!=="true";
+    uiFolds.set("asset.savings.past",savingsPastOpen);el("savingsPastYears").hidden=!savingsPastOpen;
+    button.setAttribute("aria-expanded",String(savingsPastOpen));
     button.setAttribute("aria-label",button.getAttribute("aria-label").replace(/(펼치기|접기)$/,savingsPastOpen?"접기":"펼치기"));
   };
   all("[data-savings-year]").forEach(b=>b.onclick=()=>{
-    const year=Number(b.dataset.savingsYear), open=!savingsOpenYears.has(year);if(open)savingsOpenYears.add(year);else savingsOpenYears.delete(year);
+    const year=Number(b.dataset.savingsYear), open=b.getAttribute("aria-expanded")!=="true";uiFolds.set(`asset.savings.year.${year}`,open);
     el(b.getAttribute("aria-controls")).hidden=!open;b.setAttribute("aria-expanded",String(open));
     b.setAttribute("aria-label",b.getAttribute("aria-label").replace(/월별 기록 (펼치기|접기)$/,`월별 기록 ${open?"접기":"펼치기"}`));
   });

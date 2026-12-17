@@ -22,17 +22,18 @@
   <meta name="apple-mobile-web-app-title" content="매매 플래너">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
-  <script src="js/theme.js?v=853"></script>
+  <script src="js/theme.js?v=854"></script>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
   <title>AI 구독 · 삼성SDI · ETF · 환율 시나리오</title>
   <meta name="description" content="AI 구독사업, 삼성SDI, ETF의 장기 가치와 한미 GDP·M2로 계산한 원·달러 상대 통화압력을 살펴봅니다.">
-  <link rel="stylesheet" href="css/safe-area.css?v=853">
-  <link rel="stylesheet" href="css/currency-pressure.css?v=853">
-  <link rel="stylesheet" href="css/valuation.css?v=853">
-  <link rel="stylesheet" href="css/page-leave.css?v=853">
-  <script src="js/repo-security.js?v=853" defer></script>
-  <script src="js/gold-estimate.js?v=853" defer></script>
-  <script src="js/money-input.js?v=853" defer></script>
+  <link rel="stylesheet" href="css/safe-area.css?v=854">
+  <link rel="stylesheet" href="css/currency-pressure.css?v=854">
+  <link rel="stylesheet" href="css/valuation.css?v=854">
+  <link rel="stylesheet" href="css/page-leave.css?v=854">
+  <script src="js/repo-security.js?v=854" defer></script>
+  <script src="js/gold-estimate.js?v=854" defer></script>
+  <script src="js/money-input.js?v=854" defer></script>
+  <script src="js/ui-folds.js?v=854" defer></script>
 </head>
 <body>
 <header class="top">
@@ -93,7 +94,7 @@
         <div class="control"><label for="robotShare">SDI 로봇 배터리 점유율 <output id="robotShareout">15%</output></label><input id="robotShare" type="range" min="0" max="40" step="1" value="15"></div>
         <div class="control"><label for="discount">연 요구수익률 <output id="discountout">10%</output></label><input id="discount" type="range" min="6" max="18" step=".5" value="10"></div>
       </div>
-      <details>
+      <details data-ui-fold="scenario.robot">
         <summary>추가 가정 · 판매 단가와 이익률</summary>
         <div class="controls">
           <div class="control"><label for="carM">세계 자동차 판매 <output id="carMout"></output></label><input id="carM" type="range" min="60" max="110" step="5" value="80"></div>
@@ -119,7 +120,7 @@
       <p class="small muted" style="margin:0">2026년 1~7월 삼성SDI의 비중국 EV 배터리 사용량은 12.3 GWh, 시장 점유율 3.9%였습니다. 같은 기간 글로벌 배터리 사용량 725.2 GWh로 나누면 약 1.7%입니다. 계산기의 5%는 달성을 확인해야 하는 가정입니다. <a href="https://sneresearch.com/en/insight/release_view/730/page/0" target="_blank" rel="noopener noreferrer">비중국 시장 ↗</a> <a href="https://www.sneresearch.com/en/insight/release_view/727/page/0?s_cat=%7C&s_keyword=CATL" target="_blank" rel="noopener noreferrer">세계 시장 ↗</a></p>
       </div>
     </div>
-    <details id="market" class="market-folder">
+    <details data-ui-fold="scenario.market" id="market" class="market-folder">
       <summary>배터리 수요·시장규모 <span>삼성SDI 가정 설명</span></summary>
       <div class="market-folder-body">
       <h3>같은 판매 대수, 배터리는 11배 차이</h3>
@@ -206,14 +207,14 @@
       </div>
       </div>
       </div>
-      <details><summary>추가 가정 · ESS·단가·회사별 점유율</summary>
+      <details data-ui-fold="scenario.battery-ess"><summary>추가 가정 · ESS·단가·회사별 점유율</summary>
         <div class="battery-inputs">
           <div class="battery-field"><label for="batYear">목표 연도</label><select id="batYear"><option value="2030">2030</option><option value="2035" selected>2035</option><option value="2040">2040</option></select><span class="unit">년</span></div>
           <div class="battery-field"><label for="batCarM">세계 연간 자동차 판매</label><input id="batCarM" type="number" min="20" max="150" step="1" value="80"><span class="unit">백만 대</span></div>
           <div class="battery-field"><label for="batEvKwh">전기차 대당 배터리</label><input id="batEvKwh" type="number" min="10" max="150" step="1" value="55"><span class="unit">kWh</span></div>
           <div class="battery-field"><label for="batEssGwh">세계 연간 ESS용 배터리</label><input id="batEssGwh" type="number" min="0" max="7000" step="50" value="1500"><span class="unit">GWh</span></div>
         </div>
-      <details><summary>배터리 판매 단가 · 이익률 · PER</summary>
+      <details data-ui-fold="scenario.battery-cost"><summary>배터리 판매 단가 · 이익률 · PER</summary>
         <div class="battery-inputs">
           <div class="battery-field"><label for="batEvAsp">전기차 셀 판매 단가</label><input id="batEvAsp" type="text" inputmode="decimal" autocomplete="off" data-money data-money-min="20" data-money-max="350" data-money-step="5" value="120"><span class="unit">천 원/kWh</span></div>
           <div class="battery-field"><label for="batRobotAsp">로봇 셀 판매 단가</label><input id="batRobotAsp" type="text" inputmode="decimal" autocomplete="off" data-money data-money-min="20" data-money-max="500" data-money-step="5" value="200"><span class="unit">천 원/kWh</span></div>
@@ -227,11 +228,11 @@
         </div>
         <p class="small muted" style="margin-top:12px">순이익 비중 70%란 영업이익 100억 원에서 금융손익·세금·비지배지분 등을 거친 주주 귀속 순이익을 70억 원으로 가정한다는 뜻입니다. 미래 주식 수 증가는 신주 발행 대금을 따로 더하지 않고 주당가치만 낮추는 단순화입니다.</p>
       </details>
-      <details><summary>회사별 점유율·현재 시총·기타 사업 가치 직접 조정</summary>
+      <details data-ui-fold="scenario.battery-shares"><summary>회사별 점유율·현재 시총·기타 사업 가치 직접 조정</summary>
         <p class="small muted" style="margin-top:12px">주식 편입 비중과 배터리 시장 점유율은 서로 다릅니다. 아래 점유율은 모두 목표 연도의 가정입니다. 같은 회사 A·H 주식은 합산했습니다. 기타 사업 미래가치는 셀 사업 외 사업을 목표 연도에 얼마로 평가할지 직접 입력하는 값입니다. 삼성SDI의 기본 21.8조 원과 BYD의 기본 70조 원은 검증된 전망치가 아닌 임시 가정이며, BYD 자동차 사업처럼 배터리 외 사업을 누락하지 않기 위한 값입니다.</p>
         <div class="table-wrap"><table class="battery-company"><thead><tr><th>기업</th><th>ETF 비중 %</th><th>EV 점유율 %</th><th>로봇 %</th><th>ESS %</th><th>2026 시총 조원</th><th>미래 기타가치 조원</th><th>예상 매출 / 영업이익</th><th>예상 순이익 / 기업가치</th></tr></thead><tbody id="batteryCompanyRows"></tbody></table></div>
       </details>
-      <details><summary>나머지 종목의 매출·이익 계산 가정</summary>
+      <details data-ui-fold="scenario.battery-other"><summary>나머지 종목의 매출·이익 계산 가정</summary>
         <p class="small muted" style="margin-top:12px">2025년 EV 배터리 1,187 GWh와 ESS 550 GWh를 비교 기준으로 씁니다. 소재 매출을 셀 매출의 EV·로봇 30%, ESS 27.5%, 광물 매출을 25%로 놓은 것은 제품원가 구성에 근거한 <strong>계산용 가정</strong>입니다. 업체별 점유율과 이익률은 전망치가 아닙니다. 중국 지수에서 상위 10종목 밖 31.69%는 공개된 비셀 5종목의 주가배수를 편입 비중대로 평균해 대입합니다.</p>
         <div class="table-wrap"><table class="battery-company battery-rest-table"><thead><tr><th>종목 묶음 · ETF 비중</th><th>관련 시장 점유율 / 2025 매출</th><th>현재 합산 시총 조원</th><th>사업 영업이익률 %</th><th>미래 매출 / 영업이익</th><th>추정 주가배수</th></tr></thead><tbody id="batteryRestRows"></tbody></table></div>
         <p class="small muted" style="margin-top:10px">점유율은 <strong>해당 배터리 소재·광물 시장</strong>에서 이 종목 묶음이 차지하는 가정입니다. SK온은 SK이노베이션의 배터리 사업만 증분 계산합니다. 전력기기는 세계 ESS용 배터리 GWh의 변화에 따라 2025년 관련 매출이 늘어난다고 가정합니다. 그룹 시총은 2026년 9월 무렵의 근사값이며, 2025년 관련 이익 대비 늘어난 순이익만 현재 시총에 더합니다. 에코프로 지주사·자회사 매출의 중복과 광산 회사의 비배터리 판매를 따로 분해하지 못했습니다. 현재 주가에 이미 반영된 성장 기대·원재료 가격·기타 사업의 변화도 계산하지 못합니다.</p>
@@ -239,7 +240,7 @@
       </details>
       <p id="batteryWeightsWarning" class="battery-warn" role="status"></p>
     </div>
-    <details class="market-folder battery-advanced"><summary>ETF별 계산 과정과 근거 자료 <span>펼쳐보기</span></summary><div class="market-folder-body">
+    <details data-ui-fold="scenario.battery-etfs" class="market-folder battery-advanced"><summary>ETF별 계산 과정과 근거 자료 <span>펼쳐보기</span></summary><div class="market-folder-body">
     <div class="battery-results">
       <div class="card"><h3>RISE · 국내 셀 제조사와 나머지 종목</h3><table class="battery-breakdown" aria-label="RISE 가치 구성"><tbody id="riseBreakdown"></tbody></table><div class="battery-inputs battery-detail-inputs"><div class="battery-field"><label for="riseBasePrice">계산 기준 ETF 종가</label><input id="riseBasePrice" type="text" inputmode="decimal" autocomplete="off" data-money data-money-min="1" data-money-max="1000000" data-money-step="1" value="11175"><span class="unit">원</span></div></div><p class="small muted" style="margin-top:10px">기준 종가 기본값은 2026.09.23입니다. 나머지에는 SK이노베이션(SK온의 모회사), 양극재·소재 기업도 들어갑니다.</p></div>
       <div class="card"><h3>KODEX · 중국 셀 제조사와 나머지 종목</h3><table class="battery-breakdown" aria-label="KODEX 가치 구성"><tbody id="chinaBreakdown"></tbody></table><div class="battery-inputs battery-detail-inputs"><div class="battery-field"><label for="chinaFx">원화 대비 위안화 연 변화</label><input id="chinaFx" type="text" inputmode="numeric" autocomplete="off" pattern="-?(?:(?:1[0-4]|\d)(?:\.[05]0*)?|15(?:\.0+)?)" value="0"><span class="unit">%</span></div><div class="battery-field"><label for="chinaBasePrice">계산 기준 ETF 종가</label><input id="chinaBasePrice" type="text" inputmode="decimal" autocomplete="off" data-money data-money-min="1" data-money-max="1000000" data-money-step="1" value="8335"><span class="unit">원</span></div></div><p class="small muted" style="margin-top:10px">기준 종가 기본값은 2026.09.23입니다. 합성 ETF라 실제 보유명세에 주식 대신 스왑이 표시됩니다. 위안화 상승은 원화 가격을 높이는 것으로 가정합니다.</p></div>
@@ -247,7 +248,7 @@
     <div class="card">
       <h3>계산 과정</h3><div class="equation" id="batteryEquation">세계 판매량 → 기업별 배터리 출하량 → 매출과 이익 → 기업가치 → ETF 조건부 가격.</div>
       <p class="small muted" style="margin-top:13px">현재 편입 비중이 목표 연도까지 고정되고, 기업의 주가가 계산한 가치의 비율대로 움직인다고 가정합니다. ETF 미래 가격은 <strong>2026.09.23 기준 종가</strong>를 출발점으로 합니다. 소재·광산 쪽은 2025년 대비 <strong>추가 순이익 × PER</strong>만 현재 시총에 더하므로 이미 가격에 반영된 미래 성장 기대를 분리할 수 없습니다. KODEX의 공개되지 않은 잔여 종목은 추정에 의존합니다. 미래 리밸런싱·추적오차·괴리율·원자재 가격·세금 등은 예측하지 않습니다. BYD의 자체 전기차용 배터리는 내부거래가 연결실적에서 제거될 수 있어 모델의 매출 추정이 과대해질 수 있습니다.</p>
-      <details class="market-folder"><summary>수치 기준과 출처 <span>반드시 날짜를 확인하세요</span></summary><div class="market-folder-body small">
+      <details data-ui-fold="scenario.battery-sources" class="market-folder"><summary>수치 기준과 출처 <span>반드시 날짜를 확인하세요</span></summary><div class="market-folder-body small">
         <p>RISE 편입 비중: <a href="https://www.riseetf.co.kr/prod/finderDetail/44F2" target="_blank" rel="noopener noreferrer">운용사 2026.09.11 공시 ↗</a> (LG 14.12%, 삼성SDI 14.03%, SK이노베이션 16.28%, POSCO홀딩스 14.24%, 나머지 소재 6곳 40.87%, 잔여 0.46%). KODEX 지수 비중: <a href="https://www.msci.com/indexes/index/746438/msci-china-all-shares-imi-select-batteries-index" target="_blank" rel="noopener noreferrer">MSCI 2026.08.31 상위 10종목 ↗</a> (CATL 17.58%, BYD 17.84%, EVE 3.95%, CMOC 등 확인된 비셀 기업 28.94%, 나머지 31.69%). 지수에는 24종목이 있으며 웹에서 확인되는 상위 10종목 외 14종목은 이 화면에서 각각 산정하지 않았습니다. <a href="https://www.samsungfund.com/etf/product/view.do?id=2ETFG2" target="_blank" rel="noopener noreferrer">KODEX 운용사 상품 ↗</a>.</p>
         <p><a href="https://www.sneresearch.com/en/insight/release_view/586/page/69" target="_blank" rel="noopener noreferrer">2025년 EV 배터리 실사용량 1,187 GWh ↗</a>와 <a href="https://sneresearch.com/en/insight/release_view/583/page/0" target="_blank" rel="noopener noreferrer">2025년 ESS 출하량 550 GWh ↗</a>는 서로 다른 통계의 비교 기준값입니다. <a href="https://www.iea.org/reports/global-ev-outlook-2026/electric-vehicle-batteries" target="_blank" rel="noopener noreferrer">IEA 양극재 셀 원가 비중 ↗</a>은 화학계에 따라 대략 25~50%, <a href="https://www.iea.org/reports/global-critical-minerals-outlook-2026/executive-summary" target="_blank" rel="noopener noreferrer">핵심 광물의 셀 원가 비중 ↗</a>은 약 25%입니다. 원가 비중을 소재·광산 기업의 매출 비율로 쓰는 것은 <strong>검증된 기업별 매출 자료가 아닌 모형상의 근사</strong>입니다. 로봇 보급량·그룹별 점유율·이익률·PER은 사용자 시나리오입니다. 2026년 9월 23일 ETF 종가 RISE 11,175원, KODEX 8,335원은 <a href="https://stock.mk.co.kr/domestic/ranking/arrange" target="_blank" rel="noopener noreferrer">시장 기록 ↗</a> 참고. 이후 거래가격은 직접 수정하세요.</p>
         <p>나머지 종목의 그룹 시총 기본값은 2026년 9월 무렵 근사 합계입니다: <a href="https://stockanalysis.com/quote/krx/096770/market-cap/" target="_blank" rel="noopener noreferrer">SK이노베이션 ↗</a>, <a href="https://stockanalysis.com/quote/krx/005490/market-cap/" target="_blank" rel="noopener noreferrer">POSCO홀딩스 ↗</a>, <a href="https://stockanalysis.com/quote/kosdaq/086520/market-cap/" target="_blank" rel="noopener noreferrer">에코프로 ↗</a> 및 <a href="https://stockanalysis.com/quote/kosdaq/247540/market-cap/" target="_blank" rel="noopener noreferrer">에코프로비엠 ↗</a> 등 한국 소재기업 6곳, <a href="https://companiesmarketcap.com/cmoc-group-limited/marketcap/" target="_blank" rel="noopener noreferrer">CMOC ↗</a> 등 중국 광산기업 3곳, <a href="https://stockanalysis.com/quote/sha/605117/market-cap/" target="_blank" rel="noopener noreferrer">Deye ↗</a> 등 전력기기 2곳. 중국 기업은 달러·위안화 시총을 약 1,355원/달러와 190원/위안으로 단순 환산해 합산했습니다. 개별 시점과 통화 기준이 일치하지 않으므로 기본값은 수정 가능한 근사치입니다.</p>
@@ -294,7 +295,7 @@
           <div class="humn-control"><label for="humnPortfolioShare">완제품 관련 기업 8곳의 합산 로봇 판매 점유율</label><output id="humnPortfolioShareOut" for="humnPortfolioShare">6%</output><input id="humnPortfolioShare" type="range" min="0" max="30" step="0.5" value="6"><span class="small">세계 로봇 매출의 몇 %를 이 기업들이 얻을지에 대한 <strong>사용자 가정</strong>. ETF 편입 비중 29.13%와 다릅니다.</span></div>
           <div class="humn-control"><label for="humnRequired">연 요구수익률</label><output id="humnRequiredOut" for="humnRequired">10%</output><input id="humnRequired" type="range" min="6" max="14" step="1" value="10"></div>
         </div>
-        <details><summary>이익률·기업가치·희석 가정 조정</summary>
+        <details data-ui-fold="scenario.inspection-eps"><summary>이익률·기업가치·희석 가정 조정</summary>
           <div class="humn-controls">
             <div class="humn-control"><label for="humnMargin">완제품 기업 로봇 사업 영업이익률</label><output id="humnMarginOut">12%</output><input id="humnMargin" type="range" min="0" max="50" step="1" value="12"></div>
             <div class="humn-control"><label for="humnNetRate">영업이익 대비 순이익 비율</label><output id="humnNetRateOut">70%</output><input id="humnNetRate" type="range" min="40" max="90" step="5" value="70"></div>
@@ -335,7 +336,7 @@
       <div class="humn-controls" style="margin-bottom:0">
         <div class="humn-control"><label for="terMarketShare">테라다인의 세계 로봇 매출 점유율</label><output id="terMarketShareOut" for="terMarketShare">0.10%</output><input id="terMarketShare" type="range" min="0" max="1" step="0.01" value="0.10"><span class="small">시장 전체 매출 중 테라다인이 얻는 비율에 대한 <strong>사용자 가정</strong>. HUMN의 2.86% 편입 비중과는 다릅니다.</span></div>
       </div>
-      <details><summary>테라다인 검사 사업·이익률 가정 조정</summary>
+      <details data-ui-fold="scenario.teradyne"><summary>테라다인 검사 사업·이익률 가정 조정</summary>
         <div class="humn-controls">
           <div class="humn-control"><label for="terTestGrowth">검사 사업 매출 연 성장률</label><output id="terTestGrowthOut">3%</output><input id="terTestGrowth" type="range" min="-5" max="15" step="0.5" value="3"></div>
           <div class="humn-control"><label for="terTestMargin">검사 사업 목표 이익률</label><output id="terTestMarginOut">30%</output><input id="terTestMargin" type="range" min="0" max="50" step="1" value="30"></div>
@@ -360,7 +361,7 @@
       </div>
     </div>
     <div class="callout fold-callout" style="margin-top:16px"><button type="button" class="mobile-fold" aria-controls="humnLimitBody" aria-expanded="false">목표가 계산의 한계</button><div class="mobile-fold-body" id="humnLimitBody"><strong>핵심 한계:</strong> ETF 자체가 로봇을 판매하지는 않습니다. 세계 시장 매출에서 HUMN 편입기업이 얼마를 벌지 알려면 합산 판매 점유율 가정이 필요합니다. 테슬라 등에는 이미 로봇 기대가 시총에 반영되었을 수 있어 기존 사업 가치를 100%로 두고 새 로봇 가치를 더하면 중복 계산될 수 있습니다. 액티브 ETF의 미래 편입 변경도 이 계산에 들어 있지 않습니다.</div></div>
-    <details class="market-folder"><summary>기준 자료와 가격 추정 한계 <span>출처·기준 시점</span></summary><div class="market-folder-body small">
+    <details data-ui-fold="scenario.market-sources" class="market-folder"><summary>기준 자료와 가격 추정 한계 <span>출처·기준 시점</span></summary><div class="market-folder-body small">
       <p><a href="https://www.roundhillinvestments.com/etf/humn/" target="_blank" rel="noopener noreferrer">HUMN 운용사 편입명세·연 경비율 0.75% ↗</a> (2026.09.27 조회), <a href="https://www.investing.com/etfs/humn-historical-data" target="_blank" rel="noopener noreferrer">2026.09.25 시장 종가 $29.67 ↗</a>. 공개된 44개 항목의 반올림 비중 합계는 108.68%입니다. 국채 8.11%와 머니마켓 1.33%를 포함한 양의 항목 합계에서 <strong>–8.68%를 산술 상계</strong>해 100%로 맞췄습니다. 이 –8.68%가 실제 공시된 특정 부채의 비중이라는 뜻은 아닙니다.</p>
       <p>8개 기업의 2026년 9월 무렵 합산 시가총액은 달러 환산으로 약 <strong>$1,600bn</strong>, 그중 테슬라 약 $1,470bn입니다. 테슬라는 <a href="https://www.sec.gov/Archives/edgar/data/1318605/000162828026049270/tsla-20260630.htm" target="_blank" rel="noopener noreferrer">공시 주식 수 ↗</a> × <a href="https://stockanalysis.com/stocks/tsla/history/" target="_blank" rel="noopener noreferrer">9월 25일 종가 ↗</a>로 근사했습니다. 나머지는 <a href="https://stockanalysis.com/quote/sha/688836/market-cap/" target="_blank" rel="noopener noreferrer">유니트리 ↗</a>, <a href="https://companiesmarketcap.com/ubtech-robotics/marketcap/" target="_blank" rel="noopener noreferrer">유비테크 ↗</a>, <a href="https://companiesmarketcap.com/rainbow-robotics/marketcap/" target="_blank" rel="noopener noreferrer">레인보우 ↗</a>, <a href="https://companiesmarketcap.com/doosan-robotics/marketcap/" target="_blank" rel="noopener noreferrer">두산로보틱스 ↗</a>, <a href="https://companiesmarketcap.com/hyundai/marketcap/" target="_blank" rel="noopener noreferrer">현대차 ↗</a>, <a href="https://stockanalysis.com/quote/hkg/2432/market-cap/" target="_blank" rel="noopener noreferrer">도봇 ↗</a>, <a href="https://stockanalysis.com/stocks/xpev/market-cap/" target="_blank" rel="noopener noreferrer">샤오펑 ↗</a>의 근삿값을 더했습니다. 통화·기준일이 서로 달라 직접 조정할 수 있게 두었으며 이는 ETF의 순자산 총액이 아닙니다.</p>
       <p>평균 로봇 가격·합산 판매 점유율·이익률·PER·다른 종목의 가격 배수는 운용사 전망이 아닌 사용자 가정입니다. 유니트리 연동 스와프에는 별도의 계약·상대방 위험이 있으며, 0.75% 연 보수는 장기간 일정하다고 단순화했습니다.</p>
@@ -393,7 +394,7 @@
         <div class="control"><label for="aiFixed">연간 고정비 <output id="aiFixedOut" for="aiFixed">5조 원</output></label><input id="aiFixed" type="range" min="0" max="30" step="0.1" value="5" data-slider-max="30" data-saved-max="100"></div>
       </div>
       <p class="small muted" style="margin:12px 0 0">계정 수는 12개월 동안의 평균입니다. 추론비는 유료계정 전체의 평균 서비스 원가, 기타 비용은 저장·지원·무료 서비스 지원비의 계정당 배부액 등입니다. 고정비는 연구개발·훈련·인건비·마케팅 등 연간 비용이며 <strong>5조 원은 실제 기업의 공시값이 아닙니다.</strong> 장비 감가상각은 해당 원가 또는 고정비에 포함하고 중복 계산하지 않습니다.</p>
-      <details><summary>부가세·수수료 조정</summary><div class="controls ai-controls"><div class="control"><label for="aiVat">요금에 포함된 세율 <output id="aiVatOut" for="aiVat">10%</output></label><input id="aiVat" type="range" min="0" max="30" step="1" value="10"></div><div class="control"><label for="aiFee">결제·유통 수수료 <output id="aiFeeOut" for="aiFee">3%</output></label><input id="aiFee" type="range" min="0" max="50" step="1" value="3"></div></div><p class="small muted" style="margin:10px 0 0">월 12,000원은 부가세 10% 포함으로 두고, 수수료는 부가세 제외 매출의 3%로 계산합니다. 전 세계에 같은 원화 요금·세율을 적용하는 단순 비교입니다. 앱마켓 비중이 높거나 실제 수수료가 세금 포함 결제액 기준이면 유효 수수료율을 높여 보세요.</p></details>
+      <details data-ui-fold="scenario.ai-fees"><summary>부가세·수수료 조정</summary><div class="controls ai-controls"><div class="control"><label for="aiVat">요금에 포함된 세율 <output id="aiVatOut" for="aiVat">10%</output></label><input id="aiVat" type="range" min="0" max="30" step="1" value="10"></div><div class="control"><label for="aiFee">결제·유통 수수료 <output id="aiFeeOut" for="aiFee">3%</output></label><input id="aiFee" type="range" min="0" max="50" step="1" value="3"></div></div><p class="small muted" style="margin:10px 0 0">월 12,000원은 부가세 10% 포함으로 두고, 수수료는 부가세 제외 매출의 3%로 계산합니다. 전 세계에 같은 원화 요금·세율을 적용하는 단순 비교입니다. 앱마켓 비중이 높거나 실제 수수료가 세금 포함 결제액 기준이면 유효 수수료율을 높여 보세요.</p></details>
       <p class="battery-warn small" id="aiInputWarning" role="status"></p>
       <div class="equation" id="aiEquation"></div>
     </div>
@@ -401,12 +402,12 @@
     <p class="small muted">현재 요금·계정 수·기타 비용·수수료를 유지하고 추론비 또는 고정비만 바꿉니다. 원가가 내려가도 같은 업무 품질을 유지할 수 있다는 조건입니다.</p>
     <div class="table-wrap"><table class="ai-table"><caption class="sr-only">AI 구독사업 원가별 연간 영업이익과 손익분기 계정</caption><thead><tr><th scope="col">비교 가정</th><th scope="col">월 추론비 / 계정</th><th scope="col">연 고정비</th><th scope="col">연 영업이익</th><th scope="col">이익률</th><th scope="col">손익분기 계정</th></tr></thead><tbody id="aiScenarioRows"></tbody></table></div>
     <div class="card accent-card" style="margin-top:17px"><h3>3만 원에서 가격을 낮출 때 필요한 규모</h3><p class="small" id="aiPriceComparison"></p><p class="tiny">계정당 원가·고정비·세율·수수료가 같다는 조건입니다. 가격 인하 후 사용량이나 고객 구성, 설비 투자 규모가 바뀌면 이 배수도 바뀝니다.</p></div>
-    <details class="market-folder"><summary>구독사업 영업가치 연결 <span>이익 배수·목표 시점 조정</span></summary><div class="market-folder-body">
+    <details data-ui-fold="scenario.ai-value" class="market-folder"><summary>구독사업 영업가치 연결 <span>이익 배수·목표 시점 조정</span></summary><div class="market-folder-body">
       <div class="controls ai-controls"><div class="humn-control"><label for="aiYear">규모 달성 연도</label><select id="aiYear"><option value="2026">2026</option><option value="2030" selected>2030</option><option value="2035">2035</option><option value="2040">2040</option></select></div><div class="control"><label for="aiMultiple">영업이익 배수 <output id="aiMultipleOut" for="aiMultiple">20배</output></label><input id="aiMultiple" type="range" min="5" max="50" step="1" value="20"></div><div class="control"><label for="aiRequired">연 요구수익률 <output id="aiRequiredOut" for="aiRequired">12%</output></label><input id="aiRequired" type="range" min="0" max="30" step="1" value="12"></div></div>
       <div class="ai-value" aria-live="polite"><div><span class="small muted">목표연도 정상 영업가치 · EV/EBIT</span><strong id="aiFutureValue"></strong></div><div><span class="small muted">2026년으로 할인한 해당 가치</span><strong id="aiPresentValue"></strong></div></div>
       <p class="small muted" id="aiValueEquation" style="margin-top:12px"></p><p class="small muted">배수 20배는 가정입니다. 목표 시점에 이 규모와 원가를 달성한 정상 이익을 자본화합니다. 달성 전 손실·투자·중간 현금흐름을 포함하지 않아 완전한 DCF가 아닙니다. 현금·부채를 반영한 주주가치나 OpenAI·Anthropic 전체 기업가치와도 다릅니다. 적자이면 이익 배수로 가치를 산출하지 않습니다.</p>
     </div></details>
-    <details class="market-folder"><summary>가정의 근거와 해석 <span>공개치·추정치 구분</span></summary><div class="market-folder-body small">
+    <details data-ui-fold="scenario.ai-sources" class="market-folder"><summary>가정의 근거와 해석 <span>공개치·추정치 구분</span></summary><div class="market-folder-body small">
       <p>규모 기준은 <a href="https://blog.youtube/news-and-events/youtube-music-premium-125-million-subscribers/" target="_blank" rel="noopener noreferrer">YouTube Music·Premium 1.25억 명 발표 ↗</a>(2025년 3월, 무료 체험 포함)입니다. 이번 환경에서는 원문 재조회가 제한되어 최신 구독자 수로 확인한 값이 아닙니다. 결제계정 환산율 100%는 동일 규모를 비교하기 위한 가정이며, 무료 체험·가족요금제·이탈을 조정하려면 낮춰 입력하세요.</p>
       <p>월 12,000원과 충분한 사무 업무 성능은 사용자 가정입니다. 월 추론비 2천·4천·7천·1만 원과 연 고정비 5조·10조 원은 실제 모델별 원가나 기업 전망이 아닙니다. 시중 API 요금은 공급자의 마진이 포함된 판매가여서 자체 모델 운영 원가와 동일하게 볼 수 없습니다.</p>
       <p>이 계산은 소비자 구독사업만 다룹니다. 기업용·API 매출이나 광고 수익은 넣지 않았습니다. 전체 회사 수익성을 평가하려면 해당 매출과 추가 비용, 무료 이용자 부담, 지속적인 성능 경쟁에 필요한 전체 연구개발·훈련비를 함께 확인해야 합니다. 흑자는 현금흐름을 보장하지 않으며 설비 투자와 운전자본은 별도로 분석해야 합니다.</p>
@@ -443,19 +444,19 @@
       <p class="tiny" style="margin:9px 0 0">환율은 공식 월평균 3개월의 단순 평균입니다. 두 축의 단위·범위가 달라 선의 높이만으로 설명력을 판단하지 않습니다.</p>
       <p id="cpRate" class="cp-rate">보조 금리차 · 자료 대기</p><p class="tiny">금리차는 별도로 봅니다. 미국 실효 연방기금금리의 월평균과 한국 기준금리의 공식 월별 값을 각각 3개월 평균한 차이입니다. 두 금리의 성격과 집계 기준이 달라 통화압력에 가중 합산하지 않습니다.</p>
     </div>
-    <details class="market-folder cp-validation"><summary>과거 환율과의 관계 <span>상관·방향 일치 확인</span></summary><div class="market-folder-body">
+    <details data-ui-fold="scenario.fx-history" class="market-folder cp-validation"><summary>과거 환율과의 관계 <span>상관·방향 일치 확인</span></summary><div class="market-folder-body">
       <label for="cpHorizon" class="small muted">비교 시점 </label><select id="cpHorizon"><option value="0">같은 분기 · 환율 전년 대비</option><option value="1">이후 3개월 · 환율 변화율</option><option value="4">이후 12개월 · 환율 변화율</option></select>
       <p id="cpValidation" style="margin-top:12px">검증 대기</p><p id="cpValidationNote" class="tiny"></p>
       <p class="tiny">최소 12개의 유효 분기가 있어야 통계를 표시합니다(신뢰성 보장 기준은 아닙니다). R²는 단일 설명변수와 상수를 포함한 회귀의 표본 내 결정계수이며 인과관계·예측력을 뜻하지 않습니다. 방향 일치는 0인 압력·환율 변화율을 제외합니다. 전년 대비 값과 12개월 변화율은 기간이 겹치므로 표본이 독립적이지 않습니다.</p>
     </div></details>
-    <details class="market-folder"><summary>공식 자료와 비교 기준 <span id="cpFetched">자료 확인 중</span></summary><div class="market-folder-body">
+    <details data-ui-fold="scenario.fx-sources" class="market-folder"><summary>공식 자료와 비교 기준 <span id="cpFetched">자료 확인 중</span></summary><div class="market-folder-body">
       <p class="small muted">대상 기간·발표일·출처 갱신일·조회일을 구분합니다. 조회일은 한국시간, 발표일·출처 갱신일은 원문 날짜를 표시합니다. 공식 발표일을 확인하지 못했으면 조회일로 대신하지 않고 ‘확인 안 됨’으로 표시합니다.</p>
       <div class="table-wrap"><table class="cp-source-table"><caption class="sr-only">지표별 최신 대상 기간과 공식 발표일, 출처 갱신일 및 조회일</caption><thead><tr><th scope="col">지표</th><th scope="col">최신 대상 기간</th><th scope="col">공식 발표일</th><th scope="col">출처 갱신일</th><th scope="col">조회일</th><th scope="col">출처</th><th scope="col">상태</th></tr></thead><tbody id="cpSources"></tbody></table></div>
       <p class="tiny" style="margin-top:12px">미국 GDP: BEA/FRED GDPC1(실질·계절조정 연율 수준), 미국 M2: 연준/FRED M2SL(계절조정 월평균). 한국 GDP: 한국은행 ECOS 200Y104/1400(실질·계절조정 분기 수준), 한국 M2: ECOS 161Y005/BBHS00(개편 기준 평잔·계절조정). GDP는 같은 분기 1년 전 수준과 비교하므로 미국의 전기 대비 연율 성장률과 혼동하지 않습니다.</p>
       <p class="tiny">월 M2를 3개월 평균한 뒤 전년의 같은 분기 평균과 비교합니다. 월별 증가율의 평균과는 다릅니다. 두 나라의 GDP·M2와 전년 비교값이 모두 있는 최신 공통 분기만 판단에 쓰며 부분 분기·발표 대기·결측은 추정하지 않습니다.</p>
       <p class="tiny">공개 자료는 한국시간 평일 오전 7시 20분 예약 수집 후 갱신되며 페이지를 열 때·탭 복귀 시·1시간마다 다시 확인합니다. 수집 실패 시 마지막 확인값과 실패 상태를 함께 표시합니다. 한국 M2는 ECOS 161Y005/BBHS00의 개편 기준 평잔·계절조정 소급계열을 사용합니다. <a href="docs/currency-pressure.md">데이터 연결·검증 안내 ↗</a></p>
     </div></details>
-    <details class="market-folder"><summary>이 지표를 어디까지 믿을 수 있을까 <span>원리·한계·개선</span></summary><div class="market-folder-body cp-method">
+    <details data-ui-fold="scenario.fx-method" class="market-folder"><summary>이 지표를 어디까지 믿을 수 있을까 <span>원리·한계·개선</span></summary><div class="market-folder-body cp-method">
       <p><strong>경제학적 근거는 조건부입니다.</strong> MV = PY에서 통화유통속도 V가 안정적이면 통화증가율 − 실질성장률은 물가상승 압력과 관련됩니다. 양국의 차이가 장기 상대가격과 환율에 영향을 줄 수 있지만, 이 식만으로 환율 변화를 도출할 수는 없습니다. 유통속도·통화수요가 바뀌면 해석도 달라집니다.</p>
       <p><strong>M2는 같은 이름이어도 같지 않습니다.</strong> 한국은행은 2025년 말 개편 후 2026년부터 수익증권을 제외하는 등 편제 기준을 바꿨습니다. 개편 기준의 과거 소급계열을 확인해야 합니다. 미국 M2는 M1·소액 정기예금·소매 MMF 등을 포함하며 2020년 M1의 저축예금 분류가 바뀌었습니다. 한국의 금융상품 범위·만기 기준과 달라 증가율도 완전히 동등한 비교가 아닙니다. <a href="https://www.bok.or.kr/portal/bbs/B0000168/view.do?menuNo=200058&amp;nttId=10096090" target="_blank" rel="noopener noreferrer">한국은행 개편 설명 ↗</a> <a href="https://fred.stlouisfed.org/series/M2SL" target="_blank" rel="noopener noreferrer">미국 M2 정의 ↗</a></p>
       <p><strong>환율은 다른 요인에도 크게 움직입니다.</strong> 금리·기대 실질금리, 경상수지·교역조건, 해외투자 자금, 위험회피와 달러 수요를 함께 봐야 합니다. M2는 신용과 예금 수요에 따라 내생적으로 움직이고, 환율 변화가 외화예금의 원화 환산액에 영향을 주는 역인과도 가능합니다. <a href="https://www.bok.or.kr/portal/bbs/B0000347/view.do?menuNo=201106&amp;nttId=10095141" target="_blank" rel="noopener noreferrer">한국은행 유동성·환율 해설 ↗</a></p>
@@ -483,8 +484,8 @@
     <p class="tiny" style="margin:12px 0 0">직접 바꾼 값만 저장합니다. 바꾸지 않은 기준 종가·시총 등은 페이지가 갱신되면 새 기준값을 따릅니다.</p>
   </div>
 </dialog>
-<script src="js/page-leave.js?v=853" defer></script>
-<script src="js/valuation.js?v=853" defer></script>
-<script src="js/currency-pressure.js?v=853" defer></script>
+<script src="js/page-leave.js?v=854" defer></script>
+<script src="js/valuation.js?v=854" defer></script>
+<script src="js/currency-pressure.js?v=854" defer></script>
 </body>
 </html>

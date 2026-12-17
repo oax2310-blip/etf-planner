@@ -1,7 +1,15 @@
 // 자산 현황 › 카드 결제·무이자 할부 탭. 공통 도구·render·saveSection은 assets.js, 계산은 assets-calc.js.
 // 예시는 화면에서만 사용한다. 조건 입력만 installments에 저장하며 실제 자산·저축 기록은 바꾸지 않는다.
 const INSTALLMENT_EXAMPLE = {price:3600000,returnRate:3,years:3,firstMonth:1};
-const installmentOpenDetails = new Set();
+// 편집창 안의 입력 묶음은 메모리에만 둔다. 페이지의 결과 상세만 기기에 기억한다.
+const installmentEditorOpenDetails = new Set();
+const installmentEditorDetail=key=>["dates","reference","discounts"].includes(key);
+const installmentDetailIsOpen=key=>installmentEditorDetail(key)?installmentEditorOpenDetails.has(key):uiFolds.get(`asset.installment.${key}`,false);
+function rememberInstallmentDetail(key,open){
+  if(!installmentEditorDetail(key))uiFolds.set(`asset.installment.${key}`,open);
+  else if(open)installmentEditorOpenDetails.add(key);
+  else installmentEditorOpenDetails.delete(key);
+}
 // 편집창은 열린 동안 DOM을 유지하고, 결과 영역만 갱신해 입력 초점·스크롤을 보존한다.
 const installmentSettingsPanelId = "installment-settings-panel";
 let installmentSchedule = "m36";
@@ -97,7 +105,7 @@ function renderInstallments(){
     const value=source[key]??(key==="months"?INSTALLMENT_TERMS.find(t=>t.id===method).months:key==="discountRate"||key==="discountCap"?0:""), hintId=`installment-${method||"common"}-${key}-hint`, disabled=method&&(key==="discountRate"||key==="discountCap")&&source.discountEnabled!==true;
     return `<label class="field"><span>${label}</span><span class="unit-input"><input data-installment="${key}"${method?` data-method="${method}"`:""} ${attrs} value="${money?moneyText(value):escA(value)}"${key==="price"?' required':""}${disabled?" disabled":""}${key==="netAssets"?` placeholder="${reference.amount===null?"직접 입력":installmentNumber(reference.amount)}"`:""}${hint?` aria-describedby="${hintId}"`:""}><em>${unit}</em></span>${hint?`<small class="field-hint" id="${hintId}">${hint}</small>`:""}</label>`;
   };
-  const details=(key,title,content,inset=false,extra="")=>`<details class="installment-details ${inset?"installment-input-details":"card"}${extra?` ${extra}`:""}" id="installment-${key}-panel" data-installment-details="${key}"${installmentOpenDetails.has(key)?" open":""}><summary>${title}</summary>${content}</details>`;
+  const details=(key,title,content,inset=false,extra="")=>`<details class="installment-details ${inset?"installment-input-details":"card"}${extra?` ${extra}`:""}" id="installment-${key}-panel" data-installment-details="${key}"${installmentDetailIsOpen(key)?" open":""}><summary>${title}</summary>${content}</details>`;
   const compactAmount=v=>v!==0&&v%10000===0?`${installmentNumber(v/10000)}<em>만원</em>`:`${installmentNumber(v)}<em>원</em>`;
   // 할인 설정은 일시불만 표시한다. 이전 무이자 할인·비용 기록은 계산·저장 원본에 그대로 유지한다.
   const once=settings.methods?.once||{}, discountEnabled=once.discountEnabled===true;
@@ -124,7 +132,7 @@ function renderInstallments(){
     abComparison=`<section class="installment-ab-comparison" aria-labelledby="installment-comparison-title"><div class="installment-compare-head"><h2 id="installment-comparison-title">결제 방법 비교</h2><span>가정 기준 예상값</span></div><div class="installment-years" role="group" aria-label="장기 비교 시점">${[3,5,10].map(y=>`<button type="button" data-installment-years="${y}" aria-pressed="${y===result.years}">${y}년 뒤</button>`).join("")}</div><div aria-live="polite" aria-atomic="true"><div class="installment-plan-grid">${result.plans.slice(1).map((p,index)=>{
       const payoffTime=p.payoff.ym||(p.payoff.month?`${p.payoff.month}개월 뒤`:"지금"), signClass=v=>v<-.5?"neg":v>.5?"installment-positive":"";
       return `<article class="card installment-plan-card${winning(p)?" is-best":""}" aria-labelledby="installment-plan-${p.id}"><span class="installment-plan-label">비교안 ${index?"B":"A"}</span><h3 class="installment-plan-title" id="installment-plan-${p.id}">${p.months}<span>개월</span></h3><p class="installment-plan-kind">무이자 할부</p><div class="installment-plan-monthly"><span>월 납부액</span><strong>${compactAmount(p.monthly)}</strong>${p.lastPayment!==p.monthly?`<small class="installment-plan-last">마지막 ${installmentNumber(p.lastPayment)}원</small>`:""}</div><div class="installment-plan-advantage"><span>${result.years}년 뒤 일시불 대비</span><strong class="${signClass(p.advantage)}">${installmentSigned(p.advantage)}<em>원</em></strong></div><div class="installment-plan-payoff"><span>${payoffTime} · 납부 종료</span><strong class="${signClass(p.payoff.advantage)}">${installmentSigned(p.payoff.advantage)}<em>원</em></strong></div>${p.fee?`<p class="installment-plan-last">첫 납부에 이전 비용 ${installmentNumber(p.fee)}원 별도</p>`:""}${p.discount?`<p class="installment-plan-last">이전 할인 ${installmentNumber(p.discount)}원 반영</p>`:""}</article>`;
-    }).join("")}</div><div class="installment-baseline"><span>일시불 · 비교 기준</span><strong>첫 납부 ${compactAmount(baseline.monthly)}</strong></div><p class="installment-comparison-status">${comparisonStatus}</p></div><div class="installment-quick-notes"><p>첫 납부 ${firstPayment} · ${discountNote}${baseline.fee?` · 이전 비용 ${installmentNumber(baseline.fee)}원 별도`:""}</p><p>가정 수익률은 남은 구매대금에만 적용합니다.</p></div>${result.plans.some(p=>p.minBalance<-.5)?'<p class="warning">구매대금 잔액만으로 납부금이 부족해집니다. 부족액은 외부 자금 지출로 반영하며 대출이자는 가정하지 않습니다.</p>':""}<div class="installment-main-actions"><button class="btn primary" type="button" data-open-installment="schedule" aria-controls="installment-schedule-panel" aria-expanded="${installmentOpenDetails.has("schedule")}">월별 상세 보기 <span aria-hidden="true">→</span></button><button class="btn" id="downloadInstallments" type="button" aria-label="결제 비교표 CSV 다운로드">비교표 CSV</button></div></section>`;
+    }).join("")}</div><div class="installment-baseline"><span>일시불 · 비교 기준</span><strong>첫 납부 ${compactAmount(baseline.monthly)}</strong></div><p class="installment-comparison-status">${comparisonStatus}</p></div><div class="installment-quick-notes"><p>첫 납부 ${firstPayment} · ${discountNote}${baseline.fee?` · 이전 비용 ${installmentNumber(baseline.fee)}원 별도`:""}</p><p>가정 수익률은 남은 구매대금에만 적용합니다.</p></div>${result.plans.some(p=>p.minBalance<-.5)?'<p class="warning">구매대금 잔액만으로 납부금이 부족해집니다. 부족액은 외부 자금 지출로 반영하며 대출이자는 가정하지 않습니다.</p>':""}<div class="installment-main-actions"><button class="btn primary" type="button" data-open-installment="schedule" aria-controls="installment-schedule-panel" aria-expanded="${installmentDetailIsOpen("schedule")}">월별 상세 보기 <span aria-hidden="true">→</span></button><button class="btn" id="downloadInstallments" type="button" aria-label="결제 비교표 CSV 다운로드">비교표 CSV</button></div></section>`;
   }
   const referenceNote=reference.amount===null?"저축계획에 실제 자산 기록이 없습니다. 기준 순자산을 입력하면 예상 순자산도 표시합니다.":`${reference.ym} 마지막 실제 기록을 참조합니다. 필요하면 시뮬레이션용 금액을 직접 조정해 주세요.`;
   const dateStatus=settings.startYm?escA(settings.startYm):"날짜 없이 계산 중";
@@ -165,10 +173,10 @@ function renderInstallments(){
     if(active?.matches("[data-installment]")&&editor.contains(active))active.onchange();
     return finishInstallmentEditor(editor,e);
   };
-  all("[data-installment-details]").forEach(d=>d.ontoggle=()=>{
-    if(d.open)installmentOpenDetails.add(d.dataset.installmentDetails);else installmentOpenDetails.delete(d.dataset.installmentDetails);
-    all("[data-open-installment]").forEach(b=>{if(b.dataset.openInstallment===d.dataset.installmentDetails)b.setAttribute("aria-expanded",String(d.open));});
-  });
+  all("[data-installment-details]").forEach(d=>bindAssetDetailFold(d,open=>{
+    rememberInstallmentDetail(d.dataset.installmentDetails,open);
+    all("[data-open-installment]").forEach(b=>{if(b.dataset.openInstallment===d.dataset.installmentDetails)b.setAttribute("aria-expanded",String(open));});
+  }));
   all("[data-open-installment]").forEach(b=>b.onclick=()=>{
     const panel=el(`installment-${b.dataset.openInstallment}-panel`);if(!panel)return;
     if(b.dataset.openInstallment==="settings"){
@@ -176,7 +184,7 @@ function renderInstallments(){
       el("installmentsView").querySelector('[data-open-installment="settings"]')?.focus({preventScroll:true});
       dialog.showModal();dialog.querySelector("[data-close-installment-settings]").focus({preventScroll:true});return;
     }
-    installmentOpenDetails.add(b.dataset.openInstallment);panel.open=true;b.setAttribute("aria-expanded","true");
+    rememberInstallmentDetail(b.dataset.openInstallment,true);panel.open=true;b.setAttribute("aria-expanded","true");
     panel.scrollIntoView({block:"start",behavior:"auto"});panel.querySelector("summary")?.focus({preventScroll:true});
   });
   all("[data-installment-years]").forEach(b=>b.onclick=()=>{

@@ -377,11 +377,19 @@ renderAiSubscription();
 // 위 메뉴가 화면보다 길면 끝까지 밀기 전까지 오른쪽 끝을 흐리게 해 메뉴가 더 있음을 보인다(css/valuation.css .nav-links.more).
 const navLinks=el("navLinks"),navMore=()=>navLinks.classList.toggle("more",navLinks.scrollLeft+navLinks.clientWidth<navLinks.scrollWidth-2);
 navLinks.addEventListener("scroll",navMore,{passive:true}); window.addEventListener("resize",navMore); navMore();
-document.querySelectorAll(".mobile-fold").forEach(button=>button.addEventListener("click",()=>{
-  const expanded=button.getAttribute("aria-expanded")!=="true";
-  button.setAttribute("aria-expanded",String(expanded));
-  el(button.getAttribute("aria-controls")).classList.toggle("is-open",expanded);
-}));
+// 모바일에서 접히는 본문 카드도 그 안의 details와 함께 이 기기에서 기억한다.
+const restoreValuationMobileFolds=[];
+document.querySelectorAll(".mobile-fold").forEach(button=>{
+  const body=button.getAttribute("aria-controls"),key="scenario."+body,initial=button.getAttribute("aria-expanded")==="true";
+  const show=expanded=>{button.setAttribute("aria-expanded",String(expanded));el(body).classList.toggle("is-open",expanded);};
+  const restore=()=>{if(typeof uiFolds==="object")show(uiFolds.get(key,initial));};
+  restoreValuationMobileFolds.push(restore);restore();
+  button.addEventListener("click",()=>{
+    const expanded=button.getAttribute("aria-expanded")!=="true";
+    show(expanded);if(typeof uiFolds==="object")uiFolds.set(key,expanded);
+  });
+});
+if(restoreValuationMobileFolds.length&&typeof uiFolds==="object")uiFolds.onReturn(()=>restoreValuationMobileFolds.forEach(restore=>restore()));
 document.querySelectorAll("[data-mirror]").forEach(target=>{
   const source=el(target.dataset.mirror);
   const update=()=>{target.textContent=source.textContent.trim().replace(/^약\s*/,"").replace(/만\s*원/g,"만");};

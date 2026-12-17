@@ -48,7 +48,7 @@ function page(data, prices, hash = '#strategy', fixture = {}) {
     localStorage: {getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v))}, addEventListener:(event,fn)=>(listeners[event]??=[]).push(fn),
     setInterval:fn=>interval.push(fn), setTimeout: fn => { fn(); return 1; },
     location: {hash}, history: {replaceState() {}}, scrollTo() {}});
-  const files=['js/ma-ladder.js','js/prices.js','js/futures-holdings.js','js/data-validation.js','js/assets-calc.js','js/member-link.js','js/ledger-benchmark.js','js/money-input.js','js/assets.js','js/assets-ledger.js','js/assets-savings.js','js/assets-installments.js'];
+  const files=['js/ma-ladder.js','js/prices.js','js/futures-holdings.js','js/data-validation.js','js/assets-calc.js','js/member-link.js','js/ledger-benchmark.js','js/money-input.js','js/ui-folds.js','js/assets.js','js/assets-ledger.js','js/assets-savings.js','js/assets-installments.js'];
   vm.runInContext(files.map(read).join('\n;\n'),ctx);
   let calculations=0;
   const contribution=ctx.futuresMarginContribution;

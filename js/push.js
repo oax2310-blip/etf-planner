@@ -92,7 +92,7 @@ function applyPendingPushAlert(){
   if(found.buyRecord&&typeof purchasePlanner.selectRecord==="function")purchasePlanner.selectRecord(found.buyRecord);
   else if(found.itemId)purchasePlanner.select(found.itemId);
   if(found.rebuyRecord)selectRebuyCard(found.rebuyRecord);
-  if(found.futureRebuy)futureRebuyExpanded=true;
+  if(found.futureRebuy){if(typeof setFutureRebuyExpanded==="function")setFutureRebuyExpanded(true);else futureRebuyExpanded=true;}
   openTab(found.tab,false);
   // 지난 매수 알림을 열어도 현재 카드 방문으로 다른 세대의 알림을 읽음 처리하지 않는다.
   if(found.futureBuyHistory&&typeof holdAlertCardVisits==="function")holdAlertCardVisits("future");
@@ -157,13 +157,18 @@ function pushRebuyAlertNode(found,target,fallback){
   if(!table?.isConnected)return null;
   const r=found.rebuyRecord,fold=r?rebuyFolds.get(r.id||r):null;
   const view=future?futureTableState[kind]:fold?.tables?.[kind];
-  if(view)view.open=true;
+  if(view){
+    if(future&&typeof setFutureTableOpen==="function")setFutureTableOpen(kind,true);
+    else if(!future&&typeof setRebuyTableOpen==="function")setRebuyTableOpen(view,true);
+    else view.open=true;
+  }
   table.open=true;
   const attr=future?(cut?"data-fcut":"data-fbuy"):(cut?"data-cut":"data-tranche-done");
   const input=row?table.querySelector(`[${attr}="${row}"]`):null;
   const line=input&&!input.disabled?input.closest(".purchase-row:not(.done)"):null;
   if(line&&fold&&!fold.rest&&line.closest("#rebuyCutRest[hidden]")){
-    fold.rest=true;render();return null;
+    if(typeof setRebuyFold==="function")setRebuyFold(fold,"rest",true);else fold.rest=true;
+    render();return null;
   }
   return line?.getClientRects().length?line:table;
 }

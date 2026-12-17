@@ -10013,7 +10013,7 @@ function subsectionEditPage({connected=true,online=true,occupied,fail,beforeRepl
     }
   });
   if(realLeave)vm.runInContext(loadFile('page-leave.js'),ctx);
-  for(const file of ['ma-ladder.js','prices.js','futures-holdings.js','assets-calc.js','member-link.js','money-input.js','data-validation.js','repo-security.js','trade-storage.js','records-sync.js','linked-records.js','assets-store.js','assets.js']){
+  for(const file of ['ma-ladder.js','prices.js','futures-holdings.js','assets-calc.js','member-link.js','money-input.js','data-validation.js','repo-security.js','trade-storage.js','records-sync.js','linked-records.js','assets-store.js','ui-folds.js','assets.js']){
     vm.runInContext(loadFile(file),ctx,{filename:file});
   }
   ctx.groupId=group.id;

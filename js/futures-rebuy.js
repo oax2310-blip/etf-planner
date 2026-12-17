@@ -2,13 +2,12 @@
 // 손절·재매수 계산은 rebuy.js에 둔다(비공개 시세 수집 작업도 같은 함수를 사용). 아래 보유 반영은 화면 쪽에서만 하며 계산 함수는 기록만 읽는다.
 // 실행 전·진행 중·완료 모두 섹션 전체를 기본으로 펼쳐 두고, 접으면 한 줄로 상태를 보여 준다(futureRebuyFoldLine). 매매 시점(futureCutDue·futureBuyDue)이나
 // 보유 미반영·체결 초과 경고가 새로 생기면 펼친다(futureRebuyOpenNow). 펼치기·접기로 고른 상태는 다음에 새 매매 시점·경고가 생길 때까지 유지한다.
-// 접힌 줄 전체와 펼친 제목(왼쪽 화살표)을 누르면 펼치고 접는다. 접힌 줄은 '보유·계산 기준'과 같은 details 카드다(배경 있는 button은 삼성 인터넷 다크 색 변환에서 혼자 밝아짐). 화면 상태라 저장·동기화하지 않는다(페이지를 새로 열거나 다른 탭에서 돌아오면 다시 펼침). 손절·재매수 알림으로 이동하면 push.js가 펼친다.
-let futureRebuyExpanded=true,futureRebuySeen=[];
-function enterFutureRebuy(){futureRebuyExpanded=true;} // 다른 탭에서 진입할 때만 복원. 같은 탭 재렌더와 안쪽 회차표 상태에는 영향 없음
+// 접힌 줄 전체와 펼친 제목(왼쪽 화살표)을 누르면 펼치고 접는다. 접힌 줄은 '보유·계산 기준'과 같은 details 카드다(배경 있는 button은 삼성 인터넷 다크 색 변환에서 혼자 밝아짐). 화면 상태는 이 기기에서만 기억하고 기록·동기화에는 넣지 않는다. 손절·재매수 알림으로 이동하면 push.js가 펼친다.
+let futureRebuyExpanded=true,futureRebuySeen=[],futureRebuyUnlinkedSeen=null;
 // 펼친 화면의 '1. 분할 손절'·'2. 반등 단계별 재매수' 표도 그 표의 회차가 매매 시점(futureCutDue·futureBuyDue)일 때만 기본으로 펼친다. 사용자가 기본과 다르게 열거나 접은 상태와
-// 표 안에서 체크·입력한 뒤의 열린 상태는 다시 그려도 유지하고(화면 상태, 저장·동기화 안 함), 다른 회차가 새로 매매 시점이 되면 기본으로 돌린다.
+// 표 안에서 체크·입력한 뒤의 열린 상태는 다시 그려도 유지하고(기기 화면 설정, 기록·동기화 안 함), 다른 회차가 새로 매매 시점이 되면 기본으로 돌린다.
 const futureTableState={cuts:{open:null,due:""},buys:{open:null,due:""}};
-let futureCutsOpen=false,futureBuysOpen=false,futureBuyStagesOpen=false; // 손절 완료·재매수 완료 회차와 '다른 단계' 펼침(화면 상태, 저장·동기화 안 함)
+let futureCutsOpen=false,futureBuysOpen=false,futureBuyStagesOpen=false; // 손절 완료·재매수 완료 회차와 '다른 단계' 펼침(기기 화면 설정, 기록·동기화 안 함)
 // 화면의 손절 회차 번호: 이어서 새 손절이면 이번 계획의 회차(round), 아니면 k. k − 1은 언제나 cuts 위치(체크·알림 키)다.
 const futureCutNo = c => c.round??c.k;
 const futureRebuyPauseText = s => rebuyPauseText(s,s.ready?s.cuts:[],futureCutNo);
@@ -29,16 +28,59 @@ const futureRebuyPriceStop=()=>rebuyStopHistory(null,typeof priceData==="undefin
 // 재매수 시점인 첫 재매수 회차(직접 분할의 방향·중지 판정을 포함).
 function futureBuyDue(s,cur){return s.tranches.find(y=>futureRebuyReached(y,cur))||null;}
 // 섹션을 지금 펼칠지(keys: 지금의 매매 시점 회차·경고 키). 앞 화면에 없던 키가 생기면 접어 둔 상태보다 우선해 펼친다.
-function futureRebuyOpenNow(keys){if(keys.some(k=>!futureRebuySeen.includes(k)))futureRebuyExpanded=true;futureRebuySeen=keys;return futureRebuyExpanded;}
-// kind 표를 지금 펼칠지(key: 매매 시점 회차, 없으면 ""). bindFutureTable은 그 표의 열기·접기와 표 안 체크·입력을 기억한다.
-function futureTableOpen(kind,key){const t=futureTableState[kind];if(key&&key!==t.due)t.open=null;t.due=key;return t.open??!!key;}
+function futureRebuyFoldGet(key,fallback){
+  return typeof uiFolds==="object"?uiFolds.get("future.rebuy."+key,fallback):fallback;
+}
+function futureRebuyFoldSet(key,value){
+  if(typeof uiFolds==="object")uiFolds.set("future.rebuy."+key,value);
+  return value;
+}
+function setFutureRebuyExpanded(open){futureRebuyExpanded=futureRebuyFoldSet("expanded",open);}
+function futureRebuySeenKeys(){
+  try{
+    const keys=JSON.parse(futureRebuyFoldGet("seen",""));
+    if(Array.isArray(keys)&&keys.length<=6&&keys.every(k=>typeof k==="string"&&/^(?:cut:[1-9]\d*|buy:\d+:\d+|unlinked-cut|unlinked-buy|over|range)$/.test(k)))return keys;
+  }catch{}
+  return futureRebuySeen;
+}
+function setFutureRebuySeen(keys){
+  futureRebuySeen=keys;futureRebuyFoldSet("seen",JSON.stringify(keys));
+}
+function futureRebuyOpenNow(keys,unlinked=null){
+  futureRebuyExpanded=futureRebuyFoldGet("expanded",futureRebuyExpanded);
+  const seen=futureRebuySeenKeys();
+  // 같은 미반영 경고의 계약 수가 달라지는 것은 현재 페이지에서만 알아차린다.
+  // 새 페이지에는 데이터 수량이 아닌 경고 종류만 남겨, 같은 경고로 다시 펼쳐지지 않게 한다.
+  const changedWarning=unlinked&&futureRebuyUnlinkedSeen&&["cuts","buys"].some(k=>unlinked[k]>0&&futureRebuyUnlinkedSeen[k]>0&&unlinked[k]!==futureRebuyUnlinkedSeen[k]);
+  futureRebuyUnlinkedSeen=unlinked;
+  if(!futureRebuyExpanded&&(changedWarning||keys.some(k=>!seen.includes(k))))setFutureRebuyExpanded(true);
+  if(keys.join()!==seen.join())setFutureRebuySeen(keys);
+  else futureRebuySeen=keys;
+  return futureRebuyExpanded;
+}
+// kind 표를 지금 펼칠지(key: 매매 시점 회차, 없으면 ""). 사용자가 고른 상태만 새 회차까지 유지한다.
+function setFutureTableOpen(kind,open){
+  futureTableState[kind].open=open;futureRebuyFoldSet(kind+".open",open??"auto");
+}
+function futureTableOpen(kind,key){
+  const t=futureTableState[kind],open=futureRebuyFoldGet(kind+".open",t.open);
+  t.open=typeof open==="boolean"?open:null;
+  t.due=futureRebuyFoldGet(kind+".due",t.due);
+  if(key!==t.due){
+    if(key)setFutureTableOpen(kind,null);
+    t.due=futureRebuyFoldSet(kind+".due",key);
+  }
+  return t.open??!!key;
+}
 function bindFutureTable(kind,box,key){
-  const t=futureTableState[kind];box.ontoggle=()=>{
-    // 알림 이동·입력으로 명시적으로 연 표는 지금 도달이 기본이어도 시세 되돌림 뒤 열린 상태를 유지한다.
-    if(box.open&&t.open===true)return;
-    t.open=box.open===!!key?null:box.open;
+  const t=futureTableState[kind];
+  let shown=t.open??!!key;
+  box.ontoggle=()=>{
+    if(box.isConnected===false||box.open===shown)return; // 새로 그린 open 속성의 초기 toggle은 사용자 입력이 아니다.
+    shown=box.open;setFutureTableOpen(kind,shown);
   };
-  box.addEventListener("change",()=>{t.open=true;},true); // 체크·입력 처리(다시 그리기)보다 먼저 열린 상태를 남긴다
+  if(typeof uiFolds==="object")uiFolds.clickSummary(box,box.ontoggle);
+  box.addEventListener("change",()=>{setFutureTableOpen(kind,true);},true); // 다시 그리기보다 먼저 저장한다.
 }
 
 // 손절·재매수 체크는 보유 월물·누적 정산손익에 반영한다(분할매수 체크의 월물 편입과 같은 방식).
@@ -452,7 +494,7 @@ function openFutureRebuyDialog(startNew=false){
         archivedSnapshot=snapshot;
       }
       if(!save({...state,futures:{...latest,rebuy:g.rebuy}},"futures")){error.textContent="새 계획을 저장하지 못했습니다. 이전 계획을 유지합니다.";return;}
-      futureRebuySeen=[];dialog.close();renderFutures();return;
+      setFutureRebuySeen([]);dialog.close();renderFutures();return;
     }
     latest.rebuy=g.rebuy;if(priced)fillPrices({futures:latest},prices);
     save(undefined,"futures");dialog.close();renderFutures();
@@ -513,7 +555,7 @@ function openFutureRebuyStartDialog(mode){
     if(!futureRebuyOf(latest).directPlan&&line()===initial&&endChoice()===initialEnd&&!summary.rangeError&&!summary.waitingEnd){dialog.close();return;}
     const g=futureRebuyWithStart(latest,line(),futureDecisionEntry(futureRebuyEditPrices()),endChoice());
     if(!g){error.textContent="기간은 1~400, 종료선은 시작선과 같거나 뒤로 선택하세요. 종료 기준가는 시작 기준가 이상이어야 합니다.";return;}
-    latest.rebuy=g.rebuy;save(undefined,"futures");dialog.close();futureRebuyExpanded=true;futureTableState.buys.open=true;renderFutures();
+    latest.rebuy=g.rebuy;save(undefined,"futures");dialog.close();setFutureRebuyExpanded(true);setFutureTableOpen("buys",true);renderFutures();
   };
   syncEnd();update();dialog.showModal();
 }
@@ -628,10 +670,14 @@ function renderFutureRebuy(f){
   const trName=x=>`<span class="tr-name">${esc(futureRebuyStageText(s.stages[x.i]))}${s.stages[x.i].done||s.stages[x.i].rebuyEnd||s.stages[x.i].directRebuy?"":`<span class="tr-no">${x.t+1}</span>`}</span>`,trText=x=>`${esc(futureRebuyStageText(s.stages[x.i]))}${s.stages[x.i].done||s.stages[x.i].rebuyEnd||s.stages[x.i].directRebuy?"":` ${x.t+1}회차`}`;
   const cutDue=futureCutDue(s,cur),buyDue=futureBuyDue(s,cur),cutKey=cutDue?String(cutDue.k):"",buyKey=buyDue?`${buyDue.i}:${buyDue.t}`:"";
   const un=futureRebuyUnlinked(f),unText=[un.cuts?`손절 ${un.cuts}계약`:"",un.buys?`재매수 ${un.buys}계약`:""].filter(Boolean).join("·");
-  if(!futureRebuyOpenNow([cutKey&&`cut:${cutKey}`,buyKey&&`buy:${buyKey}`,unText&&`unlinked:${unText}`,(s.overSold||s.overBought)&&"over",s.rangeError&&"range"].filter(Boolean))){
+  const cutsOpen=futureTableOpen("cuts",cutKey),buysOpen=futureTableOpen("buys",buyKey);
+  futureCutsOpen=futureRebuyFoldGet("cuts",futureCutsOpen);
+  futureBuysOpen=futureRebuyFoldGet("buys",futureBuysOpen);
+  futureBuyStagesOpen=futureRebuyFoldGet("stages",futureBuyStagesOpen);
+  if(!futureRebuyOpenNow([cutKey&&`cut:${cutKey}`,buyKey&&`buy:${buyKey}`,un.cuts&&"unlinked-cut",un.buys&&"unlinked-buy",(s.overSold||s.overBought)&&"over",s.rangeError&&"range"].filter(Boolean),un)){
     const {text,due}=futureRebuyFoldLine(r,s,cur,locked,cutDue,buyDue,fe);
     $("futureRebuyPanel").innerHTML=`<section class="future-rebuy folded"><details class="card rebuy-fold${due?" due":""}"><summary id="frToggle"><strong>신저점 손절<span class="hide-mobile"> 후 재매수</span></strong><span class="fold-summary" title="${esc(text.replace(/<[^>]+>/g,""))}">${text}</span></summary></details></section>`;
-    $("frToggle").onclick=e=>{e.preventDefault();futureRebuyExpanded=true;renderFutures();};
+    $("frToggle").onclick=e=>{e.preventDefault();setFutureRebuyExpanded(true);renderFutures();};
     return;
   }
   // 재매수 계산은 futureRebuySummary와 공유한다. 선택한 시작선·시간축 순서와 보존한 체결 인덱스로 표·알림을 연결한다.
@@ -659,7 +705,7 @@ function renderFutureRebuy(f){
   // 평균 손절 환율 위(배분한 뒤 뺀 회차 above 포함)·추정 환율·계획 밖 회차는 흐린 '제외' 줄, 배정 0인 회차는 흐린 줄. 산 회차는 환율 칸이 체결 환율(점선)이고 체결 칸에서 계약 수를 고친다.
   // 평균 손절 위로 뺀 회차만 있는 단계는 알림을 보내지 않으므로 알림 스위치를 두지 않는다.
   // 반영 월물은 '재매수 완료' 띠에 모으고 보유에 없는 월물·미반영만 작은 주황 줄. 배분 없는 단계와 첫 회차를 산 단계의 기준 환율·알림은
-  // 맨 아래 '다른 단계' 띠를 펼쳐 고친다(futureBuyStagesOpen). 완료 회차는 접혀도 표 순서의 마지막 완료 1개(last-done)를 그릴 때마다 골라 남기며, 펼침 상태(futureBuysOpen)도 저장·동기화하지 않는다.
+  // 맨 아래 '다른 단계' 띠를 펼쳐 고친다(futureBuyStagesOpen). 완료 회차는 접혀도 표 순서의 마지막 완료 1개(last-done)를 그릴 때마다 골라 남기며, 펼침 상태(futureBuysOpen)는 이 기기에서만 기억한다.
   const buyDone=s.tranches.filter(x=>x.done),fillRec=x=>futureFillOf(f,x.i,x.t)?.[0];
   const buyMonths=[...new Set(buyDone.map(x=>fillRec(x)?.month).filter(m=>m&&heldMonth(m)))].sort();
   const stageName=i=>esc(futureRebuyStageText(s.stages[i])),basePx=i=>Number(s.stages[i].price)>0?px(s.stages[i].price):s.est[i]?`≈${px(s.est[i])}`:"기준가";
@@ -690,18 +736,18 @@ function renderFutureRebuy(f){
   $("futureRebuyPanel").innerHTML=`<section class="future-rebuy"><p class="hint">도달 기준 · 원·달러 현물</p><div class="section-heading"><div class="title-row"><h2><button class="fr-fold-title" type="button" id="frToggle" aria-expanded="true">신저점 손절 후 재매수</button></h2><button class="btn icon-btn" id="frEdit" type="button" aria-label="손절 기준 수정" title="손절 기준 수정">${PENCIL}</button></div><span class="future-rebuy-basis">${basis}</span>${typeof tradeCardSwitch==="function"?tradeCardSwitch("future-rebuy",priceMonth(f,priceData),"달러선물 재매수"):""}</div>
     ${futureRebuyTrack(r,s,cur,"",trText,fe)}
     ${s.rangeError?`<div class="warning">${esc(s.rangeError)}</div>`:""}${s.overSold||s.overBought?'<div class="warning">체결 기록이 손절 목표 또는 판 계약 수를 넘습니다. 실제 체결 수량을 확인하세요.</div>':""}${unText?`<div class="warning">${unText}이 보유 월물·누적 정산손익에 반영되지 않았습니다(연동 전 체크 또는 반영할 보유 월물이 없던 체크). 계좌 기준으로 이미 직접 고쳤다면 '직접 반영함'을 누르세요. <button class="btn mini" type="button" id="frLink">보유 월물에 반영</button> <button class="btn mini" type="button" id="frManual">직접 반영함</button></div>`:""}
-    <details class="future-rebuy-details" id="frCuts"${futureTableOpen("cuts",cutKey)?" open":""}><summary><h2>1. 분할 손절</h2><span>${s.doneCuts} / ${cutsShown.length}회 완료</span></summary><section class="card table-card purchase-table sale-table future-cut-table${futureCutsOpen?"":" hide-completed"} no-alert" id="frCutTable"><div class="purchase-table-head"><span>회차</span><span>손절 환율</span><span>계약</span><span>체결</span><span>상태</span></div>${s.restart&&s.sold>s.cutSold?`<div class="stop-note">이전 손절 ${s.sold-s.cutSold}계약은 평균 손절가·재매수에 포함됩니다.</div>`:""}${cutDone.length?`<button class="completed-fold-bar" id="toggleFutureCuts" type="button" aria-expanded="${futureCutsOpen}" aria-controls="frCutRows"><span>손절 완료 <b>${cutDone.length}회 · ${cutDone.reduce((n,c)=>n+c.qty,0)}계약</b>${cutMonths.length?` · ${cutMonths.map(esc).join("·")} 반영`:""}</span><span class="completed-fold-action" data-completed-action>${futureCutsOpen?"접기":"펼치기"}</span></button>`:""}<div id="frCutRows">${cutRows}</div>${cutDone.length&&cutDone.length===cutsShown.length?'<div class="completed-fold-empty">모든 회차의 손절이 완료되었습니다.</div>':""}${s.started&&s.cuts.some(c=>futureCutRest(c)>0)?'<div class="stop-note">재매수 후에도 회차 환율 이하로 다시 내려오면 남은 손절을 이어갑니다.</div>':""}</section></details>
-    <details class="future-rebuy-details" id="frBuys"${futureTableOpen("buys",buyKey)?" open":""}><summary><h2>2. 반등 단계별 재매수</h2><button class="btn icon-btn" id="frBuyEdit" type="button" aria-label="재매수 기준 수정" title="재매수 기준 수정">${PENCIL}</button><span>잔여 ${s.rest}계약 · ${s.doneTranches} / ${s.tranches.length}회</span></summary><section class="card table-card purchase-table sale-table future-rebuy-table${futureBuysOpen?"":" hide-completed"} no-alert" id="frBuyTable">${buyPlanHeader}${s.rebuyPaused?`<div class="stop-note">재매수 중지 · ${futureRebuyPauseText(s)}</div>`:""}<div class="purchase-table-head"><span>회차</span><span>재매수 환율</span><span>계약</span><span>체결</span><span>상태</span></div>${buyDone.length?`<button class="completed-fold-bar" id="toggleFutureBuys" type="button" aria-expanded="${futureBuysOpen}" aria-controls="frBuyRows"><span>재매수 완료 <b>${buyDone.length}회 · ${buyDone.reduce((n,x)=>n+x.qty,0)}계약</b>${buyMonths.length?` · ${buyMonths.map(esc).join("·")} 반영`:""}</span><span class="completed-fold-action" data-completed-action>${futureBuysOpen?"접기":"펼치기"}</span></button>`:""}<div id="frBuyRows">${buyRows}</div>${s.direct&&!s.directRest&&s.rest&&!s.above?`<div class="completed-fold-empty">이번 계획을 완료했습니다. 대기 ${s.unplannedRest}계약은 재매수 기준에서 새 계획을 정하세요.</div>`:""}${buyDone.length&&!s.rest&&s.tranches.every(x=>x.done||!x.amount)?'<div class="completed-fold-empty">판 계약을 모두 재매수했습니다.</div>':""}${s.above?`<div class="stop-note">평균 손절 환율 ${px(s.sellAvg)} 위 회차는 사지 않고 알림도 보내지 않습니다. 환율별 총손익의 손익분기도 재매수 없이 분할매수만 반영합니다.</div>`:""}${others.length?`<button class="completed-fold-bar future-stage-bar" id="toggleFutureStages" type="button" aria-expanded="${futureBuyStagesOpen}" aria-controls="frStageRows"><span>다른 단계 <b>${others.length}개</b> · 기준 환율</span><span class="completed-fold-action" data-completed-action>${futureBuyStagesOpen?"접기":"펼치기"}</span></button><div id="frStageRows"${futureBuyStagesOpen?"":" hidden"}>${others.map(otherRow).join("")}</div>`:""}<div class="future-rebuy-foot"><button class="btn mini ghost" id="frTimeframes" type="button">＋ 시·일·주·월선 추가</button></div></section></details></section>`;
+    <details class="future-rebuy-details" id="frCuts"${cutsOpen?" open":""}><summary><h2>1. 분할 손절</h2><span>${s.doneCuts} / ${cutsShown.length}회 완료</span></summary><section class="card table-card purchase-table sale-table future-cut-table${futureCutsOpen?"":" hide-completed"} no-alert" id="frCutTable"><div class="purchase-table-head"><span>회차</span><span>손절 환율</span><span>계약</span><span>체결</span><span>상태</span></div>${s.restart&&s.sold>s.cutSold?`<div class="stop-note">이전 손절 ${s.sold-s.cutSold}계약은 평균 손절가·재매수에 포함됩니다.</div>`:""}${cutDone.length?`<button class="completed-fold-bar" id="toggleFutureCuts" type="button" aria-expanded="${futureCutsOpen}" aria-controls="frCutRows"><span>손절 완료 <b>${cutDone.length}회 · ${cutDone.reduce((n,c)=>n+c.qty,0)}계약</b>${cutMonths.length?` · ${cutMonths.map(esc).join("·")} 반영`:""}</span><span class="completed-fold-action" data-completed-action>${futureCutsOpen?"접기":"펼치기"}</span></button>`:""}<div id="frCutRows">${cutRows}</div>${cutDone.length&&cutDone.length===cutsShown.length?'<div class="completed-fold-empty">모든 회차의 손절이 완료되었습니다.</div>':""}${s.started&&s.cuts.some(c=>futureCutRest(c)>0)?'<div class="stop-note">재매수 후에도 회차 환율 이하로 다시 내려오면 남은 손절을 이어갑니다.</div>':""}</section></details>
+    <details class="future-rebuy-details" id="frBuys"${buysOpen?" open":""}><summary><h2>2. 반등 단계별 재매수</h2><button class="btn icon-btn" id="frBuyEdit" type="button" aria-label="재매수 기준 수정" title="재매수 기준 수정">${PENCIL}</button><span>잔여 ${s.rest}계약 · ${s.doneTranches} / ${s.tranches.length}회</span></summary><section class="card table-card purchase-table sale-table future-rebuy-table${futureBuysOpen?"":" hide-completed"} no-alert" id="frBuyTable">${buyPlanHeader}${s.rebuyPaused?`<div class="stop-note">재매수 중지 · ${futureRebuyPauseText(s)}</div>`:""}<div class="purchase-table-head"><span>회차</span><span>재매수 환율</span><span>계약</span><span>체결</span><span>상태</span></div>${buyDone.length?`<button class="completed-fold-bar" id="toggleFutureBuys" type="button" aria-expanded="${futureBuysOpen}" aria-controls="frBuyRows"><span>재매수 완료 <b>${buyDone.length}회 · ${buyDone.reduce((n,x)=>n+x.qty,0)}계약</b>${buyMonths.length?` · ${buyMonths.map(esc).join("·")} 반영`:""}</span><span class="completed-fold-action" data-completed-action>${futureBuysOpen?"접기":"펼치기"}</span></button>`:""}<div id="frBuyRows">${buyRows}</div>${s.direct&&!s.directRest&&s.rest&&!s.above?`<div class="completed-fold-empty">이번 계획을 완료했습니다. 대기 ${s.unplannedRest}계약은 재매수 기준에서 새 계획을 정하세요.</div>`:""}${buyDone.length&&!s.rest&&s.tranches.every(x=>x.done||!x.amount)?'<div class="completed-fold-empty">판 계약을 모두 재매수했습니다.</div>':""}${s.above?`<div class="stop-note">평균 손절 환율 ${px(s.sellAvg)} 위 회차는 사지 않고 알림도 보내지 않습니다. 환율별 총손익의 손익분기도 재매수 없이 분할매수만 반영합니다.</div>`:""}${others.length?`<button class="completed-fold-bar future-stage-bar" id="toggleFutureStages" type="button" aria-expanded="${futureBuyStagesOpen}" aria-controls="frStageRows"><span>다른 단계 <b>${others.length}개</b> · 기준 환율</span><span class="completed-fold-action" data-completed-action>${futureBuyStagesOpen?"접기":"펼치기"}</span></button><div id="frStageRows"${futureBuyStagesOpen?"":" hidden"}>${others.map(otherRow).join("")}</div>`:""}<div class="future-rebuy-foot"><button class="btn mini ghost" id="frTimeframes" type="button">＋ 시·일·주·월선 추가</button></div></section></details></section>`;
   if(typeof bindTradeCardSwitch==="function")bindTradeCardSwitch("future-rebuy",priceMonth(f,priceData),renderFutures);
   if(typeof visitAlertCard==="function")visitAlertCard("future-rebuy",priceMonth(f,priceData));
   $("frTimeframes").onclick=()=>{const r=editFutureRebuy(f),stages=completeMovingStages(r.stages);if(stages.length>80){alert("재매수 단계는 80개까지 설정할 수 있습니다.");return;}r.stages=stages;fillPrices({futures:f},futureRebuyEditPrices());save(undefined,"futures");renderFutures();};
 
-  $("frToggle").onclick=()=>{futureRebuyExpanded=false;if(typeof leaveAlertCard==="function")leaveAlertCard("future-rebuy");renderFutures();};
+  $("frToggle").onclick=()=>{setFutureRebuyExpanded(false);if(typeof leaveAlertCard==="function")leaveAlertCard("future-rebuy");renderFutures();};
   bindFutureTable("cuts",$("frCuts"),cutKey);bindFutureTable("buys",$("frBuys"),buyKey);
   for(const id of ["frCuts","frBuys"])$(id).querySelector("summary").addEventListener("click",e=>{if(e.target.closest("button"))e.preventDefault();}); // 제목 줄의 알림 버튼은 표를 접지 않는다
-  const buyFold=$("toggleFutureBuys");if(buyFold)buyFold.onclick=()=>{futureBuysOpen=!futureBuysOpen;$("frBuyTable").classList.toggle("hide-completed",!futureBuysOpen);buyFold.setAttribute("aria-expanded",String(futureBuysOpen));buyFold.querySelector("[data-completed-action]").textContent=futureBuysOpen?"접기":"펼치기";};
-  const stageFold=$("toggleFutureStages");if(stageFold)stageFold.onclick=()=>{futureBuyStagesOpen=!futureBuyStagesOpen;$("frStageRows").hidden=!futureBuyStagesOpen;stageFold.setAttribute("aria-expanded",String(futureBuyStagesOpen));stageFold.querySelector("[data-completed-action]").textContent=futureBuyStagesOpen?"접기":"펼치기";};
-  const cutFold=$("toggleFutureCuts");if(cutFold)cutFold.onclick=()=>{futureCutsOpen=!futureCutsOpen;$("frCutTable").classList.toggle("hide-completed",!futureCutsOpen);cutFold.setAttribute("aria-expanded",String(futureCutsOpen));cutFold.querySelector("[data-completed-action]").textContent=futureCutsOpen?"접기":"펼치기";};
+  const buyFold=$("toggleFutureBuys");if(buyFold)buyFold.onclick=()=>{futureBuysOpen=futureRebuyFoldSet("buys",!futureBuysOpen);$("frBuyTable").classList.toggle("hide-completed",!futureBuysOpen);buyFold.setAttribute("aria-expanded",String(futureBuysOpen));buyFold.querySelector("[data-completed-action]").textContent=futureBuysOpen?"접기":"펼치기";};
+  const stageFold=$("toggleFutureStages");if(stageFold)stageFold.onclick=()=>{futureBuyStagesOpen=futureRebuyFoldSet("stages",!futureBuyStagesOpen);$("frStageRows").hidden=!futureBuyStagesOpen;stageFold.setAttribute("aria-expanded",String(futureBuyStagesOpen));stageFold.querySelector("[data-completed-action]").textContent=futureBuyStagesOpen?"접기":"펼치기";};
+  const cutFold=$("toggleFutureCuts");if(cutFold)cutFold.onclick=()=>{futureCutsOpen=futureRebuyFoldSet("cuts",!futureCutsOpen);$("frCutTable").classList.toggle("hide-completed",!futureCutsOpen);cutFold.setAttribute("aria-expanded",String(futureCutsOpen));cutFold.querySelector("[data-completed-action]").textContent=futureCutsOpen?"접기":"펼치기";};
   $("frEdit").onclick=()=>openFutureRebuyDialog();$("frBuyEdit").onclick=openFutureRebuyStartDialog;
   // 판 계약을 되돌릴 때(체크 해제·체결 칸 줄임) 되돌릴 월물(마지막에 판 월물부터, futureCutBack) 확인: false = 그 월물로 되돌림,
   // true = 보유에 없는 월물은 두고 기록·누적 정산손익만(unlinkFutureCut 주석), null = 취소.

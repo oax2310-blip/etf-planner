@@ -7,7 +7,7 @@ const vm=require('node:vm');
 // 실제 투자 기록 없이 자산 배분 수정창의 입력·저장·삭제 이벤트를 가상 DOM에서 실행한다.
 const read=file=>fs.readFileSync(path.join(__dirname,'..',file),'utf8');
 // 계산·화면 코드는 assets.html에 실제 등록된 순서로만 읽는다. 저장소는 아래 대역을 쓰며, 빠진 페이지 의존성을 테스트가 대신 주입하지 않는다.
-const exercised=new Set(['js/gold-estimate.js','js/money-input.js','js/ma-ladder.js','js/assets-calc.js','js/member-link.js','js/alloc-link.js','js/assets.js']);
+const exercised=new Set(['js/gold-estimate.js','js/money-input.js','js/ma-ladder.js','js/assets-calc.js','js/member-link.js','js/alloc-link.js','js/ui-folds.js','js/assets.js']);
 const source=[...read('assets.html').matchAll(/<script\b[^>]*src="(js\/[^"?]+)\?v=\d+"/g)].map(m=>m[1]).filter(file=>exercised.has(file)).map(read).join('\n;\n');
 const realAssetDependencies=new Set(['js/repo-security.js','js/prices.js','js/futures-holdings.js','js/split-auto.js','js/data-validation.js','js/price-collection.js','js/trade-storage.js','js/records-sync.js','js/linked-records.js','js/split-adjust.js','js/purchase-history.js','js/assets-store.js',...exercised]);
 const realAssetSource=[...read('assets.html').matchAll(/<script\b[^>]*src="(js\/[^"?]+)\?v=\d+"/g)].map(m=>m[1]).filter(file=>realAssetDependencies.has(file)).map(read).join('\n;\n');
@@ -221,7 +221,11 @@ test('종목 삭제는 다른 탭에서 추가한 최신 계좌 줄에 계획·�
     assert.match(message,/목표 비중 10%는 '가상 최신 계좌 줄' 줄로 옮깁니다/);
     return true;
   };
+  vm.runInContext('uiFolds.set("purchase.accounts.a",true);uiFolds.set("purchase.completed.a",false)',h.ctx);
   h.node('itemDelete').click();
+  assert.equal(vm.runInContext('uiFolds.get("purchase.accounts.new-account",null)',h.ctx),true);
+  assert.equal(vm.runInContext('uiFolds.get("purchase.completed.new-account",null)',h.ctx),false);
+  assert.equal(vm.runInContext('uiFolds.get("purchase.accounts.a",null)',h.ctx),null);
   assert.equal(a.groups[0].items.includes(from),false);
   assert.equal(to.buyPlan,plan);assert.deepEqual(Array.from(plan.buyPriority),[to.id]);
   assert.deepEqual(Object.keys(a.trades),['buy:new-account:stage']);
@@ -243,7 +247,11 @@ test('그룹 삭제는 최신 종목 수와 계획으로 확인하고 다른 그
     assert.match(message,/가상 해외 ETF → 가상 최신 계좌 줄/);
     return true;
   };
+  vm.runInContext('uiFolds.set("purchase.accounts.a",true);uiFolds.set("purchase.completed.a",false)',h.ctx);
   h.node('groupDelete').click();
+  assert.equal(vm.runInContext('uiFolds.get("purchase.accounts.new-account",null)',h.ctx),true);
+  assert.equal(vm.runInContext('uiFolds.get("purchase.completed.new-account",null)',h.ctx),false);
+  assert.equal(vm.runInContext('uiFolds.get("purchase.accounts.a",null)',h.ctx),null);
   assert.equal(a.groups.length,1);assert.equal(to.buyPlan,plan);assert.equal(to.target,3);
   assert.deepEqual(h.writes,['allocation']);
 });
@@ -1874,7 +1882,7 @@ test('그룹 손익은 목표 금액 또는 금액·비중과 같은 줄에 두�
     assert.match(head,/aria-expanded="false"/);assert.match(head,/group-profit/);assert.match(h.html(),/id="allocGroup-g1" hidden/);
     const subheads=[...h.html().matchAll(/<div class="sub-head">[\s\S]*?<\/div>/g)];assert.equal(subheads.length,1);
     assert.doesNotMatch(subheads[0][0],/sub-profit|group-profit|손익/);assert.match(subheads[0][0],/가상 소분류 메모/);
-    vm.runInContext('allocOpenCards.add("group:g1");renderAlloc()',h.ctx);assert.match(groupHead(h),/aria-expanded="true"/);assert.match(groupHead(h),/group-profit/);
+    vm.runInContext('rememberAllocCard("group:g1",true);renderAlloc()',h.ctx);assert.match(groupHead(h),/aria-expanded="true"/);assert.match(groupHead(h),/group-profit/);
     h.ctx.openTab('strategy');assert.doesNotMatch(h.node('strategyView').innerHTML,/group-profit|보유 평가손익 합계/);h.ctx.openTab('alloc');
     assert.equal(JSON.stringify(data),before);assert.deepEqual(h.writes,[]);assert.equal(h.storage.has('etf-planner-assets-v1'),false);
   }

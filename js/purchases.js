@@ -40,7 +40,15 @@ function bindPurchaseInput(x,read,commit){
   };
 }
 let actPurchaseRow=null; // 가장 최근 renderPurchases의 [체결] 실행 함수(그 렌더의 rowData·fills를 쓴다)
-const openCompletedPurchases=new Set(),openPurchaseAccounts=new Set(),sortingPurchaseAccounts=new Set(),editingPurchaseMemos=new Set(),purchaseMemoDrafts=new Map(),purchaseCurvePick=new Map(); // 완료 회차 펼침·계좌 펼침·순서 바꾸기·메모 편집 열림·작성 중 메모는 화면 상태로만 둔다
+const openCompletedPurchases=new Set(),openPurchaseAccounts=new Set(),sortingPurchaseAccounts=new Set(),editingPurchaseMemos=new Set(),purchaseMemoDrafts=new Map(),purchaseCurvePick=new Map(); // 순서 바꾸기·메모 편집·작성 중인 메모는 메모리에만 둔다.
+let purchaseFoldMovePending=0;
+const purchaseFoldWritesCurrent=()=>!purchaseFoldMovePending&&!assetStore.localSaveFailed&&assetStore.tradeCurrent?.()!==false;
+const purchaseFoldKey=(kind,id)=>"purchase."+kind+"."+(typeof uiFolds==="object"?uiFolds.id(id):String(id));
+const purchaseFoldOpen=(kind,id,memory)=>typeof uiFolds==="object"?uiFolds.get(purchaseFoldKey(kind,id),false):memory.has(id);
+function setPurchaseFold(kind,id,memory,open){
+  if(typeof uiFolds==="object")uiFolds.set(purchaseFoldKey(kind,id),open);
+  if(open)memory.add(id);else memory.delete(id);
+}
 let priceChartState=null,unmountPriceChart=null;
 let purchaseChartDragging=false;
 const purchaseItems = () => (doc.allocation?.groups||[]).flatMap(g=>(g.items||[]).map(it=>({g,it})));
@@ -552,10 +560,31 @@ function bindPurchaseAccounts(it){
     const result=allocLink.keepBuyPlans(a,removed);if(result.blocked){warnDuplicatePurchaseTrade();return;}
     allocLink.keepTargets(a,removed,result.moved);
     if(purchaseSelection?.record===found.it||selectedPurchaseId===found.it.id){if(result.moved[0]?.to)selectPurchaseRecord(result.moved[0].to,true);else selectPurchaseRecord(null,false);}
-    if(openPurchaseAccounts.delete(found.it.id)&&result.moved[0]?.to.id)openPurchaseAccounts.add(result.moved[0].to.id); // 계획이 옮겨 가도 계좌 펼침 유지
+    const movedTo=result.moved[0]?.to.id;
+    if(openPurchaseAccounts.delete(found.it.id)&&movedTo)openPurchaseAccounts.add(movedTo);
+    const trackMove=typeof uiFolds==="object"&&found.it.id&&(movedTo||result.lost.length);
+    const foldKinds=["accounts","completed"];
+    const moveBefore=trackMove&&foldKinds.map(kind=>uiFolds.get(purchaseFoldKey(kind,found.it.id),undefined));
+    if(trackMove)purchaseFoldMovePending++;
     // 대표 계좌(계획을 둔 계좌)를 지우면 삭제 모드는 끝낸다(기존 규칙). 지운 계좌 id의 화면 상태는 남기지 않는다.
     if(purchaseAccountDeletingId===found.it.id)purchaseAccountDeletingId=null;sortingPurchaseAccounts.delete(found.it.id);editingPurchaseMemos.delete(found.it.id);purchaseMemoDrafts.delete(found.it.id);
-    found.g.items=found.g.items.filter(x=>x!==found.it);saveSection("allocation");render();
+    found.g.items=found.g.items.filter(x=>x!==found.it);
+    const finish=saved=>{
+      if(!trackMove)return;
+      purchaseFoldMovePending--;
+      doc=assetStore.doc;
+      if(saved===false||assetStore.localSaveFailed||uniqueItem(found.it.id)?.it.buyPlan)return;
+      if(movedTo&&!uniqueItem(movedTo)?.it.buyPlan)return;
+      foldKinds.forEach((kind,index)=>{
+        const source=purchaseFoldKey(kind,found.it.id);
+        if(movedTo)uiFolds.move(source,purchaseFoldKey(kind,movedTo),moveBefore[index]);else uiFolds.remove(source);
+      });
+      render();
+    };
+    let saved;
+    try{saved=saveSection("allocation");}catch(error){finish(false);throw error;}
+    if(saved?.then)saved.then(finish,()=>finish(false));else finish(saved);
+    render();
     if(purchaseAccountDeletingId&&purchaseAccountDeletingId===(purchaseSelection?.record?.id||selectedPurchaseId))el("purchaseAccountDeleteToggle")?.focus({preventScroll:true});
   }));
 }
@@ -736,7 +765,7 @@ function purchaseWeightStatus({pct,target,gap}){
 const purchaseTitleButton=(head)=>`<button class="bp-title-btn" type="button" id="purchasePlansToggle" data-purchase-plans aria-expanded="${purchasePlansOpen}" aria-controls="purchasePlans"><span class="bp-title-text">${escA(head.main)}${head.tag?` <span class="title-tag">${escA(head.tag)}</span>`:""}</span><span class="bp-dd" aria-hidden="true">▾</span></button>`;
 const clearPurchaseMemoEdit=id=>{editingPurchaseMemos.delete(id);purchaseMemoDrafts.delete(id);}; // 인라인 메모 편집 상태·초안 정리(계획 삭제·계획 창 저장)
 // 계획 삭제: 그 종목의 화면 상태(메모 편집·초안, 계좌 펼침·순서 바꾸기·삭제 모드, 완료 회차 펼침)를 모두 지워 같은 종목의 새 계획이 기본 상태로 시작하게 한다.
-const clearPurchaseScreen=id=>{clearPurchaseMemoEdit(id);purchaseCurvePick.delete(id);openPurchaseAccounts.delete(id);sortingPurchaseAccounts.delete(id);openCompletedPurchases.delete(id);if(purchaseAccountDeletingId===id)purchaseAccountDeletingId=null;};
+const clearPurchaseScreen=id=>{clearPurchaseMemoEdit(id);purchaseCurvePick.delete(id);openPurchaseAccounts.delete(id);sortingPurchaseAccounts.delete(id);openCompletedPurchases.delete(id);if(typeof uiFolds==="object")for(const kind of ["accounts","completed"])uiFolds.remove(purchaseFoldKey(kind,id));if(purchaseAccountDeletingId===id)purchaseAccountDeletingId=null;};
 function purchaseMemoLine(it){
   const note=String(it.buyPlan.note||""),editing=editingPurchaseMemos.has(it.id),first=note.split(/\r?\n/).find(t=>t.trim())||"";
   const text=editing&&purchaseMemoDrafts.has(it.id)?purchaseMemoDrafts.get(it.id):note; // 편집 중 다시 그려도(다른 입력의 blur 저장 등) 작성 중 메모를 잃지 않는다
@@ -748,7 +777,7 @@ function purchaseMemoLine(it){
 // 화살표·계좌 추가·삭제·계획 수정은 기존 data 속성과 id를 그대로 써서 기존 동작(bindPurchasePriority·bindPurchaseAccounts)을 탄다.
 function purchaseAccountBox(it,s,ordered,sum){
   const id=escA(it.id),canAdd=canAddPurchaseAccount(it),infos=new Map(ordered.map(r=>[r.it.id,allocationHoldingInfo(r.it,s)])),total=allocationHoldingTotal(infos.values(),s);
-  const deleteMode=purchaseAccountDeletingId===it.id,sortMode=!deleteMode&&sortingPurchaseAccounts.has(it.id),open=deleteMode||openPurchaseAccounts.has(it.id);
+  const deleteMode=purchaseAccountDeletingId===it.id,sortMode=!deleteMode&&sortingPurchaseAccounts.has(it.id),open=deleteMode||purchaseFoldOpen("accounts",it.id,openPurchaseAccounts);
   const parts=r=>stockNames.titleParts(r.it.name),qty=r=>infos.get(r.it.id).quantityText.replace(/^보유 /,"");
   const sumRate=bpRound1(sum?.rate??null),sumTone=sumRate>0?"profit-gain":sumRate<0?"profit-loss":""; // 금액은 alloc-link가 0.1만원으로 반올림한 값
   const profitTip=escA(sum?.tip);
@@ -1643,6 +1672,8 @@ function renderPurchases(replay){
   doc=assetStore.doc;prices=assetStore.prices;
   if(!replay)refreshOpenPurchaseLines();
   const items=purchaseItems(),plans=items.filter(({it})=>it.buyPlan),rowData=new Map();
+  if(!replay&&typeof uiFolds==="object"&&purchaseFoldWritesCurrent())for(const kind of ["accounts","completed"])
+    uiFolds.prune("purchase."+kind+".",plans.map(({it})=>purchaseFoldKey(kind,it.id)));
   const selected=pickPurchase(plans),s=allocationSummary(doc.allocation,prices);
   if(replay){
     // 같은 탭의 앞 저장이 문서를 복제한 경우에도 최신 행과 원장으로만 반영한다.
@@ -1694,8 +1725,11 @@ function renderPurchases(replay){
     const oldRecord=r=>r.recorded&&!inScope(r.line);
     const tableRows=inScope?[...rows.filter(oldRecord),...rows.filter(r=>!oldRecord(r))]:rows;
     const completed=tableRows.filter(r=>r.done), canFold=completed.some(r=>!r.execPending);
-    if(!canFold)openCompletedPurchases.delete(it.id);
-    const completedOpen=openCompletedPurchases.has(it.id);
+    if(!canFold){
+      openCompletedPurchases.delete(it.id);
+      if(typeof uiFolds==="object"&&purchaseFoldWritesCurrent())uiFolds.remove(purchaseFoldKey("completed",it.id));
+    }
+    const completedOpen=canFold&&purchaseFoldOpen("completed",it.id,openCompletedPurchases);
     // 시세 대기·회차 간격 안내는 계획 진행 카드 아래쪽에 둔다(계산 요약 카드는 두지 않음).
     const waits=currentNotes.get(it.id);
     const alertLine=purchaseCardSwitch(it,alertable);
@@ -1920,11 +1954,11 @@ function renderPurchases(replay){
   if(selected){
     bindPurchasePriority(selected.it);
     bindPurchaseAccounts(selected.it);
-    // 계좌 상자 펼침은 화면 상태(openPurchaseAccounts)로만 둔다. 접으면 계좌 삭제·순서 바꾸기·메모 편집도 끝낸다.
+    // 계좌 상자 자체의 펼침만 기기에 기억한다. 접으면 계좌 삭제·순서 바꾸기·메모 편집도 끝낸다.
     const accountToggle=el("purchaseAccountToggle");
     if(accountToggle?.dataset?.purchaseAccounts!==undefined)bindPurchaseAccountAction(accountToggle,()=>{
-      const id=selected.it.id,open=!(openPurchaseAccounts.has(id)||purchaseAccountDeletingId===id);
-      if(open)openPurchaseAccounts.add(id);else{openPurchaseAccounts.delete(id);sortingPurchaseAccounts.delete(id);editingPurchaseMemos.delete(id);purchaseMemoDrafts.delete(id);if(purchaseAccountDeletingId===id)purchaseAccountDeletingId=null;}
+      const id=selected.it.id,open=accountToggle.getAttribute("aria-expanded")!=="true";
+      setPurchaseFold("accounts",id,openPurchaseAccounts,open);if(!open){sortingPurchaseAccounts.delete(id);editingPurchaseMemos.delete(id);purchaseMemoDrafts.delete(id);if(purchaseAccountDeletingId===id)purchaseAccountDeletingId=null;}
       render();el("purchaseAccountToggle")?.focus?.({preventScroll:true});
     });
     const accountSort=el("purchaseAccountSort");
@@ -1954,7 +1988,7 @@ function renderPurchases(replay){
   function planOf(id){return activeFound(id)?.it.buyPlan;}
   all("[data-purchase-fold]").forEach(b=>b.onclick=()=>{
     if(b.disabled)return;
-    const id=b.dataset.purchaseFold,open=!openCompletedPurchases.has(id);if(open)openCompletedPurchases.add(id);else openCompletedPurchases.delete(id);
+    const id=b.dataset.purchaseFold,open=b.getAttribute("aria-expanded")!=="true";setPurchaseFold("completed",id,openCompletedPurchases,open);
     el("purchaseTable").classList.toggle("hide-completed",!open);b.setAttribute("aria-expanded",String(open));b.querySelector("[data-completed-action]").textContent=open?"접기":"펼치기";
   });
   // 회차의 누적 체결 수량을 저장·반영한다. 첫 체결 때 계획 수량을 고정하고, 추가 체결은 같은 반영 키의 총량을 맞춰 차이만 자산에 반영한다.
