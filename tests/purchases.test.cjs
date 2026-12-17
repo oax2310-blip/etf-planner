@@ -12,7 +12,7 @@ const missingHistory=r=>r.ctx.historyModel.some((row,i)=>row.done&&!r.ctx.histor
 const historicalValue=(r,i)=>historyGroups(r).find(p=>p.i===i);
 const estimatedValue=(r,i)=>{
   const point=historicalValue(r,i);
-  return point?.estimated?`${point.label} ${point.converted?'환산 ':''}추정 평단 · ${point.text}`:undefined;
+  return point?.estimated?`${point.label} 추정 평단 · ${point.text}`:undefined;
 };
 const roundedWon=value=>`${Math.round(value).toLocaleString('ko-KR')}원`;
 
@@ -2798,6 +2798,7 @@ test('가격 차트는 계좌 합산 손익률의 원래 값으로 평단을 환
   completePriceChartPlan(r);
   const label=()=>r.chartPart('average-name').textContent;
   assert.equal(label(),'계좌 평단 8,000원','같은 종목 단일 계좌의 평균매수가와 같음');
+  assert.match(r.chartPart('graph').getAttribute('aria-label'),/ · 계좌 평단 8,000원$/);
   assert.equal(r.chartPart('average').classList.contains('unavailable'),false);
   assert.match(r.chartPart('average').style.top,/px$/);
   const other={id:'other',name:'가상 추종 종목',ticker,tradeTicker:'222222',shares:5,averagePrice:16000};
@@ -2805,7 +2806,10 @@ test('가격 차트는 계좌 합산 손익률의 원래 값으로 평단을 환
   r.prices.stocks['222222']={kind:'국내',close:18000,asOf:'2026-01-09'};r.render();
   assert.equal(r.link.holdingsProfit([r.item,other],r.prices.fx.close).rate,31.25);
   assert.match(r.html(),/\(\+31\.3%\)/,'계좌 상자는 소수 첫째 자리로 표시');
-  assert.equal(label(),'환산 평단 9,143원','차트 현재가 12,000 ÷ (1 + 31.25/100)을 원 단위로 표시');
+  assert.equal(label(),'평단 9,143원','차트 현재가 12,000 ÷ (1 + 31.25/100)을 원 단위로 표시');
+  const graphName=r.chartPart('graph').getAttribute('aria-label');
+  assert.match(graphName,/ · 평단 9,143원$/);
+  assert.doesNotMatch(graphName,/환산|계좌 평단/);
   delete other.averagePrice;r.render();
   assert.equal(label(),'평단 정보없음');assert.equal(r.chartPart('average').classList.contains('unavailable'),true);
   assert.equal(r.chartPart('average').style.top,'');
@@ -3224,7 +3228,7 @@ test('계좌 상자: 연결 대상이 있으면 라벨 없이 금액부터, 없�
   assert.match(r.html(),/<button class="bp-acc-sum bp-acc-toggle"[^>]*><span class="sr-only">연결 계좌 및 설정<\/span><b>연결된 계좌 없음<\/b><\/button>/);
 });
 const curveAverage=r=>Number(r.html().match(/(?:>최종 |최종 평단\(보유 포함\) <b>)[₩$]([\d.]+)/)?.[1]);
-const curveTipAverage=r=>Number(r.html().match(/class="bp-tip[^"]*"[^>]*><b>[^<]+<\/b><span>(?:환산 )?[₩$]([\d.]+)/)?.[1]);
+const curveTipAverage=r=>Number(r.html().match(/class="bp-tip[^"]*"[^>]*><b>[^<]+<\/b><span>[₩$]([\d.]+)/)?.[1]);
 test('같은 누적 원장의 단번·교차 매수는 최초 시각 기준 추정으로만 표시한다',()=>{
   function run(interleaved,crossDay){
     const r=setup({manual:true,currency:'USD',price:120,fx:1000});
@@ -3407,7 +3411,7 @@ test('동일 종목만 수량으로 더하고 다른 ETF 회차의 실행 예정
     {id:'next',price:120,amount:25}
   ];r.render();
   assert.equal(curveAverage(r),108);
-  assert.match(r.html(),/환산 (?:\$|최종 평단)/);
+  assert.doesNotMatch(r.html(),/환산 (?:\$|최종 평단)/);
 });
 
 test('옛 추적 ETF 부분 체결에서 실제 코드 누락을 같은 종목의 주수로 읽지 않는다',()=>{
@@ -3481,11 +3485,11 @@ test('원화 추적 ETF와 달러 계좌를 합친 평단은 완료 캔들과 �
   r.render();
   assert.equal(curveTipAverage(r),103.63,'원화 추적 ETF와 달러 보유의 합산 수익률을 역산');
   assert.equal(curveAverage(r),109.41,'실제 예상액 24만원을 달러 기준가와 같은 단위로 반영');
-  assert.match(r.html(),/환산 (?:\$|최종 평단)/);
+  assert.doesNotMatch(r.html(),/환산 (?:\$|최종 평단)/);
   r.item.buyPlan.stages[1].done=true;r.render();assert.equal(curveAverage(r),103.63);
   r.ctx.plannerPurchaseQuoteState=()=>'same';
   r.chartSource({purchaseCharts:{AAA:{daily:['2026-01-01,115,120,110,115,','2026-01-02,115,121,110,120,']}}});r.render();
-  assert.match(r.chartPart('average-name').textContent,/환산 평단 103,636원/);
+  assert.equal(r.chartPart('average-name').textContent,'평단 103,636원');
 });
 
 test('보유 합산에서 한 계좌라도 빠지거나 회차 가격·시세·환율이 없으면 이유를 계산하되 선과 안내는 숨긴다',()=>{
@@ -5437,7 +5441,7 @@ test('곡선 후속: 다른 티커 단서가 없어도 0주로 내림된 환산 
   r.doc.allocation.trades={'buy:a:first':{qty:2,price:20000,value:4,items:[row]}};
   r.render();
   assert.equal(curveAverage(r),89.7,'환산 잔량은 주수가 아닌 남은 체결 금액 6만원으로 더함');
-  assert.match(r.html(),/환산 (?:\$|최종 평단)/);
+  assert.doesNotMatch(r.html(),/환산 (?:\$|최종 평단)/);
   for(const exact of [undefined,0]){
     row.exact=exact;r.render();
     assert.equal(curveAverage(r),91.25,'정확 수량이 없는 0주 원장은 환산 근거가 아님');
@@ -5571,10 +5575,14 @@ test('완료 기록의 환산은 거래 당시 실제 ETF 데이터를 쓰며 �
       {id:'second',price:130,shares:1},
     ];
   }});
-  assert.match(r.html(),/환산 보유 포함 평단 \$96/);
+  assert.match(r.html(),/보유 포함 평단 \$96/);
+  assert.doesNotMatch(r.html(),/환산 보유 포함 평단/);
+  assert.equal(historicalValue(r,0)?.converted,true);
   const a=r.store.doc.allocation;
   a.groups[0].items.pop();r.store.saveSection('allocation');r.render();
-  assert.match(r.html(),/환산 보유 포함 평단 \$96/);
+  assert.match(r.html(),/보유 포함 평단 \$96/);
+  assert.doesNotMatch(r.html(),/환산 보유 포함 평단/);
+  assert.equal(historicalValue(r,0)?.converted,true);
   assert.ok(historicalValue(r,0));
   assert.ok(snapshotStage(r.store.doc,0).completionSnapshot);
 });
@@ -5591,7 +5599,7 @@ test('완료 평단은 자동 시세가 없는 동일 ETF·계좌의 직접 입�
   const before=JSON.stringify(r.doc);
   const shows=value=>{
     const html=r.html();
-    assert.ok(html.includes(`환산 보유 포함 평단 $${value}<`),`회차의 환산 보유 포함 평단 $${value}`);
+    assert.ok(html.includes(`보유 포함 평단 $${value}<`),`회차의 보유 포함 평단 $${value}`);
     assert.equal(historicalValue(r,0)?.text,`$${value}`);
   };
   shows(108); // 120 × 9,000 ÷ 10,000. 현재 계좌의 평균가 11,000과 당시 체결가 8,500은 쓰지 않는다.
@@ -5613,8 +5621,8 @@ test('완료 평단에는 다른 코드·계좌의 직접 입력 시세나 불�
     ];
   }});
   const items=r.doc.allocation.groups[0].items,b=items[1];
-  const shows=()=>assert.match(r.html(),/환산 보유 포함 평단 \$90</);
-  const hides=()=>{assert.ok(!historyGroups(r).some(p=>p.converted));assert.doesNotMatch(r.html(),/환산 보유 포함 평단/);};
+  const shows=()=>assert.match(r.html(),/보유 포함 평단 \$90</);
+  const hides=()=>{assert.ok(!historyGroups(r).some(p=>p.converted));assert.doesNotMatch(r.html(),/<small class="purchase-sub">[^<]*보유 포함 평단/);};
   shows();
   b.tradeTicker='333333';r.render();hides();
   b.tradeTicker='222222';items.push({...b});r.render();hides();
@@ -5634,7 +5642,7 @@ test('완료점과 실제 ETF 수동 시세의 분할 선택이 다르면 다른
       ];
       doc.allocation.groups[0].items.push({id:'b',ticker:'AAA',tradeTicker:'222222',tradePrice:10000,tradePriceAt:'2026-12-07T09:00:00.000Z',shares:2,averagePrice:9000});
     }});
-    const show108=()=>assert.match(r.html(),/환산 보유 포함 평단 \$108</);
+    const show108=()=>assert.match(r.html(),/보유 포함 평단 \$108</);
     show108();
     const opt={ticker:'222222',from:1,to:2,exDate:'2026-12-08'},before=r.store.doc;
     const plan=r.split.splitPreview(r.ctx.state,before,opt);
@@ -5647,10 +5655,10 @@ test('완료점과 실제 ETF 수동 시세의 분할 선택이 다르면 다른
     const account=r.store.doc.allocation.groups[0].items[1];
     assert.equal(account.tradePrice,skip?10000:5000);
     assert.deepEqual(JSON.parse(JSON.stringify(snapshotStage(r.store.doc,0).completionSnapshot[1][0])),['b','222222','KRW',4,4500]);
-    assert.ok(!historyGroups(r).some(p=>p.converted));assert.doesNotMatch(r.html(),/환산 보유 포함 평단/);
+    assert.ok(!historyGroups(r).some(p=>p.converted));assert.doesNotMatch(r.html(),/<small class="purchase-sub">[^<]*보유 포함 평단/);
     for(const bad of ['2026-12-08T22:00:00','2026-12-08','2027-02-30T12:00:00Z']){
       account.tradePriceAt=bad;r.render();
-      assert.ok(!historyGroups(r).some(p=>p.converted));assert.doesNotMatch(r.html(),/환산 보유 포함 평단/);
+      assert.ok(!historyGroups(r).some(p=>p.converted));assert.doesNotMatch(r.html(),/<small class="purchase-sub">[^<]*보유 포함 평단/);
     }
     if(!skip){
       account.tradePriceAt='2026-12-08T21:01:00+09:00';
@@ -5671,7 +5679,7 @@ test('실제 ETF 분할에서 완료 체결 제외: 옛 단위 스냅샷을 보�
       it.shares=10;it.averagePrice=12000;
       it.buyPlan.stages=[{id:'first',price:100,shares:10,plannedShares:10,done:true,actual:12,tradeTicker:'222222',tradePrice:12000,tradeCurrency:'KRW',completionSnapshot:photo},{id:'second',price:130,shares:1}];
     }});
-    assert.match(r.html(),/환산 보유 포함 평단 \$96/);
+    assert.match(r.html(),/보유 포함 평단 \$96/);
     const input={ticker:'222222',from:1,to:2,exDate:'2026-12-08'},base=r.store.doc;
     const prev=r.split.splitPreview(r.ctx.state,base,input);
     const result=r.split.applySplit(r.ctx.state,base,prev,{trades:{'buy:a:first':include}});
@@ -5680,7 +5688,7 @@ test('실제 ETF 분할에서 완료 체결 제외: 옛 단위 스냅샷을 보�
     assert.equal(r.store.saveSection('allocation',result.assetsDoc.allocation),true);
     r.store.prices.stocks['222222'].close=7500;r.render();
     assert.equal(snapshotStage(r.store.doc,0).completionSnapshot[1][0][3],include?20:10);
-    if(include)assert.match(r.html(),/환산 보유 포함 평단 \$96/);
+    if(include)assert.match(r.html(),/보유 포함 평단 \$96/);
     else{
       assert.doesNotMatch(r.html(),/data-completed-average=|보유 포함 평단 \$192/);
       assert.equal(missingHistory(r),true);
@@ -6218,10 +6226,12 @@ test('추정 환산은 실측과 같은 가격축을 쓰고 유효한 실측 스
     it.buyPlan.stages[0].completionSnapshot=['2026-02-01T08:00:00.000Z',[['a','222222','KRW',1,12400]]];
   }});
   assert.equal(historicalValue(r,0)?.text,'$90');
-  assert.equal(estimatedValue(r,1),'2차 환산 추정 평단 · $108.87');
+  assert.equal(estimatedValue(r,1),'2차 추정 평단 · $108.87');
+  assert.equal(historicalValue(r,1)?.converted,true);
   assert.equal(estimatedValue(r,0),undefined);
   r.input('[data-curve-pick="1"]').onclick();
-  assert.match(r.html(),/<span>환산 \$108\.87<\/span>/);
+  assert.match(r.html(),/<span>\$108\.87<\/span>/);
+  assert.doesNotMatch(r.html(),/환산 추정 평단|<span>환산 /);
 });
 
 test('매수만 있으면 진행 중 부분 체결 뒤의 완료점도 현재 원장으로 추정한다',()=>{
@@ -6563,7 +6573,8 @@ test('다른 계좌에서 나눠 체결한 옛 회차를 계획 이전 뒤 단�
   assert.equal(allocation.trades['buy:z:second'],undefined);
   assert.deepEqual(Array.from(allocation.trades['buy:a:second'].items,x=>[x.id,x.shares]),[['z',1],['a',1]]);
   r.render();
-  assert.equal(estimatedValue(r,0),'1차 환산 추정 평단 · $100','불확실한 누적보다 앞선 단일 완료는 남긴다');
+  assert.equal(estimatedValue(r,0),'1차 추정 평단 · $100','불확실한 누적보다 앞선 단일 완료는 남긴다');
+  assert.equal(historicalValue(r,0)?.converted,true);
   assert.equal(estimatedValue(r,2),undefined,'옛 원장으로 $133.33의 취약한 3차 평단을 표시하지 않는다');
   assert.equal(missingHistory(r),true);
 });
@@ -6719,7 +6730,8 @@ function multiShareHistory({tracking=false,have=false,count=3,sale=false,edit=()
 }
 const checkMultiHistory=(r,expected)=>expected.forEach((value,i)=>{
   const usd=r.item.buyPlan.currency==='USD',n=(Math.floor(value*(usd?100:1)+1e-9)/(usd?100:1));
-  assert.equal(estimatedValue(r,i),`${i+1}차 ${usd?'환산 ':''}추정 평단 · ${usd?'$':'₩'}${n}`);
+  assert.equal(estimatedValue(r,i),`${i+1}차 추정 평단 · ${usd?'$':'₩'}${n}`);
+  assert.equal(!!historicalValue(r,i)?.converted,usd);
 });
 test('최초 0주 환산 계획에서 기준가와 다른 실체결가로 14개 평단을 복원한다',()=>{
   const {r,expected}=multiShareHistory({tracking:true,count:14});
@@ -7712,12 +7724,12 @@ test('환산 완료 칩·현재·예상이 같은 가격축에 놓이고 말풍�
     const values=[14000,15000,15500].map(v=>90*v/r.prices.stocks['222222'].close);
     const lo=90,hi=Math.max(130,...values),y=v=>Number((83-61*(v-lo)/(hi-lo)).toFixed(1));
     assert.deepEqual(p.slice(0,3).map(x=>x[1]),values.map(y));
-    assert.match(html,/<b>\$90<\/b><span>환산 \$/);
+    assert.match(html,/<b>\$90<\/b><span>\$/);
     r.input('[data-curve-pick="0"]').onclick();
-    assert.match(r.html(),new RegExp('<b>\\$100<\\/b><span>환산 \\$'+String(Math.floor(values[0]*100)/100).replace('.','\\.')+'<\\/span>'));
+    assert.match(r.html(),new RegExp('<b>\\$100<\\/b><span>\\$'+String(Math.floor(values[0]*100)/100).replace('.','\\.')+'<\\/span>'));
     assert.match(r.input('[data-curve-pick="0"]').getAttribute('aria-label'),/기준가와 보유 포함 평단 보기/);
     r.input('[data-curve-pick="2"]').onclick();
-    assert.match(r.html(),/<b>\$130<\/b><span>환산 \$[\d.]+<\/span>/);
+    assert.match(r.html(),/<b>\$130<\/b><span>\$[\d.]+<\/span>/);
     assert.doesNotMatch(r.html(),averageNotice);
     r.input('[data-curve-pick="2"]').onclick();
   };
@@ -7805,8 +7817,11 @@ test('옮긴 기준가 글자는 가운데가 비어도 폭 전체에서 평단�
 
 test('말풍선은 과거 평단 경로를 피하고 최종 레이블 자리가 없으면 최종 값을 아래에 남긴다',()=>{
   const render=setup().ctx.curveForTest;
-  const html=render(curveLayoutFixture({prices:[12738,4334,22284],past:[19917,6002],now:9422,current:12861,
-    basis:[null,null,19928.25],plotW:287}));
+  const fixture=curveLayoutFixture({prices:[12738,4334,22284],past:[19917,6002],now:9422,current:12861,
+    basis:[null,null,19928.25],plotW:287});
+  fixture.avg.converted=true;
+  const html=render(fixture);
+  assert.doesNotMatch(html,/환산/,'환산된 평단도 말풍선과 최종 안내에 접두어를 붙이지 않는다');
   assert.match(html,/class="bp-tip sr"/,'왼쪽 후보는 지난 구간과 겹친다');
   assert.doesNotMatch(html,/>최종 [^<]+<\/text>/);
   assert.match(html,/class="bp-average-note">최종 평단\(보유 포함\) <b>₩19928<\/b>/);
@@ -8013,7 +8028,7 @@ test('새로 고른 실제 시세를 추종 ETF 현재 평단 환산에도 사�
   r.ctx.priceData=structuredClone(r.prices);
   Object.assign(r.ctx.priceData.stocks.AAA,{close:105,asOf:'2026-01-03'});
   r.render();
-  assert.match(r.html(),/<div class="bp-tip[^"]*"[^>]*><b>\$105<\/b><span>환산 \$126<\/span>/);
+  assert.match(r.html(),/<div class="bp-tip[^"]*"[^>]*><b>\$105<\/b><span>\$126<\/span>/);
 });
 
 test('이동평균 계획 편집의 현재가·기준일·도달은 메인과 같은 최신 캐시를 쓴다',()=>{
@@ -8055,7 +8070,7 @@ test('이동평균 계획 편집은 한쪽 시세만 있으면 그 시세를, �
       assert.match(r.html(),/<strong class="bp-now">\$105<\/strong>/);
       assert.match(note,/현재가 \$105 · 01-02$/);
       assert.match(preview,/<span class="due"><b>25일선 1차<\/b> \$100/);
-      assert.match(r.html(),/<span>환산 \$126<\/span>/);
+      assert.match(r.html(),/<span>\$126<\/span>/);
     }
   }
 });
