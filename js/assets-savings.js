@@ -359,7 +359,8 @@ function bindSavings(S,sc){
     const savings=doc.savings, scenario=savings.scenarios.find(x=>x.id===ui.scenario)||savings.scenarios[0];
     const current=savingsMilestone(simulateSavings(savings,scenario));if(current)assetStore.saveSavingsMilestone(current);renderSavings();
   };
-  if(el("toggleYears")) el("toggleYears").onclick=()=>{ uiFolds.set("asset.savings.all",!savingsAllYears); renderSavings(); };
+  const allShown=uiFolds.get("asset.savings.all",false);
+  if(el("toggleYears")) el("toggleYears").onclick=()=>{ uiFolds.set("asset.savings.all",!allShown); renderSavings(); };
   if(el("toggleSavingsPast"))el("toggleSavingsPast").onclick=()=>{
     const button=el("toggleSavingsPast"),savingsPastOpen=button.getAttribute("aria-expanded")!=="true";
     uiFolds.set("asset.savings.past",savingsPastOpen);el("savingsPastYears").hidden=!savingsPastOpen;
