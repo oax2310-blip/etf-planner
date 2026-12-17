@@ -10479,3 +10479,75 @@ test('선물 메모만 저장하는 실제 쌍 동기화는 시세 대기 중 �
     assert.equal(rules.length,unavailable==='알림 끄기'?2:3);assert.deepEqual(rules.map(x=>x.id),before.map(x=>x.id));
   });
 });
+
+test('실제 쌍 동기화는 신뢰할 수 있는 중지 근거만 메모와 함께 게시한다',async t=>{
+  for(const [kind,priorEnd] of [
+    ['신뢰할 수 있는 시작선 교차',1390],['종료가와 같은 직접가',1390],
+    ['자동 표시가 있는 종료 상향',1390],['오래된 시세',null],['직전 종료가 초과',null],
+    ['자동 표시 없는 시작값',null],['자동 표시 없는 종료 상향',null],['계획과 다른 잔여 계약',null],
+    ['정상 시세 갱신',null],['정상 알림 끄기',null],['정상 시작가 직접 수정',null]
+  ])await t.test(kind,async()=>{
+    const healthy=kind.startsWith('정상'),seed=makeStorageSale(),base=readPair(seed),day='2026-12-16',quoteAt=day+'T02:00:00Z';
+    seed.ctx.fixtureBase=base[0];seed.ctx.kind=kind;
+    base[0]=JSON.parse(runTrade(seed,`(()=>{
+      const f=fixtureBase.futures;
+      Object.assign(f,{positions:[{month:'202612',contracts:1,settlementPrice:1300}],levels:[
+        {days:2,unit:'일선',price:1330,contracts:0,tranches:[]},
+        {days:3,unit:'일선',price:1380,contracts:0,tranches:[]},{days:2,unit:'주선',price:1390,contracts:0,tranches:[]}],
+        auto:{at:'2026-12-16T02:00:00Z','2일선':1330,'3일선':1380,'2주선':1390,'buyPlanEnd:2주선':1390},
+        buyPlan:{startLine:'2일선',endLine:'2주선',endPrice:1390,contracts:3,units:['일선','주선']},notify:{levels:true}});
+      applyFutureAutoBuyPlan(f);
+      if(!kind.startsWith('정상'))f.levels[0].price=f.auto['2일선']=1420;
+      if(kind==='오래된 시세')f.auto.at='2026-12-16T02:00:01Z';
+      if(kind==='종료가와 같은 직접가'||kind==='직전 종료가 초과')
+        f.levels[0].tranches[0].priceOverride=kind==='직전 종료가 초과'?1391:1390;
+      if(kind==='자동 표시 없는 시작값')delete f.auto['2일선'];
+      if(kind.endsWith('종료 상향')){
+        f.buyPlan.endPrice=1400;
+        if(kind.startsWith('자동 표시가'))f.auto['buyPlanEnd:2주선']=1400;
+      }
+      if(kind==='계획과 다른 잔여 계약')f.buyPlan.contracts++;
+      return snapshotOf(fixtureBase);
+    })()`));
+    const server=gitRecords(base),prices={format:7,updatedAt:healthy?day+'T03:00:00Z':quoteAt,stocks:{},futures:{},
+      fx:{USDKRW:{kind:'현물환율',asOf:day,close:1360,ma:{},
+        closes:healthy?{D:[1480,1320,1360],W:[1380,1420]}:{D:[1320,1340]},stale:!healthy}}};
+    const device=()=>{
+      const h=makeStorageSale(true,makeStorage({[plannerTradeKey]:JSON.stringify(base[0]),[assetTradeKey]:JSON.stringify(base[1])}));
+      connectRecords(h,server,base);
+      h.ctx.fixturePrices={...prices,marginCalendarRepo:recordsRepo};
+      runTrade(h,'priceData=fixturePrices');
+      return h;
+    };
+    const h=device(),other=device();
+    if(healthy){
+      await runTrade(h,'syncPlannerRecords(false,true)');
+      await runTrade(other,'syncPlannerRecords(false,true)');
+    }
+    const initialPublications=server.published.length;
+    if(kind==='정상 시작가 직접 수정')vm.runInContext(loadFile("futures-plan.js"),h.ctx);
+    const edit=kind==='정상 알림 끄기'?'state.futures.notify.levels=false;':kind==='정상 시작가 직접 수정'?
+      '{const f=state.futures,edited=JSON.parse(JSON.stringify(f.levels));edited[0].price=1337;if(!applyFuturePlanEdits(f,f.levels,edited,[],[0]))throw Error("계획 편집 실패");}':'';
+    assert.equal(await runTrade(h,edit+'state.futures.note="합성 메모";save()'),true);
+    await runTrade(h,'syncPlannerRecords(false,true)');
+    assert.match(h.nodes.syncStatus.textContent,/동기화 완료/);
+    assert.equal(server.published.length,initialPublications+1);
+    const posted=server.record(recordsFiles[0]),original=base[0].futures;
+    assert.equal(posted.futures.note,'합성 메모');
+    assert.equal(posted.futures.buyPlan.endPrice,healthy?1400:priorEnd!==null||kind==='오래된 시세'?original.buyPlan.endPrice:0);
+    assert.equal(posted.futures.levels.flatMap(l=>l.tranches).length,3,'중지 여부와 무관하게 물리 회차를 보존한다');
+    h.ctx.posted=posted;
+    const evidence=JSON.parse(runTrade(h,'JSON.stringify(futurePausedBuyPlanEvidence(posted.futures,Date.parse(fixturePrices.updatedAt)))'));
+    assert.deepEqual(evidence,priorEnd===null?null:{priorEnd});
+    const active=JSON.parse(runTrade(h,'JSON.stringify(buildTradeAlertRules(posted,fixturePrices))'));
+    if(!healthy||kind==='정상 알림 끄기')assert.deepEqual(active,[],'중지 근거나 알림 끄기에서 활성 규칙은 만들지 않는다');
+    else assert.equal(active.length,3,'정상 시세에서는 활성 회차를 계속 발행한다');
+    if(healthy)assert.equal(posted.futures.levels[0].price,kind==='정상 시작가 직접 수정'?1337:1340);
+    await runTrade(other,'syncPlannerRecords(false,true)');
+    assert.match(other.nodes.syncStatus.textContent,/동기화 완료/);
+    assert.equal(readPair(other)[0].futures.note,'합성 메모');
+    if(kind==='정상 시작가 직접 수정')assert.equal(readPair(other)[0].futures.levels[0].price,1337);
+    if(kind==='정상 알림 끄기')assert.equal(readPair(other)[0].futures.notify.levels,false);
+    assert.equal(server.published.length,initialPublications+1,'다른 기기가 같은 기록을 다시 게시하지 않는다');
+  });
+});
