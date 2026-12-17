@@ -196,7 +196,7 @@ test('NASDAQ 최근 종가: 장 마감 뒤 Yahoo 값을 쓰고, 장중 값은 �
   const evening=await nasdaq.live(null,new Date('2026-03-09T22:45:00Z'),nasdaqFetch({until:'2026-03-06',yahooDate:'2026-03-09',yahooClose:24100.004}));
   assert.deepEqual(evening.latest,{date:'2026-03-09',close:24100});
   assert.equal(evening.sourceName,'Nasdaq, Inc. · FRED · Yahoo Finance');
-  assert.deepEqual(nasdaq.live.report,{fredLatest:'2026-03-06',yahooLatest:'2026-03-09',yahooError:null,unconfirmed:1,acceptedFredDate:null},'실행 기록은 날짜·건수만');
+  assert.deepEqual(nasdaq.live.report,{fredLatest:'2026-03-06',yahooLatest:'2026-03-09',yahooError:null,unconfirmed:1,acceptedFredDates:[]},'실행 기록은 날짜·건수만');
   const corrected=await nasdaq.live(evening,new Date('2026-03-09T23:30:00Z'),nasdaqFetch({until:'2026-03-06',yahooDate:'2026-03-09',yahooClose:24100.5}));
   assert.deepEqual(corrected.latest,{date:'2026-03-09',close:24100.5},'같은 날짜면 새 Yahoo 값이 지난 기록보다 우선');
   const intraday=await nasdaq.live(null,new Date('2026-03-09T15:00:00Z'),nasdaqFetch({until:'2026-03-06',yahooDate:'2026-03-09',yahooClose:24100}));
@@ -320,45 +320,77 @@ test('공개 자료를 쓰는 워크플로 작업은 main에서만 돌고, PR �
   }
   assert.deepEqual(writers.sort(),['currency-pressure.yml:collect','gold-etf.yml:collect','nasdaq-tr.yml:collect','sp500-tr.yml:collect','usdkrw.yml:collect']);
 });
-test('NASDAQ 불일치 복구: 자동으로 덮어쓰지 않고, 승인한 날짜의 앞서 게시한 값만 그 실행에서 FRED 값으로 바꾼다',async()=>{
-  const at=d=>new Date(d);
+test('NASDAQ 불일치 복구: 자동으로 덮어쓰지 않고, 승인한 날짜들의 앞서 게시한 값만 그 실행에서 FRED 쪽으로 바꾼다',async()=>{
+  const at=d=>new Date(d), ok=dates=>({acceptFredDates:dates});
   const s1=await nasdaq.live(null,at('2026-03-09T22:45:00Z'),nasdaqFetch({until:'2026-03-06',yahooDate:'2026-03-09',yahooClose:25000}));
   // FRED와 정정된 Yahoo가 모두 24000이어도, 다음 날 정상 자료가 와도 승인 없이는 기록하지 않는다.
-  await assert.rejects(nasdaq.live(s1,at('2026-03-10T13:10:00Z'),nasdaqFetch({until:'2026-03-09',yahooDate:'2026-03-09',yahooClose:24000})),/yahoo-fred-mismatch-2026-03-09/);
+  await assert.rejects(nasdaq.live(s1,at('2026-03-10T13:10:00Z'),nasdaqFetch({until:'2026-03-09',yahooDate:'2026-03-09',yahooClose:24000})),/^Error: yahoo-fred-mismatch-2026-03-09$/);
   const day3=nasdaqFetch({until:'2026-03-10',yahooDate:'2026-03-10',yahooClose:25000});
-  await assert.rejects(nasdaq.live(s1,at('2026-03-11T13:10:00Z'),day3),/yahoo-fred-mismatch-2026-03-09/);
-  const fixed=await nasdaq.live(s1,at('2026-03-11T13:10:00Z'),day3,{acceptFredDate:'2026-03-09'});
+  await assert.rejects(nasdaq.live(s1,at('2026-03-11T13:10:00Z'),day3),e=>e.message==='yahoo-fred-mismatch-2026-03-09'&&e.approvable.join()==='2026-03-09'&&!e.unapprovable.length);
+  const fixed=await nasdaq.live(s1,at('2026-03-11T13:10:00Z'),day3,ok(['2026-03-09']));
   assert.deepEqual(fixed.latest,{date:'2026-03-10',close:25000});
   assert.deepEqual(fixed.unconfirmed,[]);
-  assert.equal(nasdaq.live.report.acceptedFredDate,'2026-03-09');
+  assert.deepEqual(nasdaq.live.report.acceptedFredDates,['2026-03-09']);
   // 승인은 그 실행에만 쓰인다. 다음 실행은 승인 없이 평소처럼 진행한다.
   const after=await nasdaq.live(fixed,at('2026-03-11T22:45:00Z'),nasdaqFetch({until:'2026-03-10',yahooDate:'2026-03-11',yahooClose:23500}));
-  assert.equal(after.latest.date,'2026-03-11');assert.equal(nasdaq.live.report.acceptedFredDate,null);
-  // 승인해도 이번에 받은 같은 날짜 Yahoo 값이 FRED와 다르면 거부한다(공급원 판단이 갈림).
-  await assert.rejects(nasdaq.live(s1,at('2026-03-10T13:10:00Z'),nasdaqFetch({until:'2026-03-09',yahooDate:'2026-03-09',yahooClose:25000}),{acceptFredDate:'2026-03-09'}),/yahoo-fred-mismatch-2026-03-09/);
-  // 승인하지 않은 다른 날짜는 그대로 대조한다.
-  const two={...s1,latest:{date:'2026-03-06',close:23500},unconfirmed:[{date:'2026-03-05',close:30000},{date:'2026-03-06',close:30000}]};
-  await assert.rejects(nasdaq.live(two,at('2026-03-09T13:10:00Z'),nasdaqFetch({until:'2026-03-06',yahooFail:true}),{acceptFredDate:'2026-03-05'}),/yahoo-fred-mismatch-2026-03-06/);
+  assert.equal(after.latest.date,'2026-03-11');assert.deepEqual(nasdaq.live.report.acceptedFredDates,[]);
+  // 승인해도 이번에 받은 같은 날짜 Yahoo 값이 FRED와 다르면 거부한다(승인 불가로 따로 알림).
+  await assert.rejects(nasdaq.live(s1,at('2026-03-10T13:10:00Z'),nasdaqFetch({until:'2026-03-09',yahooDate:'2026-03-09',yahooClose:25000}),ok(['2026-03-09'])),
+    e=>e.message==='new-yahoo-fred-mismatch-2026-03-09'&&e.unapprovable.join()==='2026-03-09');
   // FRED가 뒤 날짜를 올렸는데 게시한 날짜만 끝내 없으면 승인 뒤 그 값을 빼고 기록한다.
-  await assert.rejects(nasdaq.live(s1,at('2026-03-11T13:10:00Z'),nasdaqFetch({until:'2026-03-10',drop:['2026-03-09'],yahooFail:true})),/unconfirmed-close-missing-2026-03-09/);
-  const dropped=await nasdaq.live(s1,at('2026-03-11T13:10:00Z'),nasdaqFetch({until:'2026-03-10',drop:['2026-03-09'],yahooFail:true}),{acceptFredDate:'2026-03-09'});
+  await assert.rejects(nasdaq.live(s1,at('2026-03-11T13:10:00Z'),nasdaqFetch({until:'2026-03-10',drop:['2026-03-09'],yahooFail:true})),/^Error: unconfirmed-close-missing-2026-03-09$/);
+  const dropped=await nasdaq.live(s1,at('2026-03-11T13:10:00Z'),nasdaqFetch({until:'2026-03-10',drop:['2026-03-09'],yahooFail:true}),ok(['2026-03-09']));
   assert.equal(dropped.latest.date,'2026-03-10');assert.deepEqual(dropped.unconfirmed,[]);
-  // 실제 불일치가 아닌 날짜를 승인하거나 형식이 틀리면 기록하지 않는다.
+  // 실제 문제가 아닌 날짜를 승인하거나 형식이 틀리면 기록하지 않는다.
   const fine=await nasdaq.live(null,at('2026-03-09T22:45:00Z'),nasdaqFetch({until:'2026-03-06',yahooDate:'2026-03-09',yahooClose:24000}));
-  await assert.rejects(nasdaq.live(fine,at('2026-03-10T13:10:00Z'),nasdaqFetch({until:'2026-03-09',yahooFail:true}),{acceptFredDate:'2026-03-09'}),/accept-fred-date-unused/);
-  await assert.rejects(nasdaq.live(s1,at('2026-03-10T13:10:00Z'),day3,{acceptFredDate:'2026-03-12'}),/yahoo-fred-mismatch-2026-03-09/);
-  for(const bad of ['2026-3-9','2026-02-30','x; echo','']) await assert.rejects(nasdaq.live(s1,at('2026-03-11T13:10:00Z'),day3,{acceptFredDate:bad}),/invalid-accept-fred-date/);
-  // 명령줄: 승인 날짜는 한 번만, 형식이 맞을 때만 받고 나머지 인수는 run()이 확인한다.
-  assert.deepEqual(nasdaq.cliOptions(['--dry-run','--accept-fred-date=2026-03-09']),{argv:['--dry-run'],acceptFredDate:'2026-03-09'});
-  assert.deepEqual(nasdaq.cliOptions([]),{argv:[],acceptFredDate:null});
-  assert.throws(()=>nasdaq.cliOptions(['--accept-fred-date=2026-03-09','--accept-fred-date=2026-03-10']),/invalid-accept-fred-date/);
-  assert.throws(()=>nasdaq.cliOptions(['--accept-fred-date=$(id)']),/invalid-accept-fred-date/);
+  await assert.rejects(nasdaq.live(fine,at('2026-03-10T13:10:00Z'),nasdaqFetch({until:'2026-03-09',yahooFail:true}),ok(['2026-03-09'])),/^Error: accept-fred-date-unused-2026-03-09$/);
+  await assert.rejects(nasdaq.live(s1,at('2026-03-11T13:10:00Z'),day3,ok(['2026-03-09','2026-03-12'])),/^Error: accept-fred-date-unused-2026-03-12$/);
+  for(const bad of [['2026-3-9'],['2026-02-30'],['x; echo'],[''],['2026-03-09','2026-03-09'],Array.from({length:41},(_,i)=>new Date(Date.UTC(2026,0,1+i)).toISOString().slice(0,10)),'2026-03-09'])
+    await assert.rejects(nasdaq.live(s1,at('2026-03-11T13:10:00Z'),day3,ok(bad)),/^Error: invalid-accept-fred-dates$/);
+  // 명령줄: 승인 목록은 한 번만, 형식이 맞을 때만 받고 나머지 인수는 run()이 확인한다.
+  assert.deepEqual(nasdaq.cliOptions(['--dry-run','--accept-fred-dates=2026-03-09, 2026-03-10']),{argv:['--dry-run'],acceptFredDates:['2026-03-09','2026-03-10']});
+  assert.deepEqual(nasdaq.cliOptions([]),{argv:[],acceptFredDates:[]});
+  for(const bad of [['--accept-fred-dates=2026-03-09','--accept-fred-dates=2026-03-10'],['--accept-fred-dates=$(id)'],['--accept-fred-dates='],['--accept-fred-dates=2026-03-09,,2026-03-10'],['--accept-fred-dates=2026-03-09;2026-03-10']])
+    assert.throws(()=>nasdaq.cliOptions(bad),/invalid-accept-fred-dates/);
   // 워크플로: 수동 실행 입력은 환경 변수로만 넘기고 셸 문장에 직접 넣지 않는다.
   const wf=readFileSync('.github/workflows/nasdaq-tr.yml','utf8');
-  assert.match(wf,/workflow_dispatch:\n    inputs:\n(?:.*\n)*?      accept_fred_date:/);
-  assert.match(wf,/ACCEPT_FRED_DATE: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\.accept_fred_date \|\| '' \}\}/);
-  assert.match(wf,/run: node scripts\/collect-nasdaq\.cjs \$\{ACCEPT_FRED_DATE:\+"--accept-fred-date=\$ACCEPT_FRED_DATE"\}/);
+  assert.match(wf,/workflow_dispatch:\n    inputs:\n(?:.*\n)*?      accept_fred_dates:/);
+  assert.match(wf,/ACCEPT_FRED_DATES: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\.accept_fred_dates \|\| '' \}\}/);
+  assert.match(wf,/run: node scripts\/collect-nasdaq\.cjs \$\{ACCEPT_FRED_DATES:\+"--accept-fred-dates=\$ACCEPT_FRED_DATES"\}/);
   assert.ok(!/run:.*\$\{\{\s*(?:github\.event\.)?inputs/.test(wf),'입력을 run 문장에 직접 넣지 않음');
+});
+test('NASDAQ 복수 불일치: 실패에 모든 날짜를 알리고, 전부 승인해야 한 번에 복구되며 다음 정상 실행으로 이어진다',async()=>{
+  const at=d=>new Date(d), ok=dates=>({acceptFredDates:dates});
+  // FRED가 늦는 동안 Yahoo 3/9=25000, 3/10=26000을 게시했고 FRED가 3/9=24000·3/10=24200을 올렸다(지적 재현).
+  const s1=await nasdaq.live(null,at('2026-03-09T22:45:00Z'),nasdaqFetch({until:'2026-03-06',yahooDate:'2026-03-09',yahooClose:25000}));
+  const s2=await nasdaq.live(s1,at('2026-03-10T22:45:00Z'),nasdaqFetch({until:'2026-03-06',yahooDate:'2026-03-10',yahooClose:26000}));
+  const fred={until:'2026-03-10',replace:{'2026-03-09':24000,'2026-03-10':24200}}, caught=()=>nasdaqFetch({...fred,yahooFail:true});
+  await assert.rejects(nasdaq.live(s2,at('2026-03-11T13:10:00Z'),caught()),
+    e=>e.message==='yahoo-fred-mismatch-2026-03-09,yahoo-fred-mismatch-2026-03-10'&&e.approvable.join()==='2026-03-09,2026-03-10');
+  // 일부만 승인하면 남은 날짜를 알리고 기록하지 않는다.
+  await assert.rejects(nasdaq.live(s2,at('2026-03-11T13:10:00Z'),caught(),ok(['2026-03-09'])),/^Error: yahoo-fred-mismatch-2026-03-10$/);
+  await assert.rejects(nasdaq.live(s2,at('2026-03-11T13:10:00Z'),caught(),ok(['2026-03-10'])),/^Error: yahoo-fred-mismatch-2026-03-09$/);
+  // 실패가 알려 준 목록을 그대로 승인하면(순서 무관) 한 번에 FRED 값으로 바뀐다.
+  const fixed=await nasdaq.live(s2,at('2026-03-11T13:10:00Z'),caught(),ok(['2026-03-10','2026-03-09']));
+  assert.deepEqual(fixed.latest,{date:'2026-03-10',close:24200});assert.deepEqual(fixed.unconfirmed,[]);
+  assert.deepEqual(nasdaq.live.report.acceptedFredDates,['2026-03-09','2026-03-10']);
+  const next=await nasdaq.live(fixed,at('2026-03-11T22:45:00Z'),nasdaqFetch({...fred,yahooDate:'2026-03-11',yahooClose:24300}));
+  assert.deepEqual(next.latest,{date:'2026-03-11',close:24300});assert.deepEqual(next.unconfirmed,[{date:'2026-03-11',close:24300}]);
+  // 그다음 FRED 대조 실행: 공급원 자료에 3/11이 아직 없으면 내용이 그대로라 다시 쓰지 않는다.
+  assert.equal(await nasdaq.live(next,at('2026-03-12T13:10:00Z'),nasdaqFetch({...fred,yahooFail:true})),null);
+  // 게시값 문제와 새 Yahoo 문제가 섞이면 승인해도 새 Yahoo 문제 때문에 기록하지 않고 둘을 나눠 알린다.
+  await assert.rejects(nasdaq.live(s2,at('2026-03-11T13:10:00Z'),nasdaqFetch({...fred,yahooDate:'2026-03-10',yahooClose:26000}),ok(['2026-03-09','2026-03-10'])),
+    e=>e.message==='new-yahoo-fred-mismatch-2026-03-10'&&e.unapprovable.join()==='2026-03-10'&&e.approvable.join()==='2026-03-09,2026-03-10');
+  // 승인하지 않은 다른 날짜는 그대로 대조한다(게시값 하나가 맞으면 그 날짜는 문제 목록에 없다).
+  const half=await nasdaq.live(s2,at('2026-03-11T13:10:00Z'),nasdaqFetch({until:'2026-03-10',replace:{'2026-03-09':25000,'2026-03-10':24200},yahooFail:true}),ok(['2026-03-10']));
+  assert.deepEqual(half.unconfirmed,[]);
+  // 안내: 승인 가능한 날짜는 그대로 넣을 입력값으로, 새 Yahoo 문제는 승인 불가로 따로 안내한다. 값은 쓰지 않는다.
+  const hint=nasdaq.recoveryHint(Object.assign(Error('x'),{approvable:['2026-03-09','2026-03-10'],unapprovable:[]}));
+  assert.match(hint,/accept_fred_dates에 2026-03-09,2026-03-10를 넣으면/);assert.doesNotMatch(hint,/승인으로 바꿀 수 없으며/);
+  const mixed=nasdaq.recoveryHint(Object.assign(Error('x'),{approvable:['2026-03-09'],unapprovable:['2026-03-10']}));
+  assert.match(mixed,/Yahoo 2026-03-10 종가.*승인으로 바꿀 수 없으며/);assert.match(mixed,/위 Yahoo 문제가 풀리면/);
+  assert.equal(nasdaq.recoveryHint(Object.assign(Error('x'),{approvable:[],unapprovable:['2026-03-10']})).includes('accept_fred_dates'),false);
+  assert.equal(nasdaq.recoveryHint(Error('stale-fred')),'');
 });
 test('환율 대조는 실제 마지막 공통 관측일이 21일 안이어야 하고, 각 공급원의 최신일만으로 통과하지 않는다',async()=>{
   const src=(yahooRows,refRows)=>({sourceName:'test fixture',sourceUrl:'https://example.invalid/fixture',
