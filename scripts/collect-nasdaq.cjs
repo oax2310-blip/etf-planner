@@ -1,10 +1,10 @@
-// NASDAQ 총수익 지수 종가를 검증한다. Yahoo 자료 범위를 읽기 전용으로 확인하고 원자료는 내보내지 않는다.
+// NASDAQ 총수익 지수 종가를 검증한다. FRED 자료를 읽기 전용으로 검증하고 관측값을 내보내지 않는다.
 const {join}=require('node:path');
 const {collect,runDry}=require('./collect-benchmark-series.cjs');
 // Nasdaq Global Indexes, TR calendar year, checked 2026-12-17:
 // https://indexes.nasdaqomx.com/docs/fs_xndx.pdf#page=2
 const RETURNS={2021:27.51,2022:-32.38,2023:55.13,2024:25.88,2025:21.02};
-const {readYahoo}=require('./yahoo-benchmark.cjs');
+const {readFred}=require('./fed-benchmark.cjs');
 const {nasdaqMonthEnd}=require('./nasdaq-month-end.cjs');
 const META={index:'Nasdaq-100 Total Return',symbol:'^XNDX',currency:'USD'};
 function verify({yearEnd}){
@@ -21,9 +21,10 @@ function verify({yearEnd}){
 }
 const next=(previous,now,source=null)=>collect(META,verify,previous,now,source,{monthEndSession:nasdaqMonthEnd,fixedZone:"America/New_York"});
 const diagnostic=(previous,now,fetcher=fetch)=>next(previous,now,{
-  sourceName:'Nasdaq, Inc., via Yahoo Finance',
-  sourceUrl:'https://finance.yahoo.com/quote/%5EXNDX/history/',
-  read:()=>readYahoo(META.symbol,now,fetcher)
+  sourceName:'Nasdaq, Inc., via FRED',
+  sourceUrl:'https://fred.stlouisfed.org/series/NASDAQXNDX',
+  read:async()=>({symbol:META.symbol,currency:META.currency,points:
+    (await readFred('NASDAQXNDX',fetcher)).filter(p=>p.close!==null)})
 });
 module.exports={next,verify,diagnostic};
 if(require.main===module)runDry(diagnostic,join(__dirname,'../data/nasdaq100-tr.json'),process.argv.slice(2),new Date())

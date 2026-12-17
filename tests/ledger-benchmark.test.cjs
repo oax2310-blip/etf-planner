@@ -1931,3 +1931,17 @@ test('당일 환율 결측은 직전 거래일로 보완하되 종료일까지 �
   assert.equal(dailyRawApi.benchmarkKrwReturn(10,'2025-12-31','2026-01-08',fx),null);
   assert.equal(dailyRawApi.benchmarkKrwReturn(10,'2025-12-31','2026-11-30',fx),null);
 });
+
+test('NASDAQ·S&P 500 최신일이 다르면 지수마다 자기 날짜의 환율을 적용한다',()=>{
+  const nas=dailyRawApi.cleanNasdaqData({...nasdaqRaw,latest:{date:'2027-02-15',close:132}});
+  const sp=cRaw.cleanSp500Data({...nasdaqRaw,symbol:'^SP500TR',latest:{date:'2027-02-16',close:115}});
+  const fx=krwFixture({'2026-12-31':1200,'2027-01-29':1080,'2027-02-15':1250,'2027-02-16':1300});
+  const n=dailyRawApi.benchmarkDailyReturns(nas,'nasdaq',fx), s=dailyRawApi.benchmarkDailyReturns(sp,'sp500',fx);
+  near(n.monthly,(132/121*1250/1080-1)*100);
+  near(n.ytd,(132/110*1250/1200-1)*100);
+  near(s.monthly,(115/121*1300/1080-1)*100);
+  near(s.ytd,(115/110*1300/1200-1)*100);
+  const comp=dailyRawApi.allocBenchmarkComparison(sp,null,2,'2027-02',nas,fx);
+  assert.deepEqual([comp.key,comp.date],['nasdaq','2027-02-15']);
+  near(comp.monthly,n.monthly);
+});

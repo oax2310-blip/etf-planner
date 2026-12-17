@@ -104,14 +104,19 @@ const yahoo=(symbol,currency,rows,values)=>({ok:true,json:async()=>({chart:{resu
   meta:{symbol,currency,exchangeTimezoneName:'America/New_York'},
   timestamp:rows.map(d=>Date.parse(d+'T20:00:00Z')/1000),indicators:{quote:[{close:values}]}
 }]}})});
-test('Yahoo 진단에서 ^XNDX 관측값 한 건으로는 시작 연말을 통과하지 못하며 정확한 종목만 받는다',async()=>{
+test('FRED NASDAQ 진단은 정확한 시계열과 실제 월말을 확인하고 휴일 결측을 건너뛴다',async()=>{
   const requests=[];
-  const one=async url=>{requests.push(url);return yahoo('^XNDX','USD',['2026-03-09'],[24000]);};
-  await assert.rejects(nasdaq.diagnostic(null,now,one),/incomplete-month-2020-12/);
-  assert.equal(requests.length,1);
-  assert.match(requests[0],/chart\/%5EXNDX\?period1=1606780800&.*interval=1d/);
-  await assert.rejects(nasdaq.diagnostic(null,now,async()=>yahoo('^NDX','USD',dates,closes)),/unexpected-yahoo-series/);
-  assert.equal((await nasdaq.diagnostic(null,now,async()=>yahoo('^XNDX','USD',dates,closes))).verified.length,5);
+  const read=(symbol='NASDAQXNDX',replace={})=>async url=>{
+    requests.push(url);
+    return {ok:true,text:async()=>[`observation_date,${symbol}`,...dates.map((d,i)=>d+','+(replace[d]??closes[i]))].join('\n')};
+  };
+  const source=await nasdaq.diagnostic(null,now,read('NASDAQXNDX',{'2026-03-10':'.'}));
+  assert.equal(source.verified.length,5);
+  assert.equal(source.latest.date,'2026-03-09');
+  assert.match(requests[0],/fredgraph.csv\?id=NASDAQXNDX&cosd=2020-12-01/);
+  await assert.rejects(nasdaq.diagnostic(null,now,read('NASDAQ100')),/invalid-fred-header/);
+  await assert.rejects(nasdaq.diagnostic(null,now,read('NASDAQXNDX',{'2026-02-27':'.'})),/incomplete-month-2026-02/);
+  await assert.rejects(nasdaq.diagnostic(null,now,read('NASDAQXNDX',{'2020-12-31':'.'})),/incomplete-month-2020-12/);
 });
 test('Yahoo 환율 진단은 DEXKOUS를 교차 확인만 하며 마지막 장중 환율은 쓰지 않는다',async()=>{
   const range=['2020-12-01',...dates], requests=[];

@@ -1,5 +1,5 @@
 // Yahoo Finance 자료 제공 범위 진단 전용. 이 모듈은 파일을 쓰거나 시세를 출력하지 않는다.
-const symbols=Object.freeze({'^XNDX':'USD','KRW=X':'KRW'});
+const symbols=Object.freeze({'KRW=X':'KRW'});
 const dayIn=(epoch,zone)=>new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(epoch));
 async function readYahoo(symbol,now,fetcher=fetch){
   if(!Object.hasOwn(symbols,symbol))throw Error('unknown-yahoo-series');

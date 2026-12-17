@@ -639,7 +639,7 @@ test('환율 대기이면 실제 카드에서 지수 이름·값·트랙만 그�
     ledgerSp500Request.status="success";ledgerGoldRequest.failed=true;ledgerNasdaqRequest.failed=true;ledgerUsdKrwRequest.status="success";usdKrwData={days:[["2025-12-31",1200],["2026-11-30",1200],["2026-12-11",1200]]};renderAlloc("alloc");`,h.ctx);
   const card=profitCard(h.node('allocView').innerHTML);
   assert.match(card,/환율 대기/);
-  assert.match(card,/<div class="alloc-index-pill">[\s\S]*?\+5\.00%/);
+  assert.match(card,/<div class="alloc-index-pill"[^>]*>[\s\S]*?\+5\.00%/);
   assert.doesNotMatch(card,/aria-pressed|alloc-index-piece|alloc-index-zero|지수 칸을 누르면/);
 });
 
