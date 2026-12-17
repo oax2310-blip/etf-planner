@@ -29,6 +29,13 @@ on:
       - tests/benchmark-collect.test.cjs
       - .github/workflows/nasdaq-tr.yml
   workflow_dispatch:
+    inputs:
+      # 게시한 최근 종가가 FRED와 달라 수집이 멈췄을 때만 쓴다. 그 날짜의 앞서 게시한 값을 FRED 값으로 바꾸는 사용자 승인이다.
+      accept_fred_date:
+        description: 'FRED 값으로 바꿀 날짜(YYYY-MM-DD, 수집 실패 로그의 날짜). 평소에는 비워 둔다.'
+        required: false
+        default: ''
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -65,7 +72,10 @@ jobs:
         with:
           node-version: '24'
       - name: NASDAQ-100 Total Return 수집
-        run: node scripts/collect-nasdaq.cjs
+        # 승인 날짜는 셸 문장에 직접 넣지 않고 환경 변수로만 넘기며, 수집기가 YYYY-MM-DD 형식과 실제 불일치 여부를 확인한다.
+        env:
+          ACCEPT_FRED_DATE: ${{ github.event_name == 'workflow_dispatch' && inputs.accept_fred_date || '' }}
+        run: node scripts/collect-nasdaq.cjs ${ACCEPT_FRED_DATE:+"--accept-fred-date=$ACCEPT_FRED_DATE"}
       - name: 계산·자료 계약 확인
         run: node --test --experimental-test-isolation=none tests/ledger-benchmark.test.cjs tests/benchmark-collect.test.cjs
       - name: 공개 지수 자료만 기록

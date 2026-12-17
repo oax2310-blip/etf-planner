@@ -93,7 +93,7 @@ async function run(collector,out,argv,now){
   let previous=null;
   try{previous=JSON.parse(fs.readFileSync(out,'utf8'));}catch(e){if(e.code!=='ENOENT')throw e;}
   const file=await collector(previous,now);
-  console.log(JSON.stringify({dryRun:dry,changed:!!file,latestDate:(file??previous)?.latest?.date??null,verified:file?.verified?.length??0}));
+  console.log(JSON.stringify({dryRun:dry,changed:!!file,latestDate:(file??previous)?.latest?.date??null,verified:(file??previous)?.verified?.length??0}));
   if(file&&!dry)fs.writeFileSync(out,`${JSON.stringify(file,null,2)}\n`);
 }
 module.exports={collect,run,summarize,checkDates};

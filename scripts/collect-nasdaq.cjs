@@ -6,10 +6,14 @@
 //   Yahoo 값이 7일보다 오래되면 Yahoo 실패로 보고 쓰지 않는다.
 // - 대조: FRED가 아직 올리지 않은 날짜의 종가(Yahoo 값)는 파일의 unconfirmed에 모두 남긴다. FRED가 그 날짜를 지나면
 //   같은 날짜 값과 ±0.05% 안이어야 하며, 다르거나 FRED에 그 날짜가 없으면 기록하지 않는다. 대조한 날짜는 FRED 값을 쓴다.
-//   unconfirmed가 없는 파일은 latest를 미대조 후보로 본다. 같은 날짜면 새로 받은 Yahoo 값이 앞선 기록보다 우선한다.
+//   unconfirmed가 없는 파일은 latest를 미대조 후보로 본다. FRED보다 뒤인 같은 날짜는 새로 받은 Yahoo 값이 앞선 기록을 대신하지만,
+//   FRED가 그 날짜를 올린 뒤에는 앞서 게시한 값도 대조한다(새 Yahoo 값이 맞아도 게시한 값이 틀렸으면 기록하지 않음).
+// - 복구: 불일치로 멈추면 자동으로 덮어쓰지 않는다. 사용자가 확인한 뒤 main에서 수동 실행하며 accept_fred_date(YYYY-MM-DD)를 주면
+//   그 실행에서만, 그 날짜에 앞서 게시한 값이 FRED와 다르거나 FRED에 그 날짜가 없을 때 FRED 쪽을 따른다(--accept-fred-date). 그 날짜의 새 Yahoo 값과
+//   다른 날짜는 그대로 대조하며, 승인한 날짜가 실제 불일치 대상이 아니면 기록하지 않는다(accept-fred-date-unused).
 // - 월말: Yahoo 값 때문에 FRED에 아직 없는 월말 세션이 확정 대상이 되면, 그 세션 뒤의 이번 Yahoo 값을 빼고 다시 계산해
 //   월말을 다음 실행으로 미룬다. 앞서 게시한 값까지 빠져 최신일이 뒤로 가면 기록하지 않는다(collect-benchmark-series.cjs).
-// 개인 기록·토큰·Secrets를 읽지 않는다. 사용: node scripts/collect-nasdaq.cjs [--dry-run]
+// 개인 기록·토큰·Secrets를 읽지 않는다. 사용: node scripts/collect-nasdaq.cjs [--dry-run] [--accept-fred-date=YYYY-MM-DD]
 const {join}=require('node:path');
 const {collect,run}=require('./collect-benchmark-series.cjs');
 // Nasdaq Global Indexes, TR calendar year, checked 2026-12-17:
@@ -40,30 +44,36 @@ const nyDate=now=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',y
 const isDay=date=>typeof date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(date)&&new Date(`${date}T00:00:00Z`).toJSON()?.slice(0,10)===date;
 const isClose=p=>p&&isDay(p.date)&&Number.isFinite(p.close)&&p.close>0;
 const lagDays=(today,date)=>(Date.parse(today)-Date.parse(date))/DAY;
-async function live(previous,now,fetcher=fetch){
+async function live(previous,now,fetcher=fetch,{acceptFredDate=null}={}){
+  if(acceptFredDate!==null&&!isDay(acceptFredDate))throw Error('invalid-accept-fred-date');
   const fred=(await readFred('NASDAQXNDX',fetcher)).filter(p=>p.close!==null).map(cents);
   const fredLast=fred.at(-1)?.date, fredByDate=new Map(fred.map(p=>[p.date,p.close])), today=nyDate(now);
   // 실행 기록용: 공급원별 마지막 날짜와 미대조 건수만 남긴다(값은 남기지 않음).
-  live.report={fredLatest:fredLast??null,yahooLatest:null,yahooError:null,unconfirmed:0};
+  live.report={fredLatest:fredLast??null,yahooLatest:null,yahooError:null,unconfirmed:0,acceptedFredDate:null};
   if(!fredLast)throw Error('missing-fred');
   if(lagDays(today,fredLast)>MAX_LAG_DAYS)throw Error('stale-fred');
   // 지난 파일의 미대조 종가는 하나라도 형식이 틀리면 조용히 버리지 않고 기록을 멈춘다(대조 누락 방지).
   const old=previous?.unconfirmed!==undefined?previous.unconfirmed:previous?.latest?[previous.latest]:[];
   if(!Array.isArray(old)||old.length>MAX_UNCONFIRMED||!old.every(p=>isClose(p)&&p.date<=today))throw Error('invalid-unconfirmed');
-  const candidates=old.map(p=>({date:p.date,close:p.close}));
+  const candidates=old.map(p=>({date:p.date,close:p.close,published:true}));
   try{
     // 장중 값은 collect()가 뉴욕 CLOSE_HOUR 기준으로 걸러 최근 종가로 쓰지 않는다.
     const last=(await readYahoo(META.symbol,now,fetcher)).points.at(-1);
     if(last&&lagDays(today,last.date)>MAX_LAG_DAYS)throw Error('stale-yahoo');
     if(last){candidates.push(cents(last));live.report.yahooLatest=last.date;}
   }catch(e){live.report.yahooError=String(e?.message||e).slice(0,80);}
+  let accepted=false;
   for(const p of candidates){
     if(p.date>fredLast)continue;
     const official=fredByDate.get(p.date);
-    if(official===undefined)throw Error(`unconfirmed-close-missing-${p.date}`);
-    if(Math.abs(p.close/official-1)>YAHOO_TOLERANCE)throw Error(`yahoo-fred-mismatch-${p.date}`);
+    if(official!==undefined&&Math.abs(p.close/official-1)<=YAHOO_TOLERANCE)continue;
+    // 사용자가 승인한 날짜의 앞서 게시한 값만 FRED 쪽(값, 또는 그 날짜 없음)으로 바꾼다. 이번에 받은 Yahoo 값은 승인과 관계없이 대조한다.
+    if(p.published&&p.date===acceptFredDate){accepted=true;continue;}
+    throw Error(official===undefined?`unconfirmed-close-missing-${p.date}`:`yahoo-fred-mismatch-${p.date}`);
   }
-  let extra=[...new Map(candidates.filter(p=>p.date>fredLast).map(p=>[p.date,p])).values()].sort((a,b)=>a.date.localeCompare(b.date));
+  if(acceptFredDate!==null&&!accepted)throw Error('accept-fred-date-unused');
+  live.report.acceptedFredDate=accepted?acceptFredDate:null;
+  let extra=[...new Map(candidates.filter(p=>p.date>fredLast).map(({date,close})=>[date,{date,close}])).values()].sort((a,b)=>a.date.localeCompare(b.date));
   for(;;){
     const points=extra;
     try{
@@ -81,6 +91,21 @@ async function live(previous,now,fetcher=fetch){
   }
 }
 module.exports={next,verify,live};
-if(require.main===module)run(live,join(__dirname,'../data/nasdaq100-tr.json'),process.argv.slice(2),new Date())
-  .finally(()=>{if(live.report)console.log(JSON.stringify(live.report));})
-  .catch(e=>{console.error(`NASDAQ-100 Total Return 수집을 완료하지 못했습니다(${e.message}). 기존 자료는 그대로 둡니다.`);process.exitCode=1;});
+// 수동 실행의 승인 날짜는 --accept-fred-date=YYYY-MM-DD 한 번만 받는다. 나머지 인수는 run()이 확인한다(--dry-run 외 거부).
+function cliOptions(argv){
+  const accept=argv.filter(arg=>arg.startsWith('--accept-fred-date='));
+  if(accept.length>1)throw Error('invalid-accept-fred-date');
+  const acceptFredDate=accept.length?accept[0].slice('--accept-fred-date='.length):null;
+  if(acceptFredDate!==null&&!isDay(acceptFredDate))throw Error('invalid-accept-fred-date');
+  return {argv:argv.filter(arg=>!arg.startsWith('--accept-fred-date=')),acceptFredDate};
+}
+module.exports.cliOptions=cliOptions;
+if(require.main===module)Promise.resolve().then(()=>{
+  const {argv,acceptFredDate}=cliOptions(process.argv.slice(2));
+  return run((previous,now)=>live(previous,now,fetch,{acceptFredDate}),join(__dirname,'../data/nasdaq100-tr.json'),argv,new Date());
+}).finally(()=>{if(live.report)console.log(JSON.stringify(live.report));})
+  .catch(e=>{
+    const mismatch=/^(?:yahoo-fred-mismatch|unconfirmed-close-missing)-(\d{4}-\d{2}-\d{2})$/.exec(e.message);
+    const hint=mismatch?` 게시한 ${mismatch[1]} 종가가 FRED와 다르거나 FRED에 없습니다. 확인 뒤 이 워크플로를 main에서 수동 실행하며 accept_fred_date에 ${mismatch[1]}을 넣으면 FRED 쪽을 따릅니다.`:'';
+    console.error(`NASDAQ-100 Total Return 수집을 완료하지 못했습니다(${e.message}). 기존 자료는 그대로 둡니다.${hint}`);process.exitCode=1;
+  });

@@ -2,7 +2,8 @@
 // 월별 손익·자산 배분의 지수 원화 환산(js/ledger-benchmark.js benchmarkKrwReturn)이 읽는다.
 // FRED DEXKOUS(뉴욕 정오 매입률)는 교차 확인에만 쓰며 기록하지 않는다: 최근 공통일과 각 해 12월 마지막 공통일이 ±5% 안이어야 한다
 // (관측 시각 차이를 허용하되 잘못된 통화·단위는 거부). DEXKOUS는 FRB H.10으로 한 주씩 묶여 올라오므로 며칠 늦는 것이 정상이다.
-// 다만 마지막 값이 21일보다 오래되면 최근 환율을 대조할 수 없으므로 Yahoo가 새로워도 기록하지 않는다(stale-fx-reference).
+// 다만 실제로 대조한 마지막 공통 관측일(Yahoo와 DEXKOUS가 모두 있는 날)이 21일보다 오래되면 최근 환율을 대조할 수 없으므로
+// Yahoo·DEXKOUS 각자의 최신일이 새로워도 기록하지 않는다(stale-fx-reference).
 // 오늘 일봉은 UTC 21시(뉴욕 장 마감 뒤) 이후에만 그날 환율로 넣고, 다음 날 실행에서 마감 값으로 정정한다. 그 전에는 장중이라 제외한다.
 // 이렇게 해야 같은 저녁 기록되는 S&P 500·금 최근 종가가 같은 날 환율로 원화 환산된다.
 // 한 번 게시한 날짜가 새 응답에서 빠지거나 최신일이 뒤로 가면 기록하지 않는다. 같은 날짜의 값 정정은 허용한다.
@@ -19,11 +20,11 @@ async function verify(summary,points,{fetchReference}){
   if(typeof fetchReference!=='function')throw Error('missing-fx-reference');
   const rows=await readFred('DEXKOUS',fetchReference);
   const reference=new Map(rows.filter(p=>p.close!==null).map(p=>[p.date,p.close]));
-  const referenceLatest=[...reference.keys()].at(-1)??null;
-  verify.referenceLatest=referenceLatest;
-  if(!referenceLatest||Date.parse(summary.today)-Date.parse(referenceLatest)>MAX_REFERENCE_LAG_DAYS*DAY)throw Error('stale-fx-reference');
+  verify.referenceLatest=[...reference.keys()].at(-1)??null;
   const common=points.filter(p=>reference.has(p.date));
+  verify.verifiedLatest=common.at(-1)?.date??null;
   if(!common.length)throw Error('no-fx-verification');
+  if(Date.parse(summary.today)-Date.parse(common.at(-1).date)>MAX_REFERENCE_LAG_DAYS*DAY)throw Error('stale-fx-reference');
   const anchors=new Map([[common.at(-1).date,common.at(-1)]]);
   for(const {year} of summary.yearEnd){
     const row=common.findLast(p=>p.date.startsWith(`${year}-12-`));
@@ -70,15 +71,15 @@ async function next(previous,now,source=null){
   const file={schemaVersion:1,...META,sourceName,sourceUrl,fetchedAt:now.toISOString(),verified,daily,latest};
   return old&&JSON.stringify({...old,fetchedAt:undefined})===JSON.stringify({...file,fetchedAt:undefined})?null:file;
 }
-// 실행 기록용: 참조 공급원의 마지막 날짜만 남긴다(값은 남기지 않음).
+// 실행 기록용: 참조 공급원의 마지막 날짜와 실제 대조한 마지막 공통 관측일만 남긴다(값은 남기지 않음).
 async function live(previous,now,fetcher=fetch){
-  verify.referenceLatest=null;
+  verify.referenceLatest=null;verify.verifiedLatest=null;
   try{
     return await next(previous,now,{
       sourceName:'Yahoo Finance',sourceUrl:'https://finance.yahoo.com/quote/KRW%3DX/history/',
       read:t=>readYahoo(META.symbol,t,fetcher),fetchReference:fetcher
     });
-  }finally{live.report={referenceLatest:verify.referenceLatest};}
+  }finally{live.report={referenceLatest:verify.referenceLatest,verifiedLatest:verify.verifiedLatest};}
 }
 module.exports={next,verify,live};
 if(require.main===module)run(live,join(__dirname,'../data/usdkrw.json'),process.argv.slice(2),new Date())
