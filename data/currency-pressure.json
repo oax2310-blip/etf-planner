@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-16T09:53:28.450Z",
+  "generatedAt": "2026-12-17T02:34:07.684Z",
   "series": {
     "usGdp": {
       "code": "GDPC1",
@@ -251,8 +251,8 @@
       "sourceUpdatedAt": null,
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-16T09:53:28.450Z",
-      "lastAttemptAt": "2026-12-16T09:53:28.450Z",
+      "fetchedAt": "2026-12-17T02:34:07.684Z",
+      "lastAttemptAt": "2026-12-17T02:34:07.684Z",
       "revisedPeriods": [],
       "lastRevisionAt": "2026-11-26T04:12:21.742Z"
     },
@@ -981,8 +981,8 @@
       "sourceUpdatedAt": null,
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-16T09:53:28.450Z",
-      "lastAttemptAt": "2026-12-16T09:53:28.450Z",
+      "fetchedAt": "2026-12-17T02:34:07.684Z",
+      "lastAttemptAt": "2026-12-17T02:34:07.684Z",
       "revisedPeriods": [],
       "lastRevisionAt": "2026-11-25T04:56:14.662Z"
     },
@@ -1716,8 +1716,8 @@
       "sourceUpdatedAt": null,
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-16T09:53:28.450Z",
-      "lastAttemptAt": "2026-12-16T09:53:28.450Z",
+      "fetchedAt": "2026-12-17T02:34:07.684Z",
+      "lastAttemptAt": "2026-12-17T02:34:07.684Z",
       "revisedPeriods": [],
       "lastRevisionAt": null
     },
@@ -2451,8 +2451,8 @@
       "sourceUpdatedAt": null,
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-16T09:53:28.450Z",
-      "lastAttemptAt": "2026-12-16T09:53:28.450Z",
+      "fetchedAt": "2026-12-17T02:34:07.684Z",
+      "lastAttemptAt": "2026-12-17T02:34:07.684Z",
       "revisedPeriods": [],
       "lastRevisionAt": null
     },
@@ -3188,8 +3188,8 @@
       "sourceUpdatedAt": null,
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-16T09:53:28.450Z",
-      "lastAttemptAt": "2026-12-16T09:53:28.450Z",
+      "fetchedAt": "2026-12-17T02:34:07.684Z",
+      "lastAttemptAt": "2026-12-17T02:34:07.684Z",
       "revisedPeriods": [],
       "lastRevisionAt": "2026-12-15T16:04:26.543Z"
     },
@@ -3929,8 +3929,8 @@
       "sourceUpdatedAt": null,
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-16T09:53:28.450Z",
-      "lastAttemptAt": "2026-12-16T09:53:28.450Z",
+      "fetchedAt": "2026-12-17T02:34:07.684Z",
+      "lastAttemptAt": "2026-12-17T02:34:07.684Z",
       "revisedPeriods": [],
       "lastRevisionAt": null
     },
@@ -4189,8 +4189,8 @@
       "sourceUpdatedAt": null,
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-16T09:53:28.450Z",
-      "lastAttemptAt": "2026-12-16T09:53:28.450Z",
+      "fetchedAt": "2026-12-17T02:34:07.684Z",
+      "lastAttemptAt": "2026-12-17T02:34:07.684Z",
       "revisedPeriods": [],
       "lastRevisionAt": "2026-12-09T06:50:23.103Z"
     }
