@@ -165,3 +165,40 @@ test('플래너 복귀 중 입력을 유지하고 마지막 입력칸에서 나�
   leave(null);assert.deepEqual(seen,[true]);
   leave(null);assert.deepEqual(seen,[true],'후속 초점 이동에 중복 렌더하지 않는다');
 });
+
+for(const event of ['pageshow','visibilitychange']){
+  function returning(ls,extra={}){
+    const events={};
+    const on=(name,fn)=>(events[name]??=[]).push(fn);
+    const document={hidden:false,querySelectorAll:()=>[],addEventListener:on};
+    const folds=open(ls,{document,addEventListener:on,...extra}),seen=[];
+    folds.onReturn(()=>seen.push([folds.get('future.positions',false),folds.get('future.archive',false)]));
+    const resume=()=>events[event].forEach(fn=>fn({persisted:true}));
+    return {folds,seen,resume};
+  }
+  test(`${event}: 다른 탭 변경 없이 자체 저장만 했으면 돌아와도 다시 그리지 않음`,()=>{
+    const ls=storage(),{folds,seen,resume}=returning(ls);
+    folds.set('future.positions',true);
+    assert.equal(open(ls).get('future.positions',false),true);
+    resume();resume();
+    assert.deepEqual(seen,[]);
+  });
+  test(`${event}: 자체 입력이 먼저 읽은 다른 탭 변경은 돌아올 때 반영`,()=>{
+    const ls=storage(),{folds,seen,resume}=returning(ls);
+    open(ls).set('future.archive',true);
+    folds.set('future.positions',true);
+    resume();resume();
+    assert.deepEqual(seen,[[true,true]]);
+  });
+  test(`${event}: 자체 저장의 잠금 대기 중 다른 탭 변경도 돌아올 때 반영`,async()=>{
+    const ls=storage();let release,ready;
+    const wait=new Promise(resolve=>{release=resolve;});
+    const locks={request(_key,flush){ready=wait.then(flush);return ready;}};
+    const {folds,seen,resume}=returning(ls,{navigator:{locks}});
+    folds.set('future.positions',true);
+    open(ls).set('future.archive',true);
+    release();await ready;
+    resume();resume();
+    assert.deepEqual(seen,[[true,true]]);
+  });
+}

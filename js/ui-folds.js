@@ -23,7 +23,7 @@ const uiFolds=(()=>{
     if(match?.[2]!=="due"||typeof value!=="string")return false;
     return value===""||(match[1]==="cuts"?/^\d{1,16}$/:/^\d{1,6}:\d{1,6}$/).test(value);
   };
-  let lastRaw,cached={};
+  let lastRaw,lastPresentedRaw,cached={};
   function read(){
     try{
       const raw=localStorage.getItem(storageKey);
@@ -41,11 +41,15 @@ const uiFolds=(()=>{
   let queued=false;
   function flush(){
     queued=false;
-    const current=read(),next=Object.fromEntries(Object.entries(current).filter(([key,value])=>valid(key,value)));
+    const wasPresented=lastRaw===lastPresentedRaw;
+    const current=read(),localOnly=wasPresented&&lastRaw===lastPresentedRaw;
+    const next=Object.fromEntries(Object.entries(current).filter(([key,value])=>valid(key,value)));
     for(const [key,value] of pending)if(value===deleted)delete next[key];else next[key]=value;
     try{
       const raw=JSON.stringify(next);
       if(raw!==lastRaw)localStorage.setItem(storageKey,raw);
+      // 다른 탭의 변경을 함께 읽었다면 복귀 감시가 아직 반영하지 않은 것으로 남긴다.
+      if(localOnly)lastPresentedRaw=raw;
       lastRaw=raw;cached=next;pending.clear();
     }catch{} // 실패하면 같은 탭에서는 마지막 입력이 남고 다음 변경 때 다시 쓴다.
   }
@@ -104,7 +108,6 @@ const uiFolds=(()=>{
     return restore;
   }
   const returnCallbacks=new Set();
-  let lastPresentedRaw;
   function onReturn(redraw){
     const watching=returnCallbacks.size>0;
     returnCallbacks.add(redraw);
