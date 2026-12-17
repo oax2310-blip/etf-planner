@@ -1961,3 +1961,21 @@ test('NASDAQ·S&P 500 최신일이 다르면 지수마다 자기 날짜의 환�
   assert.deepEqual([comp.key,comp.date],['nasdaq','2027-02-15']);
   near(comp.monthly,n.monthly);
 });
+test('월별 손익 범례 선은 그래프 선과 같은 패턴(px)이고 세 지수 패턴은 서로 다르다',()=>{
+  const css=require('node:fs').readFileSync(require('node:path').join(__dirname,'../css/assets.css'),'utf8');
+  const patterns={};
+  for(const key of ['sp','gold','nasdaq']){
+    const rule=[...css.matchAll(new RegExp(`\\.ledger-chart \\.${key}\\{([^}]*)\\}`,'g'))].map(m=>m[1]).join(';');
+    const dash=rule.match(/stroke-dasharray:([\d. ]+)/)[1].trim().split(/\s+/).map(Number);
+    const legend=[...css.matchAll(new RegExp(`\\.ledger-key i\\.${key}\\{([^}]*)\\}`,'g'))].map(m=>m[1]).join(';');
+    const body=legend.match(/repeating-linear-gradient\(90deg,(.*)\)/)[1];
+    const stops=body.split(/,(?![^(]*\))/).map(s=>s.trim().match(/^(.+?) (\d+(?:\.\d+)?)(?:px)? (\d+(?:\.\d+)?)px$/));
+    assert.ok(stops.every(Boolean),key);
+    assert.deepEqual(stops.map(s=>s[1]==='transparent'),stops.map((_,i)=>i%2===1),`${key} 범례는 선부터 시작해 선·빈칸이 번갈아 나온다`);
+    stops.forEach((s,i)=>assert.equal(Number(s[2]),i?Number(stops[i-1][3]):0,`${key} 범례 구간이 이어진다`));
+    assert.deepEqual(stops.map(s=>Number(s[3])-Number(s[2])),dash,`${key} 범례와 그래프 선 패턴`);
+    assert.ok(Number(legend.match(/height:(\d+)px/)[1])>0);
+    patterns[key]=dash.join(' ');
+  }
+  assert.equal(new Set(Object.values(patterns)).size,3,'세 지수의 선 패턴이 다르다');
+});

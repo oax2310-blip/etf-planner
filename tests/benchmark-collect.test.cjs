@@ -17,7 +17,7 @@ const annual=[27.51,-32.38,55.13,25.88,21.02];
 const closes=[10000]; for(const rate of annual)closes.push(closes.at(-1)*(1+rate/100));
 closes.push(22000,23000,24000,25000);
 // 최근 두 달은 일별 행을 더 둔다(공급원이 7일 넘게 끊기면 stale-source로 거부하므로 실제처럼 촘촘해야 한다).
-const recentDays=['2026-02-20','2026-02-23','2026-02-24','2026-02-25','2026-02-26','2026-03-02','2026-03-03','2026-03-04','2026-03-05','2026-03-06'];
+const recentDays=['2025-12-22','2025-12-23','2025-12-24','2025-12-26','2025-12-29','2025-12-30','2026-02-20','2026-02-23','2026-02-24','2026-02-25','2026-02-26','2026-03-02','2026-03-03','2026-03-04','2026-03-05','2026-03-06'];
 const pairs=dates.map((d,i)=>[d,closes[i]]).concat(historicalMonths.map(d=>[d,18000]),recentDays.map(d=>[d,23500])).sort(([a],[b])=>a.localeCompare(b));
 dates.splice(0,dates.length,...pairs.map(([d])=>d));
 closes.splice(0,closes.length,...pairs.map(([,v])=>v));
@@ -91,7 +91,7 @@ test('마지막 세션 값이 아직 안 왔으면 그달을 보류하고, 뒤 �
   const feb=await nasdaq.next(null,new Date('2026-02-27T22:01:00Z'),ns());
   assert.equal(feb.monthEnd.at(-1).date,'2026-02-27');
   // 해가 바뀐 직후 12월 마지막 세션 값이 아직 없으면 지난해 연말을 보류한다.
-  const dec=ns(d=>d<'2025-12-31'||d>'2026-01-30',closes,'^XNDX',[{date:'2025-12-30',close:23000}]);
+  const dec=ns(d=>d<'2025-12-31'||d>'2026-01-30');
   const jan=await nasdaq.next(null,new Date('2026-01-02T20:00:00Z'),dec);
   assert.equal(jan.yearEnd.at(-1).year,2024);assert.equal(jan.monthEnd.at(-1).ym,'2025-11');
 });
@@ -195,7 +195,7 @@ test('NASDAQ 최근 종가: 장 마감 뒤 Yahoo 값을 쓰고, 장중 값은 �
   const evening=await nasdaq.live(null,new Date('2026-03-09T22:45:00Z'),nasdaqFetch({until:'2026-03-06',yahooDate:'2026-03-09',yahooClose:24100.004}));
   assert.deepEqual(evening.latest,{date:'2026-03-09',close:24100});
   assert.equal(evening.sourceName,'Nasdaq, Inc. · FRED · Yahoo Finance');
-  assert.deepEqual(nasdaq.live.report,{fredLatest:'2026-03-06',yahooLatest:'2026-03-09',yahooError:null},'실행 기록은 날짜만');
+  assert.deepEqual(nasdaq.live.report,{fredLatest:'2026-03-06',yahooLatest:'2026-03-09',yahooError:null,unconfirmed:1},'실행 기록은 날짜·건수만');
   const corrected=await nasdaq.live(evening,new Date('2026-03-09T23:30:00Z'),nasdaqFetch({until:'2026-03-06',yahooDate:'2026-03-09',yahooClose:24100.5}));
   assert.deepEqual(corrected.latest,{date:'2026-03-09',close:24100.5},'같은 날짜면 새 Yahoo 값이 지난 기록보다 우선');
   const intraday=await nasdaq.live(null,new Date('2026-03-09T15:00:00Z'),nasdaqFetch({until:'2026-03-06',yahooDate:'2026-03-09',yahooClose:24100}));
@@ -207,7 +207,11 @@ test('NASDAQ 최근 종가: FRED가 같은 날짜를 올리면 대조하고, 다
   assert.deepEqual(morning.latest,{date:'2026-03-09',close:24000},'FRED 값을 쓴다');
   await assert.rejects(nasdaq.live(null,new Date('2026-03-10T13:10:00Z'),nasdaqFetch({until:'2026-03-09',yahooDate:'2026-03-09',yahooClose:24100})),/yahoo-fred-mismatch-2026-03-09/);
   // Yahoo가 실패해도 지난번 기록한 Yahoo 최근 종가를 FRED와 대조한다.
-  await assert.rejects(nasdaq.live({...evening,latest:{date:'2026-03-09',close:25000}},new Date('2026-03-10T13:10:00Z'),nasdaqFetch({until:'2026-03-09',yahooFail:true})),/yahoo-fred-mismatch/);
+  await assert.rejects(nasdaq.live({...evening,unconfirmed:[{date:'2026-03-09',close:25000}]},new Date('2026-03-10T13:10:00Z'),nasdaqFetch({until:'2026-03-09',yahooFail:true})),/yahoo-fred-mismatch-2026-03-09/);
+  // unconfirmed가 없는 파일은 latest를 미대조 후보로 본다.
+  const {unconfirmed,...legacy}=evening;
+  await assert.rejects(nasdaq.live({...legacy,latest:{date:'2026-03-09',close:25000}},new Date('2026-03-10T13:10:00Z'),nasdaqFetch({until:'2026-03-09',yahooFail:true})),/yahoo-fred-mismatch-2026-03-09/);
+  assert.deepEqual((await nasdaq.live(legacy,new Date('2026-03-10T13:10:00Z'),nasdaqFetch({until:'2026-03-09',yahooFail:true}))).latest,{date:'2026-03-09',close:24000});
 });
 test('NASDAQ 최근 종가: Yahoo가 실패하면 지난 기록을 유지하고 FRED만으로 갱신한다',async()=>{
   const evening=await nasdaq.live(null,new Date('2026-03-09T22:45:00Z'),nasdaqFetch({until:'2026-03-06',yahooDate:'2026-03-09',yahooClose:24000}));
@@ -231,4 +235,87 @@ test('NASDAQ 최근 종가: Yahoo 연말 값이 공표 수익률과 다르면 FR
   await assert.rejects(nasdaq.live(null,new Date('2025-12-31T22:45:00Z'),nasdaqFetch({until:'2025-12-30',yahooDate:'2025-12-31',yahooClose:wrong})),/official-mismatch-2025/);
   const right=await nasdaq.live(null,new Date('2025-12-31T22:45:00Z'),nasdaqFetch({until:'2025-12-30',yahooDate:'2025-12-31',yahooClose:closes[dates.indexOf('2025-12-31')]}));
   assert.equal(right.yearEnd.at(-1).date,'2025-12-31');
+});
+test('NASDAQ 신선도: FRED가 7일 넘게 멈추면 Yahoo가 새로워도 기록하지 않고, 오래된 Yahoo 값은 쓰지 않는다',async()=>{
+  await assert.rejects(nasdaq.live(null,new Date('2026-03-10T22:45:00Z'),nasdaqFetch({until:'2026-03-02',yahooDate:'2026-03-10',yahooClose:25000})),/stale-fred/);
+  const sevenDays=await nasdaq.live(null,new Date('2026-03-09T22:45:00Z'),nasdaqFetch({until:'2026-03-02',yahooDate:'2026-03-09',yahooClose:25000}));
+  assert.equal(sevenDays.latest.date,'2026-03-09','하루 지연은 물론 7일까지는 기록');
+  const oldYahoo=await nasdaq.live(null,new Date('2026-03-06T22:45:00Z'),nasdaqFetch({until:'2026-03-05',yahooDate:'2026-02-26',yahooClose:23500}));
+  assert.equal(nasdaq.live.report.yahooError,'stale-yahoo');
+  assert.equal(oldYahoo.latest.date,'2026-03-05');
+  assert.deepEqual(oldYahoo.unconfirmed,[]);
+});
+test('NASDAQ 미대조 종가: FRED가 여러 날 늦어도 게시한 Yahoo 종가를 모두 남겼다가 따라잡으면 대조한다',async()=>{
+  const run1=await nasdaq.live(null,new Date('2026-03-05T22:45:00Z'),nasdaqFetch({until:'2026-03-04',yahooDate:'2026-03-05',yahooClose:23500}));
+  const run2=await nasdaq.live(run1,new Date('2026-03-06T22:45:00Z'),nasdaqFetch({until:'2026-03-04',yahooDate:'2026-03-06',yahooClose:23500.02}));
+  assert.deepEqual(run2.unconfirmed.map(p=>p.date),['2026-03-05','2026-03-06']);
+  assert.equal(nasdaq.live.report.unconfirmed,2);
+  // FRED가 3/6까지 올리면서 3/5를 다르게 주면 앞서 게시한 3/5 값이 틀린 것이므로 기록하지 않는다(Yahoo가 실패해도 같다).
+  const caught={until:'2026-03-06',replace:{'2026-03-05':20000}};
+  await assert.rejects(nasdaq.live(run2,new Date('2026-03-09T13:10:00Z'),nasdaqFetch({...caught,yahooDate:'2026-03-06',yahooClose:23500})),/yahoo-fred-mismatch-2026-03-05/);
+  await assert.rejects(nasdaq.live(run2,new Date('2026-03-09T13:10:00Z'),nasdaqFetch({...caught,yahooFail:true})),/yahoo-fred-mismatch-2026-03-05/);
+  // FRED에 게시한 날짜가 없으면(뒤 날짜는 있음) 대조할 수 없으므로 기록하지 않는다.
+  await assert.rejects(nasdaq.live(run2,new Date('2026-03-09T13:10:00Z'),nasdaqFetch({until:'2026-03-06',drop:['2026-03-05'],yahooFail:true})),/unconfirmed-close-missing-2026-03-05/);
+  // 일부만 따라잡으면 대조한 날짜만 FRED 값으로 바꾸고 나머지는 계속 남긴다.
+  const partial=await nasdaq.live(run2,new Date('2026-03-09T13:10:00Z'),nasdaqFetch({until:'2026-03-05',yahooFail:true}));
+  assert.deepEqual(partial.unconfirmed,[{date:'2026-03-06',close:23500.02}]);
+  assert.deepEqual(partial.latest,{date:'2026-03-06',close:23500.02});
+  const done=await nasdaq.live(partial,new Date('2026-03-09T22:45:00Z'),nasdaqFetch({until:'2026-03-06',yahooFail:true}));
+  assert.deepEqual(done.unconfirmed,[]);assert.deepEqual(done.latest,{date:'2026-03-06',close:23500});
+  assert.equal(nasdaq.live.report.unconfirmed,0);
+});
+test('NASDAQ 미대조 종가: 형식이 틀린 목록은 버리지 않고 거부하며, 월말 보류 때 게시한 값이 빠지면 거부한다',async()=>{
+  const run1=await nasdaq.live(null,new Date('2026-03-05T22:45:00Z'),nasdaqFetch({until:'2026-03-04',yahooDate:'2026-03-05',yahooClose:23500}));
+  for(const bad of [{date:'2026-03-05'},[{date:'2026-3-5',close:1}],[{date:'2026-03-05',close:-1}],[{date:'2026-03-12',close:1}],Array(41).fill({date:'2026-03-05',close:1})])
+    await assert.rejects(nasdaq.live({...run1,unconfirmed:bad},new Date('2026-03-06T22:45:00Z'),nasdaqFetch({until:'2026-03-04',yahooFail:true})),/invalid-unconfirmed/);
+  // FRED에 2/27이 아직 없을 때 Yahoo 3/2 값은 빼고 FRED만으로 기록한다(앞서 게시한 날짜는 그대로).
+  const held=await nasdaq.live(null,new Date('2026-03-02T22:45:00Z'),nasdaqFetch({until:'2026-02-26',yahooDate:'2026-03-02',yahooClose:24000}));
+  assert.equal(held.latest.date,'2026-02-26');assert.deepEqual(held.unconfirmed,[]);
+  // 지난번 게시한 3/2까지 빼야 하면 최신일이 뒤로 가므로 기록하지 않는다.
+  await assert.rejects(nasdaq.live({...held,latest:{date:'2026-03-02',close:24000},unconfirmed:[{date:'2026-03-02',close:24000}]},
+    new Date('2026-03-03T22:45:00Z'),nasdaqFetch({until:'2026-02-26',yahooFail:true})),/latest-date-regressed/);
+});
+test('환율 참조(DEXKOUS)가 21일 넘게 멈추면 Yahoo가 새로워도 기록하지 않고, 주간 공표 지연은 허용한다',async()=>{
+  const lagged=to=>({...rates(),fetchReference:async()=>({ok:true,text:async()=>['observation_date,DEXKOUS',...dates.filter(d=>d<=to).map(d=>d+',1340')].join('\n')})});
+  const weekly=await fx.next(null,now,lagged('2026-02-20'));
+  assert.equal(weekly.latest.date,'2026-03-09');
+  assert.equal(fx.verify.referenceLatest,'2026-02-20');
+  await assert.rejects(fx.next(null,now,lagged('2026-02-13')),/stale-fx-reference/);
+  // 실제 live 경로도 같은 판단을 하고, 실행 기록에는 참조 날짜만 남긴다.
+  const range=['2020-12-01',...dates];
+  const read=to=>async url=>url.includes('fredgraph')
+    ?{ok:true,text:async()=>['observation_date,DEXKOUS',...range.filter(d=>d<=to).map(d=>d+',1340')].join('\n')}
+    :yahoo('KRW=X','KRW',range,range.map(()=>1350));
+  assert.equal((await fx.live(null,now,read('2026-03-06'))).latest.date,'2026-03-09');
+  assert.deepEqual(fx.live.report,{referenceLatest:'2026-03-06'});
+  await assert.rejects(fx.live(null,now,read('2026-01-30')),/stale-fx-reference/);
+  assert.deepEqual(fx.live.report,{referenceLatest:'2026-01-30'});
+});
+test('공개 자료를 쓰는 워크플로 작업은 main에서만 돌고, PR 작업은 읽기만 한다',()=>{
+  const fs=require('node:fs');
+  const writers=[];
+  for(const name of fs.readdirSync('.github/workflows').filter(f=>f.endsWith('.yml'))){
+    const text=readFileSync(`.github/workflows/${name}`,'utf8').replace(/^[ \t]*#.*\n/gm,'').replace(/ #.*$/gm,'').replace(/^[ \t]*\n/gm,'');
+    const top=key=>(text.match(new RegExp(`^${key}:\\n((?:[ ].*\\n?)*)`,'m'))||[])[1]||'';
+    const triggers=top('on'), defaults=top('permissions');
+    const jobs=top('jobs').split(/^(?=  [\w-]+:$)/m).filter(j=>/^  [\w-]+:$/m.test(j));
+    assert.ok(jobs.length,name);
+    for(const job of jobs){
+      const id=job.match(/^  ([\w-]+):$/m)[1], cond=(job.match(/^    if: (.*)$/m)||[])[1]||'';
+      const perms=(job.match(/^    permissions:\n((?:      .*\n?)*)/m)||[])[1]??defaults;
+      if(/: write/.test(perms)){
+        writers.push(`${name}:${id}`);
+        assert.doesNotMatch(cond,/\|\|/,`${name}:${id} 조건은 모두 만족해야 함`);
+        assert.match(cond,/github\.ref == 'refs\/heads\/main'/,`${name}:${id}는 main에서만`);
+        if(/^  pull_request:/m.test(triggers))assert.match(cond,/github\.event_name != 'pull_request'/,`${name}:${id}는 PR에서 돌지 않음`);
+        assert.match(job,/ref: main/,`${name}:${id}는 main을 받아 기록`);
+      }
+      if(/github\.event_name == 'pull_request'/.test(cond)){
+        assert.doesNotMatch(perms,/write/,`${name}:${id} PR 작업은 읽기 권한`);
+        assert.match(job,/persist-credentials: false/);
+        assert.doesNotMatch(job,/secrets\.|git (?:push|add)/);
+      }
+    }
+  }
+  assert.deepEqual(writers.sort(),['currency-pressure.yml:collect','gold-etf.yml:collect','nasdaq-tr.yml:collect','sp500-tr.yml:collect','usdkrw.yml:collect']);
 });

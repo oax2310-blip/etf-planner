@@ -51,7 +51,7 @@ jobs:
       - name: 수집 시험(기록 없음)
         run: node scripts/collect-nasdaq.cjs --dry-run
   collect:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

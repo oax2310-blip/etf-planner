@@ -37,7 +37,7 @@ function checkDates(previous,summary){
     }
   }
 }
-async function collect(meta,verify,previous,now,source,{includeDaily=false,monthEndSession,fixedZone}={}){
+async function collect(meta,verify,previous,now,source,{includeDaily=false,monthEndSession,fixedZone,annotate}={}){
   if(!source)throw Error('missing-source-adapter');
   const {read,sourceName,sourceUrl}=source;
   const zone=fixedZone??source.zone;
@@ -82,6 +82,8 @@ async function collect(meta,verify,previous,now,source,{includeDaily=false,month
     file.daily=Object.fromEntries(points.map(p=>[p.date,p.close]));
     if(Object.keys(previous?.daily||{}).some(date=>!(date in file.daily)))throw Error('missing-published-daily-point');
   }
+  // 수집기별 추가 필드(예: NASDAQ의 미대조 종가). 같은 내용 비교에 포함한다.
+  if(typeof annotate==='function')Object.assign(file,annotate(file));
   return JSON.stringify({...previous,fetchedAt:undefined})===JSON.stringify({...file,fetchedAt:undefined})?null:file;
 }
 // 검증을 통과하고 내용이 바뀐 경우에만 파일을 쓴다. 실패하면 예외로 끝나 기존 파일을 그대로 둔다.
