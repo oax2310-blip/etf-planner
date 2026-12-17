@@ -140,3 +140,26 @@ test('이동평균선 표시 글자: 기록 이름 N개월선은 화면에서만
   assert.equal(text(null),'');
   assert.equal(ctx.movingLineName('25월선'),'25개월선');assert.equal(ctx.movingLineName(text('32개월선')),'32개월선','보인 이름을 다시 넣어도 같은 기록 이름');
 });
+
+test('중지된 자동 분할매수의 회차 근거는 시각·고정가·시작선 신뢰·잔여 계약을 각각 검증한다',()=>{
+  const ctx=load(),at='2026-12-16T01:00:00.000Z',quoteAt=Date.parse(at);
+  const f={levels:[level(2,'일선',1330,0),level(3,'일선',1380,0),level(2,'주선',1390,0)],
+    auto:{at,'2일선':1330,'3일선':1380,'2주선':1390,'buyPlanEnd:2주선':1390},
+    buyPlan:{startLine:'2일선',endLine:'2주선',endPrice:1390,contracts:3,units:['일선','주선']}};
+  ctx.applyFutureAutoBuyPlan(f);
+  assert.equal(f.levels.flatMap(l=>l.tranches).length,3);
+  assert.equal(f.levels.find(l=>l.planEnd).price,1390);
+  f.levels[0].price=f.auto['2일선']=1420;
+  const evidence=(record,time=quoteAt)=>plain(ctx.futurePausedBuyPlanEvidence(record,time));
+  const change=(edit)=>{const copy=plain(f);edit(copy);return copy;};
+  assert.deepEqual(evidence(f),{priorEnd:1390},'동일 시각·직전 종료가의 시작선 교차');
+  assert.equal(evidence(f,quoteAt-1),null,'자동가의 기록 시각보다 오래된 시세 거부');
+  const fixed=(amount)=>change(x=>{x.levels.find(l=>l.tranches.length).tranches[0].priceOverride=amount;});
+  assert.deepEqual(evidence(fixed(1390)),{priorEnd:1390},'직전 종료가와 같은 직접가 허용');
+  assert.equal(evidence(fixed(1391)),null,'직전 종료가보다 큰 미완료 직접가 거부');
+  assert.equal(evidence(change(x=>{delete x.auto['2일선'];})),null,'자동 표시 없는 시작값 거부');
+  const moved=(marked)=>change(x=>{x.buyPlan.endPrice=1400;if(marked)x.auto['buyPlanEnd:2주선']=1400;});
+  assert.deepEqual(evidence(moved(true)),{priorEnd:1390},'종료 상향도 자동 표시가 있으면 시작선 교차 근거 유지');
+  assert.equal(evidence(moved(false)),null,'직전 종료가와 다르면서 자동 표시도 없는 종료값 거부');
+  assert.equal(evidence(change(x=>{x.buyPlan.contracts++;})),null,'물리 회차의 구성은 유효해도 계획 잔여 수량과 다르면 거부');
+});
