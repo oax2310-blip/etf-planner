@@ -1,12 +1,11 @@
-// Daily KRW per USD closes. Yahoo is primary for daily availability; FRED's New York noon
-// reference is released later, so it corroborates the series but never supplies display dates.
+// USD/KRW 종가만 검증 대상이다. FRED 뉴욕 정오 관측값은 교차 검증용이며 종가나 공개 자료에 사용하지 않는다.
 // https://fred.stlouisfed.org/series/DEXKOUS (checked 2026-12-17)
 const {join}=require('node:path');
-const {collect,run}=require('./collect-benchmark-series.cjs');
-const META={index:'USD/KRW',symbol:'KRW=X',currency:'KRW',sourceName:'Yahoo Finance',
-  sourceUrl:'https://finance.yahoo.com/quote/KRW%3DX/history/'};
-async function verify(summary,points,fetcher){
-  const response=await fetcher('https://fred.stlouisfed.org/graph/fredgraph.csv?id=DEXKOUS&cosd=2020-12-01',{
+const {collect,runDry}=require('./collect-benchmark-series.cjs');
+const META={index:'USD/KRW',symbol:'KRW=X',currency:'KRW'};
+async function verify(summary,points,{fetchReference}){
+  if(typeof fetchReference!=='function')throw Error('missing-fx-reference');
+  const response=await fetchReference('https://fred.stlouisfed.org/graph/fredgraph.csv?id=DEXKOUS&cosd=2020-12-01',{
     signal:AbortSignal.timeout(30000),credentials:'omit'
   });
   if(!response.ok)throw Error(`fred-http-${response.status}`);
@@ -31,10 +30,10 @@ async function verify(summary,points,fetcher){
   return [...anchors.values()].map(({date,close})=>{
     const fred=reference.get(date);
     if(Math.abs(close/fred-1)>0.05)throw Error(`fx-reference-mismatch-${date}`);
-    return {date,close,fred};
+    return {date,verified:true};
   });
 }
-const next=(previous,now,fetcher)=>collect(META,verify,previous,now,fetcher,true);
+const next=(previous,now,source=null)=>collect(META,verify,previous,now,source,{includeDaily:true});
 module.exports={next,verify};
-if(require.main===module)run(next,join(__dirname,'../data/usdkrw.json'),process.argv.slice(2),new Date(),fetch)
+if(require.main===module)runDry(next,join(__dirname,'../data/usdkrw.json'),process.argv.slice(2),new Date())
   .catch(e=>{console.error(`원·달러 자료 미변경: ${e.message}`);process.exitCode=1;});

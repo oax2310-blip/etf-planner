@@ -1,11 +1,11 @@
-// NASDAQ Total Return (^XNDX), not the price-only index. Publish USD data after official annual comparison.
+// NASDAQ 총수익 지수 종가를 검증한다. 재게시 승인 소스가 확인되기 전에는 오프라인 검증만 가능하다.
 const {join}=require('node:path');
-const {collect,run}=require('./collect-benchmark-series.cjs');
+const {collect,runDry}=require('./collect-benchmark-series.cjs');
 // Nasdaq Global Indexes, TR calendar year, checked 2026-12-17:
 // https://indexes.nasdaqomx.com/docs/fs_xndx.pdf#page=2
 const RETURNS={2021:27.51,2022:-32.38,2023:55.13,2024:25.88,2025:21.02};
-const META={index:'Nasdaq-100 Total Return',symbol:'^XNDX',currency:'USD',
-  sourceName:'Nasdaq Global Indexes · Yahoo Finance',sourceUrl:'https://finance.yahoo.com/quote/%5EXNDX/history/'};
+const {nasdaqMonthEnd}=require('./nasdaq-month-end.cjs');
+const META={index:'Nasdaq-100 Total Return',symbol:'^XNDX',currency:'USD'};
 function verify({yearEnd}){
   const closes=Object.fromEntries(yearEnd.map(p=>[p.year,p.close]));
   const verified=[];
@@ -18,7 +18,7 @@ function verify({yearEnd}){
   if(!verified.length)throw Error('no-verification');
   return verified;
 }
-const next=(previous,now,fetcher)=>collect(META,verify,previous,now,fetcher);
+const next=(previous,now,source=null)=>collect(META,verify,previous,now,source,{monthEndSession:nasdaqMonthEnd,fixedZone:"America/New_York"});
 module.exports={next,verify};
-if(require.main===module)run(next,join(__dirname,'../data/nasdaq100-tr.json'),process.argv.slice(2),new Date(),fetch)
+if(require.main===module)runDry(next,join(__dirname,'../data/nasdaq100-tr.json'),process.argv.slice(2),new Date())
   .catch(e=>{console.error(`NASDAQ 자료 미변경: ${e.message}`);process.exitCode=1;});

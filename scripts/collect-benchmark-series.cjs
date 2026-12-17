@@ -1,39 +1,18 @@
-// Public daily closes shared by NASDAQ and USD/KRW collectors. No private data or credentials.
-const {closedMonthCutoff,CLOSE_HOUR}=require('./month-close.cjs');
+// 재게시 가능한 일별 종가 수집의 공용 계약. 운영 소스는 명시적으로 연결할 때만 읽는다.
+// 달력은 가격 목록과 독립된 거래소 세션이어야 한다. 마지막 가격 행으로 휴장을 추정하지 않는다.
+const {CLOSE_HOUR}=require('./month-close.cjs');
 const dateIn=(t,zone)=>new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(t));
+const iso=date=>typeof date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(date)&&
+  Number.isFinite(Date.parse(date))&&new Date(date).toISOString().slice(0,10)===date;
 
-function parseChart(payload,symbol,currency){
-  const r=payload?.chart?.result?.[0], ts=r?.timestamp, cs=r?.indicators?.quote?.[0]?.close;
-  if(!r||payload.chart.error||!Array.isArray(ts)||!Array.isArray(cs)||ts.length!==cs.length)throw Error('invalid-response');
-  if(r.meta?.symbol!==symbol||r.meta?.currency!==currency)throw Error('unexpected-series');
-  const zone=r.meta.exchangeTimezoneName||'America/New_York';
-  const byDate=new Map();
-  ts.forEach((t,i)=>{
-    const close=cs[i];
-    if(Number.isFinite(t)&&Number.isFinite(close)&&close>0)byDate.set(dateIn(t*1000,zone),close);
-  });
-  return {zone,points:Array.from(byDate,([date,close])=>({date,close})).sort((a,b)=>a.date.localeCompare(b.date))};
-}
-async function fetchChart(symbol,now,fetcher){
-  const period1=Date.UTC(2020,11,1)/1000, period2=Math.floor(now.getTime()/1000);
-  let error;
-  for(const host of ['query1.finance.yahoo.com','query2.finance.yahoo.com']){
-    try{
-      const response=await fetcher(`https://${host}/v8/finance/chart/${encodeURIComponent(symbol)}?period1=${period1}&period2=${period2}&interval=1d`,{
-        signal:AbortSignal.timeout(30000),credentials:'omit',headers:{'User-Agent':'Mozilla/5.0 (compatible; etf-planner-public-statistics/1.0)',Accept:'application/json'}
-      });
-      if(!response.ok)throw Error(`http-${response.status}`);
-      return await response.json();
-    }catch(e){error=e;}
-  }
-  throw error;
-}
-function summarize(points,today){
+function summarize(points,today,monthEndSession){
   const year=Number(today.slice(0,4)), month=Number(today.slice(5,7));
-  const last=new Map(points.map(p=>[p.date.slice(0,7),p])), latest=points.at(-1);
+  const byDate=new Map(points.map(p=>[p.date,p])), latest=points.at(-1);
   function requireMonth(y,m){
-    const ym=`${y}-${String(m).padStart(2,'0')}`, p=last.get(ym);
-    if(!p||Number(p.date.slice(8))<new Date(Date.UTC(y,m,0)).getUTCDate()-4)throw Error(`incomplete-month-${ym}`);
+    const ym=`${y}-${String(m).padStart(2,'0')}`, date=monthEndSession(y,m);
+    if(!iso(date)||!date.startsWith(ym+'-'))throw Error(`unverified-session-${ym}`);
+    const p=byDate.get(date);
+    if(!p)throw Error(`incomplete-month-${ym}`);
     return {ym,...p};
   }
   const yearEnd=[],monthEnd=[];
@@ -57,31 +36,48 @@ function checkDates(previous,summary){
     }
   }
 }
-function finalPoints(points,now,zone){
-  const date=dateIn(now,zone);
-  const hour=Number(new Intl.DateTimeFormat('en-CA',{timeZone:zone,hour:'2-digit',hourCycle:'h23'}).format(now));
-  return points.filter(p=>p.date<date||p.date===date&&hour>=CLOSE_HOUR);
-}
-async function collect(meta,verify,previous,now,fetcher,includeDaily=false){
-  const parsed=parseChart(await fetchChart(meta.symbol,now,fetcher),meta.symbol,meta.currency);
-  const points=finalPoints(parsed.points,now,parsed.zone);
-  const summary=summarize(points,closedMonthCutoff(now,parsed.zone,points));
-  checkDates(previous,summary);
-  const verified=await verify(summary,points,fetcher);
-  const result={schemaVersion:1,...meta,fetchedAt:now.toISOString(),verified,...summary};
-  if(includeDaily){
-    result.daily=Object.fromEntries(points.map(p=>[p.date,p.close]));
-    if(Object.keys(previous?.daily||{}).some(date=>!(date in result.daily)))throw Error('missing-published-daily-point');
+async function collect(meta,verify,previous,now,source,{includeDaily=false,monthEndSession,fixedZone}={}){
+  if(!source)throw Error('unapproved-source');
+  const {read,sourceName,sourceUrl}=source;
+  const zone=fixedZone??source.zone;
+  const calendar=monthEndSession??source.monthEndSession;
+  const closeHour=fixedZone?CLOSE_HOUR:source.closeHour;
+  // 운영 소스의 코드·재게시 근거는 별도로 승인한다. CLI·환경변수·응답 JSON은 소스를 선택하지 못한다.
+  if(typeof read!=='function'||typeof calendar!=='function'||typeof zone!=='string'||
+     !Number.isInteger(closeHour)||closeHour<0||closeHour>23||
+     typeof sourceName!=='string'||!sourceName||typeof sourceUrl!=='string'||!sourceUrl.startsWith('https://'))
+    throw Error('invalid-source-adapter');
+  const result=await read(now);
+  if(result?.symbol!==meta.symbol||result.currency!==meta.currency)throw Error('unexpected-series');
+  const byDate=new Map();
+  for(const p of result.points??[]){
+    if(!iso(p?.date)||!Number.isFinite(p.close)||p.close<=0||byDate.has(p.date))throw Error('invalid-close');
+    byDate.set(p.date,{date:p.date,close:p.close});
   }
-  return JSON.stringify({...previous,fetchedAt:undefined})===JSON.stringify({...result,fetchedAt:undefined})?null:result;
+  const today=dateIn(now,zone), hour=Number(new Intl.DateTimeFormat('en-CA',{timeZone:zone,hour:'2-digit',hourCycle:'h23'}).format(now));
+  const points=[...byDate.values()].filter(p=>p.date<today||p.date===today&&hour>=closeHour)
+    .sort((a,b)=>a.date.localeCompare(b.date));
+  const [year,month]=today.split('-').map(Number), last=calendar(year,month);
+  if(!iso(last)||last.slice(0,7)!==today.slice(0,7))throw Error('unverified-current-session');
+  // 마지막 정규 세션의 종가가 나올 시간이라면 값이 빠졌을 때도 확정 후보로 검사하고 거부한다.
+  const cutoff=today>last||today===last&&hour>=closeHour
+    ? new Date(Date.UTC(year,month,1)).toISOString().slice(0,10):today;
+  const summary=summarize(points,cutoff,calendar);
+  checkDates(previous,summary);
+  const verified=await verify(summary,points,source);
+  const file={schemaVersion:1,...meta,sourceName,sourceUrl,fetchedAt:now.toISOString(),verified,...summary};
+  if(includeDaily){
+    file.daily=Object.fromEntries(points.map(p=>[p.date,p.close]));
+    if(Object.keys(previous?.daily||{}).some(date=>!(date in file.daily)))throw Error('missing-published-daily-point');
+  }
+  return JSON.stringify({...previous,fetchedAt:undefined})===JSON.stringify({...file,fetchedAt:undefined})?null:file;
 }
-async function run(collector,out,argv,now,fetcher){
+async function runDry(collector,out,argv,now){
+  if(argv.length!==1||argv[0]!=='--dry-run')throw Error('publication-disabled');
   const fs=require('node:fs');
   let previous=null;
   try{previous=JSON.parse(fs.readFileSync(out,'utf8'));}catch(e){if(e.code!=='ENOENT')throw e;}
-  const file=await collector(previous,now,fetcher);
-  const dryRun=argv.includes('--dry-run');
-  console.log(JSON.stringify({dryRun,changed:!!file,latest:file?.latest,verified:file?.verified}));
-  if(file&&!dryRun)fs.writeFileSync(out,`${JSON.stringify(file,null,2)}\n`);
+  const file=await collector(previous,now);
+  console.log(JSON.stringify({dryRun:true,changed:!!file,latest:file?.latest,verified:file?.verified}));
 }
-module.exports={collect,run,summarize,parseChart,checkDates};
+module.exports={collect,runDry,summarize,checkDates};
