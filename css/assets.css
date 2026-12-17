@@ -159,7 +159,7 @@ button.alloc-index-pill:focus-visible{outline:2px solid var(--accent);outline-of
 .ledger-card h2{margin:10px 0 0;font-size:21px;font-weight:700;line-height:1.35;letter-spacing:-.03em;word-break:keep-all;font-variant-numeric:tabular-nums}.ledger-card h2 em{font-style:normal}.ledger-card h2 em.up{color:var(--accent)}.ledger-card h2 em.down{color:var(--danger)}.ledger-card h2.warn{font-size:15px;color:var(--warn)}
 .ledger-keys{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:10px}.ledger-key{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-3);white-space:nowrap}.ledger-key b{margin-left:2px;color:var(--text);font-size:14px;font-variant-numeric:tabular-nums}
 .ledger-key i{width:10px;height:3px;border-radius:2px;background:var(--accent)}.ledger-key i.sp{height:0;border-top:2px dashed var(--text-3);background:none}
-.ledger-key i.gold{height:0;border-top:2px dotted var(--warn);background:none}.ledger-keys.both{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.ledger-keys.both .ledger-key{display:grid;grid-template-columns:10px minmax(0,1fr);column-gap:5px;row-gap:3px;font-size:11px}.ledger-keys.both .ledger-key i{align-self:center}.ledger-keys.both .ledger-key b{grid-column:2;margin-left:0;font-size:13px}
+.ledger-key i.gold{height:0;border-top:2px dotted var(--warn);background:none}.ledger-keys.both{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.ledger-keys.both .ledger-key{display:grid;grid-template-columns:10px minmax(0,1fr);column-gap:5px;row-gap:3px;font-size:11px}.ledger-keys.both .ledger-key i{align-self:center}.ledger-keys.both .ledger-key b{grid-column:2;margin-left:0;font-size:13px}
 .ledger-chart{position:relative;margin-top:12px}.ledger-chart svg{position:relative;display:block;width:100%;height:auto;overflow:visible}
 .ledger-chart .grid{position:absolute;right:0;height:0;border-top:1px solid var(--line)}.ledger-chart .grid.zero{border-top-color:var(--line-strong)}
 .ledger-chart .axis,.ledger-chart .month{position:absolute;font-size:9px;line-height:12px;color:var(--text-3);font-variant-numeric:tabular-nums;white-space:nowrap;pointer-events:none}
@@ -174,7 +174,7 @@ button.alloc-index-pill:focus-visible{outline:2px solid var(--accent);outline-of
 .ledger-cells{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin:14px -16px 0;border-top:1px solid var(--line);background:var(--surface-2)}
 .ledger-cells>div{min-width:0;padding:10px 8px 11px 14px}.ledger-cells>div+div{border-left:1px solid var(--line)}.ledger-cells span{display:block;font-size:11px;color:var(--text-3);white-space:nowrap}.ledger-cells b{display:block;margin-top:2px;font-size:14.5px;font-variant-numeric:tabular-nums;letter-spacing:-.03em;word-break:keep-all}
 .ledger-sec{margin-top:22px}.ledger-sec>h2{flex:1}.assets-page .ledger-sec>.btn{order:1}.ledger-sec>span:not(.trade-alert-actions){order:2;flex-basis:100%;margin-top:-2px}
-/* 연도별 요약의 S&P 500·금 연복리 비교(js/ledger-benchmark.js). 세 칸은 PC·폰 모두 한 줄로 둔다. */
+/* 지수 비교. 모두 선택에서는 폰 너비에서 두 칸씩 정렬한다. */
 .benchmark{padding:14px 16px 16px;border-top:1px solid var(--line)}.benchmark-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;font-size:14px}.benchmark-head>.ledger-seg{margin-left:auto}.benchmark-head .ledger-seg button{min-height:30px}.benchmark-head>small{flex-basis:100%;font-size:11px;line-height:1.6;color:var(--text-3);font-variant-numeric:tabular-nums;word-break:keep-all}
 .benchmark-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px}.benchmark-grid>div{min-width:0;padding:10px 12px;border-radius:10px;background:var(--surface-2)}
 .benchmark-grid span{display:block;font-size:12px;font-weight:500;color:var(--text-3)}.benchmark-grid strong{display:block;margin-top:4px;font-size:20px;font-variant-numeric:tabular-nums;white-space:nowrap}.benchmark-grid small{display:block;margin-top:3px;font-size:11px;color:var(--text-3)}
@@ -445,4 +445,15 @@ a.alloc-chip.on.buy:active{background:var(--danger-line)}
   #monthDialog .pnl-broker{gap:12px}
   #monthDialog .dialog-foot{flex-wrap:wrap}
   #monthDialog .dialog-foot>.danger{flex-basis:100%;margin:0 0 4px}
+}
+
+/* NASDAQ은 색과 선 패턴 모두 S&P 500·금과 구분한다. */
+.assets-page{--ledger-nasdaq:#7858b5}
+:root[data-theme=dark] .assets-page{--ledger-nasdaq:#c5a4ff}
+.ledger-key i.nasdaq{height:0;border-top:2px solid var(--ledger-nasdaq);background:none}
+.ledger-chart .nasdaq{fill:none;stroke:var(--ledger-nasdaq);stroke-width:1.6;stroke-dasharray:3 3;stroke-linejoin:round}
+.ledger-chart .nasdaq-dot{fill:var(--ledger-nasdaq);stroke:var(--surface);stroke-width:2}
+.benchmark-grid.all,.benchmark-ytd-cells.all{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media(max-width:540px){
+  .ledger-keys.both,.benchmark-grid.all,.benchmark-ytd-cells.all{grid-template-columns:repeat(2,minmax(0,1fr))}
 }

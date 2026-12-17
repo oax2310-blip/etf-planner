@@ -8,11 +8,12 @@ const root=path.join(__dirname,'..');
 const scripts=['js/ma-ladder.js','js/data-validation.js','js/assets-calc.js','js/ledger-benchmark.js','js/money-input.js','js/assets.js']
   .map(file=>fs.readFileSync(path.join(root,file),'utf8')).join('\n;\n');
 const ledgerScript=fs.readFileSync(path.join(root,'js/assets-ledger.js'),'utf8');
-const SP='data/sp500-tr.json', GOLD='data/gold-etf.json';
+const SP='data/sp500-tr.json', GOLD='data/gold-etf.json', NAS='data/nasdaq100-tr.json', FX='data/usdkrw.json';
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
-const rawFor=url=>({schemaVersion:1,symbol:url===SP?'^SP500TR':'GLDM',currency:'USD',
-  yearEnd:[{year:2025,date:'2025-12-31',close:url===SP?100:85.37}],
-  monthEnd:[{ym:'2026-10',date:'2026-10-30',close:url===SP?121:85.37*1.17}]});
+const rawFor=url=>url===FX?{schemaVersion:1,symbol:'KRW=X',currency:'KRW',daily:{'2025-12-31':1300,'2026-10-30':1300},
+  latest:{date:'2026-10-30',close:1300}}:({schemaVersion:1,symbol:url===SP?'^SP500TR':url===NAS?'^XNDX':'GLDM',currency:'USD',
+  yearEnd:[{year:2025,date:'2025-12-31',close:url===GOLD?85.37:100}],
+  monthEnd:[{ym:'2026-10',date:'2026-10-30',close:url===SP?121:url===NAS?127:85.37*1.17}]});
 const responseFor=url=>({ok:true,json:async()=>rawFor(url)});
 
 function page(options={}){
@@ -39,6 +40,7 @@ function page(options={}){
     fetch(url,requestOptions){
       const request={url,options:requestOptions};requests.push(request);
       if(options.fetch)return options.fetch(url,requestOptions);
+      if(!options.controlAll&&(url===NAS||url===FX))return Promise.resolve(responseFor(url));
       return new Promise((resolve,reject)=>Object.assign(request,{resolve,reject}));
     }};
   if(Object.hasOwn(options,'AbortSignal'))context.AbortSignal=options.AbortSignal;
@@ -62,12 +64,12 @@ function page(options={}){
 }
 
 function assertHints(p,names){
-  const hints=[...p.html.matchAll(/<p class="hint"[^>]*>([^<]*월말 자료 실패[^<]*)<\/p>/g)]
+  const hints=[...p.html.matchAll(/<p class="hint"[^>]*>([^<]*비교 자료 실패[^<]*)<\/p>/g)]
     .map(match=>match[1].replace(/&amp;/g,'&'));
-  const expected=names?`${names} 월말 자료 실패 · 공표치 비교 · 재시도 예정`:null;
+  const expected=names?`${names} 비교 자료 실패 · 재시도 예정`:null;
   assert.deepEqual(hints,expected?[expected,expected]:[],'맨 위 카드 근처와 지수 비교에 안내를 하나씩만 표시한다');
   const benchmark=p.html.slice(p.html.indexOf('<div class="benchmark">'));
-  assert.equal((benchmark.match(/월말 자료 실패/g)||[]).length,names?1:0,'지수 비교 영역의 안내는 한 줄이다');
+  assert.equal((benchmark.match(/비교 자료 실패/g)||[]).length,names?1:0,'지수 비교 영역의 안내는 한 줄이다');
   assert.doesNotMatch(p.html,/가상 네트워크 오류|외부 문자열/,'응답·오류 내용은 안내에 넣지 않는다');
 }
 
@@ -103,7 +105,7 @@ test('60초 뒤 재시도도 끝나기 전에는 반복 렌더·복귀·추가 �
 for(const failed of [SP,GOLD])test(`${failed===SP?'S&P 500':'GLDM'}만 실패해도 다른 지수는 정상 표시·캐시하고 복귀 시 실패한 지수만 재시도한다`,async()=>{
   const healthy=failed===SP?GOLD:SP,p=page();p.render();await flush();
   p.fail(failed);p.succeed(healthy);await flush();
-  assertHints(p,failed===SP?'S&P 500':'금(GLDM)');
+  assertHints(p,failed===SP?'S&P 500':'금');
   assert.match(p.html,healthy===SP?/<i class="sp"><\/i>S&amp;P 500<b>21\.00%<\/b>/:/<i class="gold"><\/i>금<b>17\.00%<\/b>/,'다른 지수의 월말 수익률을 표시한다');
   p.visibility(true);await flush();assert.equal(p.count(failed),1,'숨겨지는 이벤트에는 요청하지 않는다');
   p.advance(1);p.visibility();await flush();
@@ -117,7 +119,7 @@ for(const failed of [SP,GOLD])test(`${failed===SP?'S&P 500':'GLDM'}만 실패해
 test('두 자료 실패 안내에서 복구한 이름만 빠지고 모두 복구되면 안내 요소가 없어진다',async()=>{
   const p=page();p.render();await flush();assertHints(p,null);
   p.fail(SP);p.fail(GOLD);await flush();assertHints(p,'S&P 500·금');
-  p.visibility();await flush();p.succeed(SP);await flush();assertHints(p,'금(GLDM)');
+  p.visibility();await flush();p.succeed(SP);await flush();assertHints(p,'금');
   p.succeed(GOLD);await flush();assertHints(p,null);
   assert.doesNotMatch(p.html,/<p class="hint"/,'실패가 없으면 빈 안내도 남기지 않는다');p.unchanged();
 });
@@ -125,7 +127,8 @@ test('두 자료 실패 안내에서 복구한 이름만 빠지고 모두 복구
 test('S&P 500 실패 안내와 GLDM 성공 반영은 각각 한 번만 다시 그린다',async()=>{
   const p=page();
   p.run('globalThis.ledgerTestRedraws=[];const ledgerTestRedraw=redrawIdle;redrawIdle=()=>{ledgerTestRedraw();ledgerTestRedraws.push(document.getElementById("ledgerView").innerHTML);};');
-  p.render();await flush();assert.equal(p.run('ledgerTestRedraws.length'),0);
+  p.render();await flush();
+  p.run('ledgerTestRedraws.length=0'); // 자동 응답한 NASDAQ·환율 초기 로딩은 제외한다.
   p.fail(SP);await flush();
   assert.equal(p.run('ledgerTestRedraws.length'),1,'S&P 500 실패 안내에 한 번 갱신한다');
   assertHints(p,'S&P 500');assert.match(p.html,/<i class="gold"><\/i>금<b>반영 전<\/b>/);
@@ -153,29 +156,29 @@ const failureModes={
   '네트워크 오류':()=>Promise.reject(Error('가상 네트워크 오류')),
   '동기 네트워크 오류':()=>{throw Error('가상 동기 네트워크 오류');}
 };
-for(const [name,failure] of Object.entries(failureModes))test(`${name}는 두 자료 모두 실패 안내·60초 재시도 대상으로 처리한다`,async()=>{
+for(const [name,failure] of Object.entries(failureModes))test(`${name}는 모든 자료 실패 안내·60초 재시도 대상으로 처리한다`,async()=>{
   let recover=false;
   const p=page({fetch:url=>recover?Promise.resolve(responseFor(url)):failure(url)});
-  assert.doesNotThrow(()=>p.render());await flush();assertHints(p,'S&P 500·금');
+  assert.doesNotThrow(()=>p.render());await flush();assertHints(p,'S&P 500·NASDAQ·금·원·달러 환율');
   p.advance(59999);p.render();await flush();assert.equal(p.count(SP),1);assert.equal(p.count(GOLD),1);
   recover=true;p.advance(1);p.render();await flush();
   assert.equal(p.count(SP),2);assert.equal(p.count(GOLD),2);assertHints(p,null);p.unchanged();
 });
 
-test('AbortSignal.timeout이 있으면 두 자료 요청 모두 15초 signal을 전달한다',async()=>{
+test('AbortSignal.timeout이 있으면 자료 요청 모두 15초 signal을 전달한다',async()=>{
   const signals=[],durations=[],p=page({AbortSignal:{timeout(ms){const signal={};durations.push(ms);signals.push(signal);return signal;}}});
   assert.doesNotThrow(()=>p.render());await flush();
-  assert.deepEqual(durations,[15000,15000]);
+  assert.deepEqual(durations,[15000,15000,15000,15000]);
   p.requests.forEach((request,index)=>{assert.equal(request.options.signal,signals[index]);assert.equal(request.options.cache,'no-cache');});
   p.fail(SP);p.succeed(GOLD);await flush();p.advance(60000);p.render();await flush();
-  assert.deepEqual(durations,[15000,15000,15000],'재시도는 새 제한 시간을 쓴다');
-  assert.equal(p.latest(SP).options.signal,signals[2]);p.succeed(SP);await flush();
+  assert.deepEqual(durations,[15000,15000,15000,15000,15000],'재시도는 새 제한 시간을 쓴다');
+  assert.equal(p.latest(SP).options.signal,signals[4]);p.succeed(SP);await flush();
 });
 
 for(const absent of ['AbortSignal 없음','timeout 없음','timeout이 함수 아님'])test(`${absent} 환경은 예외 없이 signal을 생략한다`,async()=>{
   const options=absent==='AbortSignal 없음'?{}:{AbortSignal:absent==='timeout 없음'?{}:{timeout:true}};
   const p=page(options);assert.doesNotThrow(()=>p.render());await flush();
-  assert.equal(p.requests.length,2);
+  assert.equal(p.requests.length,4);
   for(const request of p.requests){assert.equal(Object.hasOwn(request.options,'signal'),false);assert.equal(request.options.cache,'no-cache');}
   p.fail(SP);p.fail(GOLD);await flush();p.visibility();await flush();
   assert.equal(p.count(SP),2);assert.equal(p.count(GOLD),2);
@@ -244,4 +247,31 @@ test('문자열 12월도 월별 행과 연말 잔액 경고에 같은 기록을 
   p.run('doc.ledger.years[0].months[0].balances[1]=0');
   p.render();
   assert.doesNotMatch(p.html,/class="ledger-warning"/);
+});
+
+test('기존 both 설정은 모두 표시하고, 환율 실패 시 세 지수 모두 반영 전으로 남는다',async()=>{
+  const p=page({controlAll:true});
+  p.render();await flush();
+  [SP,GOLD,NAS].forEach(url=>p.succeed(url));p.fail(FX);await flush();
+  assert.match(p.html,/data-ledger-bench="all" aria-pressed="true">모두/);
+  const key=(css,name)=>new RegExp(`<i class="${css}"></i>${name}<b>`);
+  for(const [css,name] of [['sp','S&amp;P 500'],['nasdaq','NASDAQ'],['gold','금']]){
+    assert.match(p.html,new RegExp(key(css,name).source+'반영 전'));
+  }
+  assertHints(p,'원·달러 환율');
+  p.visibility();await flush();assert.equal(p.count(FX),2);
+  p.succeed(FX);await flush();assert.match(p.html,/<i class="nasdaq"><\/i>NASDAQ<b>27\.00%<\/b>/);assertHints(p,null);
+  p.unchanged();
+});
+
+test('NASDAQ만 실패하면 원화 기준의 두 나머지 지수를 보이고 NASDAQ 요청만 복구한다',async()=>{
+  const p=page({controlAll:true});
+  p.render();await flush();
+  [SP,GOLD,FX].forEach(url=>p.succeed(url));p.fail(NAS);await flush();
+  assertHints(p,'NASDAQ');
+  assert.match(p.html,/<i class="sp"><\/i>S&amp;P 500<b>21\.00%<\/b>/);
+  assert.match(p.html,/<i class="nasdaq"><\/i>NASDAQ<b>반영 전<\/b>/);
+  p.visibility();await flush();assert.equal(p.count(NAS),2);assert.equal(p.count(FX),1);
+  p.succeed(NAS);await flush();assert.match(p.html,/<i class="nasdaq"><\/i>NASDAQ<b>27\.00%<\/b>/);assertHints(p,null);
+  p.unchanged();
 });
