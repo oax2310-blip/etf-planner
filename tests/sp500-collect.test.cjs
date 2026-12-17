@@ -6,6 +6,10 @@ const path=require('node:path');
 const vm=require('node:vm');
 const {parseChart,summarize,rangeStart,fetchChart,nextFile}=require('../scripts/collect-sp500.cjs');
 const {cleanSp500Data,benchmarkDailyReturns}=require('../js/ledger-benchmark.js');
+// 실제 수집 결과의 날짜에 불변 환율을 연결해 기존 월말 경계 검증을 유지한다.
+const collectRates=raw=>benchmarkDailyReturns(cleanSp500Data(raw),'sp500',{
+  days:[...new Set([...raw.yearEnd,...raw.monthEnd,raw.latest].filter(Boolean).map(p=>p.date))].sort().map(date=>[date,1300])
+});
 const OUT=path.join(__dirname,'../data/sp500-tr.json');
 
 // 2024 말 10000 → 2025 말 11788(+17.88%) → 2026 8월 말 +13.14%, 9월 말 +12.75%. 평일 종가만 만든다.
@@ -156,7 +160,7 @@ test('연말 경계의 11월 기준은 12월 종가 표시 동안만 남기고 1
   const last=JSON.parse(f.text());
   assert.equal(last.latest.date,'2026-12-31');
   assert.deepEqual(last.monthEnd.map(p=>p.ym),['2026-11'],'새해 기준일이어도 12월 대비에 필요한 전월만 남김');
-  const decRate=benchmarkDailyReturns(cleanSp500Data(last),'sp500');
+  const decRate=collectRates(last);
   assert.equal(decRate.monthly,(last.latest.close/last.monthEnd[0].close-1)*100);
   const before=f.text();
   await f.run('2027-01-01T22:40:00Z',december);
@@ -167,7 +171,7 @@ test('연말 경계의 11월 기준은 12월 종가 표시 동안만 남기고 1
   assert.equal(first.latest.date,'2027-01-04');assert.deepEqual(first.monthEnd,[]);
   const base=first.yearEnd.find(p=>p.year===2026);
   assert.deepEqual([base.date,base.close],[last.latest.date,last.latest.close]);
-  assert.equal(benchmarkDailyReturns(cleanSp500Data(first),'sp500').monthly,(first.latest.close/base.close-1)*100);
+  assert.equal(collectRates(first).monthly,(first.latest.close/base.close-1)*100);
 });
 
 test('최신 날짜 후퇴를 막으면서 같은 날 종가 정정은 받는다',async()=>{
@@ -226,7 +230,7 @@ test('게시한 연말 날짜가 후퇴하면 새 1월 종가가 있어도 그�
   await f.run(`${jan}T22:40:00Z`,correctClose(next,dec));
   const first=JSON.parse(f.text());assert.equal(first.latest.date,jan);assert.deepEqual(first.monthEnd,[]);
   assert.deepEqual(yearEnd(first),{year:2026,date:dec,close:yearEnd(legacy).close+1});
-  assert.equal(benchmarkDailyReturns(cleanSp500Data(first),'sp500').monthly,(first.latest.close/yearEnd(first).close-1)*100);
+  assert.equal(collectRates(first).monthly,(first.latest.close/yearEnd(first).close-1)*100);
 });
 
 test('게시한 월말 날짜가 후퇴하면 새 11월 종가가 있어도 그대로 두고 같은 날 정정은 받는다',async()=>{
@@ -240,7 +244,7 @@ test('게시한 월말 날짜가 후퇴하면 새 11월 종가가 있어도 그�
   await f.run(`${nov}T22:40:00Z`,correctClose(next,oct));
   const first=JSON.parse(f.text());assert.equal(first.latest.date,nov);
   assert.deepEqual(monthEnd(first),{ym:'2026-10',date:oct,close:monthEnd(legacy).close+1});
-  assert.equal(benchmarkDailyReturns(cleanSp500Data(first),'sp500').monthly,(first.latest.close/monthEnd(first).close-1)*100);
+  assert.equal(collectRates(first).monthly,(first.latest.close/monthEnd(first).close-1)*100);
 });
 
 test('게시된 일별 종가가 증명한 같은 기간보다 이른 연·월말은 처음 확정할 때도 거부한다',async()=>{

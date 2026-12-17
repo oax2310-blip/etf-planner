@@ -44,7 +44,7 @@ jobs:
       - name: 계산·자료 계약 확인
         run: node --test --experimental-test-isolation=none tests/ledger-benchmark.test.cjs tests/gold-collect.test.cjs tests/month-close.test.cjs
   collect:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

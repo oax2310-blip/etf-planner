@@ -277,7 +277,7 @@ function allocFuturesCard(f,s){
 }
 // 조각 좌표는 검증된 수익률로 계산한다. 화면 설정만 바꾸며 금액·막대·키보드 포커스는 그대로 둔다.
 function allocIndexDisplay(index, gap){
-  const name=index.key==="sp500"?"S&P 500":"금", value=gap?index.diff:index.monthly;
+  const name=index.key==="sp500"?"S&P 500":index.key==="nasdaq"?"NASDAQ":"금", value=gap?index.diff:index.monthly;
   const rounded=Math.abs(value)<.005?0:value, unit=gap?"%p":"%";
   const amount=Math.abs(rounded);
   const full=`${rounded<0?"−":rounded>0?"+":""}${pct2(amount).slice(0,-1)}${unit}`;
@@ -300,7 +300,8 @@ function allocIndexHtml(index, mine){
   const zero=bar.zero===null?"":`<i class="alloc-index-zero" style="left:${bar.zero.toFixed(3)}%"></i>`;
   // 버튼 이름과 눌림 상태는 별개다. 정확한 현재 값은 바깥 설명에서 읽고 토글 때 갱신한다.
   const description=enabled?`<span id="allocIndexValue" class="sr-only" role="status" aria-atomic="true">${escA(display.description)}</span>`:"";
-  return `<${tag} class="alloc-index-pill"${control}><span class="alloc-index-name">${escA(display.name)}</span><span class="alloc-index-track" aria-hidden="true">${pieces}${zero}</span><span class="alloc-index-numbers">${reserve}<b class="alloc-index-value ${display.style}"${enabled?' aria-hidden="true"':""}${display.text===display.full?"":` title="${escA(display.full)}"`}>${escA(display.text)}</b></span></${tag}>${description}`;
+  const source=index.key==="nasdaq"?"지수: Nasdaq, Inc.(FRED·Yahoo Finance) · 환율: Yahoo Finance":"시세·환율: Yahoo Finance";
+  return `<${tag} class="alloc-index-pill"${control} title="${source}"><span class="alloc-index-name">${escA(display.name)}</span><span class="alloc-index-track" aria-hidden="true">${pieces}${zero}</span><span class="alloc-index-numbers">${reserve}<b class="alloc-index-value ${display.style}"${enabled?' aria-hidden="true"':""}${display.text===display.full?"":` title="${escA(display.full)}"`}>${escA(display.text)}</b></span></${tag}>${description}`;
 }
 function bindAllocIndex(view,index){
   const button=index&&index.diff!==null?view.querySelector("button.alloc-index-pill"):null;
@@ -356,9 +357,9 @@ function renderAlloc(tab="alloc"){
   const futureRecord=strategy?null:memberLink.readFutures?.(), futures=futureRecord?futuresMarginContribution(futureRecord,assetFutureMarginPrices(),now):null;
   const futureCard=allocFuturesCard(futures,s);
   const hasKrwBtcAverage=[...profits.items.values()].some(p=>p.currentPriceKRW!==undefined),profitTotal=profitTotalA(profits,s.fx,futures,s.base);
-  const hasBenchmarkLoader=!strategy&&typeof loadSp500==="function"&&typeof loadGold==="function";
-  if(hasBenchmarkLoader){loadSp500();loadGold();}
-  const index=hasBenchmarkLoader&&ledgerBenchmarksReady()&&profitTotal.eligible>0?allocBenchmarkComparison(sp500Data,goldData,profitTotal.assetRate,allocProfitMonth):null;
+  const hasBenchmarkLoader=!strategy&&typeof loadLedgerBenchmarks==="function";
+  if(hasBenchmarkLoader)loadLedgerBenchmarks();
+  const index=hasBenchmarkLoader&&ledgerBenchmarksReady()&&profitTotal.eligible>0?allocBenchmarkComparison(sp500Data,goldData,profitTotal.assetRate,allocProfitMonth,nasdaqData,usdKrwData):null;
   // 카드 아래에는 설명 대신 지금 상태를 알리는 안내만 둔다(사용자 결정: 계산 기준 설명은 표시하지 않음).
   const indexWaiting=!index&&profitTotal.eligible>0;
   const futureIncluded=futures&&!futures.reason;

@@ -16,6 +16,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   collect:
+    # 다른 브랜치에서 수동 실행해도 main 자료를 쓰는 작업은 돌지 않는다(예약·push는 main에서만 실행).
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
