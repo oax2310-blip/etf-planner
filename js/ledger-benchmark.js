@@ -66,13 +66,15 @@ function cleanUsdKrwData(raw){
   return {days,latest:{date,close}};
 }
 // 각 지수의 시작·끝 종가와 같은 날의 원·달러 종가를 쓴다. 그 날짜가 없으면 그보다 앞선 가장 가까운 거래일만 사용한다.
-// 한쪽 환율이라도 없으면 반영 전(null)이며, 미래 환율이나 달러 수익률로 대체하지 않는다.
+// 자료가 7일 넘게 끊겼으면 연휴와 오래된 자료를 구분할 수 없으므로 반영 전(null)으로 둔다.
+// 한쪽 환율이라도 없으면 미래 환율이나 달러 수익률로 대체하지 않는다.
 function benchmarkKrwReturn(value, start, end, fx){
   if(!Number.isFinite(value)||!benchmarkIsoDay(start)||!benchmarkIsoDay(end)||start>end||!fx?.days?.length)return null;
   const rateAt=date=>{
     let lo=0,hi=fx.days.length;
     while(lo<hi){const mid=(lo+hi)>>>1;if(fx.days[mid][0]<=date)lo=mid+1;else hi=mid;}
-    return fx.days[lo-1]?.[1];
+    const point=fx.days[lo-1];
+    return point&&Date.parse(date)-Date.parse(point[0])<=7*86400000?point[1]:undefined;
   };
   const a=rateAt(start),b=rateAt(end);
   if(!(a>0&&b>0))return null;

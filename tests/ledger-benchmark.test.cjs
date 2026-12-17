@@ -9,7 +9,7 @@ const read=f=>fs.readFileSync(path.join(root,f),'utf8');
 const cRaw=vm.runInThisContext(`(function(){${['js/ma-ladder.js','js/assets-calc.js','js/ledger-benchmark.js'].map(read).join('\n;\n')}
 return {SP500_TR_RETURNS,SP500_TR_YTD,SP500_COMPARE_FROM,cleanSp500Data,sp500YtdAt,sp500YearReturn,compoundYearReturn,sp500Comparison,ledgerChartData,yearSummary,averageYearReturn,nasdaqComparison};})()`);
 // 기존 달러 공표치·표시 회귀는 환율 변동이 없는 합성 자료로 재검증한다.
-const flatKrw={days:[['2020-01-01',1200]]};
+const flatKrw={days:Array.from({length:4400},(_,i)=>[new Date(Date.UTC(2020,0,1+i)).toISOString().slice(0,10),1200])};
 const withFlatKrw=raw=>({...raw,
   ...(raw.sp500Comparison&&{sp500Comparison:(y,t,d)=>raw.sp500Comparison(y,t,d,flatKrw)}),
   ...(raw.goldComparison&&{goldComparison:(y,t,d)=>raw.goldComparison(y,t,d,flatKrw)}),
@@ -1923,4 +1923,11 @@ test('NASDAQ은 Total Return·USD·정상 날짜만 받으며 환율 자료의 �
   const fx={schemaVersion:1,symbol:'KRW=X',currency:'KRW',daily:{'2027-02-01':1200},latest:{date:'2027-02-01',close:1200}};
   assert.ok(dailyRawApi.cleanUsdKrwData(fx));
   for(const bad of [{...fx,currency:'USD'},{...fx,daily:{'2027-02-01':'1200'}},{...fx,latest:{...fx.latest,close:1201}},{...fx,daily:{...fx.daily,'2027-02-30':1240}}])assert.equal(dailyRawApi.cleanUsdKrwData(bad),null);
+});
+
+test('당일 환율 결측은 직전 거래일로 보완하되 종료일까지 오래 끊긴 자료는 원화 수익률이 아니다',()=>{
+  const fx=krwFixture({'2025-12-31':1300});
+  assert.equal(dailyRawApi.benchmarkKrwReturn(10,'2025-12-31','2026-01-07',fx),10);
+  assert.equal(dailyRawApi.benchmarkKrwReturn(10,'2025-12-31','2026-01-08',fx),null);
+  assert.equal(dailyRawApi.benchmarkKrwReturn(10,'2025-12-31','2026-11-30',fx),null);
 });
