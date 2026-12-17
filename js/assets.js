@@ -294,13 +294,14 @@ function allocIndexHtml(index, mine){
   const display=allocIndexDisplay(index,gap), bar=allocBenchmarkSegments(mine,index.monthly);
   const tag=enabled?"button":"div";
   const control=enabled?` type="button" aria-pressed="${gap}" aria-label="${escA(display.name)} 수익률 비교" aria-describedby="allocIndexValue"`:"";
+  const source="연준 H.10 뉴욕 정오 환율(FRED)"+(index.key==="nasdaq"?" · Nasdaq, Inc.(FRED)":"");
   const reserve=(enabled?[allocIndexDisplay(index,false),allocIndexDisplay(index,true)]:[display])
     .map(x=>`<span class="alloc-index-reserve ${x.style}" aria-hidden="true">${escA(x.text)}</span>`).join("");
   const pieces=bar.segments.map(({kind,left,width})=>`<i class="alloc-index-piece ${kind}" style="left:${left.toFixed(3)}%;width:${width.toFixed(3)}%"></i>`).join("");
   const zero=bar.zero===null?"":`<i class="alloc-index-zero" style="left:${bar.zero.toFixed(3)}%"></i>`;
   // 버튼 이름과 눌림 상태는 별개다. 정확한 현재 값은 바깥 설명에서 읽고 토글 때 갱신한다.
   const description=enabled?`<span id="allocIndexValue" class="sr-only" role="status" aria-atomic="true">${escA(display.description)}</span>`:"";
-  return `<${tag} class="alloc-index-pill"${control}><span class="alloc-index-name">${escA(display.name)}</span><span class="alloc-index-track" aria-hidden="true">${pieces}${zero}</span><span class="alloc-index-numbers">${reserve}<b class="alloc-index-value ${display.style}"${enabled?' aria-hidden="true"':""}${display.text===display.full?"":` title="${escA(display.full)}"`}>${escA(display.text)}</b></span></${tag}>${description}`;
+  return `<${tag} class="alloc-index-pill"${control} title="${source}"><span class="alloc-index-name">${escA(display.name)}</span><span class="alloc-index-track" aria-hidden="true">${pieces}${zero}</span><span class="alloc-index-numbers">${reserve}<b class="alloc-index-value ${display.style}"${enabled?' aria-hidden="true"':""}${display.text===display.full?"":` title="${escA(display.full)}"`}>${escA(display.text)}</b></span></${tag}>${description}`;
 }
 function bindAllocIndex(view,index){
   const button=index&&index.diff!==null?view.querySelector("button.alloc-index-pill"):null;
@@ -362,7 +363,7 @@ function renderAlloc(tab="alloc"){
   // 카드 아래에는 설명 대신 지금 상태를 알리는 안내만 둔다(사용자 결정: 계산 기준 설명은 표시하지 않음).
   const indexWaiting=!index&&profitTotal.eligible>0;
   const futureIncluded=futures&&!futures.reason;
-  const profitNotes=[indexWaiting?"지수 자료 반영 전":"",profitTotal.missingFx?"달러 보유를 환산할 환율이 없어 전체 원화 합계와 손익률을 기다립니다.":"",
+  const profitNotes=[indexWaiting?"지수 자료 반영 전 · 연준(FRED) 뉴욕 정오 환율 기준":"",profitTotal.missingFx?"달러 보유를 환산할 환율이 없어 전체 원화 합계와 손익률을 기다립니다.":"",
     futures?.reason?"달러선물은 손익 계산 전이라 이번 합계에서 빠짐":""].filter(Boolean).map(text=>`<span>${text}</span>`).join("")
     +(futures?`<span id="allocFuturesMarginCheck"${futures.check?"":" hidden"}><span>${escA(futures.check||"")}</span></span>`:"");
   const cashPct=pc(s.pct(s.cash));

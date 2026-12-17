@@ -1863,8 +1863,8 @@ test('실제로 연초 누적을 비교한 선두만 선두로 안내한다',()=
   assert.equal(fallback.key,'sp500');assert.equal(fallback.higherYtd,false);
 });
 
-const krwFixture=daily=>dailyRawApi.cleanUsdKrwData({
-  schemaVersion:1,symbol:'KRW=X',currency:'KRW',daily,
+const krwFixture=(daily,coverageThrough)=>dailyRawApi.cleanUsdKrwData({
+  schemaVersion:1,symbol:'DEXKOUS',currency:'KRW',basis:'noon buying rate',daily,coverageThrough,
   latest:{date:Object.keys(daily).sort().at(-1),close:daily[Object.keys(daily).sort().at(-1)]}
 });
 const nasdaqRaw={schemaVersion:1,symbol:'^XNDX',currency:'USD',
@@ -1920,14 +1920,33 @@ test('NASDAQ은 Total Return·USD·정상 날짜만 받으며 환율 자료의 �
   for(const raw of [{...nasdaqRaw,symbol:'^NDX'},{...nasdaqRaw,currency:'KRW'}])assert.equal(dailyRawApi.cleanNasdaqData(raw),null);
   const invalid=dailyRawApi.cleanNasdaqData({...nasdaqRaw,latest:{date:'2027-02-29',close:100},monthEnd:[{ym:'2027-02',date:'2027-02-29',close:100}]});
   assert.equal(invalid.latest,null);assert.deepEqual(invalid.monthEnd,{});
-  const fx={schemaVersion:1,symbol:'KRW=X',currency:'KRW',daily:{'2027-02-01':1200},latest:{date:'2027-02-01',close:1200}};
+  const fx={schemaVersion:1,symbol:'DEXKOUS',currency:'KRW',basis:'noon buying rate',daily:{'2027-02-01':1200},latest:{date:'2027-02-01',close:1200}};
   assert.ok(dailyRawApi.cleanUsdKrwData(fx));
-  for(const bad of [{...fx,currency:'USD'},{...fx,daily:{'2027-02-01':'1200'}},{...fx,latest:{...fx.latest,close:1201}},{...fx,daily:{...fx.daily,'2027-02-30':1240}}])assert.equal(dailyRawApi.cleanUsdKrwData(bad),null);
+  for(const bad of [{...fx,symbol:'KRW=X'},{...fx,basis:'close'},{...fx,currency:'USD'},{...fx,daily:{'2027-02-01':'1200'}},{...fx,latest:{...fx.latest,close:1201}},{...fx,daily:{...fx.daily,'2027-02-30':1240}}])assert.equal(dailyRawApi.cleanUsdKrwData(bad),null);
 });
 
 test('당일 환율 결측은 직전 거래일로 보완하되 종료일까지 오래 끊긴 자료는 원화 수익률이 아니다',()=>{
-  const fx=krwFixture({'2025-12-31':1300});
+  const fx=krwFixture({'2025-12-31':1300},'2026-01-31');
   assert.equal(dailyRawApi.benchmarkKrwReturn(10,'2025-12-31','2026-01-07',fx),10);
   assert.equal(dailyRawApi.benchmarkKrwReturn(10,'2025-12-31','2026-01-08',fx),null);
   assert.equal(dailyRawApi.benchmarkKrwReturn(10,'2025-12-31','2026-11-30',fx),null);
+});
+
+test('환율 마지막 관측일 이후에는 최신일 월간·올해 누적을 모두 보류한다',()=>{
+  const data=dailyRawApi.cleanNasdaqData(nasdaqRaw);
+  const fx=krwFixture({'2026-12-31':1200,'2027-01-29':1080,'2027-02-02':1320});
+  assert.deepEqual(dailyRawApi.benchmarkDailyReturns(data,'nasdaq',fx),{monthly:null,ytd:null,date:'2027-02-03'});
+  assert.equal(dailyRawApi.allocBenchmarkComparison(null,null,1,'2027-02',data,fx),null);
+  const sameDate=krwFixture({'2026-12-31':1200,'2027-01-29':1080,'2027-02-03':1320});
+  const current=dailyRawApi.benchmarkDailyReturns(data,'nasdaq',sameDate);
+  near(current.monthly,(132/121*1320/1080-1)*100);
+  near(current.ytd,32);
+  const historic={...nasdaqRaw,monthEnd:[{ym:'2027-01',date:'2027-01-29',close:121}]};
+  const dots={'2026-12-31':1200,'2027-01-28':1080};
+  const beforeHoliday=krwFixture(dots,'2027-01-29');
+  const c=cRaw.nasdaqComparison([yearOf(2027,[1])],new Date(2027,1,5),dailyRawApi.cleanNasdaqData(historic),beforeHoliday);
+  near(c.current.nasdaq,-1,'발표됐으나 결측인 완료 월말은 직전 환율 유지');
+  const waiting=cRaw.nasdaqComparison([yearOf(2027,[1])],new Date(2027,1,5),dailyRawApi.cleanNasdaqData(historic),krwFixture(dots));
+  assert.equal(waiting.current.nasdaq,null,'발표 전 월말은 결측으로 잘못 처리하지 않는다');
+  assert.equal(dailyRawApi.benchmarkDailyReturns(data,'nasdaq',krwFixture(dots,'2027-02-03')).ytd,null,'최신일은 결측 날짜의 발표와 관계없이 마지막 유효 관측일을 따른다');
 });

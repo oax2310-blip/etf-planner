@@ -78,6 +78,6 @@ async function runDry(collector,out,argv,now){
   let previous=null;
   try{previous=JSON.parse(fs.readFileSync(out,'utf8'));}catch(e){if(e.code!=='ENOENT')throw e;}
   const file=await collector(previous,now);
-  console.log(JSON.stringify({dryRun:true,changed:!!file,latest:file?.latest,verified:file?.verified}));
+  console.log(JSON.stringify({dryRun:true,checked:!!file,latestDate:file?.latest?.date,verifiedPeriods:file?.verified?.length??0}));
 }
 module.exports={collect,runDry,summarize,checkDates};

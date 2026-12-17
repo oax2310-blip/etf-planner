@@ -57,19 +57,22 @@ function cleanSp500Data(raw){ return cleanBenchmarkData(raw,"^SP500TR"); }
 function cleanGoldData(raw){ return cleanBenchmarkData(raw,"GLDM"); }
 function cleanNasdaqData(raw){ return cleanBenchmarkData(raw,"^XNDX"); }
 function cleanUsdKrwData(raw){
-  if(!raw||raw.schemaVersion!==1||raw.symbol!=="KRW=X"||raw.currency!=="KRW"||
+  if(!raw||raw.schemaVersion!==1||raw.symbol!=="DEXKOUS"||raw.currency!=="KRW"||raw.basis!=="noon buying rate"||
     !raw.daily||typeof raw.daily!=="object"||Array.isArray(raw.daily)||!benchmarkPoint(raw.latest))return null;
   const entries=Object.entries(raw.daily);
   if(!entries.length||entries.length>12000||entries.some(([date,close])=>!benchmarkPoint({date,close})))return null;
   const days=entries.sort(([a],[b])=>a<b?-1:a>b?1:0), [date,close]=days[days.length-1];
-  if(raw.latest.date!==date||raw.latest.close!==close)return null;
-  return {days,latest:{date,close}};
+  const coverageThrough=raw.coverageThrough??date;
+  if(raw.latest.date!==date||raw.latest.close!==close||!benchmarkIsoDay(coverageThrough)||coverageThrough<date)return null;
+  return {days,latest:{date,close},coverageThrough};
 }
-// 각 지수의 시작·끝 종가와 같은 날의 원·달러 종가를 쓴다. 그 날짜가 없으면 그보다 앞선 가장 가까운 거래일만 사용한다.
+// 지수 종가와 같은 날짜의 연준 H.10 뉴욕 정오 원·달러 환율(FRED DEXKOUS)을 쓴다.
+// 발표된 자료에서 휴일 또는 결측(.)이면 그보다 앞선 가장 가까운 정오 관측값을 사용한다.
+// 발표 범위 밖은 아직 관측값이 도착할 수 있으므로 결측으로 보지 않는다.
 // 자료가 7일 넘게 끊겼으면 연휴와 오래된 자료를 구분할 수 없으므로 반영 전(null)으로 둔다.
 // 한쪽 환율이라도 없으면 미래 환율이나 달러 수익률로 대체하지 않는다.
 function benchmarkKrwReturn(value, start, end, fx){
-  if(!Number.isFinite(value)||!benchmarkIsoDay(start)||!benchmarkIsoDay(end)||start>end||!fx?.days?.length)return null;
+  if(!Number.isFinite(value)||!benchmarkIsoDay(start)||!benchmarkIsoDay(end)||start>end||!fx?.days?.length||(fx.coverageThrough&&end>fx.coverageThrough))return null;
   const rateAt=date=>{
     let lo=0,hi=fx.days.length;
     while(lo<hi){const mid=(lo+hi)>>>1;if(fx.days[mid][0]<=date)lo=mid+1;else hi=mid;}
@@ -208,10 +211,12 @@ function periodBenchmark(spValue,goldValue,fallback="sp500",nasdaqValue=null){
   BENCHMARKS.forEach((b,i)=>{const v=values[i];if(Number.isFinite(v)&&v>best){best=v;key=b.id;}});
   return key;
 }
-// 최신 종가를 전월 말·전년 말과 각각 비교한다. 정확한 지수 기준일이 없으면 다른 달로 보충하지 않는다.
+// 최신 종가를 전월 말·전년 말과 각각 비교한다. 주간 발표인 H.10의 마지막 관측일보다
+// 지수의 최신일이 뒤면, 월간 및 연초 누적 모두 발표 대기로 둔다. 월말·연말 비교와는 달리 마지막 환율을 앞으로 늘리지 않는다.
 function benchmarkDailyReturns(data,key,fx=null){
   const latest=data?.latest;
   if(!latest)return {monthly:null,ytd:null,date:null};
+  if(!fx?.days?.length||latest.date>fx.days.at(-1)[0])return {monthly:null,ytd:null,date:latest.date};
   const [year,month]=latest.date.split("-").map(Number);
   const yearPoint=data.yearEnd?.[year-1];
   const yearStart={date:benchmarkYearDay(year-1,data),close:(key==="gold"?GOLD_ETF_YEAR_END[year-1]:undefined)??yearPoint?.close};

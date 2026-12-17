@@ -1,5 +1,6 @@
-// NASDAQ 총수익 지수 종가를 검증한다. 재게시 승인 소스가 확인되기 전에는 오프라인 검증만 가능하다.
+// NASDAQ 총수익 지수 종가를 검증한다. 재게시 승인 소스가 확인되기 전에는 읽기 전용 검증만 가능하다.
 const {join}=require('node:path');
+const {readFred}=require('./fed-benchmark.cjs');
 const {collect,runDry}=require('./collect-benchmark-series.cjs');
 // Nasdaq Global Indexes, TR calendar year, checked 2026-12-17:
 // https://indexes.nasdaqomx.com/docs/fs_xndx.pdf#page=2
@@ -19,6 +20,12 @@ function verify({yearEnd}){
   return verified;
 }
 const next=(previous,now,source=null)=>collect(META,verify,previous,now,source,{monthEndSession:nasdaqMonthEnd,fixedZone:"America/New_York"});
-module.exports={next,verify};
-if(require.main===module)runDry(next,join(__dirname,'../data/nasdaq100-tr.json'),process.argv.slice(2),new Date())
+// FRED NASDAQXNDX is marked Copyrighted: Pre-Approval Required. Read-only diagnostics
+// must not emit raw observations, write an asset, or publish a derived data file.
+const fredSource=(fetcher=fetch)=>({sourceName:'Nasdaq, Inc., via FRED',sourceUrl:'https://fred.stlouisfed.org/series/NASDAQXNDX',
+  read:async()=>({symbol:META.symbol,currency:META.currency,points:(await readFred('NASDAQXNDX',fetcher)).filter(row=>row.close!==null)})
+});
+const diagnostic=(previous,now,fetcher=fetch)=>next(previous,now,fredSource(fetcher));
+module.exports={next,verify,diagnostic};
+if(require.main===module)runDry(diagnostic,join(__dirname,'../data/nasdaq100-tr.json'),process.argv.slice(2),new Date())
   .catch(e=>{console.error(`NASDAQ 자료 미변경: ${e.message}`);process.exitCode=1;});

@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - scripts/collect-nasdaq.cjs
+      - scripts/fed-benchmark.cjs
       - scripts/collect-benchmark-series.cjs
       - scripts/month-close.cjs
       - scripts/nasdaq-month-end.cjs

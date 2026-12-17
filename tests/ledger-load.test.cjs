@@ -10,7 +10,7 @@ const scripts=['js/ma-ladder.js','js/data-validation.js','js/assets-calc.js','js
 const ledgerScript=fs.readFileSync(path.join(root,'js/assets-ledger.js'),'utf8');
 const SP='data/sp500-tr.json', GOLD='data/gold-etf.json', NAS='data/nasdaq100-tr.json', FX='data/usdkrw.json';
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
-const rawFor=url=>url===FX?{schemaVersion:1,symbol:'KRW=X',currency:'KRW',daily:{'2025-12-31':1300,'2026-10-30':1300},
+const rawFor=url=>url===FX?{schemaVersion:1,symbol:'DEXKOUS',currency:'KRW',basis:'noon buying rate',daily:{'2025-12-31':1300,'2026-10-30':1300},
   latest:{date:'2026-10-30',close:1300}}:({schemaVersion:1,symbol:url===SP?'^SP500TR':url===NAS?'^XNDX':'GLDM',currency:'USD',
   yearEnd:[{year:2025,date:'2025-12-31',close:url===GOLD?85.37:100}],
   monthEnd:[{ym:'2026-10',date:'2026-10-30',close:url===SP?121:url===NAS?127:85.37*1.17}]});
@@ -274,4 +274,14 @@ test('NASDAQ만 실패하면 원화 기준의 두 나머지 지수를 보이고 
   p.visibility();await flush();assert.equal(p.count(NAS),2);assert.equal(p.count(FX),1);
   p.succeed(NAS);await flush();assert.match(p.html,/<i class="nasdaq"><\/i>NASDAQ<b>27\.00%<\/b>/);assertHints(p,null);
   p.unchanged();
+});
+
+test('정오 환율은 숫자 최신일이 같아도 발표 범위를 되돌리지 않는다',()=>{
+  const p=page(), raw=rawFor(FX);
+  const accepted=p.run(`(()=>{
+    const newest=cleanUsdKrwData(${JSON.stringify({...raw,coverageThrough:'2026-11-01'})});
+    const earlier=cleanUsdKrwData(${JSON.stringify({...raw,coverageThrough:'2026-10-30'})});
+    return acceptBenchmarkData(newest,earlier).coverageThrough;
+  })()`);
+  assert.equal(accepted,'2026-11-01');
 });

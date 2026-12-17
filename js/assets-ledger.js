@@ -74,7 +74,7 @@ function ledgerTopHtml(y, ys, years, c){
   const info=!c.month?"달마다 실현손익과 계좌 잔액을 넣으면 누적 그래프를 그립니다."
     :noRate?(c.unrated.length?"아래 표에서 그 달 계좌 잔액을 넣으면 그래프를 그립니다. ‘금액’에서는 실현손익 누적을 볼 수 있습니다.":"아래 표의 실현손익·선물·옵션과 총자산을 확인해 주세요. ‘금액’에서는 실현손익 누적을 볼 수 있습니다.")
     :won?"달마다 실현손익(선물·옵션 포함)을 더한 누적입니다."
-    :`${shown.some(b=>b.key!=="gold")?"S&amp;P 500·NASDAQ은 배당 재투자·원화 환산, ":""}${shown.some(b=>b.key==="gold")?"금은 GLDM 종가·원화 환산, ":""}내 수익률은 원화 실현손익(선물·옵션 포함) 기준 월 복리 누적${!both?` · ${Number(y.year)===today.getFullYear()?`올해는 ${c.month}월 말까지`:"그해"} 수익률이 더 높은 지수 표시`:""}${shown.some(b=>b.points.length&&b.points[0].m!==1)?" · 1월부터 이어지지 않는 지수 값은 점으로 표시":""}`;
+    :`${shown.some(b=>b.key!=="gold")?"S&amp;P 500·NASDAQ은 배당 재투자·원화 환산, ":""}${shown.some(b=>b.key==="gold")?"금은 GLDM 종가·원화 환산, ":""}내 수익률은 원화 실현손익(선물·옵션 포함) 기준 월 복리 누적 · 환율: 연준(FRED) 뉴욕 정오${shown.some(b=>b.key==="nasdaq")?" · NASDAQ 자료: Nasdaq, Inc.(FRED)":""}${!both?` · ${Number(y.year)===today.getFullYear()?`올해는 ${c.month}월 말까지`:"그해"} 수익률이 더 높은 지수 표시`:""}${shown.some(b=>b.points.length&&b.points[0].m!==1)?" · 1월부터 이어지지 않는 지수 값은 점으로 표시":""}`;
   const cell=(label,value,neg)=>`<div><span>${label}</span><b class="${neg?"neg":""}">${value}</b></div>`;
   return `<h1 class="sr-only">월별 손익</h1>
     <div class="ledger-years" role="group" aria-label="연도 선택">${years.map(x=>`<button class="chip${x===y?" active":""}" type="button" data-pick-year="${escA(x.year)}" aria-pressed="${x===y}">${escA(x.year)}</button>`).join("")}<button class="chip add" id="addYear" type="button" aria-label="연도 추가" title="연도 추가">＋</button></div>
@@ -175,6 +175,7 @@ async function ledgerLoadBenchmark(request, url, clean, apply, retryImmediately)
 // 성공 응답이라도 이미 읽은 일별 종가가 없거나 뒤로 가면 오래된 자료다.
 // 같은 날의 정상 정정과 최신일 갱신은 받아 오고, 첫 옛 형식 응답의 월말 자료도 여전히 쓴다.
 function acceptBenchmarkData(previous,next){
+  if(previous?.coverageThrough&&(!next.coverageThrough||next.coverageThrough<previous.coverageThrough))return previous;
   return previous?.latest&&(!next.latest||next.latest.date<previous.latest.date)?previous:next;
 }
 // S&P 500 연말·월말 종가(공개 data/sp500-tr.json, 매월 자동 수집: scripts/collect-sp500.cjs). 실패하면 공표치만으로 비교한다.
