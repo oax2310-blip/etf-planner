@@ -1,7 +1,7 @@
 // FRED's CSV endpoint is keyless. No user input may select an arbitrary URL.
 const validDate=date=>/^\d{4}-\d{2}-\d{2}$/.test(date)&&new Date(date).toJSON()?.slice(0,10)===date;
 async function readFred(series,fetcher=fetch){
-  if(!['DEXKOUS','NASDAQXNDX'].includes(series))throw Error('unapproved-series');
+  if(series!=='DEXKOUS')throw Error('unapproved-series');
   const response=await fetcher(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=${series}&cosd=2020-12-01`,{
     signal:AbortSignal.timeout(30000),credentials:'omit'
   });

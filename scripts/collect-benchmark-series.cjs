@@ -37,7 +37,7 @@ function checkDates(previous,summary){
   }
 }
 async function collect(meta,verify,previous,now,source,{includeDaily=false,monthEndSession,fixedZone}={}){
-  if(!source)throw Error('unapproved-source');
+  if(!source)throw Error('missing-source-adapter');
   const {read,sourceName,sourceUrl}=source;
   const zone=fixedZone??source.zone;
   const calendar=monthEndSession??source.monthEndSession;

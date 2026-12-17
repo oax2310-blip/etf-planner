@@ -1,24 +1,20 @@
-name: 원·달러 FRED 기준환율 갱신
-# DEXKOUS 일별 뉴욕 정오 매입률의 주간 발표 이후만 새 자료를 확인한다.
+name: 원·달러 종가 자료 검증
+# 공개 재게시 권한이 확인된 공급원이 생기기 전에는 예약·게시하지 않는다.
 on:
   pull_request:
     paths:
       - scripts/collect-usdkrw.cjs
-      - scripts/fed-benchmark.cjs
       - scripts/collect-benchmark-series.cjs
+      - scripts/yahoo-benchmark.cjs
+      - scripts/fed-benchmark.cjs
       - scripts/month-close.cjs
+      - scripts/nasdaq-month-end.cjs
       - tests/benchmark-collect.test.cjs
       - .github/workflows/usdkrw.yml
-  schedule:
-    - cron: '17 22 * * 1,2'
-  workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: usdkrw-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
 jobs:
   check:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -28,38 +24,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
-      - run: node --test tests/benchmark-collect.test.cjs
-      - run: node scripts/collect-usdkrw.cjs --dry-run
-  collect:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-      pages: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: main
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: '24'
-      - run: node --test tests/benchmark-collect.test.cjs
-      - run: node scripts/collect-usdkrw.cjs
-      - name: 공개 환율 자료만 기록
-        id: commit
-        run: |
-          if [ -n "$(git status --porcelain -- data/usdkrw.json)" ]; then
-            git config user.name github-actions[bot]
-            git config user.email 41898282+github-actions[bot]@users.noreply.github.com
-            git add data/usdkrw.json
-            git commit -m '원·달러 FRED 기준환율 갱신'
-            git pull --rebase origin main
-            git push origin HEAD:main
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: GitHub Pages 자료 반영 요청
-        if: steps.commit.outputs.changed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"
+      - name: 오프라인 수집 계약 확인
+        run: node --test tests/benchmark-collect.test.cjs
+      - name: 수집 시험(기록 없음)
+        run: node scripts/collect-usdkrw.cjs --dry-run

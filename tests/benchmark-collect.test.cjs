@@ -23,11 +23,10 @@ const source=(symbol,currency,points)=>({sourceName:'test fixture',sourceUrl:'ht
   closeHour:17,read:async()=>({symbol,currency,points})});
 const ns=(filter=()=>true,values=closes,symbol='^XNDX',extra=[])=>source(symbol,'USD',dates.flatMap((date,i)=>
   filter(date)?[{date,close:values[i]}]:[]).concat(extra));
-const fred=(series,rows)=>async url=>{
-  assert.equal(new URL(url).searchParams.get('id'),series);
-  return {ok:true,text:async()=>[`observation_date,${series}`,...rows].join('\n')};
-};
-const fxRows=dates.filter(d=>d!=='2026-03-10').map(d=>d+',1350').concat(['2026-03-10,.','2026-04-01,1300']);
+const rates=(reference=1340)=>({...source('KRW=X','KRW',dates.map(date=>({date,close:1350}))),
+  monthEndSession:(y,m)=>dates.findLast(date=>m<3||y!==2026?date.startsWith(`${y}-${String(m).padStart(2,'0')}-`):false)??'2026-03-31',
+  fetchReference:async()=>({ok:true,text:async()=>['observation_date,DEXKOUS',...dates.map(d=>d+','+reference)].join('\n')})
+});
 test('NASDAQ verifies official years, excludes the in-progress latest close, and writes shape used by browser',async()=>{
   const file=await nasdaq.next(null,now,ns());
   assert.equal(file.symbol,'^XNDX');
@@ -50,26 +49,16 @@ test('missing completed month or publication date regression rejects new data',a
   await assert.rejects(nasdaq.next(orig,now,ns(d=>d!=='2026-03-09')),/latest-date-regressed/);
   await assert.rejects(nasdaq.next(orig,now,ns(d=>d!=='2026-02-27')),/incomplete-month-2026-02/);
 });
-test('FX publishes FRED noon rates only; blank holidays do not become quotes and future rows are ignored',async()=>{
-  const file=await fx.next(null,now,fred('DEXKOUS',fxRows));
-  assert.equal(file.symbol,'DEXKOUS');
-  assert.equal(file.basis,'noon buying rate');
+test('FX retains daily closes from the primary source and rejects a wrong scale against FRED',async()=>{
+  const file=await fx.next(null,now,rates());
+  assert.equal(file.symbol,'KRW=X');
+  assert.equal(file.currency,'KRW');
   assert.equal(file.daily['2020-12-31'],1350);
   assert.equal(file.daily['2026-03-09'],1350);
   assert.equal(file.daily['2026-03-10'],undefined);
-  assert.equal(file.coverageThrough,'2026-03-10');
-  assert.equal(file.latest.date,'2026-03-09');
-  await assert.rejects(fx.next(file,now,fred('DEXKOUS',fxRows.filter(d=>!d.startsWith('2026-03-10')))),/coverage-date-regressed/);
-  assert.equal(file.daily['2026-04-01'],undefined);
-  await assert.rejects(fx.next({...file,daily:{...file.daily,'2026-03-06':1350}},now,fred('DEXKOUS',fxRows)),/missing-published-daily-point/);
-  await assert.rejects(fx.next(file,now,fred('DEXKOUS',fxRows.filter(d=>!d.startsWith('2026-03-09')))),/latest-date-regressed/);
-  await assert.rejects(fx.next(null,now,fred('DEXKOUS',fxRows.filter(d=>!d.startsWith('2026-02')))),/incomplete-month-2026-02/);
-});
-test('NASDAQ uses the exact official total return series for private diagnostic, not NDX',async()=>{
-  const rows=dates.map((date,i)=>`${date},${Math.round(closes[i]*100)/100}`);
-  const file=await nasdaq.diagnostic(null,now,fred('NASDAQXNDX',rows));
-  assert.equal(file.verified.length,5);
-  await assert.rejects(nasdaq.diagnostic(null,now,fred('NASDAQXNDX',rows.filter(d=>!d.startsWith('2026-02-27')))),/incomplete-month-2026-02/);
+  assert.deepEqual(file.verified.find(row=>row.date==='2026-03-09'),{date:'2026-03-09',verified:true});
+  await assert.rejects(fx.next(null,now,rates(13)),/fx-reference-mismatch/);
+  await assert.rejects(fx.next({...file,daily:{...file.daily,'2026-03-06':1350}},now,rates()),/missing-published-daily-point/);
 });
 test('NASDAQ requires the actual final session: substitutes and wholly missing months both fail',async()=>{
   const replace=(expected,earlier)=>ns(date=>date!==expected,closes,'^XNDX',[{date:earlier,close:23000}]);
@@ -93,24 +82,48 @@ test('마지막 세션 마감 전에는 이번 달 보류, 마감 후나 뒤이�
   const feb=await nasdaq.next(null,new Date('2026-02-27T22:01:00Z'),ns());
   assert.equal(feb.monthEnd.at(-1).date,'2026-02-27');
 });
-test('NASDAQ can never publish; FX PR check is read-only and scheduled writes are main-only and scoped to FX',async()=>{
-  const {spawnSync}=require('node:child_process');
-  const r=spawnSync(process.execPath,['scripts/collect-nasdaq.cjs'],{encoding:'utf8'});
-  assert.equal(r.status,1);assert.match(r.stderr,/publication-disabled/);
-  for(const [workflow,script] of [['nasdaq-tr','nasdaq'],['usdkrw','usdkrw']]){
+test('unapproved endpoints and publication are offline by default; PR jobs only read',async()=>{
+  for(const [workflow,script,out,collector] of [['nasdaq-tr','nasdaq','nasdaq100-tr',nasdaq],['usdkrw','usdkrw','usdkrw',fx]]){
+    await assert.rejects(collector.next(null,now),/missing-source-adapter/);
+    const {spawnSync}=require('node:child_process');
+    const cli=`scripts/collect-${script}.cjs`;
+    const r=spawnSync(process.execPath,[cli],{encoding:'utf8'});
+    assert.equal(r.status,1);assert.match(r.stderr,/publication-disabled/);
     const text=readFileSync(`.github/workflows/${workflow}.yml`,'utf8').replace(/^\s*#.*$/gm,'');
-    const check=text.split(/\n  collect:/)[0];
-    assert.match(check,/permissions:\n  contents: read/);
-    assert.match(check,/persist-credentials: false/);
-    assert.ok(check.includes(`node scripts/collect-${script}.cjs --dry-run`));
-    assert.doesNotMatch(check,/\b(?:write|secrets|git (?:push|add))\b/i);
+    assert.match(text,/permissions:\n  contents: read/);
+    assert.match(text,/persist-credentials: false/);
+    assert.ok(text.includes(`node scripts/collect-${script}.cjs --dry-run`));
+    assert.doesNotMatch(text,/^  (?:collect|push|schedule|workflow_dispatch):|\b(?:write|secrets|git (?:push|add))\b/im);
     const pins=[...text.matchAll(/uses: [\w/-]+@(\S+)/g)].map(m=>m[1]);
     assert.ok(pins.length&&pins.every(pin=>/^[a-f0-9]{40}$/.test(pin)));
-    if(script==='nasdaq')assert.doesNotMatch(text,/^  (?:collect|push|schedule|workflow_dispatch):/im);
-    else{
-      assert.match(text,/17 22 \* \* 1,2/);
-      assert.match(text,/if: github.event_name != 'pull_request' && github.ref == 'refs\/heads\/main'/);
-      assert.deepEqual([...text.matchAll(/git add (\S+)/g)].map(m=>m[1]),['data/usdkrw.json']);
-    }
+    if(out==='usdkrw')assert.equal(JSON.parse(readFileSync('data/usdkrw.json','utf8')),null);
   }
+});
+
+const yahoo=(symbol,currency,rows,values)=>({ok:true,json:async()=>({chart:{result:[{
+  meta:{symbol,currency,exchangeTimezoneName:'America/New_York'},
+  timestamp:rows.map(d=>Date.parse(d+'T20:00:00Z')/1000),indicators:{quote:[{close:values}]}
+}]}})});
+test('Yahoo 진단에서 ^XNDX 관측값 한 건으로는 시작 연말을 통과하지 못하며 정확한 종목만 받는다',async()=>{
+  const requests=[];
+  const one=async url=>{requests.push(url);return yahoo('^XNDX','USD',['2026-03-09'],[24000]);};
+  await assert.rejects(nasdaq.diagnostic(null,now,one),/incomplete-month-2020-12/);
+  assert.equal(requests.length,1);
+  assert.match(requests[0],/chart\/%5EXNDX\?period1=1606780800&.*interval=1d/);
+  await assert.rejects(nasdaq.diagnostic(null,now,async()=>yahoo('^NDX','USD',dates,closes)),/unexpected-yahoo-series/);
+  assert.equal((await nasdaq.diagnostic(null,now,async()=>yahoo('^XNDX','USD',dates,closes))).verified.length,5);
+});
+test('Yahoo 환율 진단은 DEXKOUS를 교차 확인만 하며 마지막 장중 환율은 쓰지 않는다',async()=>{
+  const range=['2020-12-01',...dates], requests=[];
+  const read=ref=>async url=>{
+    requests.push(url);
+    if(url.includes('fredgraph'))return {ok:true,text:async()=>['observation_date,DEXKOUS',...range.map(d=>d+','+ref)].join('\n')};
+    return yahoo('KRW=X','KRW',range,range.map((d)=>d==='2026-03-10'?10000:1350));
+  };
+  const a=await fx.diagnostic(null,now,read(1340));
+  assert.deepEqual(a.latest,{date:'2026-03-09',close:1350});
+  assert.equal(a.verified.length,7);
+  assert.match(requests.at(-1),/fredgraph.csv\?id=DEXKOUS/);
+  assert.equal(a.daily,undefined,'진단 결과에 게시용 원본 배열이 없다');
+  await assert.rejects(fx.diagnostic(null,now,read(13)),/fx-reference-mismatch/);
 });

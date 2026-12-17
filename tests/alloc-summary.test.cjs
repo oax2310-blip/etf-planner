@@ -605,7 +605,7 @@ test('실제 자산 배분 렌더의 지수 칸은 자료 도착 후 나타나�
   button.querySelector=()=>value;
   vm.runInContext(`sp500Data=cleanSp500Data({symbol:"^SP500TR",currency:"USD",schemaVersion:1,latest:{date:"2026-12-11",close:105},
     yearEnd:[{year:2025,date:"2025-12-31",close:90}],monthEnd:[{ym:"2026-11",date:"2026-11-30",close:100}]});
-    ledgerSp500Request.status="success";ledgerGoldRequest.status="failed";ledgerGoldRequest.failed=true;ledgerNasdaqRequest.failed=true;ledgerUsdKrwRequest.status="success";usdKrwData={days:[["2025-12-31",1200],["2026-11-30",1200],["2026-12-11",1200],["2026-12-14",1200]]};renderAlloc("alloc");`,h.ctx);
+    ledgerSp500Request.status="success";ledgerGoldRequest.status="failed";ledgerGoldRequest.failed=true;ledgerNasdaqRequest.failed=true;ledgerUsdKrwRequest.status="success";usdKrwData={days:[["2025-12-31",1200],["2026-11-30",1200],["2026-12-11",1200]]};renderAlloc("alloc");`,h.ctx);
   const card=()=>profitCard(view.innerHTML);
   assert.match(card(),/aria-pressed="false" aria-label="S&amp;P 500 수익률 비교" aria-describedby="allocIndexValue"/);
   assert.match(card(),/id="allocIndexValue"[^>]+>S&amp;P 500 이번 달 수익률 \+5.00%/);
@@ -636,10 +636,10 @@ test('환율 대기이면 실제 카드에서 지수 이름·값·트랙만 그�
   const price={stocks:{FAKEA:{kind:'해외',asOf:'2026-12-11',close:13}}};
   let h;page(asset,price,'#alloc',{now:'2026-12-14T00:00:00Z',capture:x=>{h=x;}});
   vm.runInContext(`sp500Data={latest:{date:"2026-12-11",close:105},yearEnd:{},monthEnd:{"2026-11":{date:"2026-11-30",close:100}}};
-    ledgerSp500Request.status="success";ledgerGoldRequest.failed=true;ledgerNasdaqRequest.failed=true;ledgerUsdKrwRequest.status="success";usdKrwData={days:[["2025-12-31",1200],["2026-11-30",1200],["2026-12-11",1200],["2026-12-14",1200]]};renderAlloc("alloc");`,h.ctx);
+    ledgerSp500Request.status="success";ledgerGoldRequest.failed=true;ledgerNasdaqRequest.failed=true;ledgerUsdKrwRequest.status="success";usdKrwData={days:[["2025-12-31",1200],["2026-11-30",1200],["2026-12-11",1200]]};renderAlloc("alloc");`,h.ctx);
   const card=profitCard(h.node('allocView').innerHTML);
   assert.match(card,/환율 대기/);
-  assert.match(card,/<div class="alloc-index-pill"[^>]*>[\s\S]*?\+5\.00%/);
+  assert.match(card,/<div class="alloc-index-pill">[\s\S]*?\+5\.00%/);
   assert.doesNotMatch(card,/aria-pressed|alloc-index-piece|alloc-index-zero|지수 칸을 누르면/);
 });
 
@@ -706,7 +706,7 @@ test('지수 버튼을 누르는 중 도착한 응답은 포인터가 끝난 뒤
   const view=node('allocView'), button=node('index:test-press');
   view.querySelector=selector=>selector==='button.alloc-index-pill'?button:null;
   vm.runInContext(`sp500Data={latest:{date:"2026-12-11",close:105},yearEnd:{},monthEnd:{"2026-11":{date:"2026-11-30",close:100}}};
-    ledgerSp500Request.status="success";ledgerGoldRequest.failed=true;ledgerNasdaqRequest.failed=true;ledgerUsdKrwRequest.status="success";usdKrwData={days:[["2025-12-31",1200],["2026-11-30",1200],["2026-12-11",1200],["2026-12-14",1200]]};renderAlloc("alloc");`,ctx);
+    ledgerSp500Request.status="success";ledgerGoldRequest.failed=true;ledgerNasdaqRequest.failed=true;ledgerUsdKrwRequest.status="success";usdKrwData={days:[["2025-12-31",1200],["2026-11-30",1200],["2026-12-11",1200]]};renderAlloc("alloc");`,ctx);
   const card=()=>profitCard(view.innerHTML);
   const shown=value=>new RegExp(`alloc-index-reserve[^>]*>\\${value}<`);
   assert.match(card(),shown('+5.00%'));
@@ -742,7 +742,7 @@ test('Space 대기 중 지수 응답은 버튼을 유지하고 영역 밖 터치
   view.querySelector=()=>button;button.querySelector=()=>value;button.contains=el=>el===button;
   ctx.document.elementFromPoint=()=>null;
   vm.runInContext(`sp500Data={latest:{date:"2026-12-11",close:105},yearEnd:{},monthEnd:{"2026-11":{date:"2026-11-30",close:100}}};
-    ledgerSp500Request.status="success";ledgerGoldRequest.failed=true;ledgerNasdaqRequest.failed=true;ledgerUsdKrwRequest.status="success";usdKrwData={days:[["2025-12-31",1200],["2026-11-30",1200],["2026-12-11",1200],["2026-12-14",1200]]};renderAlloc("alloc");`,ctx);
+    ledgerSp500Request.status="success";ledgerGoldRequest.failed=true;ledgerNasdaqRequest.failed=true;ledgerUsdKrwRequest.status="success";usdKrwData={days:[["2025-12-31",1200],["2026-11-30",1200],["2026-12-11",1200]]};renderAlloc("alloc");`,ctx);
   const saved=()=>JSON.parse(storage.get('etf-planner-assets-ui')).allocIndexGap;
   button.onkeydown({key:' ',repeat:false});
   vm.runInContext('sp500Data.latest={date:"2026-12-14",close:110};redrawIdle();',ctx);

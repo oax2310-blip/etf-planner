@@ -1,53 +1,46 @@
-// Federal Reserve Board H.10, DEXKOUS via FRED: Public Domain, citation requested.
-// https://fred.stlouisfed.org/series/DEXKOUS (checked 2026-12-17).
-// These are New York noon buying rates (KRW/USD), NOT a closing-price series.
-// Official publication is weekly; never fill out an incomplete release with inferred rates.
+// USD/KRW 종가만 검증 대상이다. FRED 뉴욕 정오 관측값은 교차 검증용이며 종가나 공개 자료에 사용하지 않는다.
+// https://fred.stlouisfed.org/series/DEXKOUS (checked 2026-12-17)
 const {join}=require('node:path');
-const fs=require('node:fs/promises');
+const {collect,runDry}=require('./collect-benchmark-series.cjs');
+const {readYahoo,dayIn}=require('./yahoo-benchmark.cjs');
 const {readFred}=require('./fed-benchmark.cjs');
-const {checkDates}=require('./collect-benchmark-series.cjs');
-const {lastWeekday}=require('./month-close.cjs');
-const META={schemaVersion:1,index:'USD/KRW',symbol:'DEXKOUS',currency:'KRW',basis:'noon buying rate',
-  sourceName:'Federal Reserve Board (H.10), retrieved from FRED, Federal Reserve Bank of St. Louis',
-  sourceUrl:'https://fred.stlouisfed.org/series/DEXKOUS'};
-async function next(previous,now,fetcher=fetch){
-  const today=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
-  const rows=(await readFred('DEXKOUS',fetcher)).filter(row=>row.date<=today);
-  // Holiday observation rows are recorded as blank/dot. Only numeric observations become rates.
-  const values=rows.filter(row=>row.close!==null), latest=values.at(-1);
+const META={index:'USD/KRW',symbol:'KRW=X',currency:'KRW'};
+async function verify(summary,points,{fetchReference}){
+  if(typeof fetchReference!=='function')throw Error('missing-fx-reference');
+  const rows=await readFred('DEXKOUS',fetchReference);
+  const reference=new Map(rows.filter(p=>p.close!==null).map(p=>[p.date,p.close]));
+  // Check the latest common date and each year's last common December date.
+  // 5% accommodates different observation times; a wrong currency/scale is still rejected.
+  const common=points.filter(p=>reference.has(p.date));
+  if(!common.length)throw Error('no-fx-verification');
+  const anchors=new Map([[common.at(-1).date,common.at(-1)]]);
+  for(const {year} of summary.yearEnd){
+    const row=common.findLast(p=>p.date.startsWith(`${year}-12-`));
+    if(!row)throw Error(`missing-fred-year-${year}`);
+    anchors.set(row.date,row);
+  }
+  return [...anchors.values()].map(({date,close})=>{
+    const fred=reference.get(date);
+    if(Math.abs(close/fred-1)>0.05)throw Error(`fx-reference-mismatch-${date}`);
+    return {date,verified:true};
+  });
+}
+const next=(previous,now,source=null)=>collect(META,verify,previous,now,source,{includeDaily:true});
+// 공급 범위의 진단이며 FX 월말 종가라고 확정하지 않는다. Yahoo의 현지 날짜 당일 행은 장중일 수 있어 제외한다.
+async function diagnostic(previous,now,fetcher=fetch){
+  const raw=await readYahoo(META.symbol,now,fetcher), today=dayIn(now.getTime(),raw.zone), points=raw.points.filter(p=>p.date<today);
+  const latest=points.at(-1);
   if(!latest)throw Error('missing-latest');
-  const lastByMonth=new Map(values.map(p=>[p.date.slice(0,7),p]));
-  const yearEnd=[],monthEnd=[], covered=rows.at(-1).date;
-  for(let y=2020;y<=Number(today.slice(0,4));y++){
-    for(let m=y===2020?12:1;m<=12;m++){
-      if(lastWeekday(y,m)>covered)break;
-      const ym=`${y}-${String(m).padStart(2,'0')}`, point=lastByMonth.get(ym);
-      if(!point||Date.parse(lastWeekday(y,m))-Date.parse(point.date)>5*864e5)throw Error(`incomplete-month-${ym}`);
-      if(m===12)yearEnd.push({year:y,...point});
-      if(y>2020)monthEnd.push({ym,...point});
-    }
+  const minDate='2020-12-01', base=points[0]?.date;
+  if(!base||base<minDate||base>'2020-12-07')throw Error('missing-base');
+  const yearEnd=[];
+  for(let year=2020;year<Number(today.slice(0,4));year++){
+    const point=points.findLast(p=>p.date.startsWith(`${year}-12-`));
+    if(!point||Number(point.date.slice(-2))<24)throw Error(`incomplete-year-${year}`);
+    yearEnd.push({year,...point});
   }
-  if(!yearEnd.length)throw Error('missing-base');
-  const daily=Object.fromEntries(values.map(p=>[p.date,p.close]));
-  if(previous?.symbol==='DEXKOUS'){
-    checkDates(previous,{latest,yearEnd,monthEnd});
-    if(previous.coverageThrough>covered)throw Error('coverage-date-regressed');
-    if(Object.keys(previous.daily||{}).some(date=>!Object.hasOwn(daily,date)))throw Error('missing-published-daily-point');
-  }
-  const file={...META,fetchedAt:now.toISOString(),coverageThrough:covered,yearEnd,monthEnd,latest,daily};
-  return JSON.stringify({...previous,fetchedAt:undefined})===JSON.stringify({...file,fetchedAt:undefined})?null:file;
+  return {latest,verified:await verify({yearEnd},points,{fetchReference:fetcher})};
 }
-async function main(args=process.argv.slice(2),now=new Date(),fetcher=fetch,out=join(__dirname,'../data/usdkrw.json')){
-  if(args.length>1||args.length&&args[0]!=='--dry-run')throw Error('invalid-arguments');
-  let previous=null;
-  try{previous=JSON.parse(await fs.readFile(out,'utf8'));}catch(e){if(e.code!=='ENOENT')throw e;}
-  const file=await next(previous,now,fetcher);
-  if(file&&!args.length){
-    const temp=out+'.tmp';
-    await fs.writeFile(temp,`${JSON.stringify(file,null,2)}\n`);
-    await fs.rename(temp,out);
-  }
-  console.log(JSON.stringify({dryRun:!!args.length,changed:!!file,latestDate:(file??previous)?.latest?.date}));
-}
-module.exports={next,main};
-if(require.main===module)main().catch(e=>{console.error(`원·달러 자료 미변경: ${e.message}`);process.exitCode=1;});
+module.exports={next,verify,diagnostic};
+if(require.main===module)runDry(diagnostic,join(__dirname,'../data/usdkrw.json'),process.argv.slice(2),new Date())
+  .catch(e=>{console.error(`원·달러 자료 미변경: ${e.message}`);process.exitCode=1;});
