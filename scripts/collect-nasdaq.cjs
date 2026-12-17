@@ -40,11 +40,13 @@ async function live(previous,now,fetcher=fetch){
   // 같은 날짜면 새로 받은 Yahoo 값이 지난 기록보다 우선한다(뒤에 넣은 값이 남음).
   const candidates=[], kept=previous?.latest;
   if(kept&&isDay(kept.date)&&Number.isFinite(kept.close)&&kept.close>0&&kept.date<=today)candidates.push({date:kept.date,close:kept.close});
+  // 실행 기록용: 공급원별 마지막 날짜만 남긴다(값은 남기지 않음).
+  live.report={fredLatest:fredLast??null,yahooLatest:null,yahooError:null};
   try{
     // 장중 값은 collect()가 뉴욕 CLOSE_HOUR 기준으로 걸러 최근 종가로 쓰지 않는다.
     const last=(await readYahoo(META.symbol,now,fetcher)).points.at(-1);
-    if(last)candidates.push(cents(last));
-  }catch{}
+    if(last){candidates.push(cents(last));live.report.yahooLatest=last.date;}
+  }catch(e){live.report.yahooError=String(e?.message||e).slice(0,80);}
   // FRED가 같은 날짜 값을 올렸으면 대조하고 FRED 값을 쓴다.
   for(const p of candidates){
     const official=fredByDate.get(p.date);
@@ -57,4 +59,5 @@ async function live(previous,now,fetcher=fetch){
 }
 module.exports={next,verify,live};
 if(require.main===module)run(live,join(__dirname,'../data/nasdaq100-tr.json'),process.argv.slice(2),new Date())
+  .finally(()=>{if(live.report)console.log(JSON.stringify(live.report));})
   .catch(e=>{console.error(`NASDAQ-100 Total Return 수집을 완료하지 못했습니다(${e.message}). 기존 자료는 그대로 둡니다.`);process.exitCode=1;});
