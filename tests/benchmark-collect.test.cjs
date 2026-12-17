@@ -153,6 +153,7 @@ test('FRED NASDAQ 수집은 정확한 시계열과 실제 월말을 확인하고
   const requests=[];
   const read=(symbol='NASDAQXNDX',replace={})=>async url=>{
     requests.push(url);
+    if(url.includes('finance.yahoo.com'))return {ok:false,status:500};
     return {ok:true,text:async()=>[`observation_date,${symbol}`,...dates.map((d,i)=>d+','+(replace[d]??closes[i]))].join('\n')};
   };
   const source=await nasdaq.live(null,now,read('NASDAQXNDX',{'2026-03-10':'.'}));
@@ -179,4 +180,53 @@ test('Yahoo 환율 수집은 DEXKOUS를 교차 확인만 하며 마지막 장중
   assert.equal(a.sourceName,'Yahoo Finance');
   assert.ok(Object.values(a.verified).every(v=>Object.keys(v).join()==='date,verified'),'FRED 값은 기록하지 않음');
   await assert.rejects(fx.live(null,now,read(13)),/fx-reference-mismatch/);
+});
+
+// FRED 종가(필요하면 일부 날짜 제외·값 바꿈) + Yahoo ^XNDX 최근 종가 한 건을 돌려주는 가짜 응답. 실제 live 경로를 그대로 탄다.
+const nasdaqFetch=({until='9999',drop=[],replace={},yahooDate=null,yahooClose=null,yahooFail=false}={})=>async url=>{
+  if(url.includes('finance.yahoo.com')){
+    if(yahooFail||!yahooDate)return {ok:false,status:500};
+    return yahoo('^XNDX','USD',[yahooDate],[yahooClose]);
+  }
+  const rows=dates.map((d,i)=>[d,replace[d]??closes[i]]).filter(([d])=>d<=until&&!drop.includes(d));
+  return {ok:true,text:async()=>['observation_date,NASDAQXNDX',...rows.map(([d,v])=>`${d},${v}`)].join('\n')};
+};
+test('NASDAQ 최근 종가: 장 마감 뒤 Yahoo 값을 쓰고, 장중 값은 쓰지 않는다',async()=>{
+  const evening=await nasdaq.live(null,new Date('2026-03-09T22:45:00Z'),nasdaqFetch({until:'2026-03-06',yahooDate:'2026-03-09',yahooClose:24100.004}));
+  assert.deepEqual(evening.latest,{date:'2026-03-09',close:24100});
+  assert.equal(evening.sourceName,'Nasdaq, Inc. · FRED · Yahoo Finance');
+  const corrected=await nasdaq.live(evening,new Date('2026-03-09T23:30:00Z'),nasdaqFetch({until:'2026-03-06',yahooDate:'2026-03-09',yahooClose:24100.5}));
+  assert.deepEqual(corrected.latest,{date:'2026-03-09',close:24100.5},'같은 날짜면 새 Yahoo 값이 지난 기록보다 우선');
+  const intraday=await nasdaq.live(null,new Date('2026-03-09T15:00:00Z'),nasdaqFetch({until:'2026-03-06',yahooDate:'2026-03-09',yahooClose:24100}));
+  assert.equal(intraday.latest.date,'2026-03-06','장중 Yahoo 값은 종가가 아님');
+});
+test('NASDAQ 최근 종가: FRED가 같은 날짜를 올리면 대조하고, 다르면 기록하지 않는다',async()=>{
+  const evening=await nasdaq.live(null,new Date('2026-03-09T22:45:00Z'),nasdaqFetch({until:'2026-03-06',yahooDate:'2026-03-09',yahooClose:24000.05}));
+  const morning=await nasdaq.live(evening,new Date('2026-03-10T13:10:00Z'),nasdaqFetch({until:'2026-03-09',yahooDate:'2026-03-09',yahooClose:24000.05}));
+  assert.deepEqual(morning.latest,{date:'2026-03-09',close:24000},'FRED 값을 쓴다');
+  await assert.rejects(nasdaq.live(null,new Date('2026-03-10T13:10:00Z'),nasdaqFetch({until:'2026-03-09',yahooDate:'2026-03-09',yahooClose:24100})),/yahoo-fred-mismatch-2026-03-09/);
+  // Yahoo가 실패해도 지난번 기록한 Yahoo 최근 종가를 FRED와 대조한다.
+  await assert.rejects(nasdaq.live({...evening,latest:{date:'2026-03-09',close:25000}},new Date('2026-03-10T13:10:00Z'),nasdaqFetch({until:'2026-03-09',yahooFail:true})),/yahoo-fred-mismatch/);
+});
+test('NASDAQ 최근 종가: Yahoo가 실패하면 지난 기록을 유지하고 FRED만으로 갱신한다',async()=>{
+  const evening=await nasdaq.live(null,new Date('2026-03-09T22:45:00Z'),nasdaqFetch({until:'2026-03-06',yahooDate:'2026-03-09',yahooClose:24000}));
+  const failed=await nasdaq.live(evening,new Date('2026-03-10T13:10:00Z'),nasdaqFetch({until:'2026-03-06',yahooFail:true}));
+  assert.equal(failed,null,'최신일이 뒤로 가지 않고 내용도 그대로');
+  const first=await nasdaq.live(null,new Date('2026-03-10T13:10:00Z'),nasdaqFetch({until:'2026-03-06',yahooFail:true}));
+  assert.equal(first.latest.date,'2026-03-06');
+});
+test('NASDAQ 최근 종가: Yahoo가 월말 세션을 넘겼는데 FRED에 월말이 아직 없으면 FRED만으로 기록하고 월말은 보류한다',async()=>{
+  const ahead=await nasdaq.live(null,new Date('2026-03-02T22:45:00Z'),nasdaqFetch({until:'2026-02-25',yahooDate:'2026-03-02',yahooClose:24000}));
+  assert.equal(ahead.latest.date,'2026-02-25');assert.equal(ahead.monthEnd.at(-1).ym,'2026-01');
+  // 월말 당일 저녁 Yahoo 값은 그달 월말로 쓰고, FRED가 그 뒤에 같은 값을 올리면 그대로 유지된다.
+  const close=await nasdaq.live(null,new Date('2026-02-27T22:45:00Z'),nasdaqFetch({until:'2026-02-26',yahooDate:'2026-02-27',yahooClose:24000}));
+  assert.deepEqual(close.monthEnd.at(-1),{ym:'2026-02',date:'2026-02-27',close:24000});
+  // FRED에 뒤 날짜가 있는데 월말 세션만 빠졌으면 Yahoo와 관계없이 거부한다.
+  await assert.rejects(nasdaq.live(null,new Date('2026-03-09T22:45:00Z'),nasdaqFetch({until:'2026-03-06',drop:['2026-02-27'],yahooDate:'2026-03-09',yahooClose:24000})),/incomplete-month-2026-02/);
+});
+test('NASDAQ 최근 종가: Yahoo 연말 값이 공표 수익률과 다르면 FRED로 조용히 바꾸지 않고 거부한다',async()=>{
+  const wrong=closes[dates.indexOf('2025-12-31')]*1.01;
+  await assert.rejects(nasdaq.live(null,new Date('2025-12-31T22:45:00Z'),nasdaqFetch({until:'2025-12-30',yahooDate:'2025-12-31',yahooClose:wrong})),/official-mismatch-2025/);
+  const right=await nasdaq.live(null,new Date('2025-12-31T22:45:00Z'),nasdaqFetch({until:'2025-12-30',yahooDate:'2025-12-31',yahooClose:closes[dates.indexOf('2025-12-31')]}));
+  assert.equal(right.yearEnd.at(-1).date,'2025-12-31');
 });

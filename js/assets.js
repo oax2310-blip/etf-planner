@@ -300,7 +300,7 @@ function allocIndexHtml(index, mine){
   const zero=bar.zero===null?"":`<i class="alloc-index-zero" style="left:${bar.zero.toFixed(3)}%"></i>`;
   // 버튼 이름과 눌림 상태는 별개다. 정확한 현재 값은 바깥 설명에서 읽고 토글 때 갱신한다.
   const description=enabled?`<span id="allocIndexValue" class="sr-only" role="status" aria-atomic="true">${escA(display.description)}</span>`:"";
-  const source=index.key==="nasdaq"?"지수: Nasdaq, Inc.(FRED) · 환율: Yahoo Finance":"시세·환율: Yahoo Finance";
+  const source=index.key==="nasdaq"?"지수: Nasdaq, Inc.(FRED·Yahoo Finance) · 환율: Yahoo Finance":"시세·환율: Yahoo Finance";
   return `<${tag} class="alloc-index-pill"${control} title="${source}"><span class="alloc-index-name">${escA(display.name)}</span><span class="alloc-index-track" aria-hidden="true">${pieces}${zero}</span><span class="alloc-index-numbers">${reserve}<b class="alloc-index-value ${display.style}"${enabled?' aria-hidden="true"':""}${display.text===display.full?"":` title="${escA(display.full)}"`}>${escA(display.text)}</b></span></${tag}>${description}`;
 }
 function bindAllocIndex(view,index){

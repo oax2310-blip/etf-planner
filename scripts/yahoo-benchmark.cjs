@@ -1,5 +1,5 @@
-// Yahoo Finance 일별 시세 읽기(collect-usdkrw.cjs). 이 모듈은 파일을 쓰지 않으며 허용한 종목만 받는다.
-const symbols=Object.freeze({'KRW=X':'KRW'});
+// Yahoo Finance 일별 시세 읽기(collect-usdkrw.cjs 환율, collect-nasdaq.cjs 최근 종가). 이 모듈은 파일을 쓰지 않으며 허용한 종목만 받는다.
+const symbols=Object.freeze({'KRW=X':'KRW','^XNDX':'USD'});
 const dayIn=(epoch,zone)=>new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(epoch));
 async function readYahoo(symbol,now,fetcher=fetch){
   if(!Object.hasOwn(symbols,symbol))throw Error('unknown-yahoo-series');

@@ -1,8 +1,10 @@
 name: NASDAQ-100 Total Return 종가 자료 갱신
-# 월별 손익·자산 배분의 NASDAQ 비교용 연말·월말과 최근 종가를 공개 자료로 기록한다(scripts/collect-nasdaq.cjs, FRED NASDAQXNDX). Secrets·개인 기록을 쓰지 않는다.
+# 월별 손익·자산 배분의 NASDAQ 비교용 연말·월말과 최근 종가를 공개 자료로 기록한다(scripts/collect-nasdaq.cjs, FRED NASDAQXNDX·Yahoo ^XNDX 최근 종가). Secrets·개인 기록을 쓰지 않는다.
 on:
   schedule:
-    # 화~토 UTC 13:10(한국시간 22:10). FRED는 보통 다음 날 값을 올리므로 전 거래일 종가를 받는다.
+    # 월~금 UTC 22:45(뉴욕 장 마감 뒤, 한국시간 다음날 07:45): Yahoo ^XNDX 최근 종가로 S&P 500·금과 같은 날 종가를 기록한다.
+    - cron: '45 22 * * 1-5'
+    # 화~토 UTC 13:10(한국시간 22:10): FRED가 올린 전 거래일 종가로 최근 종가를 대조하고 월말을 확정한다.
     # 월말 세션 값이 아직 없으면 그달은 다음 실행에서 확정한다. 공개 JSON이 달라질 때만 커밋한다.
     - cron: '10 13 * * 2-6'
   push:
@@ -11,6 +13,7 @@ on:
       - scripts/collect-nasdaq.cjs
       - scripts/collect-benchmark-series.cjs
       - scripts/fed-benchmark.cjs
+      - scripts/yahoo-benchmark.cjs
       - scripts/nasdaq-month-end.cjs
       - scripts/month-close.cjs
       - .github/workflows/nasdaq-tr.yml
@@ -20,6 +23,7 @@ on:
       - scripts/collect-nasdaq.cjs
       - scripts/collect-benchmark-series.cjs
       - scripts/fed-benchmark.cjs
+      - scripts/yahoo-benchmark.cjs
       - scripts/nasdaq-month-end.cjs
       - scripts/month-close.cjs
       - tests/benchmark-collect.test.cjs
