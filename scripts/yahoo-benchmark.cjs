@@ -1,4 +1,4 @@
-// Yahoo Finance 자료 제공 범위 진단 전용. 이 모듈은 파일을 쓰거나 시세를 출력하지 않는다.
+// Yahoo Finance 일별 시세 읽기(collect-usdkrw.cjs). 이 모듈은 파일을 쓰지 않으며 허용한 종목만 받는다.
 const symbols=Object.freeze({'KRW=X':'KRW'});
 const dayIn=(epoch,zone)=>new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(epoch));
 async function readYahoo(symbol,now,fetcher=fetch){

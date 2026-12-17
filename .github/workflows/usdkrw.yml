@@ -1,30 +1,83 @@
-name: 원·달러 종가 자료 검증
-# 공개 재게시 권한이 확인된 공급원이 생기기 전에는 예약·게시하지 않는다.
+name: 원·달러 환율 자료 갱신
+# 월별 손익·자산 배분 지수 비교의 원화 환산용 원·달러 일별 종가를 공개 자료로 기록한다(scripts/collect-usdkrw.cjs, Yahoo Finance KRW=X, FRED DEXKOUS 교차 확인). Secrets·개인 기록을 쓰지 않는다.
 on:
+  schedule:
+    # 월~금 UTC 21:30: 뉴욕 장 마감 뒤 그날 환율을 넣어, 22:40·22:50에 기록되는 S&P 500·금 최근 종가가 같은 날 환율로 환산되게 한다.
+    - cron: '30 21 * * 1-5'
+    # 화~토 UTC 00:50: 런던 날짜가 끝난 전날 일봉 마감 값으로 정정한다. 공개 JSON이 달라질 때만 커밋한다.
+    - cron: '50 0 * * 2-6'
+  push:
+    branches: [main]
+    paths:
+      - scripts/collect-usdkrw.cjs
+      - scripts/collect-benchmark-series.cjs
+      - scripts/fed-benchmark.cjs
+      - scripts/yahoo-benchmark.cjs
+      - .github/workflows/usdkrw.yml
+  # PR에서는 실제 수집과 공표치 확인만 하고 기록하지 않는다(읽기 권한).
   pull_request:
     paths:
       - scripts/collect-usdkrw.cjs
       - scripts/collect-benchmark-series.cjs
-      - scripts/yahoo-benchmark.cjs
       - scripts/fed-benchmark.cjs
-      - scripts/month-close.cjs
-      - scripts/nasdaq-month-end.cjs
+      - scripts/yahoo-benchmark.cjs
       - tests/benchmark-collect.test.cjs
       - .github/workflows/usdkrw.yml
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: public-usdkrw-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: false
 jobs:
   check:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 (태그 이동에 영향받지 않게 커밋 고정)
         with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+          persist-credentials: false # PR 시험은 기록하지 않으므로 토큰을 남기지 않는다
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
-      - name: 오프라인 수집 계약 확인
-        run: node --test tests/benchmark-collect.test.cjs
+      - name: 수집 계약 확인
+        run: node --test --experimental-test-isolation=none tests/benchmark-collect.test.cjs
       - name: 수집 시험(기록 없음)
         run: node scripts/collect-usdkrw.cjs --dry-run
+  collect:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 (태그 이동에 영향받지 않게 커밋 고정)
+        with:
+          ref: main
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: 원·달러 환율 수집
+        run: node scripts/collect-usdkrw.cjs
+      - name: 계산·자료 계약 확인
+        run: node --test --experimental-test-isolation=none tests/ledger-benchmark.test.cjs tests/benchmark-collect.test.cjs
+      - name: 공개 환율 자료만 기록
+        id: commit
+        run: |
+          if [ -n "$(git status --porcelain -- data/usdkrw.json)" ]; then
+            git config user.name github-actions[bot]
+            git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+            git add data/usdkrw.json
+            git commit -m '원·달러 환율 자료 갱신'
+            git pull --rebase origin main
+            git push origin HEAD:main
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      # GITHUB_TOKEN push는 Pages 빌드를 시작하지 않으므로 공식 Pages API로 요청.
+      - name: GitHub Pages 자료 반영 요청
+        if: steps.commit.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"

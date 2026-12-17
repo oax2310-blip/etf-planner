@@ -1,16 +1,23 @@
-// USD/KRW 종가만 검증 대상이다. FRED 뉴욕 정오 관측값은 교차 검증용이며 종가나 공개 자료에 사용하지 않는다.
+// 원·달러 일별 종가(Yahoo Finance KRW=X, 런던 날짜 기준 일봉)를 data/usdkrw.json의 daily·latest에 기록한다.
+// 월별 손익·자산 배분의 지수 원화 환산(js/ledger-benchmark.js benchmarkKrwReturn)이 읽는다.
+// FRED DEXKOUS(뉴욕 정오 매입률)는 교차 확인에만 쓰며 기록하지 않는다: 최근 공통일과 각 해 12월 마지막 공통일이 ±5% 안이어야 한다
+// (관측 시각 차이를 허용하되 잘못된 통화·단위는 거부).
+// 오늘 일봉은 UTC 21시(뉴욕 장 마감 뒤) 이후에만 그날 환율로 넣고, 다음 날 실행에서 마감 값으로 정정한다. 그 전에는 장중이라 제외한다.
+// 이렇게 해야 같은 저녁 기록되는 S&P 500·금 최근 종가가 같은 날 환율로 원화 환산된다.
+// 한 번 게시한 날짜가 새 응답에서 빠지거나 최신일이 뒤로 가면 기록하지 않는다. 같은 날짜의 값 정정은 허용한다.
+// 개인 기록·토큰·Secrets를 읽지 않는다. 사용: node scripts/collect-usdkrw.cjs [--dry-run]
 // https://fred.stlouisfed.org/series/DEXKOUS (checked 2026-12-17)
 const {join}=require('node:path');
-const {collect,runDry}=require('./collect-benchmark-series.cjs');
+const {run}=require('./collect-benchmark-series.cjs');
 const {readYahoo,dayIn}=require('./yahoo-benchmark.cjs');
 const {readFred}=require('./fed-benchmark.cjs');
 const META={index:'USD/KRW',symbol:'KRW=X',currency:'KRW'};
+const FIRST_YEAR=2020; // 2021년 비교의 시작 환율(2020년 12월 말)이 필요하다.
+const DAY=86400000;
 async function verify(summary,points,{fetchReference}){
   if(typeof fetchReference!=='function')throw Error('missing-fx-reference');
   const rows=await readFred('DEXKOUS',fetchReference);
   const reference=new Map(rows.filter(p=>p.close!==null).map(p=>[p.date,p.close]));
-  // Check the latest common date and each year's last common December date.
-  // 5% accommodates different observation times; a wrong currency/scale is still rejected.
   const common=points.filter(p=>reference.has(p.date));
   if(!common.length)throw Error('no-fx-verification');
   const anchors=new Map([[common.at(-1).date,common.at(-1)]]);
@@ -25,22 +32,44 @@ async function verify(summary,points,{fetchReference}){
     return {date,verified:true};
   });
 }
-const next=(previous,now,source=null)=>collect(META,verify,previous,now,source,{includeDaily:true});
-// 공급 범위의 진단이며 FX 월말 종가라고 확정하지 않는다. Yahoo의 현지 날짜 당일 행은 장중일 수 있어 제외한다.
-async function diagnostic(previous,now,fetcher=fetch){
-  const raw=await readYahoo(META.symbol,now,fetcher), today=dayIn(now.getTime(),raw.zone), points=raw.points.filter(p=>p.date<today);
+const iso=date=>typeof date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(date)&&new Date(`${date}T00:00:00Z`).toJSON()?.slice(0,10)===date;
+// source = {sourceName, sourceUrl, read(now) → {symbol,currency,zone,points:[{date,close}]}, fetchReference}
+async function next(previous,now,source=null){
+  if(!source)throw Error('missing-source-adapter');
+  const {read,sourceName,sourceUrl}=source;
+  if(typeof read!=='function'||typeof sourceName!=='string'||!sourceName||typeof sourceUrl!=='string'||!sourceUrl.startsWith('https://'))
+    throw Error('invalid-source-adapter');
+  const raw=await read(now);
+  if(raw?.symbol!==META.symbol||raw.currency!==META.currency||typeof raw.zone!=='string')throw Error('unexpected-series');
+  const today=dayIn(now.getTime(),raw.zone), afterUsClose=now.getUTCHours()>=21, seen=new Set(), points=[];
+  for(const p of raw.points??[]){
+    if(!iso(p?.date)||!Number.isFinite(p.close)||p.close<=0||seen.has(p.date))throw Error('invalid-close');
+    seen.add(p.date);
+    if(p.date<today||p.date===today&&afterUsClose)points.push({date:p.date,close:Math.round(p.close*100)/100});
+  }
+  points.sort((a,b)=>a.date.localeCompare(b.date));
   const latest=points.at(-1);
   if(!latest)throw Error('missing-latest');
-  const minDate='2020-12-01', base=points[0]?.date;
-  if(!base||base<minDate||base>'2020-12-07')throw Error('missing-base');
-  const yearEnd=[];
-  for(let year=2020;year<Number(today.slice(0,4));year++){
+  if(Date.parse(today)-Date.parse(latest.date)>7*DAY)throw Error('stale-source');
+  // 2021년 비교의 시작점(2020년 12월 말)과 지난해까지 각 해 12월 말(24일 이후) 환율이 있어야 한다.
+  const thisYear=Number(today.slice(0,4)), yearEnd=[];
+  for(let year=FIRST_YEAR;year<thisYear;year++){
     const point=points.findLast(p=>p.date.startsWith(`${year}-12-`));
-    if(!point||Number(point.date.slice(-2))<24)throw Error(`incomplete-year-${year}`);
+    if(!point||Number(point.date.slice(8))<24)throw Error(`incomplete-year-${year}`);
     yearEnd.push({year,...point});
   }
-  return {latest,verified:await verify({yearEnd},points,{fetchReference:fetcher})};
+  const old=previous&&typeof previous==='object'?previous:null;
+  if(old?.latest?.date>latest.date)throw Error('latest-date-regressed');
+  const daily=Object.fromEntries(points.filter(p=>p.date>=`${FIRST_YEAR}-12-01`).map(p=>[p.date,p.close]));
+  if(Object.keys(old?.daily||{}).some(date=>!(date in daily)))throw Error('missing-published-daily-point');
+  const verified=await verify({yearEnd},points,source);
+  const file={schemaVersion:1,...META,sourceName,sourceUrl,fetchedAt:now.toISOString(),verified,daily,latest};
+  return old&&JSON.stringify({...old,fetchedAt:undefined})===JSON.stringify({...file,fetchedAt:undefined})?null:file;
 }
-module.exports={next,verify,diagnostic};
-if(require.main===module)runDry(diagnostic,join(__dirname,'../data/usdkrw.json'),process.argv.slice(2),new Date())
-  .catch(e=>{console.error(`원·달러 자료 미변경: ${e.message}`);process.exitCode=1;});
+const live=(previous,now,fetcher=fetch)=>next(previous,now,{
+  sourceName:'Yahoo Finance',sourceUrl:'https://finance.yahoo.com/quote/KRW%3DX/history/',
+  read:t=>readYahoo(META.symbol,t,fetcher),fetchReference:fetcher
+});
+module.exports={next,verify,live};
+if(require.main===module)run(live,join(__dirname,'../data/usdkrw.json'),process.argv.slice(2),new Date())
+  .catch(e=>{console.error(`원·달러 환율 수집을 완료하지 못했습니다(${e.message}). 기존 자료는 그대로 둡니다.`);process.exitCode=1;});

@@ -1932,6 +1932,22 @@ test('당일 환율 결측은 직전 거래일로 보완하되 종료일까지 �
   assert.equal(dailyRawApi.benchmarkKrwReturn(10,'2025-12-31','2026-11-30',fx),null);
 });
 
+test('최근 종가 비교는 환율 자료가 그날까지 왔을 때만 원화로 환산하고, 월말·연말은 직전 거래일 보완을 유지한다',()=>{
+  const sp=dailyRawApi.cleanSp500Data(dailyRaw('^SP500TR',{date:'2026-12-11',close:110},100));
+  const upTo=last=>krwFixture({'2025-12-31':1200,'2026-11-30':1200,...(last?{[last]:1260}:{})});
+  // 환율 수집이 전날(12/10)까지만 왔으면 전날 환율로 계산하지 않는다.
+  assert.deepEqual(dailyRawApi.benchmarkDailyReturns(sp,'sp500',upTo('2026-12-10')),{monthly:null,ytd:null,date:'2026-12-11'});
+  assert.equal(dailyRawApi.allocBenchmarkComparison(sp,null,3,'2026-12',null,upTo('2026-12-10')),null);
+  // 그날 환율이 오면 반영한다(+10% × 환율 +5%).
+  closeTo(dailyRawApi.benchmarkDailyReturns(sp,'sp500',upTo('2026-12-11')).monthly,(1.1*1.05-1)*100);
+  // 환율 자료가 그날 뒤까지 있으면 그날 일봉이 빠져도 직전 거래일(7일 이내)을 쓴다.
+  const gap=krwFixture({'2025-12-31':1200,'2026-11-30':1200,'2026-12-10':1260,'2026-12-14':1300});
+  closeTo(dailyRawApi.benchmarkDailyReturns(sp,'sp500',gap).monthly,(1.1*1.05-1)*100);
+  // 월말 비교 경로(exactEnd 아님)는 끝 날짜 뒤 자료가 없어도 직전 거래일 보완을 유지한다.
+  assert.equal(dailyRawApi.benchmarkKrwReturn(10,'2025-12-31','2026-01-07',krwFixture({'2025-12-31':1300})),10);
+  assert.equal(dailyRawApi.benchmarkKrwReturn(10,'2025-12-31','2026-01-07',krwFixture({'2025-12-31':1300}),true),null);
+});
+
 test('NASDAQ·S&P 500 최신일이 다르면 지수마다 자기 날짜의 환율을 적용한다',()=>{
   const nas=dailyRawApi.cleanNasdaqData({...nasdaqRaw,latest:{date:'2027-02-15',close:132}});
   const sp=cRaw.cleanSp500Data({...nasdaqRaw,symbol:'^SP500TR',latest:{date:'2027-02-16',close:115}});

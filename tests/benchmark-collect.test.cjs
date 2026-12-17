@@ -16,16 +16,18 @@ const dates=['2020-12-31','2021-12-31','2022-12-30','2023-12-29','2024-12-31','2
 const annual=[27.51,-32.38,55.13,25.88,21.02];
 const closes=[10000]; for(const rate of annual)closes.push(closes.at(-1)*(1+rate/100));
 closes.push(22000,23000,24000,25000);
-const pairs=dates.map((d,i)=>[d,closes[i]]).concat(historicalMonths.map(d=>[d,18000])).sort(([a],[b])=>a.localeCompare(b));
+// 최근 두 달은 일별 행을 더 둔다(공급원이 7일 넘게 끊기면 stale-source로 거부하므로 실제처럼 촘촘해야 한다).
+const recentDays=['2026-02-20','2026-02-23','2026-02-24','2026-02-25','2026-02-26','2026-03-02','2026-03-03','2026-03-04','2026-03-05','2026-03-06'];
+const pairs=dates.map((d,i)=>[d,closes[i]]).concat(historicalMonths.map(d=>[d,18000]),recentDays.map(d=>[d,23500])).sort(([a],[b])=>a.localeCompare(b));
 dates.splice(0,dates.length,...pairs.map(([d])=>d));
 closes.splice(0,closes.length,...pairs.map(([,v])=>v));
 const source=(symbol,currency,points)=>({sourceName:'test fixture',sourceUrl:'https://example.invalid/fixture',zone:'America/New_York',
   closeHour:17,read:async()=>({symbol,currency,points})});
 const ns=(filter=()=>true,values=closes,symbol='^XNDX',extra=[])=>source(symbol,'USD',dates.flatMap((date,i)=>
   filter(date)?[{date,close:values[i]}]:[]).concat(extra));
-const rates=(reference=1340)=>({...source('KRW=X','KRW',dates.map(date=>({date,close:1350}))),
-  monthEndSession:(y,m)=>dates.findLast(date=>m<3||y!==2026?date.startsWith(`${y}-${String(m).padStart(2,'0')}-`):false)??'2026-03-31',
-  fetchReference:async()=>({ok:true,text:async()=>['observation_date,DEXKOUS',...dates.map(d=>d+','+reference)].join('\n')})
+const rates=(reference=1340,rows=dates)=>({sourceName:'test fixture',sourceUrl:'https://example.invalid/fixture',
+  read:async()=>({symbol:'KRW=X',currency:'KRW',zone:'Europe/London',points:rows.map(date=>({date,close:1350.123}))}),
+  fetchReference:async()=>({ok:true,text:async()=>['observation_date,DEXKOUS',...rows.map(d=>d+','+reference)].join('\n')})
 });
 test('NASDAQ verifies official years, excludes the in-progress latest close, and writes shape used by browser',async()=>{
   const file=await nasdaq.next(null,now,ns());
@@ -53,15 +55,17 @@ test('FX retains daily closes from the primary source and rejects a wrong scale 
   const file=await fx.next(null,now,rates());
   assert.equal(file.symbol,'KRW=X');
   assert.equal(file.currency,'KRW');
-  assert.equal(file.daily['2020-12-31'],1350);
-  assert.equal(file.daily['2026-03-09'],1350);
-  assert.equal(file.daily['2026-03-10'],undefined);
+  assert.equal(file.daily['2020-12-31'],1350.12,'소수 둘째 자리');
+  assert.equal(file.daily['2026-03-09'],1350.12);
+  assert.equal(file.daily['2026-03-10'],undefined,'UTC 21시 전 오늘 일봉은 장중이라 제외');
+  assert.deepEqual(file.latest,{date:'2026-03-09',close:1350.12});
+  assert.equal(await fx.next(file,new Date(+now+60000),rates()),null,'같은 내용이면 다시 쓰지 않음');
   assert.deepEqual(file.verified.find(row=>row.date==='2026-03-09'),{date:'2026-03-09',verified:true});
   await assert.rejects(fx.next(null,now,rates(13)),/fx-reference-mismatch/);
-  await assert.rejects(fx.next({...file,daily:{...file.daily,'2026-03-06':1350}},now,rates()),/missing-published-daily-point/);
+  await assert.rejects(fx.next({...file,daily:{...file.daily,'2026-03-07':1350}},now,rates()),/missing-published-daily-point/);
 });
 test('NASDAQ requires the actual final session: substitutes and wholly missing months both fail',async()=>{
-  const replace=(expected,earlier)=>ns(date=>date!==expected,closes,'^XNDX',[{date:earlier,close:23000}]);
+  const replace=(expected,earlier)=>ns(date=>date!==expected&&date!==earlier,closes,'^XNDX',[{date:earlier,close:23000}]);
   await assert.rejects(nasdaq.next(null,now,replace('2026-02-27','2026-02-26')),/incomplete-month-2026-02/);
   await assert.rejects(nasdaq.next(null,now,replace('2025-12-31','2025-12-30')),/incomplete-month-2025-12/);
   await assert.rejects(nasdaq.next(null,now,ns(d=>!d.startsWith('2026-02'))),/incomplete-month-2026-02/);
@@ -74,29 +78,70 @@ test('NASDAQ uses the real holiday and weekend month-end, and fails closed outsi
   assert.equal(file.yearEnd.find(row=>row.year===2021).date,'2021-12-31','토요일 새해라고 연말 금요일을 휴장으로 보지 않음');
   await assert.rejects(nasdaq.next(null,new Date('2028-01-05T00:00Z'),ns()),/nasdaq-calendar-unverified/);
 });
-test('마지막 세션 마감 전에는 이번 달 보류, 마감 후나 뒤이은 휴일에는 누락 종가를 거부',async()=>{
+test('마지막 세션 값이 아직 안 왔으면 그달을 보류하고, 뒤 날짜 값이 왔는데 세션 값이 없으면 거부',async()=>{
   const missing=ns(d=>d!=='2026-02-27');
-  assert.equal((await nasdaq.next(null,new Date('2026-02-27T20:00:00Z'),missing)).monthEnd.at(-1).ym,'2026-01');
-  for(const stamp of ['2026-02-27T22:01:00Z','2026-02-28T20:00:00Z'])
-    await assert.rejects(nasdaq.next(null,new Date(stamp),missing),/incomplete-month-2026-02/);
+  // 장 마감 전, 마감 뒤, 뒤이은 주말: FRED가 2/27 값을 아직 올리지 않았다. 2/26을 월말로 쓰지 않고 2월을 보류한다.
+  for(const stamp of ['2026-02-27T20:00:00Z','2026-02-27T22:01:00Z','2026-02-28T20:00:00Z']){
+    const file=await nasdaq.next(null,new Date(stamp),missing);
+    assert.equal(file.monthEnd.at(-1).ym,'2026-01',stamp);
+    assert.equal(file.latest.date,'2026-02-26');
+  }
+  // 3/2 값이 이미 왔는데 2/27이 없으면 빠진 것이다.
+  await assert.rejects(nasdaq.next(null,new Date('2026-03-03T20:00:00Z'),missing),/incomplete-month-2026-02/);
   const feb=await nasdaq.next(null,new Date('2026-02-27T22:01:00Z'),ns());
   assert.equal(feb.monthEnd.at(-1).date,'2026-02-27');
+  // 해가 바뀐 직후 12월 마지막 세션 값이 아직 없으면 지난해 연말을 보류한다.
+  const dec=ns(d=>d<'2025-12-31'||d>'2026-01-30',closes,'^XNDX',[{date:'2025-12-30',close:23000}]);
+  const jan=await nasdaq.next(null,new Date('2026-01-02T20:00:00Z'),dec);
+  assert.equal(jan.yearEnd.at(-1).year,2024);assert.equal(jan.monthEnd.at(-1).ym,'2025-11');
 });
-test('unapproved endpoints and publication are offline by default; PR jobs only read',async()=>{
-  for(const [workflow,script,out,collector] of [['nasdaq-tr','nasdaq','nasdaq100-tr',nasdaq],['usdkrw','usdkrw','usdkrw',fx]]){
-    await assert.rejects(collector.next(null,now),/missing-source-adapter/);
-    const {spawnSync}=require('node:child_process');
-    const cli=`scripts/collect-${script}.cjs`;
-    const r=spawnSync(process.execPath,[cli],{encoding:'utf8'});
-    assert.equal(r.status,1);assert.match(r.stderr,/publication-disabled/);
+test('공급원이 7일 넘게 새 값을 주지 않으면 기록하지 않는다',async()=>{
+  await assert.rejects(nasdaq.next(null,new Date('2026-03-20T20:00:00Z'),ns()),/stale-source/);
+  await assert.rejects(fx.next(null,new Date('2026-03-20T20:00:00Z'),rates()),/stale-source/);
+});
+test('환율은 UTC 21시(뉴욕 장 마감) 뒤에만 오늘 일봉을 넣고 다음 실행에서 정정할 수 있다',async()=>{
+  const evening=await fx.next(null,new Date('2026-03-10T21:30:00Z'),rates());
+  assert.equal(evening.latest.date,'2026-03-10');
+  const fixed={...rates(),read:async()=>({symbol:'KRW=X',currency:'KRW',zone:'Europe/London',points:dates.map(date=>({date,close:date==='2026-03-10'?1360:1350}))})};
+  const next=await fx.next(evening,new Date('2026-03-11T00:50:00Z'),fixed);
+  assert.equal(next.daily['2026-03-10'],1360,'같은 날짜 값 정정 허용');
+  await assert.rejects(fx.next(evening,new Date('2026-03-10T22:00:00Z'),rates(1340,dates.filter(d=>d!=='2026-03-10'))),/latest-date-regressed/);
+});
+test('환율은 2020년 12월 말과 지난해까지 각 해 12월 말 값이 있어야 한다',async()=>{
+  await assert.rejects(fx.next(null,now,rates(1340,dates.filter(d=>d!=='2020-12-31'))),/incomplete-year-2020/);
+  await assert.rejects(fx.next(null,now,rates(1340,dates.filter(d=>d!=='2024-12-31'))),/incomplete-year-2024|missing-fred-year-2024/);
+  const early=[...dates.filter(d=>d!=='2024-12-31'),'2024-12-02'].sort();
+  await assert.rejects(fx.next(null,now,rates(1340,early)),/incomplete-year-2024/,'12월 초 값을 연말 환율로 쓰지 않음');
+  await assert.rejects(fx.next(null,now,{...rates(),read:async()=>({symbol:'KRW=X',currency:'USD',zone:'Europe/London',points:[]})}),/unexpected-series/);
+});
+test('수집기는 --dry-run에서 쓰지 않고, 바뀐 검증 통과 자료만 쓰며, 워크플로는 PR에서 읽기만 한다',async()=>{
+  const {run}=require('../scripts/collect-benchmark-series.cjs');
+  const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bench-')),out=path.join(dir,'x.json');
+  const collector=async(previous)=>previous?null:{latest:{date:'2026-03-09'},verified:[1]};
+  const log=console.log;console.log=()=>{};
+  try{
+    await run(collector,out,['--dry-run'],now);assert.equal(fs.existsSync(out),false);
+    await run(collector,out,[],now);assert.deepEqual(JSON.parse(fs.readFileSync(out,'utf8')).latest,{date:'2026-03-09'});
+    const before=fs.statSync(out).mtimeMs;await run(collector,out,[],now);assert.equal(fs.statSync(out).mtimeMs,before);
+    await assert.rejects(run(collector,out,['--write-anything'],now),/unknown-argument/);
+    await assert.rejects(run(async()=>{throw Error('official-mismatch-2022');},out,[],now),/official-mismatch/);
+  }finally{console.log=log;fs.rmSync(dir,{recursive:true,force:true});}
+  for(const [workflow,script,out,collectorModule] of [['nasdaq-tr','nasdaq','nasdaq100-tr',nasdaq],['usdkrw','usdkrw','usdkrw',fx]]){
+    await assert.rejects(collectorModule.next(null,now),/missing-source-adapter/);
     const text=readFileSync(`.github/workflows/${workflow}.yml`,'utf8').replace(/^\s*#.*$/gm,'');
-    assert.match(text,/permissions:\n  contents: read/);
-    assert.match(text,/persist-credentials: false/);
-    assert.ok(text.includes(`node scripts/collect-${script}.cjs --dry-run`));
-    assert.doesNotMatch(text,/^  (?:collect|push|schedule|workflow_dispatch):|\b(?:write|secrets|git (?:push|add))\b/im);
+    assert.match(text,/^permissions:\n  contents: read/m,'기본 권한은 읽기');
+    const check=text.slice(text.indexOf('  check:'),text.indexOf('  collect:')), collect=text.slice(text.indexOf('  collect:'));
+    assert.match(check,/if: github.event_name == 'pull_request'/);
+    assert.match(check,/persist-credentials: false/);
+    assert.ok(check.includes(`node scripts/collect-${script}.cjs --dry-run`));
+    assert.doesNotMatch(check,/write|secrets|git (?:push|add)/);
+    assert.match(collect,/if: github.event_name != 'pull_request'/);
+    assert.match(collect,/contents: write/);
+    assert.ok(collect.includes(`git add data/${out}.json`)&&!/git add (?!data\/)/.test(collect),'공개 자료 파일만 기록');
+    assert.doesNotMatch(text,/secrets\./,'Secrets를 쓰지 않음');
     const pins=[...text.matchAll(/uses: [\w/-]+@(\S+)/g)].map(m=>m[1]);
     assert.ok(pins.length&&pins.every(pin=>/^[a-f0-9]{40}$/.test(pin)));
-    if(out==='usdkrw')assert.equal(JSON.parse(readFileSync('data/usdkrw.json','utf8')),null);
   }
 });
 
@@ -104,31 +149,34 @@ const yahoo=(symbol,currency,rows,values)=>({ok:true,json:async()=>({chart:{resu
   meta:{symbol,currency,exchangeTimezoneName:'America/New_York'},
   timestamp:rows.map(d=>Date.parse(d+'T20:00:00Z')/1000),indicators:{quote:[{close:values}]}
 }]}})});
-test('FRED NASDAQ 진단은 정확한 시계열과 실제 월말을 확인하고 휴일 결측을 건너뛴다',async()=>{
+test('FRED NASDAQ 수집은 정확한 시계열과 실제 월말을 확인하고 휴일 결측을 건너뛴다',async()=>{
   const requests=[];
   const read=(symbol='NASDAQXNDX',replace={})=>async url=>{
     requests.push(url);
     return {ok:true,text:async()=>[`observation_date,${symbol}`,...dates.map((d,i)=>d+','+(replace[d]??closes[i]))].join('\n')};
   };
-  const source=await nasdaq.diagnostic(null,now,read('NASDAQXNDX',{'2026-03-10':'.'}));
+  const source=await nasdaq.live(null,now,read('NASDAQXNDX',{'2026-03-10':'.'}));
   assert.equal(source.verified.length,5);
   assert.equal(source.latest.date,'2026-03-09');
   assert.match(requests[0],/fredgraph.csv\?id=NASDAQXNDX&cosd=2020-12-01/);
-  await assert.rejects(nasdaq.diagnostic(null,now,read('NASDAQ100')),/invalid-fred-header/);
-  await assert.rejects(nasdaq.diagnostic(null,now,read('NASDAQXNDX',{'2026-02-27':'.'})),/incomplete-month-2026-02/);
-  await assert.rejects(nasdaq.diagnostic(null,now,read('NASDAQXNDX',{'2020-12-31':'.'})),/incomplete-month-2020-12/);
+  await assert.rejects(nasdaq.live(null,now,read('NASDAQ100')),/invalid-fred-header/);
+  await assert.rejects(nasdaq.live(null,now,read('NASDAQXNDX',{'2026-02-27':'.'})),/incomplete-month-2026-02/);
+  await assert.rejects(nasdaq.live(null,now,read('NASDAQXNDX',{'2020-12-31':'.'})),/incomplete-month-2020-12/);
 });
-test('Yahoo 환율 진단은 DEXKOUS를 교차 확인만 하며 마지막 장중 환율은 쓰지 않는다',async()=>{
+test('Yahoo 환율 수집은 DEXKOUS를 교차 확인만 하며 마지막 장중 환율은 쓰지 않는다',async()=>{
   const range=['2020-12-01',...dates], requests=[];
   const read=ref=>async url=>{
     requests.push(url);
     if(url.includes('fredgraph'))return {ok:true,text:async()=>['observation_date,DEXKOUS',...range.map(d=>d+','+ref)].join('\n')};
     return yahoo('KRW=X','KRW',range,range.map((d)=>d==='2026-03-10'?10000:1350));
   };
-  const a=await fx.diagnostic(null,now,read(1340));
+  const a=await fx.live(null,now,read(1340));
   assert.deepEqual(a.latest,{date:'2026-03-09',close:1350});
   assert.equal(a.verified.length,7);
   assert.match(requests.at(-1),/fredgraph.csv\?id=DEXKOUS/);
-  assert.equal(a.daily,undefined,'진단 결과에 게시용 원본 배열이 없다');
-  await assert.rejects(fx.diagnostic(null,now,read(13)),/fx-reference-mismatch/);
+  assert.equal(a.daily['2026-03-09'],1350);
+  assert.equal(a.daily['2026-03-10'],undefined,'장중 일봉(10000)은 기록하지 않음');
+  assert.equal(a.sourceName,'Yahoo Finance');
+  assert.ok(Object.values(a.verified).every(v=>Object.keys(v).join()==='date,verified'),'FRED 값은 기록하지 않음');
+  await assert.rejects(fx.live(null,now,read(13)),/fx-reference-mismatch/);
 });

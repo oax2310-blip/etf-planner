@@ -67,8 +67,9 @@ function cleanUsdKrwData(raw){
 }
 // 각 지수의 시작·끝 종가와 같은 날의 원·달러 종가를 쓴다. 그 날짜가 없으면 그보다 앞선 가장 가까운 거래일만 사용한다.
 // 자료가 7일 넘게 끊겼으면 연휴와 오래된 자료를 구분할 수 없으므로 반영 전(null)으로 둔다.
+// exactEnd(최근 종가 비교)면 환율 자료가 끝 날짜까지 와 있을 때만 쓴다. 환율 수집이 아직 그날에 닿지 않았을 때 전날 환율로 계산하지 않는다.
 // 한쪽 환율이라도 없으면 미래 환율이나 달러 수익률로 대체하지 않는다.
-function benchmarkKrwReturn(value, start, end, fx){
+function benchmarkKrwReturn(value, start, end, fx, exactEnd=false){
   if(!Number.isFinite(value)||!benchmarkIsoDay(start)||!benchmarkIsoDay(end)||start>end||!fx?.days?.length)return null;
   const rateAt=date=>{
     let lo=0,hi=fx.days.length;
@@ -76,7 +77,7 @@ function benchmarkKrwReturn(value, start, end, fx){
     const point=fx.days[lo-1];
     return point&&Date.parse(date)-Date.parse(point[0])<=7*86400000?point[1]:undefined;
   };
-  const a=rateAt(start),b=rateAt(end);
+  const a=rateAt(start),b=exactEnd&&fx.days[fx.days.length-1][0]<end?undefined:rateAt(end);
   if(!(a>0&&b>0))return null;
   const result=value+(100+value)*(b/a-1);
   return Number.isFinite(result)?result:null;
@@ -216,7 +217,7 @@ function benchmarkDailyReturns(data,key,fx=null){
   const yearPoint=data.yearEnd?.[year-1];
   const yearStart={date:benchmarkYearDay(year-1,data),close:(key==="gold"?GOLD_ETF_YEAR_END[year-1]:undefined)??yearPoint?.close};
   const monthStart=month===1?yearStart:data.monthEnd?.[benchmarkMonthKey(year,month-1)];
-  const rate=start=>benchmarkKrwReturn(start?.close>0?sp500Ratio(latest,start):null,start?.date,latest.date,fx);
+  const rate=start=>benchmarkKrwReturn(start?.close>0?sp500Ratio(latest,start):null,start?.date,latest.date,fx,true);
   return {monthly:rate(monthStart),ytd:rate(yearStart),date:latest.date};
 }
 // 현재 월의 원화 수익률만 비교하고 연초 누적 높은 쪽을 우선한다. 월간 값이 없으면 비교 가능한 다른 지수를 쓴다.

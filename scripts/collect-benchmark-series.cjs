@@ -1,5 +1,6 @@
-// 재게시 가능한 일별 종가 수집의 공용 계약. 운영 소스는 명시적으로 연결할 때만 읽는다.
+// 월별 손익 비교용 일별 종가 수집의 공용 계약(collect-nasdaq.cjs). 공급원은 각 수집기가 고정해 연결하며 CLI·환경변수·응답이 고르지 못한다.
 // 달력은 가격 목록과 독립된 거래소 세션이어야 한다. 마지막 가격 행으로 휴장을 추정하지 않는다.
+// 사용: node scripts/collect-<이름>.cjs [--dry-run] — --dry-run은 검증만 하고 파일을 쓰지 않는다.
 const {CLOSE_HOUR}=require('./month-close.cjs');
 const dateIn=(t,zone)=>new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(t));
 const iso=date=>typeof date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(date)&&
@@ -59,9 +60,20 @@ async function collect(meta,verify,previous,now,source,{includeDaily=false,month
     .sort((a,b)=>a.date.localeCompare(b.date));
   const [year,month]=today.split('-').map(Number), last=calendar(year,month);
   if(!iso(last)||last.slice(0,7)!==today.slice(0,7))throw Error('unverified-current-session');
+  const newest=points.at(-1);
+  if(!newest)throw Error('missing-latest');
+  // 공급원이 7일 넘게 새 값을 주지 않으면 연휴와 끊김을 구분할 수 없으므로 기존 자료를 그대로 둔다.
+  if(Date.parse(today)-Date.parse(newest.date)>7*86400000)throw Error('stale-source');
   // 마지막 정규 세션의 종가가 나올 시간이라면 값이 빠졌을 때도 확정 후보로 검사하고 거부한다.
-  const cutoff=today>last||today===last&&hour>=closeHour
+  let cutoff=today>last||today===last&&hour>=closeHour
     ? new Date(Date.UTC(year,month,1)).toISOString().slice(0,10):today;
+  // 발표가 늦는 공급원(FRED는 보통 다음 날)은 받은 마지막 값보다 뒤인 월말 세션을 아직 확정하지 않고 다음 실행에서 확인한다.
+  // 그 세션보다 뒤 날짜의 값이 이미 왔는데 세션 값이 없으면 summarize가 거부한다(앞날로 대체하지 않음).
+  for(;;){
+    const cy=Number(cutoff.slice(0,4)), cm=Number(cutoff.slice(5,7)), py=cm===1?cy-1:cy, pm=cm===1?12:cm-1;
+    if(!(calendar(py,pm)>newest.date))break;
+    cutoff=`${py}-${String(pm).padStart(2,'0')}-01`;
+  }
   const summary=summarize(points,cutoff,calendar);
   checkDates(previous,summary);
   const verified=await verify(summary,points,source);
@@ -72,12 +84,14 @@ async function collect(meta,verify,previous,now,source,{includeDaily=false,month
   }
   return JSON.stringify({...previous,fetchedAt:undefined})===JSON.stringify({...file,fetchedAt:undefined})?null:file;
 }
-async function runDry(collector,out,argv,now){
-  if(argv.length!==1||argv[0]!=='--dry-run')throw Error('publication-disabled');
-  const fs=require('node:fs');
+// 검증을 통과하고 내용이 바뀐 경우에만 파일을 쓴다. 실패하면 예외로 끝나 기존 파일을 그대로 둔다.
+async function run(collector,out,argv,now){
+  if(argv.some(arg=>arg!=='--dry-run'))throw Error('unknown-argument');
+  const dry=argv.includes('--dry-run'), fs=require('node:fs');
   let previous=null;
   try{previous=JSON.parse(fs.readFileSync(out,'utf8'));}catch(e){if(e.code!=='ENOENT')throw e;}
   const file=await collector(previous,now);
-  console.log(JSON.stringify({dryRun:true,checked:!!file,latestDate:file?.latest?.date,verifiedPeriods:file?.verified?.length??0}));
+  console.log(JSON.stringify({dryRun:dry,changed:!!file,latestDate:(file??previous)?.latest?.date??null,verified:file?.verified?.length??0}));
+  if(file&&!dry)fs.writeFileSync(out,`${JSON.stringify(file,null,2)}\n`);
 }
-module.exports={collect,runDry,summarize,checkDates};
+module.exports={collect,run,summarize,checkDates};
