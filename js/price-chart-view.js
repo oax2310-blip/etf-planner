@@ -224,7 +224,7 @@ const purchaseChartView = (()=>{
       marker=chartPrice(quote,history,unit);
       const avgPrice=averagePrice(marker?.current,sum),avgWon=avgPrice*(currency==="USD"?fx:1);
       average=positive(avgWon)?avgPrice:null;
-      avgName.textContent=average===null?"평단 정보없음":`${mixed?"환산":"계좌"} 평단 ${wonText(avgWon)}원`;
+      avgName.textContent=average===null?"평단 정보없음":`${mixed?"":"계좌 "}평단 ${wonText(avgWon)}원`;
       const saved=state.ranges[unit];
       // 범위의 오른쪽이 최신 봉이면 시세가 추가되어도 최신 봉을 계속 보인다.
       const count=saved?.count??periods[unit],start=!saved||saved.start+saved.count===saved.total?bars.length-count:saved.start;
