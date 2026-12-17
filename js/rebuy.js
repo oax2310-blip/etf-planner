@@ -342,8 +342,8 @@ function futureRebuyHeld(f){
 // 손절 목표 = floor(이탈 전 계약(futureRebuyHold) × sellPct/100). 비중은 0~100%, 옛 기록·빈 입력은 50%; 읽을 때 필드를 만들지 않는다.
 const futureRebuySellPct = f => {const raw=futureRebuyOf(f).sellPct,v=Number(raw);return raw==null||raw===""||!Number.isFinite(v)||v<0||v>100?50:v;};
 const futureCutGoal = (f,pct=futureRebuySellPct(f),hold=futureRebuyHold(f)) => Math.floor(hold*pct/100+1e-9);
-// 손절 하단 기준선(floorLine): N일선·N주선·N개월선(입력의 월선·달선도 N개월선)만 받고, 아니면 "". 고르면 prices.js fillPrices가 보유 근월물 시세로 floorPrice를 채운다.
-const futureFloorLine = name => {const line=movingLineName(name);return ["일선","주선","개월선"].includes(movingLineUnit(line))?line:"";};
+// 손절 하단선도 현물 시·일·주·월선. 봉이 없으면 기존 필드만으로 시세 대기 상태를 기록한다.
+const futureFloorLine = name => movingLineName(name);
 // 이어서 새 손절(cutRestart = {at, rebought}, 입력 때만 생성: futures-rebuy.js futureRestartCuts): cuts[at]부터가 이번 손절 계획이다.
 // at 앞의 지난 손절 기록은 손절 목표·회차·보유 칸에서 빼고, 판 계약·평균 손절가·미복원 계약(재매수)에는 그대로 더한다.
 // rebought = 이어서 시작할 때까지 재매수한 계약(보유 칸 계산용). 없거나 잘못된 값이면 null로 읽어 옛 기록과 같게 계산한다.
@@ -554,7 +554,7 @@ function buildRebuyStops(data,priceDoc,previous,since){
   const history=rebuyStopHistory(copy,{rebuyStops:previous}),out=Object.create(null);
   const f=copy.futures;
   if(f?.rebuy){
-    const r=futureRebuyOf(f),close=rebuyStopPublishedPrice(r,futuresEntry(prices,f),prices,"달러선물",2,since);
+    const r=futureRebuyOf(f),close=rebuyStopPublishedPrice(r,futureDecisionEntry(prices),prices,"현물환율",2,since);
     const rec=nextRebuyStop(history.future,rebuyStopState(r,futureRebuySummary(f).sellAvg,close,"contracts"),since);
     if(rec)out.futures=rec;
   }
@@ -585,8 +585,8 @@ function rebuyApplyStop(summary,record,previous,direction,quantity,splitContext)
 // 범위 변경 때 미체결 고정 계획을 다시 계산한다. 시세 변동은 고정 회차를 유지하되 지정 종료가격 밖으로는 배분하지 않는다.
 // 재매수 시작 뒤에도 남은 손절은 기존 목표·회차 환율로 이어 가고, 추가로 판 계약은 남은 재매수에 더한다. 보유/정산손익은 건드리지 않음.
 // 어느 방식이든 평균 손절가 위 회차는 배분한 뒤 제외한다(rebuyAboveAvg, above = 뺀 계약 수).
-function futureRebuySummary(f,previousStop=null){
-  const r=futureRebuyOf(f),hold=futureRebuyHold(f),sellPct=futureRebuySellPct(f),goal=futureCutGoal(f),cuts=futureCutPlan(f),filled=cuts.filter(c=>c.recorded),cur=Number(r.currentPrice)||0;
+function futureRebuySummary(f,previousStop=null,signalPrice=undefined){
+  const r=futureRebuyOf(f),hold=futureRebuyHold(f),sellPct=futureRebuySellPct(f),goal=futureCutGoal(f),cuts=futureCutPlan(f),filled=cuts.filter(c=>c.recorded),cur=Number(signalPrice??r.currentPrice)||0;
   const raw=futureRebuyStages(r),endLine=movingLineName(r.endLine),hasEnd=!!r.endLine||Number(r.endPrice)>0;
   const endIndex=endLine?raw.findIndex(x=>movingLineName(x.name)===endLine):hasEnd?raw.findLastIndex(x=>x.rebuyEnd===true):-1;
   const endPrice=endLine?(Number(raw[endIndex]?.price)>0?Number(raw[endIndex].price):null):Number(r.endPrice)>0?Number(r.endPrice):null;
@@ -701,14 +701,16 @@ function futureRebuyWithStart(f,name,entry=null,endText=futureRebuyOf(f).endLine
   if(text&&!endLine&&(!Number.isFinite(endPrice)||endPrice<=0)||endLine&&futureRebuyLineRank(endLine)<futureRebuyLineRank(line))return null;
   const g=JSON.parse(JSON.stringify(f)),old=futureRebuyOf(f),r=editFutureRebuy(g),changed=!!old.directPlan||line!==movingLineName(old.startLine)||endLine!==movingLineName(old.endLine)||endPrice!==(Number(old.endPrice)>0?Number(old.endPrice):null);
   delete r.directPlan;
-  const ensureLine=name=>{let stage=r.stages.find(x=>x.name===name);if(!stage){if(r.stages.length>=80)return null;stage={name,price:0,done:false,execPrice:null,contracts:null};r.stages.push(stage);}const price=maValue(entry,name);if(!(Number(stage.price)>0)&&price>0)stage.price=priceRound(price,2);return stage;};
+  const ensureLine=name=>{let stage=r.stages.find(x=>x.name===name);if(!stage){if(r.stages.length>=80)return null;stage={name,price:0,done:false,execPrice:null,contracts:null};r.stages.push(stage);}const price=futureSpotLine(entry,name);if(!(Number(stage.price)>0)&&price>0){stage.price=priceRound(price,2);(r.auto||={})[autoMark(name)]=stage.price;}return stage;};
   const stage=ensureLine(line);if(!stage)return null;
+  const linePrice=x=>futureUnmarkedLine(r,autoMark(x.name),x.price)?futureSpotLine(entry,x.name):Number(x.price);
+  const startPrice=linePrice(stage);
   r.startLine=line;
   if(endLine){
-    const end=ensureLine(endLine);if(!end||Number(end.price)>0&&Number(stage.price)>Number(end.price))return null;
+    const end=ensureLine(endLine);if(!end||linePrice(end)>0&&startPrice>linePrice(end))return null;
     r.endLine=endLine;delete r.endPrice;
   }else if(endPrice){
-    if(Number(stage.price)>endPrice)return null;
+    if(startPrice>endPrice)return null;
     let end=r.stages.findLast(x=>x.rebuyEnd===true);
     if(!end||changed&&stageTouched(end)){
       if(r.stages.length>=80)return null;
@@ -748,27 +750,27 @@ function setFutureRebuyField(f,key,text){
 }
 // 체크: 기록 없는 회차는 배정 계약, 부분 체결 회차는 계획 계약까지 채워 완료한다(setFutureCutQty). 해제는 그 회차 기록을 지운다.
 // i는 cuts 위치(회차 k − 1). 지난 손절(이어서 새 손절의 at 앞)은 고치지 않는다.
-function setFutureCutDone(f,i,on){
+function setFutureCutDone(f,i,on,executionPrice=null){
   const s=futureRebuySummary(f),c=s.cuts.find(x=>x.k===i+1);if(!c)return false;
-  if(on)return c.done?false:setFutureCutQty(f,i,String(c.recorded?c.plannedQty:c.qty));
+  if(on)return c.done?false:setFutureCutQty(f,i,String(c.recorded?c.plannedQty:c.qty),executionPrice);
   if(!c.recorded||s.sold-c.qty<s.rebought)return false;editFutureRebuy(f).cuts[i]=null;
 }
 // 누적 체결 계약(1 이상 정수)을 기록한다. 회차 계획보다 적으면 partial·plannedQty로 남은 계약을 그 회차에 두고, 계획 이상이면 완료로 둔다.
 // 새 기록은 회차 환율을 체결 환율로 남기며 재매수 시작 뒤에도 기록할 수 있다. 이번 계획의 손절 합계(cutSold)는 손절 목표 이하, 전체 손절 합계는 재매수 이상.
-function setFutureCutQty(f,i,text){
+function setFutureCutQty(f,i,text,executionPrice=null){
   const qty=Number(text),s=futureRebuySummary(f),c=s.cuts.find(x=>x.k===i+1),had=c?.recorded?c.qty:0;
   if(!c||String(text).trim()===""||!Number.isInteger(qty)||qty<1||!c.recorded&&c.qty<1||s.cutSold-had+qty>s.goal||s.sold-had+qty<s.rebought)return false;
-  const planned=c.recorded?c.plannedQty:c.qty,r=editFutureRebuy(f),rec=r.cuts[i]||(r.cuts[i]={contracts:qty,price:c.price,targetPrice:c.price});
+  const planned=c.recorded?c.plannedQty:c.qty,r=editFutureRebuy(f),rec=r.cuts[i]||(r.cuts[i]={contracts:qty,price:executionPrice??c.price,targetPrice:c.price});
   rec.contracts=qty;delete rec.partial;delete rec.plannedQty;if(qty<planned)Object.assign(rec,{partial:true,plannedQty:planned});
 }
 // 회차 체결 기록(옛 통째 기록은 단계 자체 — contracts·execPrice, 새 기록은 buys[t] — contracts·price). 고칠 수 있게 저장된 기록을 돌려준다.
 function futureFillRec(f,i,t){const x=editFutureRebuy(f).stages[i];return !x?null:x.done?(t===0?[x,"execPrice"]:null):Array.isArray(x.buys)&&x.buys[t]?[x.buys[t],"price"]:null;}
 // 회차 t를 체크하면 회차 가격(추정치면 현재 환율, 없으면 추정치)으로 기록한다. 첫 재매수 때 회차 계획(r.planned)을 고정한다.
 // 체결 뒤 시작선을 바꿔 시세를 기다렸으면, 새 범위에서 처음 체결할 때 그때 채워진 회차 계획을 고정한다. 부분 체결 회차는 남은 계약까지 채워 완료한다.
-function setFutureBuyDone(f,i,t,on){
-  const s=futureRebuySummary(f),x=s.stages[i];if(!x)return false;
+function setFutureBuyDone(f,i,t,on,executionPrice=null,basis=f){
+  const s=futureRebuySummary(basis),x=s.stages[i];if(!x)return false;
   if(on){
-    const tr=s.tranches.find(y=>y.i===i&&y.t===t),qty=tr?.amount||0,cur=Number(futureRebuyOf(f).currentPrice)||0,round=v=>Math.round(v*100)/100,price=tr&&tr.price>0&&!tr.est?round(tr.price):cur>0?cur:tr?.price>0?round(tr.price):0;
+    const tr=s.tranches.find(y=>y.i===i&&y.t===t),qty=tr?.amount||0,cur=Number(futureRebuyOf(f).currentPrice)||0,round=v=>Math.round(v*100)/100,price=executionPrice??(tr&&tr.price>0&&!tr.est?round(tr.price):cur>0?cur:tr?.price>0?round(tr.price):0);
     if(tr?.partial){if(qty<1)return false;futureRestartAttribute(f,qty);const rec=futureFillRec(f,i,t)[0];rec.contracts=tr.qty+qty;delete rec.partial;delete rec.plannedQty;return;}
     if(!tr||tr.done||qty<1||qty>s.rest||!(price>0)||!Number.isFinite(price))return false;
     futureRestartAttribute(f,qty);

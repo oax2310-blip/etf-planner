@@ -15,6 +15,7 @@ const fRecord=(extra={})=>({positions:[{month:'202612',contracts:20,settlementPr
 const data=r=>({rebuy:{items:[r]}});
 const doc=(close=null,fx=null,rebuyStops)=>({updatedAt:date+'T02:00:00Z',
   stocks:close==null?{}:{'111111':{kind:'국내',asOf:date,close,ma:{'125선':9400,'200선':9900}}},
+  fx:fx==null?{}:{USDKRW:{kind:'현물환율',asOf:date,close:fx,ma:{'25선':1320,'60선':1370}}},
   futures:fx==null?{}:{'202612':{kind:'달러선물',asOf:date,close:fx,ma:{'25선':1320,'60선':1370}}},
   ...(rebuyStops===undefined?{}:{rebuyStops})});
 const rules=(ctx,d,p,quiet)=>plain(ctx.buildTradeAlertRules(d,p,quiet));
@@ -247,9 +248,9 @@ test('1차 신규 기억은 이번 파일의 양수 시세만 근거로 삼고 �
   const high=doc(10100,1410),saved=ctx.buildRebuyStops(d,high,null,date);
   assert.ok(saved['etf:synthetic']&&saved.futures);
   const stale=plain(high),wrong=plain(high),invalid=plain(high);
-  stale.stocks['111111'].stale=stale.futures['202612'].stale=true;
-  wrong.stocks['111111'].kind='해외';wrong.futures['202612'].kind='국내';
-  invalid.stocks['111111'].close=invalid.futures['202612'].close='14100';
+  stale.stocks['111111'].stale=stale.fx.USDKRW.stale=true;
+  wrong.stocks['111111'].kind='해외';wrong.fx.USDKRW.kind='국내';
+  invalid.stocks['111111'].close=invalid.fx.USDKRW.close='14100';
   assert.deepEqual(plain(ctx.buildRebuyStops(d,doc(9900,1370),null,date)),{});
   for(const src of [null,doc(),doc(0,0),stale,wrong,invalid]){
     assert.deepEqual(plain(ctx.buildRebuyStops(d,src,null,nextDate)),{});
@@ -264,6 +265,7 @@ test('1차 신규 기억은 이번 파일의 양수 시세만 근거로 삼고 �
 const round2Doc=(stock=9400,future=1330,memory)=>({
   updatedAt:date+'T02:00:00Z',
   stocks:{'111111':{kind:'국내',asOf:date,close:stock,ma:{'25선':9300,'60선':9600}}},
+  fx:{USDKRW:{kind:'현물환율',asOf:date,close:future,ma:{'25선':1300,'60선':1350}}},
   futures:{'202612':{kind:'달러선물',asOf:date,close:future,ma:{'25선':1300,'60선':1350}}},
   ...(memory?{rebuyStops:memory}:{})
 });
@@ -337,13 +339,13 @@ test('2차 B: 같은 마지막 슬롯에서 기억 수량 이하는 유지, 옛 
   r.cuts[2]=ctx.rebuyCutRecord(r,2,'5',true);
   assert.equal(ctx.nextRebuyStop(legacy,ctx.rebuySummary(r,null,{index:0}).stopState,nextDate),null);
 });
-test('2차 lastQty는 양수 정수이고 sold 이하여야 하며 검증된 필드만 형식 6 캐시에 남긴다',()=>{
+test('2차 lastQty는 양수 정수이고 sold 이하여야 하며 검증된 필드만 형식 7 캐시에 남긴다',()=>{
   const ctx=load(),mark={count:2,last:2,sold:30,lastQty:10,unknown:true};
   const e={cutMark:mark,since:date};
   const raw=lastQty=>round2Doc(9400,1330,{futures:{...e,cutMark:{...mark,lastQty}},'etf:case':{...e,ticker:'111111'}});
   for(const bad of ['10',0,-1,31,0.5,null])assert.equal(ctx.slimPrices(raw(bad)).rebuyStops,undefined);
   const p=ctx.slimPrices(raw(10));
-  assert.equal(p.format,6);
+  assert.equal(p.format,7);
   assert.deepEqual(plain(p.rebuyStops.futures.cutMark),{count:2,last:2,sold:30,lastQty:10});
   delete e.cutMark.lastQty;
   assert.equal(ctx.slimPrices(round2Doc(9400,1330,{futures:e})).rebuyStops.futures.cutMark.lastQty,undefined);
@@ -479,13 +481,13 @@ test('4차: 파일 갱신일만 최신인 옛 종가는 새 기억 근거가 아
   const good=ctx.buildRebuyStops(all,high,null,date);
   assert.equal(Object.keys(good).length,2);
   const stale=plain(high);
-  stale.stocks['111111'].asOf=stale.futures['202612'].asOf='2026-10-10';
+  stale.stocks['111111'].asOf=stale.fx.USDKRW.asOf='2026-10-10';
   assert.deepEqual(plain(ctx.buildRebuyStops(all,stale,null,date)),{});
   assert.deepEqual(plain(ctx.buildRebuyStops(all,stale,good,date)),plain(good));
   const weekend=plain(high);weekend.updatedAt='2026-11-09T02:00:00Z';
-  weekend.stocks['111111'].asOf=weekend.futures['202612'].asOf='2026-11-06';
+  weekend.stocks['111111'].asOf=weekend.fx.USDKRW.asOf='2026-11-06';
   assert.equal(Object.keys(ctx.buildRebuyStops(all,weekend,null,'2026-11-09')).length,2);
-  const future=plain(high);future.stocks['111111'].asOf=future.futures['202612'].asOf=nextDate;
+  const future=plain(high);future.stocks['111111'].asOf=future.fx.USDKRW.asOf=nextDate;
   assert.deepEqual(plain(ctx.buildRebuyStops(all,future,null,date)),{});
 });
 

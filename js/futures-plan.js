@@ -10,16 +10,16 @@ function futurePlanConfigKey(plan){const config={...plan};if(config.endLine)dele
 
 // 수정 창에서 바꾼 기준가·계약 수·알림만 최신 구간에 적용한다. 그 사이 채워진 시세·체결·알림은 보존한다.
 // 실패 시 원본을 건드리지 않으며, 이미 매수한 계약보다 줄이거나 같은 평균선을 중복 추가하지 않는다.
-function applyFuturePlanEdits(f,base,edited,alertEdits=[]){
+function applyFuturePlanEdits(f,base,edited,alertEdits=[],confirmedPrices=[]){
   if(!Array.isArray(base)||!Array.isArray(edited)||edited.length<base.length||edited.length>80)return false;
-  const next={levels:JSON.parse(JSON.stringify(f.levels)),...(f.buyPlan?.endLine?{buyPlan:f.buyPlan}:{})},changedNames=[];let changed=false;
+  const next={levels:JSON.parse(JSON.stringify(f.levels)),...(f.auto?{auto:{...f.auto}}:{}),...(f.buyPlan?.endLine?{buyPlan:f.buyPlan}:{})},changedNames=[];let changed=false;
   for(let i=0;i<edited.length;i++){
     const row=edited[i],price=Number(row.price),qty=Number(row.contracts),name=futureLineName(row);
     if(!Number.isFinite(price)||price<0||!Number.isInteger(qty)||qty<0||qty>100)return false;
     if(i>=base.length){
       if(next.levels.length>=80||name&&next.levels.some(l=>futureLineName(l)===name))return false;
       const added=JSON.parse(JSON.stringify(row));resizeTranches(added,qty);next.levels.push(added);
-      if(name)changedNames.push(name);changed=true;continue;
+      if(name){changedNames.push(name);if(confirmedPrices.includes(i))markFutureManualLine(next,name,price);}changed=true;continue;
     }
     const original=base[i],oldName=futureLineName(original);
     if(name!==oldName||row.label!==original.label)return false;
@@ -34,16 +34,16 @@ function applyFuturePlanEdits(f,base,edited,alertEdits=[]){
       if(qty<(level.tranches||[]).filter(t=>t.completed).length)return false;
       resizeTranches(level,qty);changed=true;
     }
-    if(price!==Number(original.price)){
+    if(price!==Number(original.price)||confirmedPrices.includes(i)&&oldName&&futureUnmarkedLine(f,oldName,price)){
       level.price=price;
-      if(oldName)changedNames.push(oldName);
+      if(oldName){changedNames.push(oldName);if(confirmedPrices.includes(i))markFutureManualLine(next,oldName,price);}
       else (level.tranches||[]).forEach(t=>{if(!t.completed)t.price=price;});
       changed=true;
     }
   }
   if(changed){
     if(changedNames.length)refreshFutureBuyPrices(next,changedNames);
-    refreshFutureBuyPrices(next);f.levels=next.levels;
+    refreshFutureBuyPrices(next);f.levels=next.levels;if(next.auto)f.auto=next.auto;
   }
   return true;
 }
@@ -53,23 +53,23 @@ function openFuturePlanDialog(){
   const active=base.find(l=>Number(l.contracts)>0),unit=active?movingLineUnit(futureLineName(active)):"일선";
   const contracts=base.reduce((n,l)=>n+Number(l.contracts||0),0);
   futurePlanDraft={scope:futurePlanEditScope(),base,levels:JSON.parse(JSON.stringify(base)),unit,basePlan:futurePlanConfigKey(f.buyPlan),baseEpoch:f.buyPlanEpoch,
-    restartBase:futureBuyRestartEnabled?JSON.stringify({futures:f}):null,autoEnabled:!!f.buyPlan||!contracts,autoDirty:false,
+    restartBase:futureBuyRestartEnabled?JSON.stringify({futures:f}):null,autoEnabled:!!f.buyPlan||!contracts,autoDirty:false,quotedLevels:new Map(),confirmedPrices:new Set(),
     endMode:f.buyPlan?.endLine?"ma":"price",endLine:f.buyPlan?.endLine||"150일선",manualEndPrice:f.buyPlan?.endLine?(f.buyPlan.manualEndPrice??""):(f.buyPlan?.endPrice??""),
     auto:f.buyPlan?JSON.parse(JSON.stringify(f.buyPlan)):{startLine:futureLineName(active)||"25일선",endPrice:"",contracts:contracts||"",units:["선","일선","개월선"]}};
   renderFuturePlanDialog();$("futurePlanDialog").showModal();
 }
 
 // 새 시작선에는 확인된 이동평균 시세만 채운다. 미리보기·저장 준비는 원본 기록을 바꾸지 않는다.
-// 이동평균 종료가는 futureEndLineValue(prices를 주면 모자란 N개월선은 현물 환율 월봉), 없으면 같은 종료선의 마지막 저장값.
+// 이동평균 시작·종료가는 현물에서 읽는다. 봉이 없으면 해당 선을 계산할 수 없다.
 function futureAutoSource(f,config,entry,at="",prices=null){
-  if(at&&(Date.parse(f.auto?.at)||0)>(Date.parse(at)||0)){entry=null;prices=null;}
-  const levels=JSON.parse(JSON.stringify(f.levels)),name=movingLineName(config.startLine);
+  const outdated=at&&(Date.parse(f.auto?.at)||0)>(Date.parse(at)||0);
+  const levels=JSON.parse(JSON.stringify(f.levels)),name=movingLineName(config.startLine),spot=outdated?null:futureDecisionEntry(prices);
   if(name&&!levels.some(l=>futureLineName(l)===name))levels.push({days:parseInt(name),unit:movingLineUnit(name),price:0,confirmed:false,contracts:0,tranches:[]});
-  const start=levels.find(l=>futureLineName(l)===name),price=maValue(entry,name);
-  if(start&&!(Number(start.price)>0)&&price>0)start.price=priceRound(price,2);
+  const next={...f,levels},priceFields={levels,auto:f.auto?{...f.auto}:undefined};
+  if(spot){fillFutureSignals(priceFields,at,n=>futureSpotLine(spot,n),null);if(priceFields.auto)next.auto=priceFields.auto;}
   const buyPlan={...config};
-  if(config.endLine)buyPlan.endPrice=priceRound(futureEndLineValue(prices,entry,config.endLine)?.value,2)??(f.buyPlan?.endLine===config.endLine?f.buyPlan.endPrice:0);
-  return {...f,levels,buyPlan};
+  if(config.endLine)buyPlan.endPrice=priceRound(futureSpotLine(spot,config.endLine),2)??(outdated&&f.buyPlan?.endLine===config.endLine?f.buyPlan.endPrice:0);
+  return {...next,buyPlan};
 }
 function futureBuyRestartSource(f,config,prices){
   const levels=f.levels.map(l=>{const {notify:_notify,...line}=l;return {...line,contracts:0,tranches:[]};});
@@ -77,6 +77,13 @@ function futureBuyRestartSource(f,config,prices){
   const base={positions:f.positions,levels,auto:f.auto,...(f.rebuy?.cuts?{rebuy:{cuts:f.rebuy.cuts}}:{})};
   fillPrices({futures:base},prices);
   return futureAutoSource({...base,buyPlan:f.buyPlan},config,futuresEntry(prices,f),prices?.updatedAt,prices);
+}
+// 재배분 계산 후 확인할 시세가 없던 숫자는 옛 기록을 잃지 않도록 원래 칸에만 남긴다.
+function keepFutureUnpricedOriginal(source,rawSource){
+  for(const l of source.levels){
+    const name=futureLineName(l),old=rawSource.levels.find(x=>futureLineName(x)===name);
+    if(name&&futureUnmarkedLine(rawSource,name,old?.price)&&!(l.price>0)){l.price=old.price;delete source.auto[name];}
+  }
 }
 function futureBuyRestartRounds(f){
   return f.levels.flatMap((l,li)=>(l.tranches||[]).flatMap((t,ti)=>t.completed?[{
@@ -103,10 +110,11 @@ function commitFutureBuyRestart(draft,config,preview,isCurrent){
     const rounds=futureBuyRestartRounds(f);
     if(!rounds.length)return "보관할 완료 매수 회차가 없습니다.";
     if(rounds.some(t=>!t.mergedMonth))return futureBuyRestartLegacy;
-    const source=futureBuyRestartSource(f,config,prices),plan=futureAutoBuyPlan(source);
+    const rawSource=futureBuyRestartSource(f,config,prices),source=futureSignalView(rawSource,prices,"levels"),plan=futureAutoBuyPlan(source);
     if(plan.error||plan.waiting||plan.rows.reduce((n,r)=>n+r.contracts,0)!==plan.config.contracts||!applyFutureAutoBuyPlan(source))
       return plan.error||plan.waiting||"시작·종료 기준과 시세를 확인해 주세요. 이전 계획을 유지합니다.";
     if(futureBuyRestartReview(plan)!==preview)return "시세가 바뀌어 배분을 다시 계산했습니다. 미리보기를 확인하고 다시 저장해 주세요.";
+    if(source!==rawSource)keepFutureUnpricedOriginal(source,rawSource);
     const snapshot=dataSnapshot();
     if(draft.restartId==null)draft.restartId=id();
     const archive={id:draft.restartId,archivedAt:new Date().toISOString(),...(f.buyPlanEpoch?{previousEpoch:f.buyPlanEpoch}:{}),
@@ -121,21 +129,16 @@ function commitFutureBuyRestart(draft,config,preview,isCurrent){
   });
 }
 
-// 화면 표시용: 이동평균 종료가가 지금 시세의 현물 환율 월봉 값이면 true('현물' 표시). 기록은 바꾸지 않는다.
+// 화면 표시용: 자동 종료선의 판단 기준은 현물이다.
 function futureEndSpot(prices,fe,buyPlan){
   const v=buyPlan?.endLine?futureEndLineValue(prices,fe,buyPlan.endLine):null;
   return !!v?.spot&&priceRound(v.value,2)===Number(buyPlan.endPrice);
 }
-// 이동평균 종료선 값이 비었고 보유 근월물(fe)의 봉이 그 기간보다 모자라 계산할 수 없으면 {short 창 아래 글자, long 안내 문장}.
-// 판정은 손절 하단선과 같은 futureFloorShort(덜 받은 봉·시세 전은 null이라 기존 문구 유지). N개월선은 현물 환율 월봉(prices)이 더 길면 그 길이까지 알린다.
-// 화면 글자만 만들고 기록은 바꾸지 않는다.
 function futureEndLineShort(fe,buyPlan,prices=null){
-  const name=movingLineName(buyPlan?.endLine),short=name&&!(Number(buyPlan.endPrice)>0)&&futureFloorShort(fe,name);
+  const name=movingLineName(buyPlan?.endLine),short=name&&!(Number(buyPlan.endPrice)>0)&&futureFloorShort(futureDecisionEntry(prices),name);
   if(!short)return null;
-  const text=movingLineText(name),unit=movingLineUnit(name),bar={일선:"일봉",주선:"주봉",개월선:"월봉"}[unit];
-  const spot=unit==="개월선"?fxEntry(prices)?.closes?.M?.length||0:0,max=movingLineText(`${spot}개월선`);
-  if(spot>short.have)return {short:`${text} 계산 불가 · ${max}까지`,long:`보유 근월물 월봉 ${short.have}개와 현물 환율 월봉 ${spot}개로는 종료 ${text}을 계산할 수 없습니다. ${max} 이하로 고르거나 종료가격을 직접 입력하세요.`};
-  return {short:`${text} 계산 불가 · ${short.max}까지`,long:`보유 근월물은 ${bar}이 ${short.have}개뿐이라 종료 ${text}을 계산할 수 없습니다. ${short.max} 이하로 고르거나 종료가격을 직접 입력하세요.`};
+  const text=movingLineText(name);
+  return {short:`${text} 계산 불가 · ${short.max}까지`,long:`현물 환율의 봉이 ${short.have}개뿐이라 종료 ${text}을 계산할 수 없습니다. ${short.max} 이하로 고르거나 종료가격을 직접 입력하세요.`};
 }
 
 function futureAutoBreakdown(f){
@@ -175,7 +178,7 @@ function renderFuturePlanDialog(){
   const lineOptions=selected=>units.filter(([value])=>value).map(([value,label])=>`<option value="${value}"${selected===value?" selected":""}>${label}</option>`).join("");
   const options=selected=>units.map(([value,name])=>`<option value="${value}"${selected===value?" selected":""}>${name}</option>`).join("");
   dialog.innerHTML=`<form id="futurePlanForm" class="dialog-inner" novalidate><div class="dialog-head"><h2 id="futurePlanTitle">${draft.restart?"분할매수 새로 시작":"분할매수 계획 수정"}</h2><button class="btn mini ghost" type="button" id="closeFuturePlan" aria-label="수정 창 닫기">닫기</button></div>
-    <div class="future-plan-body" id="futurePlanBody"><label class="field future-plan-mode"><span>배분 방식</span><select id="futurePlanMode"><option value="auto"${draft.autoEnabled?" selected":""}>시작·종료 자동 배분</option><option value="manual"${draft.autoEnabled?"":" selected"}>기준선별 직접 설정</option></select></label>
+    <div class="future-plan-body" id="futurePlanBody"><p class="hint">도달 기준 · 원·달러 현물</p><label class="field future-plan-mode"><span>배분 방식</span><select id="futurePlanMode"><option value="auto"${draft.autoEnabled?" selected":""}>시작·종료 자동 배분</option><option value="manual"${draft.autoEnabled?"":" selected"}>기준선별 직접 설정</option></select></label>
     <div id="futureAutoFields"${draft.autoEnabled?"":' class="hidden"'}>
     ${draft.restart?`<div class="warning" id="futurePlanRestartConfirm"><b>완료 ${restartRounds.length}계약을 보관할까요?</b><br>기존 보유 계약·단순평균가·정산손익·손절 계획은 그대로입니다. 이전 미체결 회차와 개별 가격·알림 예외는 새 계획으로 넘어가지 않습니다.<br>1계약이면 종료가에 배정됩니다(기존 배분 규칙).</div>`:""}
     ${!draft.restart&&restartRounds.length?`<p class="hint future-auto-hint">${legacy?esc(futureBuyRestartLegacy):'<button class="btn mini" id="futurePlanRestart" type="button">새로 시작</button>'}</p>`:""}
@@ -194,16 +197,21 @@ function renderFuturePlanDialog(){
     </div>
     </div><p class="future-plan-error" id="futurePlanError" role="alert"></p><div class="dialog-foot"><button class="btn" id="cancelFuturePlan" type="button">취소</button><button class="btn primary" id="submitFuturePlan" type="submit">${draft.restart?"새로 시작 저장":"저장"}</button></div></form>`;
   const updateAutoPreview=()=>{
-    const live=state.futures,prices=futurePlanEditPrices(),entry=futuresEntry(prices,live);
-    const source=draft.restart?futureBuyRestartSource(live,draft.auto,prices):futureAutoSource({...live,levels:draft.levels},draft.auto,entry,prices?.updatedAt,prices),plan=futureAutoBuyPlan(source),endShort=futureEndLineShort(entry,source.buyPlan,prices);
+    const live=state.futures,prices=futurePlanEditPrices(),entry=futuresEntry(prices,live),spot=futureDecisionEntry(prices);
+    const draftSource={...live,levels:draft.levels,auto:live.auto?{...live.auto}:undefined};
+    for(const i of draft.confirmedPrices){
+      const l=draft.levels[i];markFutureManualLine(draftSource,futureLineName(l),Number(l.price));
+    }
+    const source=draft.restart?futureBuyRestartSource(live,draft.auto,prices):futureAutoSource(draftSource,draft.auto,entry,prices?.updatedAt,prices);
+    const view=futureSignalView(source,prices,"levels"),plan=futureAutoBuyPlan(view),endShort=futureEndLineShort(entry,view.buyPlan,prices);
     if(draft.restart)draft.restartPreview=futureBuyRestartReview(plan);
-    $("futureAutoStartPrice").textContent=plan.startPrice>0?`시작 기준가 ${fmtPrice(plan.startPrice)}원`:"시작 기준선 시세 대기";
+    $("futureAutoStartPrice").textContent=plan.startPrice>0?`시작 기준가 ${fmtPrice(plan.startPrice)}원`:`시작 기준선 · ${futureUnavailableLine(spot,draft.auto.startLine)}`;
     $("futureAutoEndPrice").textContent=source.buyPlan.endPrice>0?`종료 기준가 ${fmtPrice(source.buyPlan.endPrice)}원${futureEndSpot(prices,entry,source.buyPlan)?" · 현물 기준":""}`:endShort?endShort.short:"종료 기준선 시세 없음";
     $("futureAutoEndPrice").classList.toggle("warn",!!endShort);
     if(plan.error){$("futureAutoPreview").innerHTML=`<p class="hint" role="alert">${esc((draft.endMode==="price"&&draft.auto.endPrice===""||draft.auto.contracts==="")?"종료가격과 총 계약 수를 입력하면 자동 배분 결과를 보여 줍니다.":endShort?.long||plan.error)}</p>`;return;}
     const used=new Set(plan.rows.map(r=>r.key));
     const body=plan.rows.map(r=>`<div class="future-auto-preview-row"><span>${esc(movingLineText(r.line))}${r.fixed?" · 직접 수정":""}${r.key==="end"?"":` <small>${r.slot+1}차</small>`}</span><span>${fmtPrice(r.price)}원</span><strong>${r.contracts}계약</strong></div>`).join("");
-    const arranged=JSON.parse(JSON.stringify(source));applyFutureAutoBuyPlan(arranged);
+    const arranged=JSON.parse(JSON.stringify(view));applyFutureAutoBuyPlan(arranged);
     $("futureAutoPreview").innerHTML=`<div class="future-auto-preview-head"><strong>${plan.waiting?"추가 매수 대기":`${used.size}분할 · 남은 ${plan.remaining}계약`}</strong><span>총 ${plan.config.contracts}계약${plan.completed?` · 매수 완료 ${plan.completed}`:""}</span></div>${plan.waiting?`<p class="hint">${esc(plan.waiting)}</p>`:`<div class="future-auto-breakdown">${futureAutoBreakdown(arranged)}</div><div class="future-auto-preview-table"><div class="future-auto-preview-row head"><span>기준선 · 회차</span><span>매수가</span><span>계약 수</span></div>${body}</div>`}`;
   };
   const readAuto=()=>{
@@ -236,11 +244,11 @@ function renderFuturePlanDialog(){
   updateAutoPreview();
   const updatePreview=()=>{
     $("futurePlanCount").textContent=`총 ${draft.levels.reduce((n,l)=>n+Number(l.contracts||0),0)}계약`;
-    $$("[data-future-plan-preview]").forEach(el=>{const i=Number(el.dataset.futurePlanPreview),l=draft.levels[i],prices=futureLineName(l)?futureBuyPrices(draft.levels,i):[Number(l.price)];el.textContent=Number(l.contracts)>0&&Number(l.price)>0?prices.map((p,j)=>`${j+1}차 ${fmtPrice(p)}원`).join(" · "):"";});
+    $$("[data-future-plan-preview]").forEach(el=>{const i=Number(el.dataset.futurePlanPreview),l=draft.levels[i],prices=futureLineName(l)?futureBuyPrices(draft.levels,i):[Number(l.price)];el.textContent=Number(l.contracts)>0&&Number(l.price)>0?prices.map((p,j)=>`${j+1}차 ${fmtPrice(p)}원`).join(" · "):!l.price&&futureLineName(l)?futureUnavailableLine(futureDecisionEntry(futurePlanEditPrices()),futureLineName(l)):"";});
   };
   updatePreview();
   $("futurePlanUnit").onchange=e=>{draft.unit=e.target.value;$$("[data-future-plan-unit]").forEach(row=>row.classList.toggle("hidden",row.dataset.futurePlanUnit!==draft.unit));};
-  $$("[data-future-plan-price], [data-future-plan-qty]").forEach(input=>input.oninput=()=>{const isPrice=input.dataset.futurePlanPrice!=null,index=Number(isPrice?input.dataset.futurePlanPrice:input.dataset.futurePlanQty);if(isPrice&&!moneyInputValidate(input))return;draft.levels[index][isPrice?"price":"contracts"]=isPrice?(moneyInputNumber(input.value)??0):Number(input.value);updatePreview();});
+  $$("[data-future-plan-price], [data-future-plan-qty]").forEach(input=>input.oninput=()=>{const isPrice=input.dataset.futurePlanPrice!=null,index=Number(isPrice?input.dataset.futurePlanPrice:input.dataset.futurePlanQty);if(isPrice&&!moneyInputValidate(input))return;if(isPrice)draft.confirmedPrices.add(index);draft.levels[index][isPrice?"price":"contracts"]=isPrice?(moneyInputNumber(input.value)??0):Number(input.value);updatePreview();});
   const activeInputs=()=>[...$("futurePlanForm").querySelectorAll(draft.autoEnabled?"#futureAutoFields input":"[data-future-plan-price], [data-future-plan-qty]")].filter(el=>!el.disabled&&!el.hidden&&!el.closest(".hidden, [hidden]"));
   activeInputs().filter(el=>el.hasAttribute("data-money")).forEach(el=>moneyInputValidate(el));
   const close=()=>dialog.close();$("closeFuturePlan").onclick=close;$("cancelFuturePlan").onclick=close;
@@ -265,17 +273,25 @@ function renderFuturePlanDialog(){
       if(draft.scope!==futurePlanEditScope())return "연결 설정이 바뀌었습니다. 창을 닫고 다시 열어 주세요.";
       const latest=state.futures,next=JSON.parse(JSON.stringify(latest));
       if(latest.buyPlanEpoch!==draft.baseEpoch)return "달러선물 계획을 새로 시작한 기록이 있습니다. 창을 닫고 다시 확인해 주세요.";
-      if(futurePlanConfigKey(latest.buyPlan)!==draft.basePlan||!applyFuturePlanEdits(next,draft.base,draft.levels))
+      if(futurePlanConfigKey(latest.buyPlan)!==draft.basePlan||!applyFuturePlanEdits(next,draft.base,draft.levels,[],[...draft.confirmedPrices]))
         return "완료한 계약 수와 중복 기준선을 확인하세요. 기록이 갱신됐다면 창을 다시 열어 주세요.";
-      if(draft.autoEnabled&&(!latest.buyPlan||draft.autoDirty||JSON.stringify(draft.levels)!==JSON.stringify(draft.base))){
-        const prices=futurePlanEditPrices(),entry=futuresEntry(prices,latest),source=futureAutoSource(next,config,entry,prices?.updatedAt,prices),plan=futureAutoBuyPlan(source);
+      for(const [name,v] of draft.quotedLevels){
+        if(next.levels.some((l,i)=>!draft.confirmedPrices.has(i)&&futureLineName(l)===name&&Number(l.price)===v)){(next.auto||={})[name]=v;}
+      }
+      if(draft.autoEnabled&&(!latest.buyPlan||draft.autoDirty||draft.confirmedPrices.size||futureSignalView(latest,futurePlanEditPrices(),"levels")!==latest||JSON.stringify(draft.levels)!==JSON.stringify(draft.base))){
+        const prices=futurePlanEditPrices(),entry=futuresEntry(prices,latest),rawSource=futureAutoSource(next,config,entry,prices?.updatedAt,prices),source=futureSignalView(rawSource,prices,"levels"),plan=futureAutoBuyPlan(source);
         if(plan.error||plan.startPrice>plan.config.endPrice)return futureEndLineShort(entry,source.buyPlan,prices)?.long||plan.error||"종료가격은 시작 기준가 이상으로 입력하세요.";
         if(source.levels.length+(source.levels.some(l=>l.planEnd)?0:1)>80)return "종료가를 포함해 기준선은 80개까지 설정할 수 있습니다.";
-        applyFutureAutoBuyPlan(source);next.levels=source.levels;next.buyPlan=source.buyPlan;
+        applyFutureAutoBuyPlan(source);
+        if(source!==rawSource){
+          if(!confirm("표식 없는 옛 기준가 대신 미리보기의 현물 기준을 적용할까요? 직접 입력값은 기준가를 다시 입력해 확인할 수 있습니다."))return false;
+          keepFutureUnpricedOriginal(source,rawSource);
+        }
+        next.levels=source.levels;next.buyPlan=source.buyPlan;if(source.auto)next.auto=source.auto;
       }
       if(!draft.autoEnabled)delete next.buyPlan;
       if(locked)return savePlannerNow({...state,futures:next});
-      latest.levels=next.levels;if(next.buyPlan)latest.buyPlan=next.buyPlan;else delete latest.buyPlan;
+      latest.levels=next.levels;if(next.auto)latest.auto=next.auto;if(next.buyPlan)latest.buyPlan=next.buyPlan;else delete latest.buyPlan;
       save(undefined,"futures");return true;
     };
     draft.saving=true;body.inert=true;submit.disabled=true;
@@ -300,7 +316,7 @@ function renderFuturePlanDialog(){
     if(unit&&(!Number.isInteger(days)||!name)){error.textContent="이동평균 기간을 1~400 사이 정수로 입력하세요.";return;}
     if(name&&draft.levels.some(l=>futureLineName(l)===name)){error.textContent=`${movingLineText(name)}은 이미 있습니다.`;return;}
     const level={days,unit,price:0,confirmed:true,contracts:unit?3:1,tranches:[]};if(!unit)level.label=`추가 매수 ${draft.levels.filter(l=>!futureLineName(l)).length+1}`;
-    const q=maValue(futuresEntry(futurePlanEditPrices(),state.futures),name);if(q>0)level.price=priceRound(q,2);
+    const q=futureSpotLine(futureDecisionEntry(futurePlanEditPrices()),name);if(q>0){level.price=priceRound(q,2);draft.quotedLevels.set(name,level.price);}
     resizeTranches(level,level.contracts);draft.levels.push(level);draft.unit=unit;renderFuturePlanDialog();
   };
 }

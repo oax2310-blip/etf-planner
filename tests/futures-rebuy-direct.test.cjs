@@ -93,7 +93,7 @@ test('백업·동기화·시세 갱신은 직접 설정·고정 환율·체결�
   const c=load(),g=c.futureRebuyWithDirect(fixture(),config('down')),data={plans:[],futures:g,actions:{}},saved=JSON.stringify(data);
   c.data=data;vm.runInContext('externalData.planner(data)',c);assert.equal(JSON.stringify(data),saved);
   const restored=JSON.parse(saved),prior=JSON.stringify(restored.futures.rebuy.directPlan);c.futureRebuySummary(restored.futures);assert.equal(JSON.stringify(restored),saved);
-  const prices={updatedAt:'2026-10-27T01:00:00Z',stocks:{},futures:{'202612':{kind:'달러선물',asOf:'2026-10-27',close:1448,ma:{'25선':1405}}}};
+  const prices={updatedAt:'2026-10-27T01:00:00Z',stocks:{},fx:{USDKRW:{kind:'현물환율',asOf:'2026-10-27',close:1448,ma:{'25선':1405}}}};
   c.fillPrices(restored,prices);assert.equal(restored.futures.rebuy.currentPrice,1448);assert.equal(JSON.stringify(restored.futures.rebuy.directPlan),prior);
   assert.deepEqual(plain(pending(c.futureRebuySummary(restored.futures)).map(x=>x.price)),[1435,1425,1415]);
   for(const [key,value] of [['names',{}],['condition','bad'],['rounds',61],['contracts',[]],['startPrice',{}]]){const bad=JSON.parse(saved);bad.futures.rebuy.directPlan[key]=value;c.data=bad;assert.throws(()=>vm.runInContext('externalData.planner(data)',c),/directPlan/);}

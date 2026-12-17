@@ -8,7 +8,7 @@ const load=()=>{const ctx=vm.createContext({});vm.runInContext(code,ctx);return 
 const plain=v=>JSON.parse(JSON.stringify(v));
 // 모두 가상 계약·시세. 실제 기록은 공개 테스트에 넣지 않는다.
 const futures=(extra={})=>({positions:[{month:'202612',contracts:20,settlementPrice:1450}],levels:[],baselinePnl:0,rebuy:{lowPrice:1400,floorPrice:1300,contracts:20,steps:3,...extra}});
-const quote=(close=1340,ma={})=>({updatedAt:'2026-10-04T00:00:00Z',stocks:{},futures:{'202612':{kind:'달러선물',asOf:'2026-10-02',close,ma}}});
+const quote=(close=1340,ma={})=>({updatedAt:'2026-10-04T00:00:00Z',stocks:{},format:7,fx:{USDKRW:{kind:'현물환율',asOf:'2026-10-02',close,ma,closes:Object.fromEntries(Object.entries(ma).flatMap(([name,v])=>v>0&&/주선|개월선/.test(name)?[[name.endsWith('주선')?'W':'M',Array(parseInt(name)).fill(v)]]:[]))}}});
 
 test('기본 50% 달러 손절은 하단에서 끝나며 홀수 계약도 절반 이상을 남긴다',()=>{
   const ctx=load();
@@ -272,10 +272,10 @@ test('예전 손절 환율 복귀 방식 기록은 다음 반등 단계에서 �
 });
 
 test('손절 시작·회차·반등 단계 회차 알림은 보유 근월물과 절반 계획에 연결되고 완료·미배분 회차를 제외한다',()=>{
-  const ctx=load(),f=futures({stages:[{name:'25분봉',price:1380},{name:'25일선',price:1410}],notify:{breakdown:true,cuts:true,buys:true,deadlines:true}}),data={futures:f},before=JSON.stringify(data);
+  const ctx=load(),f=futures({auto:{'25선':0,'25일선':0},stages:[{name:'25분봉',price:1380},{name:'25일선',price:1410}],notify:{breakdown:true,cuts:true,buys:true,deadlines:true}}),data={futures:f},before=JSON.stringify(data);
   let rules=plain(ctx.buildTradeAlertRules(data,quote()));
   assert.deepEqual(rules.map(x=>x.targetPrice),[1400,1400,1350,1300],'손절 전에는 배분이 없어 재매수 알림을 만들지 않는다');
-  assert.ok(rules.every(x=>x.quoteGroup==='futures'&&x.quoteKey==='202612'&&x.condition==='down'));
+  assert.ok(rules.every(x=>x.quoteGroup==='fx'&&x.quoteKey==='USDKRW'&&x.ticker==='202612'&&x.condition==='down'));
   assert.equal(JSON.stringify(data),before);
   ctx.setFutureCutDone(f,0,true);f.rebuy.cuts[0].price=1399.7;
   rules=plain(ctx.buildTradeAlertRules(data,quote(1360)));
@@ -286,17 +286,17 @@ test('손절 시작·회차·반등 단계 회차 알림은 보유 근월물과 
   assert.ok(!JSON.stringify(rules).includes('contracts'),'발송 규칙에 보유·거래 수량을 담지 않는다');
 });
 test('회차 알림은 비운 기준가의 추정 환율을 쓰지 않고 다 복원하면 끈다',()=>{
-  const ctx=load(),f=futures({currentPrice:1390,stages:[{name:'25분봉',price:1390},{name:'32분봉',price:0},{name:'25일선',price:1500}],notify:{buys:true}});
+  const ctx=load(),f=futures({currentPrice:1390,auto:{'25선':0,'25일선':0},stages:[{name:'25분봉',price:1390},{name:'32분봉',price:0},{name:'25일선',price:1500}],notify:{buys:true}});
   ctx.setFutureCutDone(f,0,true);
   let rules=plain(ctx.buildTradeAlertRules({futures:f},quote(1390)));
   assert.deepEqual(rules.map(x=>x.id),['trade:future-rebuy:buy:stage:0'],'32선 기준가가 비어 2·3차 환율은 추정이라 알리지 않는다');
-  f.rebuy.stages[1].price=1405;rules=plain(ctx.buildTradeAlertRules({futures:f},quote(1390)));
+  f.rebuy.stages[1].price=1405;ctx.markFutureManualLine(f.rebuy,'32선',1405);rules=plain(ctx.buildTradeAlertRules({futures:f},quote(1390)));
   assert.deepEqual(rules.map(x=>[x.id,x.targetPrice]),[['trade:future-rebuy:buy:stage:0',1390],['trade:future-rebuy:buy:stage:0:2',1395],['trade:future-rebuy:buy:stage:0:3',1400]]);
   for(const t of [0,1,2])ctx.setFutureBuyDone(f,0,t,true);
   assert.equal(ctx.futureRebuySummary(f).rest,0);assert.equal(ctx.buildTradeAlertRules({futures:f},quote(1400)).length,0);
 });
 test('달러 재매수 시세는 소수 환율을 보존하고 손절 기준·분봉·체결 기록을 덮어쓰지 않는다',()=>{
-  const ctx=load(),f=futures({stages:[{name:'25분봉',price:1250},{name:'25일선',price:1260,done:true,contracts:1,execPrice:1259.3}]});
+  const ctx=load(),f=futures({auto:{'25일선':1260},stages:[{name:'25분봉',price:1250},{name:'25일선',price:1260,done:true,contracts:1,execPrice:1259.3}]});
   const data={futures:f},q=quote(1340.27,{'25일선':1320.456});
   assert.equal(ctx.fillPrices(data,q),true);
   assert.equal(f.rebuy.currentPrice,1340.27);assert.equal(f.rebuy.stages[1].price,1320.46);
@@ -320,9 +320,9 @@ test('부분 체결한 손절 회차는 남은 계약 알림을 이어 가고, �
   assert.equal(f.rebuy.cuts[0].plannedQty,3,'읽기만으로 기록을 고치지 않는다');
 });
 
-test('손절 하단선(일·주·월선)은 보유 근월물 시세로 하단을 채우고 기록 없는 회차만 다시 나누며 직접 하단으로 되돌린다',()=>{
+test('손절 하단선(일·주·월선)은 현물 시세로 하단을 채우고 기록 없는 회차만 다시 나누며 직접 하단으로 되돌린다',()=>{
   const ctx=load(),fresh={positions:[],levels:[]},prices=s=>plain(s.cuts.map(c=>Math.round(c.price*100)/100));
-  for(const v of ['25선','25시선','60분봉','0일선','401주선','abc'])assert.equal(ctx.setFutureRebuyField(fresh,'floorLine',v),false,v);
+  for(const v of ['0일선','401주선','abc'])assert.equal(ctx.setFutureRebuyField(fresh,'floorLine',v),false,v);
   assert.notEqual(ctx.setFutureRebuyField(fresh,'floorLine',''),false);assert.equal(fresh.rebuy,undefined,'선택 안 함 그대로면 기록을 만들지 않는다');
   const f=futures({contracts:20,sellPct:100,notify:{cuts:true}}),data={futures:f},rules=ma=>plain(ctx.buildTradeAlertRules({futures:f},quote(1340,ma)));
   assert.notEqual(ctx.setFutureRebuyField(f,'floorLine','20월선'),false);
@@ -387,7 +387,7 @@ test('손절로 보유를 모두 팔아도 마지막 손절 월물로 시세·�
   const ctx=load(),f=futures({contracts:4,sellPct:100,steps:1,notify:{buys:true},cuts:[{contracts:4,price:1300,targetPrice:1300,month:'202611',settlementPrice:1450}],
     stages:vm.runInContext('MA_LINES',ctx).map(name=>({name,price:0,done:false,execPrice:null,shares:null}))});
   f.positions=[];
-  const doc=(at,month)=>({updatedAt:at,stocks:{},futures:{[month]:{kind:'달러선물',asOf:'2026-11-13',close:1300,ma:{'25선':1290}}}}); // 평균 손절 1,300원 이하
+  const doc=(at,month)=>({updatedAt:at,stocks:{},futures:{[month]:{kind:'달러선물',asOf:'2026-11-13',close:1320,ma:{}}},fx:{USDKRW:{kind:'현물환율',asOf:'2026-11-13',close:1300,ma:{'25선':1290}}}}); // 평균 손절 1,300원 이하
   // 11월물 최종거래일은 셋째 월요일 2026-11-16(KST). 그 전날까지는 손절한 11월물.
   let d=doc('2026-11-15T14:59:00Z','202611');
   assert.equal(ctx.priceMonth(f,d),'202611');
@@ -435,4 +435,20 @@ test('달러선물 손절의 quiet 계산은 끈 손절 회차를 notify:false�
   assert.equal(JSON.stringify(f),before);
   f.rebuy.notify={cuts:true,cutsOverrides:{1:false}};
   assert.deepEqual(plain(ctx.buildTradeAlertRules({futures:f},null,true)).map(r=>[r.label,r.notify]),[['달러선물 손절 1회',undefined],['달러선물 손절 2회',false],['달러선물 손절 3회',undefined]]);
+});
+
+test('현물 60분 하단선은 선물 MA로 대체하지 않고 실제 현물 MA가 있을 때만 도달을 계산한다',()=>{
+  const ctx=load(),f=futures({notify:{cuts:true}}),doc={futures:f},q=quote(1340);
+  q.futures={'202612':{kind:'달러선물',asOf:'2026-10-02',close:1320,ma:{'25선':1280}}};
+  assert.notEqual(ctx.setFutureRebuyField(f,'floorLine','25시선'),false);
+  ctx.fillPrices(doc,q);assert.equal(f.rebuy.floorLine,'25선');
+  assert.equal(ctx.futureRebuySummary(f).ready,false);
+  assert.equal(ctx.buildTradeAlertRules(doc,q).length,0);
+  q.fx.USDKRW.ma['25선']=1310;
+  assert.equal(ctx.fillPrices(doc,q),true);
+  assert.equal(f.rebuy.floorPrice,1310);
+  const rules=plain(ctx.buildTradeAlertRules(doc,q));
+  assert.equal(rules.at(-1).targetPrice,1310);assert.equal(JSON.parse(rules.at(-1).revision)[1],'25선');
+  q.fx.USDKRW.hourlyStale=true;
+  assert.equal(ctx.buildTradeAlertRules(doc,q).length,0);
 });

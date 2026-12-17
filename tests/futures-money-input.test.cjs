@@ -26,7 +26,7 @@ function setup(f=future(),r=etf(),prices=null){
     shown:v=>Number.isFinite(Number(v))?String(Math.round(Number(v)*1e4)/1e4):'',
     money:v=>`${Math.round(v||0)}원`,priceText:(v,c)=>`${c==='USD'?'$':''}${v}`,fxText:v=>String(v),memoCount:()=>'',
     won:new Intl.NumberFormat('ko-KR',{maximumFractionDigits:0}),decimal:new Intl.NumberFormat('ko-KR',{maximumFractionDigits:1}),usd:new Intl.NumberFormat('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}),
-    matchMedia:()=>({matches:false}),id:()=> 'example-id',confirm:()=>true,alert:msg=>{throw Error(msg);},Event:class{constructor(type){this.type=type;}},
+    prompt:()=> "1354.91",matchMedia:()=>({matches:false}),id:()=> 'example-id',confirm:()=>true,alert:msg=>{throw Error(msg);},Event:class{constructor(type){this.type=type;}},
     save:(next=c.state)=>{stored.set('etf-exit-planner-standalone-v1',JSON.stringify(next));c.state=next;return true;},
   });
   c.onEdit=(sel,set,redraw)=>document.querySelectorAll(sel).forEach(el=>el.onchange=()=>{if(set(el.value,el)!==false)c.save();redraw?.();});
@@ -73,7 +73,7 @@ test('달러선물 빈 선택값은 삭제하고 누적 손익·미매수가는 
 });
 
 test('달러선물 계획의 수동 기준가·자동 종료가는 숫자로 저장·재표시하고 숨긴 가격은 검사하지 않는다',()=>{
-  const prices={updatedAt:"2026-11-06T00:00:00Z",stocks:{},futures:{"202612":{kind:"선물",asOf:"2026-11-06",close:1350,ma:{"25일선":1300,"60일선":1400}}}};
+  const prices={updatedAt:"2026-11-06T00:00:00Z",stocks:{},fx:{USDKRW:{kind:"현물환율",asOf:"2026-11-06",close:1350,ma:{"25일선":1300,"60일선":1400}}}};
   const r=setup(future(),etf(),prices);r.c.openFuturePlanDialog();
   moneyAttrs(r.input('[data-future-plan-price="0"]'));r.type('[data-future-plan-price="0"]','12345');r.submit('futurePlanForm');
   assert.equal(r.f.levels[0].price,12345);r.c.openFuturePlanDialog();assert.equal(r.input('[data-future-plan-price="0"]').value,'12,345');
@@ -107,7 +107,7 @@ function openNewStopPlan({unlinked=false,legacy=false}={}){
   }else{
     f.rebuy.stages[0].buys=[{contracts:3,price:1325,partial:true,plannedQty:4,...(unlinked?{}:{month:'202612'})}];
   }
-  f.rebuy.notify={cuts:true,buys:true};
+  f.rebuy.notify={cuts:true,buys:true};f.rebuy.auto={'25선':1320};
   const r=setup(f),archive=[];
   r.c.absorbPlanner=()=>false;
   r.c.dataSnapshot=()=>JSON.stringify(r.c.state);
@@ -487,7 +487,7 @@ test('신저점 그대로 고정 값을 비우면 다음 미체결 손절 회차
   assert.equal(g2.rebuy.lowPrice,1325);assert.equal(r2.c.futureCutDue(s2,1350),null,'다시 짠 직후 바로 도래하지 않음');
   const rules2=plain(r2.c.buildTradeAlertRules({futures:g2},null)).filter(x=>x.id.includes(':cut:'));assert.ok(rules2.length&&rules2.every(x=>x.targetPrice<1350));
   r2.c.renderFutures();r2.el('frEdit').onclick();r2.type('[data-fr-field="contracts"]','');
-  assert.match(r2.el('frRestartNote').textContent,/현재 환율과 하단의 중간 1,325원을 신저점으로/,'대체 경로는 현재 환율 기준 안내');
+  assert.match(r2.el('frRestartNote').textContent,/현물 환율과 하단의 중간 1,325원을 신저점으로/,'대체 경로는 현재 환율 기준 안내');
   // 남은 회차가 하단 회차뿐이어도 현재 환율이 기존 신저점 이상이면 신저점은 그대로다.
   const {r:r3,f:f3}=clearPlan();f3.rebuy.currentPrice=1410;assert.equal(r3.c.applyFutureRebuyEdits(f3,{contracts:''}).rebuy.lowPrice,1400);
 });
@@ -733,7 +733,7 @@ for(const options of [{unlinked:true},{legacy:true}])test(`새 손절 계획은 
 });
 
 function refreshStopPlanPrices(r){
-  r.c.priceData={updatedAt:'2026-11-19T02:00:00Z',stocks:{},futures:{'202612':{asOf:'2026-11-19',close:1361.5,ma:{'25선':1317}}}};
+  r.c.priceData={updatedAt:'2026-11-19T02:00:00Z',stocks:{},fx:{USDKRW:{kind:'현물환율',asOf:'2026-11-19',close:1361.5,ma:{'25선':1317}}}};
   assert.equal(r.c.fillPrices(r.c.state,r.c.priceData),true);
   assert.equal(r.c.state.futures.rebuy.currentPrice,1361.5);
   assert.equal(r.c.state.futures.rebuy.stages[0].price,1317);
@@ -846,8 +846,8 @@ test('ETF·달러선물의 회차 가격 수정은 실제 입력 처리에서 �
   }
 });
 
-test('목표환율 이평선 선택은 선 이름과 대체값만 저장하고 시세를 따라가며 월봉 부족만 현물로 보완한다',()=>{
-  const prices={updatedAt:'2026-11-13T01:00:00Z',futures:{'202612':{kind:'달러선물',close:1400,asOf:'2026-11-13',ma:{'25일선':1451.2345}}},fx:{USDKRW:{kind:'현물환율',close:1400,asOf:'2026-11-13',ma:{'25일선':1300,'25개월선':1420.125}}}};
+test('목표환율 이평선 선택은 선 이름과 대체값만 저장하고 현물 일·월선을 따라간다',()=>{
+  const prices={updatedAt:'2026-11-13T01:00:00Z',futures:{'202612':{kind:'달러선물',close:1400,asOf:'2026-11-13',ma:{'25일선':1451.2345}}},fx:{USDKRW:{kind:'현물환율',close:1400,asOf:'2026-11-13',ma:{'25일선':1451.2345},closes:{M:Array(25).fill(1420.125)}}}};
   const r=setup(future(),etf(),prices);r.c.renderFutures();const before=JSON.stringify(r.f);r.c.renderFutures();assert.equal(JSON.stringify(r.f),before);
   assert.match(r.el('futuresView').innerHTML,/25월선 따라가기 · 1,420.1원 · 현물/);assert.equal(r.el('ftargetLine').value,'');
   assert.doesNotMatch(r.el('futuresView').innerHTML,/자동 추종|가져오기/);
@@ -856,7 +856,7 @@ test('목표환율 이평선 선택은 선 이름과 대체값만 저장하고 �
   const expected=JSON.parse(before);expected.targetPrice=1451.2;expected.targetLine='25일선';assert.deepEqual(plain(r.f),expected,'선택 설정·체결은 바꾸지 않음');
   // 시세가 바뀌면 화면·계산은 새 값을 따라가고, 렌더만으로 기록·저장은 바뀌지 않는다.
   const savedText=r.stored.get('etf-exit-planner-standalone-v1');
-  prices.futures['202612'].ma['25일선']=1499.06;r.c.renderFutures();
+  prices.fx.USDKRW.ma['25일선']=1499.06;r.c.renderFutures();
   assert.equal(r.f.targetPrice,1451.2);assert.equal(r.stored.get('etf-exit-planner-standalone-v1'),savedText);
   assert.equal(r.c.futureTargetOf(r.f),1499.1);assert.equal(r.input('#ftarget').value,'1,499.1');assert.equal(r.el('ftargetLine').value,'25일선');
   assert.equal(r.c.futuresSummary(r.f).current,r.c.futuresSummary(r.f,1499.1).current);
@@ -870,11 +870,11 @@ test('목표환율 이평선 선택은 선 이름과 대체값만 저장하고 �
 });
 
 test('목표환율 직접 입력·직접 입력 선택은 기준선을 지워 숫자로 고정하고 시세 없는 기준선은 대체값을 쓴다',()=>{
-  const prices={futures:{'202612':{kind:'달러선물',close:1400,asOf:'2026-11-13',ma:{'25일선':1451.2345}}}};
+  const prices={fx:{USDKRW:{kind:'현물환율',close:1400,asOf:'2026-11-13',ma:{'25일선':1451.2345}}}};
   let r=setup(future(),etf(),prices);r.c.renderFutures();r.change('#ftargetLine','25일선');
-  prices.futures['202612'].ma['25일선']=1460.04;r.c.renderFutures();
+  prices.fx.USDKRW.ma['25일선']=1460.04;r.c.renderFutures();
   r.change('#ftargetLine','');assert.equal(Object.hasOwn(r.f,'targetLine'),false);assert.equal(r.f.targetPrice,1460);assert.equal(r.saved().futures.targetPrice,1460);
-  prices.futures['202612'].ma['25일선']=1470;r.c.renderFutures();assert.equal(r.c.futureTargetOf(r.f),1460,'고정 후에는 따라가지 않음');
+  prices.fx.USDKRW.ma['25일선']=1470;r.c.renderFutures();assert.equal(r.c.futureTargetOf(r.f),1460,'고정 후에는 따라가지 않음');
   r.change('#ftargetLine','25일선');r.type('#ftarget','1500');r.change('#ftarget');
   assert.equal(Object.hasOwn(r.f,'targetLine'),false);assert.equal(r.f.targetPrice,1500);assert.equal(Object.hasOwn(r.saved().futures,'targetLine'),false);
   // 빈 값·0·음수 입력은 기준선·숫자를 바꾸거나 저장하지 않는다.
@@ -977,7 +977,7 @@ test('산 분할매수 체크를 풀 때 잘못된 단순평균가가 되면 체
 });
 
 test('목표환율 이평선 적용 직후 정수·0.1 단위 수동 재입력은 저장되고 단위 밖 입력은 거부된다',()=>{
-  const prices={futures:{'202612':{kind:'달러선물',close:1400,asOf:'2026-11-13',ma:{'25일선':1451.2345}}},fx:{USDKRW:{kind:'현물환율',close:1400,asOf:'2026-11-13',ma:{'25개월선':1420.125}}}};
+  const prices={futures:{'202612':{kind:'달러선물',close:1400,asOf:'2026-11-13',ma:{'25일선':1451.2345}}},fx:{USDKRW:{kind:'현물환율',close:1400,asOf:'2026-11-13',ma:{'25일선':1451.2345},closes:{M:Array(25).fill(1420.125)}}}};
   for(const [line,value] of [['25일선',1451.2],['25개월선',1420.1]]){
     const r=setup(future(),etf(),prices);r.c.renderFutures();r.change('#ftargetLine',line);
     assert.equal(r.c.moneyInputNumber(r.input('#ftarget').defaultValue),value);assert.equal(r.input('#ftarget').getAttribute('data-money-step'),'0.1');
@@ -989,7 +989,7 @@ test('목표환율 이평선 적용 직후 정수·0.1 단위 수동 재입력�
   }
 });
 
-test('목표환율 이평선에 현물 일선을 선물 대신 쓰지 않고 없는 선·비정상 시세는 선택하지 않는다',()=>{
+test('목표환율 이평선에 기준일이 없거나 비정상인 시세는 선택하지 않는다',()=>{
   const prices={futures:{'202612':{kind:'달러선물',close:1400,ma:{'25일선':-1,'32일선':Infinity}}},fx:{USDKRW:{kind:'현물환율',close:1400,ma:{'25일선':1300}}}};
   const r=setup(future(),etf(),prices);r.c.renderFutures();assert.equal(r.el('ftargetLine').disabled,true);
   assert.equal(r.c.futureTargetLines(prices,null).length,0);
@@ -1031,7 +1031,7 @@ test('신규 분할매수 체크는 계약이 남은 보유의 단순평균가�
       assert.equal(r.stored.size,0,label);assert.equal(JSON.stringify(f),before,label);
     }else{
       assert.deepEqual(alerts,[],label);
-      assert.deepEqual(plain(r.saved().futures.positions),[{month:'202612',contracts:1,settlementPrice:1320}],label);
+      assert.deepEqual(plain(r.saved().futures.positions),[{month:'202612',contracts:1,settlementPrice:1354.91}],label);
       assert.equal(r.saved().futures.levels[0].tranches[0].completed,true,label);
     }
   }
@@ -1173,7 +1173,7 @@ test('신규 분할매수 체크는 단순평균가가 생략된 계약 0인 빈
   const f=future();f.positions=[{month:'202612',contracts:0}];f.levels[0].tranches[0].price=1320;
   const r=setup(f),alerts=[];r.c.alert=m=>alerts.push(m);r.c.renderFutures();
   r.input('[data-tranche-month="0:0"]').value='202612';const input=r.input('[data-tranche-check="0:0"]');input.checked=true;input.onchange();
-  assert.deepEqual(alerts,[]);assert.deepEqual(plain(r.saved().futures.positions),[{month:'202612',contracts:1,settlementPrice:1320}]);
+  assert.deepEqual(alerts,[]);assert.deepEqual(plain(r.saved().futures.positions),[{month:'202612',contracts:1,settlementPrice:1354.91}]);
 });
 
 const CUT_RECORD_WARN='손절 기록의 판 시점 단순평균가나 체결 환율이 비어 있거나 잘못돼 누적 정산손익을 맞출 수 없습니다. 보유 월물·누적 정산손익은 계좌와 맞게 직접 고치세요.';
@@ -1362,7 +1362,7 @@ test('손절 하단을 같이 바꾸면 바꾼 하단으로 계산한 표와 같
   assert.deepEqual(autoView(r),['6회','회차마다 1계약씩 손절']);
   r.submit('futureRebuyForm');assert.deepEqual(plain(shownCuts(r,r.saved().futures).map(c=>c.qty)),[1,1,1,1,1,1]);
   // 하단선(60일선) 시세가 마지막 체결 하단과 같은 1,300원이면 저장처럼 시세로 하단을 채워 하단 추가 회차를 보인다.
-  const prices={updatedAt:'2026-11-20T00:00:00Z',futures:{'202612':{asOf:'2026-11-20',close:1350,ma:{'60일선':1300}}}};
+  const prices={updatedAt:'2026-11-20T00:00:00Z',fx:{USDKRW:{kind:'현물환율',asOf:'2026-11-20',close:1350,ma:{'60일선':1300}}}};
   r=setup(allCut(),etf(),prices);r.c.renderFutures();r.el('frEdit').onclick();
   r.type('[data-fr-field="contracts"]','12');r.change('#frFloorUnit','일선');r.type('#frFloorPeriod','60');r.change('#frStepsMode','auto');
   assert.deepEqual(autoView(r),['4회','체결한 회차가 있어 남은 회차는 표를 따릅니다']);
@@ -1394,7 +1394,7 @@ test('손절 표를 아직 만들 수 없으면 자동 회차는 입력한 이�
 });
 
 test('자동을 먼저 고른 뒤 하단 단위·기간을 바꿔도 자동 회차·안내를 그 하단선으로 다시 계산한다',()=>{
-  const prices={updatedAt:'2026-11-20T00:00:00Z',futures:{'202612':{asOf:'2026-11-20',close:1350,ma:{'60일선':1250}}}};
+  const prices={updatedAt:'2026-11-20T00:00:00Z',fx:{USDKRW:{kind:'현물환율',asOf:'2026-11-20',close:1350,ma:{'60일선':1250}}}};
   const r=setup(allCut(),etf(),prices);r.c.renderFutures();r.el('frEdit').onclick();
   r.change('#frStepsMode','auto');r.type('[data-fr-field="contracts"]','12');
   assert.deepEqual(autoView(r),['4회','체결한 회차가 있어 남은 회차는 표를 따릅니다'],'직접 하단 1,300원: 하단 추가 회차');
@@ -1418,8 +1418,8 @@ test('저장할 수 없는 입력 중에는 체결 기록이 남으면 회차를
 });
 
 // 5차 보완: 하단선 시세 대기(저장할 수 있는 상태) 중에도 체결 기록이 남으면 1계약씩·어림 회차를 단정하지 않는다.
-const waitPrices=()=>({updatedAt:'2026-11-20T00:00:00Z',futures:{'202612':{asOf:'2026-11-20',close:1350,ma:{'60일선':1250}}}});
-const fillLater=(r,g)=>{const p=waitPrices();p.futures['202612'].ma['120일선']=1300;r.c.fillPrices({futures:g},p);return plain(shownCuts(r,g).map(c=>c.qty));};
+const waitPrices=()=>({updatedAt:'2026-11-20T00:00:00Z',fx:{USDKRW:{kind:'현물환율',asOf:'2026-11-20',close:1350,ma:{'60일선':1250}}}});
+const fillLater=(r,g)=>{const p=waitPrices();p.fx.USDKRW.ma['120일선']=1300;r.c.fillPrices({futures:g},p);return plain(shownCuts(r,g).map(c=>c.qty));};
 
 test('2계약 이상 체결이 있는 계획에서 하단을 시세 대기 하단선으로 바꾸면 회차를 어림하지 않고 표를 따른다고 알린다',()=>{
   const f=future();f.positions[0].contracts=20;Object.assign(f.rebuy,{contracts:20,sellPct:50,steps:5,cuts:[{contracts:3,price:1399,targetPrice:1400,month:'202612',settlementPrice:1450}]});

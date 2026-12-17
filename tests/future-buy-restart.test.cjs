@@ -9,7 +9,7 @@ const fixture=()=>({plans:[],actions:{},futures:{
   targetPrice:1500,baselinePnl:12345,positions:[{month:'202612',contracts:3,settlementPrice:1280}],
   note:'가상 메모',notify:{levels:true},rebuy:{currentPrice:1325,cuts:[{contracts:1,price:1250,month:'202612'}]},
   buyPlan:{startLine:'25일선',endPrice:1360,contracts:3,units:['일선']},
-  levels:[{days:25,unit:'일선',price:1300,contracts:2,notify:false,tranches:[
+  auto:{'25일선':1300,'32일선':1330},levels:[{days:25,unit:'일선',price:1300,contracts:2,notify:false,tranches:[
     {slot:0,price:1300,completed:true,executionPrice:1299.5,mergedMonth:'202612',notify:false},
     {slot:1,price:1310,completed:false,priceOverride:1309,notify:false}]},
     {days:32,unit:'일선',price:1330,contracts:0,tranches:[]}]
@@ -127,7 +127,7 @@ test('잠금을 기다리는 중 다른 탭에 완료 기록이 들어오면 재
 
 test('열어 둔 창에서 시세만 달라지면 원본을 바꾸지 않고 새 배분 확인을 요구한다',async()=>{
   const h=harness(),{draft,config,save}=intent(h),before=h.disk.get(KEY);
-  h.context.nextQuote={stocks:{},updatedAt:'2026-11-02T02:00:00Z',futures:{'202612':{kind:'달러선물',asOf:'2026-11-02',close:1370,ma:{'25일선':1320,'32일선':1340}}}};
+  h.context.nextQuote={stocks:{},updatedAt:'2026-11-02T02:00:00Z',fx:{USDKRW:{kind:'현물환율',asOf:'2026-11-02',close:1370,ma:{'25일선':1320,'32일선':1340}}}};
   h.run('priceData=nextQuote');
   assert.match(await save(),/시세가 바뀌어/);
   assert.equal(h.disk.get(KEY),before);
@@ -210,7 +210,7 @@ test('보관 목록은 접힌 읽기 전용이고 월물 삭제에는 활성 체
 
 test('직접 설정에서 기준선 추가는 현재 모바일 계획 창의 시세를 채운다',()=>{
   const h=harness();h.open();
-  h.context.nextQuote={stocks:{},updatedAt:'2026-11-02T02:00:00Z',futures:{'202612':{kind:'달러선물',asOf:'2026-11-02',close:1370,ma:{'42일선':1350}}}};
+  h.context.nextQuote={stocks:{},updatedAt:'2026-11-02T02:00:00Z',fx:{USDKRW:{kind:'현물환율',asOf:'2026-11-02',close:1370,ma:{'42일선':1350}}}};
   h.run('priceData=nextQuote');
   h.element('futurePlanMode').onchange({target:{value:'manual'}});
   h.element('newLevelUnit').value='일선';h.element('newLevelPeriod').value='42';

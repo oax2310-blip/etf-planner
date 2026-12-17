@@ -90,7 +90,7 @@ test('기준선 전체 알림을 직접 선택하면 같은 기본값도 회차 
   assert.equal(ctx.applyFuturePlanEdits(f,base,invalid,[0]),false);assert.equal(JSON.stringify(f),before);
 });
 
-test('환율 사다리 지금 행은 보유 근월물 선물 시세와 수집 시각·지연·조회 실패를 구분한다',()=>{
+test('환율 사다리는 현물 현재가와 선물 현재 손익·수집 시각을 구분한다',()=>{
   const ctx=vm.createContext({...require('./helpers/money-input.cjs'),contractSize:10000,esc:v=>String(v)});
   vm.runInContext(['prices.js','ma-ladder.js','futures-holdings.js','futures.js','futures-plan.js','futures-rebuy.js'].map(name=>fs.readFileSync(path.join(__dirname,'../js',name),'utf8')).join('\n;\n'),ctx);
   const at='2026-10-16T01:40:00Z',now=new Date('2026-10-16T02:05:00Z'),fe={kind:'선물',asOf:'2026-10-16',close:1385.2,ma:{}};
@@ -136,31 +136,19 @@ test('환율 사다리 지금 행은 보유 근월물 선물 시세와 수집 �
     {text:'조회 실패 · 11/5 기준 마지막 가격',old:true,delayed:true});
   assert.equal(ctx.futureQuoteTime({...closedQuote,asOf:'2026-11-04'},'2026-11-05T08:00:00Z',closedNow).text,'11/4 종가 · 마지막 가격');
   assert.equal(ctx.futureQuoteTime(closedQuote,'',closedNow).text,'11/5 기준');
-  // 시세 파일의 현물 환율이 있어도 선물 월물 시세만 쓰고, 보유 월물이 없으면 안내만 한다.
   ctx.priceData={updatedAt:at,stocks:{},fx:{USDKRW:{kind:'현물환율',asOf:'2026-10-16',close:1370,ma:{}}},futures:{'202611':fe}};
   Object.assign(ctx,{won:new Intl.NumberFormat('ko-KR',{maximumFractionDigits:0}),shown:v=>String(v),PENCIL:''});
   const f={targetPrice:1480,baselinePnl:0,levels:[],positions:[{month:'202612',contracts:0,settlementPrice:1},{month:'202611',contracts:2,settlementPrice:1380}]};
   const html=ctx.futureLadderHtml(f,ctx.priceData.futures[ctx.priceMonth(f)]);
-  assert.match(html,/<b>1,385\.2원<\/b><small><span class="future-quote-time( old)?" title="[^"]*202611[^"]*">지금 · \d+(분|시간|일) 전/);
-  assert.doesNotMatch(html,/근월물|1,370|10\/16 10:40 수집/,'수집 날짜·시각은 위 최근 수집 줄에만 두고 현물 환율은 쓰지 않는다');
-  assert.equal(ctx.futureQuote(f,ctx.priceData.futures['202611']),'','시세가 있으면 안내 없이 사다리 지금 행으로 보인다');
-  assert.match(ctx.futureQuote({positions:[]},null),/보유 월물을 입력하면/);
-  assert.match(ctx.futureQuote(f,null),/시세 없음/);
-  assert.match(ctx.futureLadderHtml(f,null),/시세 없음[^]*1,480원/,'시세가 없으면 지금 행 대신 안내를 보이고 나머지 행은 그린다');
-  const quoteTime=ctx.futureQuoteTime;
-  for(const [current,ending,delayed] of [
-    ['2026-11-05T07:17:00Z','1시간 전 · 장 마감',false],
-    ['2026-11-05T10:00:00Z','3시간 전 · <b class="future-ladder-late">지연</b>',true]
-  ]){
-    ctx.priceData.updatedAt='2026-11-05T06:05:00Z';
-    ctx.futureQuoteTime=(entry,sampled)=>quoteTime(entry,sampled,new Date(current));
-    const rendered=ctx.futureLadderHtml(f,{...fe,asOf:'2026-11-05'});
-    assert.ok(rendered.includes(`지금 · ${ending}</span>`));
-    assert.match(rendered,/title="[^"]*거래 시간이 아니면 수집하지 않습니다\.[^"]*"/);
-    assert.equal(rendered.includes('class="future-ladder-late"'),delayed);
-    assert.doesNotMatch(rendered,/future-quote-time old/);
-  }
-  ctx.futureQuoteTime=quoteTime;
+  assert.match(html,/<b>1,370원<\/b><small><span class="future-quote-time"[^>]*>현물 · 2026-10-16/);
+  assert.match(html,/선물 1,385\.2원 · 체결 참고/);
+  assert.match(html,/is-now[^]*?<strong>\+104,000원<\/strong>/,'보유 손익은 선물 시세로 계산');
+  assert.match(ctx.futureLadderHtml(f,null),/is-now[^]*?<strong>—<\/strong>/,'선물 없음은 현물로 보유 손익을 계산하지 않는다');
+  assert.equal(ctx.futureQuote(f,ctx.priceData.fx.USDKRW),'');
+  assert.match(ctx.futureQuote({positions:[]},null),/현물 시세 없음/);
+  ctx.priceData.fx={};assert.match(ctx.futureLadderHtml(f,fe),/현물 시세 없음[^]*선물 1,385\.2원/);
+  assert.doesNotMatch(ctx.futureLadderHtml(f,fe),/is-now/);
+
 });
 
 test('달러선물 가격 글자·입력칸은 소수 첫째 자리까지만 보이고 기록한 가격은 그대로 둔다',()=>{
@@ -172,6 +160,7 @@ test('달러선물 가격 글자·입력칸은 소수 첫째 자리까지만 보
   // 25일선 1,370 → 다음 32일선 1,375의 ⅓ 회차(1,371.6666…)는 매수가 칸과 체크한 회차 모두 첫째 자리까지
   const f={targetPrice:1480,positions:[{month:'202612',contracts:3,settlementPrice:1372.3333333333333}],levels:[level(25,1370),level(32,1375)]};
   ctx.refreshFutureBuyPrices(f);Object.assign(f.levels[0].tranches[2],{completed:true,executionPrice:f.levels[0].tranches[2].price,mergedMonth:'202612'});
+  f.auto={"25일선":0,"32일선":0};
   const before=JSON.stringify(f),html=ctx.futureBuyTable(f);
   assert.equal(JSON.stringify(f),before,'표시는 기록을 바꾸지 않는다');
   assert.match(html,/data-tranche-price="0:1"[^>]*value="1,371\.7"/);assert.match(html.replace(/<[^>]*>/g,''),/1,373\.3원 · 1계약/);
@@ -185,7 +174,7 @@ const buyTableContext=()=>{
   return ctx;
 };
 const buyTableFutures=levels=>({targetPrice:1480,positions:[{month:'202612',contracts:2,settlementPrice:1370}],levels});
-const buyTableQuote=close=>({stocks:{},updatedAt:'2026-10-28T01:00:00Z',futures:{'202612':{kind:'달러선물',asOf:'2026-10-28',close,ma:{}}}});
+const buyTableQuote=close=>({stocks:{},updatedAt:'2026-10-28T01:00:00Z',fx:{USDKRW:{kind:'현물환율',asOf:'2026-10-28',close,ma:{}}},futures:{'202612':{kind:'달러선물',asOf:'2026-10-28',close,ma:{}}}});
 const buyTableRow=(html,key)=>{
   const row=[...html.matchAll(/<div class="future-buy-row([^"]*)">([\s\S]*?)(?=<div class="future-buy-row|$)/g)].find(m=>m[2].includes(`data-tranche-check="${key}"`));
   assert.ok(row,`${key} 회차를 찾는다`);
@@ -220,6 +209,7 @@ test('분할매수 도달은 평균선·종료가 이상과 직접 매수가 이
   const ctx=buyTableContext(),manual=price=>({label:'가상 직접 매수',price,contracts:1,tranches:[{price,completed:false}]}),f=buyTableFutures([
     level(25,1360,1),level(32,1365,1),level(42,1370,1),level(60,1380,1),manual(1360),manual(1380),manual(1370),{...manual(1370),planEnd:true}
   ]);
+  f.auto=Object.fromEntries(f.levels.filter(l=>l.days).map(l=>[`${l.days}일선`,0])); // 사용자가 직접 확인한 기준가
   Object.assign(f.levels[0].tranches[0],{completed:true,executionPrice:1360,mergedMonth:'202612'});
   f.levels[1].notify=false;f.levels[2].tranches[0].notify=false;
   ctx.priceData=buyTableQuote(1370);
@@ -229,25 +219,27 @@ test('분할매수 도달은 평균선·종료가 이상과 직접 매수가 이
   assert.equal(JSON.stringify(f),before,'도달 표시는 완료·알림·보유 기록을 바꾸지 않는다');
 });
 
-test('분할매수 도달은 화면의 보유 근월물 시세를 쓰고 편입 월물·현물 환율을 대신 쓰지 않는다',()=>{
+test('분할매수 도달은 현물 시세를 쓰고 보유·편입 월물로 대체하지 않는다',()=>{
   const ctx=buyTableContext(),f=buyTableFutures([level(25,1370,1)]);
+  f.auto=Object.fromEntries(f.levels.filter(l=>l.days).map(l=>[`${l.days}일선`,0])); // 사용자가 직접 확인한 기준가
   f.levels[0].tranches[0].month='202701';
   ctx.priceData=buyTableQuote(1360);
   ctx.priceData.futures['202701']={kind:'달러선물',asOf:'2026-10-28',close:1500,ma:{}};
   ctx.priceData.fx={USDKRW:{kind:'현물환율',asOf:'2026-10-28',close:1500,ma:{}}};
-  assertBuyTableDue(ctx.futureBuyTable(f),'0:0',false);
-  ctx.priceData.futures['202612'].close=1380;ctx.priceData.futures['202701'].close=1300;ctx.priceData.fx.USDKRW.close=1300;
   assertBuyTableDue(ctx.futureBuyTable(f),'0:0',true);
-  delete ctx.priceData.futures['202612'];
-  assertBuyTableDue(ctx.futureBuyTable(f),'0:0',false,'다른 월물이 있어도 보유 근월물 시세 없음을 도달로 보지 않는다');
+  ctx.priceData.futures['202612'].close=1380;ctx.priceData.futures['202701'].close=1300;ctx.priceData.fx.USDKRW.close=1300;
+  assertBuyTableDue(ctx.futureBuyTable(f),'0:0',false);
+  delete ctx.priceData.fx.USDKRW;
+  assertBuyTableDue(ctx.futureBuyTable(f),'0:0',false,'선물이 있어도 현물 시세가 없으면 도달로 보지 않는다');
 });
 
 test('분할매수 도달은 시세·가격이 없거나 유효하지 않으면 표시하지 않는다',()=>{
   const ctx=buyTableContext(),f=buyTableFutures([level(25,1370,1)]);
+  f.auto=Object.fromEntries(f.levels.filter(l=>l.days).map(l=>[`${l.days}일선`,0])); // 사용자가 직접 확인한 기준가
   for(const doc of [undefined,null,{},buyTableQuote(undefined),buyTableQuote(null),buyTableQuote(''),buyTableQuote(0),buyTableQuote(-1),buyTableQuote(NaN),buyTableQuote(Infinity),buyTableQuote('가격 없음')]){
     ctx.priceData=doc;assertBuyTableDue(ctx.futureBuyTable(f),'0:0',false);
   }
-  ctx.priceData=buyTableQuote(1380);delete ctx.priceData.futures['202612'].asOf;
+  ctx.priceData=buyTableQuote(1380);delete ctx.priceData.fx.USDKRW.asOf;
   assertBuyTableDue(ctx.futureBuyTable(f),'0:0',false,'유효한 시세 형식을 확인한다');
   ctx.priceData=buyTableQuote(1380);
   for(const price of [0,-1,NaN,Infinity]){
@@ -259,19 +251,21 @@ test('분할매수 도달은 시세·가격이 없거나 유효하지 않으면 
 
 test('분할매수 도달은 소수 첫째 자리 표시 반올림 대신 실제 저장 가격을 비교한다',()=>{
   const ctx=buyTableContext(),f=buyTableFutures([level(25,1371.649,1)]);
+  f.auto=Object.fromEntries(f.levels.filter(l=>l.days).map(l=>[`${l.days}일선`,0])); // 사용자가 직접 확인한 기준가
   ctx.priceData=buyTableQuote(1371.6);
   assertBuyTableDue(ctx.futureBuyTable(f),'0:0',false,'같은 1,371.6원 표시여도 아직 실제 매수가 미만이다');
-  ctx.priceData.futures['202612'].close=1371.649;
+  ctx.priceData.fx.USDKRW.close=1371.649;
   assertBuyTableDue(ctx.futureBuyTable(f),'0:0',true);
   const direct={label:'가상 직접 매수',price:1369.951,contracts:1,tranches:[{price:1369.951,completed:false}]};
-  f.levels=[direct];ctx.priceData.futures['202612'].close=1370;
+  f.levels=[direct];ctx.priceData.fx.USDKRW.close=1370;
   assertBuyTableDue(ctx.futureBuyTable(f),'0:0',false,'하락 매수도 표시 반올림으로 먼저 도달 처리하지 않는다');
-  ctx.priceData.futures['202612'].close=1369.951;
+  ctx.priceData.fx.USDKRW.close=1369.951;
   assertBuyTableDue(ctx.futureBuyTable(f),'0:0',true);
 });
 
 test('종료 이동평균 계획이 오류·추가 배분 대기이면 보존한 옛 미매수 회차를 도달로 표시하지 않는다',()=>{
   const ctx=buyTableContext(),f=buyTableFutures([level(25,1400,1),level(42,1450,0)]);
+  f.auto=Object.fromEntries(f.levels.filter(l=>l.days).map(l=>[`${l.days}일선`,0])); // 사용자가 직접 확인한 기준가
   f.buyPlan={startLine:'25일선',endLine:'42일선',endPrice:1450,contracts:1,units:['일선']};
   ctx.priceData=buyTableQuote(1500);
   assertBuyTableDue(ctx.futureBuyTable(f),'0:0',true,'유효한 계획의 매수 회차는 표시한다');
@@ -282,7 +276,7 @@ test('종료 이동평균 계획이 오류·추가 배분 대기이면 보존한
   f.levels=[level(25,1400,3),level(32,1300,1),level(42,1450,0),{planEnd:true,label:'종료가',price:1450,contracts:1,tranches:[{price:1450,completed:true,executionPrice:1450,mergedMonth:'202612'}]}];
   // 새 규칙의 25일선 1·2·3차와 종료가를 모두 산 상태라 새로 배분할 회차가 없다.
   [1400,1400+50/3,1400+100/3].forEach((price,i)=>Object.assign(f.levels[0].tranches[i],{price,completed:true,executionPrice:price,mergedMonth:'202612'}));
-  f.levels[1].tranches[0].price=1410;f.buyPlan.contracts=5;
+  f.auto["32일선"]=0;f.levels[1].tranches[0].price=1410;f.buyPlan.contracts=5;
   assert.ok(ctx.futureAutoBuyPlan(f).waiting,'남은 계약을 배분할 새 기준선이 없다');
   const before=JSON.stringify(f),html=ctx.futureBuyTable(f);
   assertBuyTableDue(html,'1:0',false);
@@ -448,4 +442,22 @@ test('분할매수 체결가 기록만 고치기도 보유가 잘못됐으면 �
   assert.equal(ctx.setFutureTrancheExec(f,0,0,'1460'),false);assert.equal(ctx.setFutureTrancheExec(f,0,0,'1460',true),false);assert.equal(JSON.stringify(f),before);
   f.positions[0].settlementPrice=1400;const kept=JSON.stringify(f);
   assert.equal(ctx.setFutureTrancheExec(f,0,0,String(Number.MAX_SAFE_INTEGER+1),true),false);assert.equal(JSON.stringify(f),kept);
+});
+
+test('표식 없는 옛 추가선은 실제 현물 가격으로만 도달을 표시하고 원본·완료·직접가를 보존한다',()=>{
+  const ctx=buyTableContext(),f=buyTableFutures([level(25,1370,1),level(36,1390,1),level(42,1360,1)]);
+  Object.assign(f.levels[1].tranches[0],{completed:true,executionPrice:1397,mergedMonth:'202612'});
+  Object.assign(f.levels[2].tranches[0],{priceOverride:1360});
+  ctx.priceData=buyTableQuote(1380);const before=JSON.stringify(f);
+  let html=ctx.futureBuyTable(f);assertBuyTableDue(html,'0:0',false);assertBuyTableDue(html,'2:0',true);
+  assert.match(html,/id="futureLegacyLineNotice"/);
+  ctx.priceData.fx.USDKRW.closes={D:Array(25).fill(1390)};
+  html=ctx.futureBuyTable(f);assertBuyTableDue(html,'0:0',false);
+  assert.match(buyTableRow(html,'0:0').html,/value="1,390"/);
+  assert.match(buyTableRow(html,'1:0').html,/value="1,397"/);
+  ctx.priceData.fx.USDKRW.closes.D.fill(1350);
+  assertBuyTableDue(ctx.futureBuyTable(f),'0:0',true);
+  assert.equal(JSON.stringify(f),before);
+  ctx.markFutureManualLine(f,'25일선',1370);
+  assert.match(buyTableRow(ctx.futureBuyTable(f),'0:0').html,/value="1,370"/);
 });

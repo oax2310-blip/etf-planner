@@ -51,7 +51,8 @@ test('가격상 다음 선은 자신을 제외하고 기간이 짧아도 고르�
 });
 
 test('다음 선 시세만 바뀌어도 앞 구간 미매수 가격을 다시 계산하고 체결가·월물·수량은 보존한다',()=>{
-  const ctx=load(),f=plan('일선'),q=price=>({updatedAt:`2026-10-07T0${price===1380?1:2}:00:00Z`,stocks:{},futures:{'202612':{kind:'달러선물',asOf:'2026-10-07',close:1340,ma:{'32일선':1350,'42일선':price}}}});
+  const ctx=load(),f=plan('일선'),q=price=>({updatedAt:`2026-10-07T0${price===1380?1:2}:00:00Z`,stocks:{},fx:{USDKRW:{kind:'현물환율',asOf:'2026-10-07',close:1340,ma:{'32일선':1350,'42일선':price}}}});
+  f.auto=Object.fromEntries(f.levels.map(l=>[vm.runInContext('futureLineName',ctx)(l),l.price]));
   ctx.fillPrices({futures:f},q(1380));
   Object.assign(f.levels[0].tranches[0],{completed:true,executionPrice:1349.9,mergedMonth:'202612'});
   ctx.fillPrices({futures:f},q(1410));
