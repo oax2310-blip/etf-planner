@@ -1228,7 +1228,11 @@ function planShownName(p){
 // 완료 회차만 기기 화면 설정으로 저장한다.
 const openCompletedSales=new Set();
 const saleFoldKey=id=>"sale.completed."+(typeof uiFolds==="object"?uiFolds.id(id):String(id));
-function pruneSaleFolds(){if(typeof uiFolds==="object"&&!((typeof sync==="object")&&sync.localFailed))uiFolds.prune("sale.completed.",state.plans.map(p=>saleFoldKey(p.id)));}
+function pruneSaleFolds(){
+  if(typeof uiFolds!=="object"||typeof sync==="object"&&sync.localFailed)return;
+  const saved=typeof plannerFoldSnapshot==="function"?plannerFoldSnapshot():state;
+  if(saved)uiFolds.prune("sale.completed.",(Array.isArray(saved.plans)?saved.plans:[]).filter(p=>p?.id).map(p=>saleFoldKey(p.id)));
+}
 const saleFoldOpen=id=>typeof uiFolds==="object"?uiFolds.get(saleFoldKey(id),false):openCompletedSales.has(id);
 // 계획 진행 카드: 분할매수 진행 카드(purchases.js statusCard, CSS purchases.css .buy-track)와 같은 띠·양 끝·가운데 구성. 띠는 회차마다 한 칸이며 오른쪽이 1회다(CSS row-reverse).
 // 매도라 처음에는 모든 칸이 가득 차 있고(남은 매도 초록) 매도 완료 회차는 오른쪽부터 빈 칸, 부분 체결은 남은 비율만큼만 채운다(도달·부분 주황, 다음 파랑).

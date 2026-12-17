@@ -880,9 +880,9 @@ function rebuyLink(fn, ...args){
 const rebuyFolds=new Map();
 const rebuyFoldFields=["cuts","buys","complete","rest","others"];
 const rebuyTableKinds=["cuts","buys"];
-function rebuyFoldPrefix(r){
+function rebuyFoldPrefix(r,doc=typeof state==="object"?state:null){
   // ID가 없는 옛 단일 기록은 첫 편집 때 부여되는 기존 legacy-0 ID와 같은 화면 키를 쓴다.
-  const id=r.id??(typeof state==="object"&&state?.rebuy===r&&!Array.isArray(r.items)?"legacy-0":null);
+  const id=r.id||(doc?.rebuy===r&&!Array.isArray(r.items)?"legacy-0":null);
   if(typeof id!=="string"||!id)return null;
   return "rebuy."+(typeof uiFolds==="object"?uiFolds.id(id):id)+".";
 }
@@ -895,10 +895,15 @@ function setRebuyTableOpen(t,open){
   if(t.prefix&&typeof uiFolds==="object")uiFolds.set(t.prefix+"open",open??"auto");
 }
 function pruneRebuyFolds(items){
-  const names=new Set(items.map(rebuyFoldPrefix).filter(Boolean));
-  if(typeof uiFolds==="object"&&!((typeof sync==="object")&&sync.localFailed))uiFolds.prune("rebuy.",[...names].flatMap(p=>[
-    ...rebuyFoldFields.map(k=>p+k),...rebuyTableKinds.flatMap(k=>[p+k+".open",p+k+".due"])
-  ]));
+  if(typeof uiFolds==="object"&&!((typeof sync==="object")&&sync.localFailed)){
+    const saved=typeof plannerFoldSnapshot==="function"?plannerFoldSnapshot():undefined;
+    if(saved!==null){
+      const names=new Set((saved?rebuyItems(saved):items).map(r=>rebuyFoldPrefix(r,saved)).filter(Boolean));
+      uiFolds.prune("rebuy.",[...names].flatMap(p=>[
+        ...rebuyFoldFields.map(k=>p+k),...rebuyTableKinds.flatMap(k=>[p+k+".open",p+k+".due"])
+      ]));
+    }
+  }
   const keys=new Set(items.map(r=>r.id||r));
   for(const k of rebuyFolds.keys())if(!keys.has(k))rebuyFolds.delete(k);
 }

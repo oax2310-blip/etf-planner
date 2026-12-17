@@ -1035,3 +1035,18 @@ test('ETF 재매수: 실패한 삭제의 재렌더에서는 기기 접기를 보
   ctx.renderRebuy();
   assert.equal(Object.hasOwn(JSON.parse(db.get(key)),fold),false,'성공한 삭제는 정리한다');
 });
+
+test('#636 빈 ID의 옛 단일 재매수는 읽기 때도 첫 편집과 같은 legacy-0 접기 키를 쓴다',()=>{
+  const key='etf-planner-ui-folds-v1',fold='rebuy.legacy-0.cuts.open';
+  const db=new Map([[key,JSON.stringify({[fold]:false})]]);
+  const localStorage={getItem:k=>db.get(k)??null,setItem:(k,v)=>db.set(k,v)};
+  const state={rebuy:{...plan(load()),id:''}};
+  const {ctx,els}=ui(state,{localStorage});
+  assert.match(els.rebuyMain.innerHTML,/id="rCuts"><summary>/,'저장된 접힘을 그대로 복원');
+  assert.equal(state.rebuy.id,'','읽기는 옛 기록을 수정하지 않는다');
+  ctx.editRebuy();
+  ctx.renderRebuy();
+  assert.equal(state.rebuy.items[0].id,'legacy-0');
+  assert.match(els.rebuyMain.innerHTML,/id="rCuts"><summary>/,'첫 편집 뒤에도 같은 접힘을 사용');
+  assert.equal(JSON.parse(db.get(key))[fold],false);
+});

@@ -113,13 +113,11 @@ const uiFolds=(()=>{
     returnCallbacks.add(redraw);
     if(watching)return;
     read();lastPresentedRaw=lastRaw;
-    let outdated=false;
-    addEventListener("storage",event=>{if(event.key===storageKey||event.key===null)outdated=true;});
     const refresh=()=>{
       read();
-      // 먼저 캐시를 읽은 호출이 있더라도 아직 화면에 반영하지 않은 변경은 모든 영역에 전달한다.
-      if(outdated||lastRaw!==lastPresentedRaw){
-        outdated=false;lastPresentedRaw=lastRaw;
+      // 복귀할 때 실제 저장값을 비교한다. 이미 반영한 변경의 늦은 storage 이벤트에는 다시 그리지 않는다.
+      if(lastRaw!==lastPresentedRaw){
+        lastPresentedRaw=lastRaw;
         for(const callback of returnCallbacks)callback();
       }
     };

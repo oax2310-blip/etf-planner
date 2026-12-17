@@ -10551,3 +10551,56 @@ test('실제 쌍 동기화는 신뢰할 수 있는 중지 근거만 메모와 �
     assert.equal(server.published.length,initialPublications+1,'다른 기기가 같은 기록을 다시 게시하지 않는다');
   });
 });
+
+for(const kind of ['분할매도','ETF 재매수']){
+  test(`#636 ${kind} 삭제: 실제 Web Lock 대기·쓰기 실패에는 접기 보존, 이전 저장본에서 재시도 성공 뒤 정리`,async()=>{
+    const h=kind==='분할매도'?makeStorageSale():makeStorageRebuy();
+    const isSale=kind==='분할매도', prefix=isSale?'sale.completed.':'rebuy.';
+    const record=h.ctx.state[isSale?'plans':'rebuy'];
+    const id=(isSale?record[0]:record.items[0]).id,key=prefix+id+(isSale?'':'.cuts.open');
+    const foldKey='etf-planner-ui-folds-v1';
+    h.storage.setItem(foldKey,JSON.stringify({[key]:true,'future.archive':true}));
+    vm.runInContext(loadFile('ui-folds.js'),h.ctx);
+    h.ctx.state.tab=isSale?'plans':'rebuy';h.ctx.render();
+    const current=()=>JSON.parse(h.storage.getItem(foldKey));
+    const before=diskPair(h);
+    const remove=page=>{
+      if(isSale)page.ctx.openPlanDialog(page.ctx.state.plans[0]);
+      else page.ctx.openRebuyDialog(page.ctx.state.rebuy.items[0]);
+      page.nodes[isSale?'deletePlanBtn':'deleteRebuyBtn'].dispatch('click');
+    };
+    for(const failure of [true,false]){
+      const page=failure?h:makePlanHarness({realStorage:true,storage:h.storage});
+      if(!failure){
+        vm.runInContext(loadFile('ui-folds.js'),page.ctx);
+        page.ctx.state.tab=isSale?'plans':'rebuy';page.ctx.render();
+      }
+      let release,attempts=0;
+      const holder=h.storage.locks.request('etf-planner-linked-trade',{},()=>new Promise(resolve=>{release=resolve;}));
+      const restore=failTradeWrite(page,k=>{
+        if(k!==plannerTradeKey)return false;
+        attempts++;
+        return failure;
+      });
+      try{
+        remove(page);
+        assert.equal(current()[key],true,'쓰기 전 잠금 대기 중 접기 보존');
+        assert.deepEqual(diskPair(page),before);
+        assert.equal(attempts,0,'아직 쓰기 전');
+      }finally{release();await holder;}
+      await eventually(()=>attempts>0);
+      if(failure){
+        await eventually(()=>runTrade(page,'sync.localFailed'));
+        assert.equal(current()[key],true,'쓰기에 실패해도 접기 보존');
+        assert.deepEqual(diskPair(page),before);
+      }else{
+        await eventually(()=>!Object.hasOwn(current(),key));
+        const stored=readPair(page);
+        assert.equal(isSale?stored[0].plans.length:stored[0].rebuy.items.length,0);
+        assert.equal(diskPair(page)[1],before[1],'연결 자산 기록은 그대로');
+      }
+      restore();
+      assert.equal(current()['future.archive'],true);
+    }
+  });
+}

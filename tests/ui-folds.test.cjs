@@ -202,3 +202,24 @@ for(const event of ['pageshow','visibilitychange']){
     assert.deepEqual(seen,[[true,true]]);
   });
 }
+
+for(const event of ['pageshow','visibilitychange'])test(`${event}: 이미 복원한 값의 늦은 storage 이벤트는 한 번 더 그리지 않음`,()=>{
+  const ls=storage(),listeners={};
+  const on=(name,fn)=>(listeners[name]??=[]).push(fn);
+  const document={hidden:false,querySelectorAll:()=>[],addEventListener:on};
+  const a=open(ls,{document,addEventListener:on}),b=open(ls),seen=[];
+  a.onReturn(()=>seen.push(a.get('future.positions',false)));
+  const resume=()=>listeners[event].forEach(fn=>fn({persisted:true}));
+  const storageEvent=(oldValue,newValue,storageKey=key)=>{
+    for(const fn of listeners.storage??[])fn({key:storageKey,newValue,oldValue,storageArea:ls});
+  };
+  b.set('future.positions',true);
+  resume(); // 저장값을 먼저 읽은 뒤 외부 이벤트가 지연 도착
+  storageEvent(null,ls.raw.get(key));resume();
+  assert.deepEqual(seen,[true]);
+  const old=ls.raw.get(key);
+  b.set('future.positions',false);storageEvent(old,ls.raw.get(key));resume();
+  assert.deepEqual(seen,[true,false],'실제 새 변경은 반영');
+  ls.raw.clear();storageEvent(null,null,null);resume();
+  assert.deepEqual(seen,[true,false,false],'storage.clear()로 문서가 사라지면 기본값으로 복원');
+});
