@@ -89,9 +89,10 @@ const uiFolds=(()=>{
   }
   function bind(details,key,changed){
     if(!details)return;
-    let previous=!!details.open;
-    details.open=previous=get(key,previous);
-    const restore=()=>{details.open=previous=get(key,previous);};
+    const initial=!!details.open;
+    let previous=get(key,initial);
+    const restore=()=>{details.open=previous=get(key,initial);};
+    restore();
     const track=()=>{
       if(details.isConnected===false)return;
       const value=!!details.open;
@@ -102,12 +103,22 @@ const uiFolds=(()=>{
     clickSummary(details,track);
     return restore;
   }
+  const returnCallbacks=new Set();
+  let lastPresentedRaw;
   function onReturn(redraw){
+    const watching=returnCallbacks.size>0;
+    returnCallbacks.add(redraw);
+    if(watching)return;
+    read();lastPresentedRaw=lastRaw;
     let outdated=false;
     addEventListener("storage",event=>{if(event.key===storageKey||event.key===null)outdated=true;});
     const refresh=()=>{
-      const before=lastRaw;read();
-      if(outdated||lastRaw!==before){outdated=false;redraw();}
+      read();
+      // 먼저 캐시를 읽은 호출이 있더라도 아직 화면에 반영하지 않은 변경은 모든 영역에 전달한다.
+      if(outdated||lastRaw!==lastPresentedRaw){
+        outdated=false;lastPresentedRaw=lastRaw;
+        for(const callback of returnCallbacks)callback();
+      }
     };
     addEventListener("pageshow",event=>{if(event.persisted)refresh();});
     document.addEventListener("visibilitychange",()=>{if(!document.hidden)refresh();});

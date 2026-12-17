@@ -896,7 +896,7 @@ function setRebuyTableOpen(t,open){
 }
 function pruneRebuyFolds(items){
   const names=new Set(items.map(rebuyFoldPrefix).filter(Boolean));
-  if(typeof uiFolds==="object")uiFolds.prune("rebuy.",[...names].flatMap(p=>[
+  if(typeof uiFolds==="object"&&!((typeof sync==="object")&&sync.localFailed))uiFolds.prune("rebuy.",[...names].flatMap(p=>[
     ...rebuyFoldFields.map(k=>p+k),...rebuyTableKinds.flatMap(k=>[p+k+".open",p+k+".due"])
   ]));
   const keys=new Set(items.map(r=>r.id||r));

@@ -364,10 +364,12 @@ function sameAllocationTotal(a,b){
 function renderAlloc(tab="alloc"){
   const a=doc.allocation, view=el(tab+"View"), strategy=tab==="strategy";
   el((strategy?"alloc":"strategy")+"View").innerHTML=""; // 같은 입력칸 id가 두 화면에 남지 않게
+  if(!assetStore.localSaveFailed){
+    uiFolds.prune("asset.card.group.",(a?.groups||[]).map(g=>allocCardFoldKey(`group:${g.id}`)));
+    uiFolds.prune("asset.class.",(a?.classes||[]).map(c=>strategyClassFoldKey(c.id)));
+  }
   if(!a){ view.innerHTML=emptyCard("자산 배분 기록이 없습니다","데이터 저장소에 etf-planner-assets.json이 있으면 동기화할 때 불러옵니다. 동기화 창의 JSON 복원으로 넣거나 새로 시작할 수 있습니다.",`<button class="btn primary" id="startAlloc" type="button">새로 시작</button>`);
     el("startAlloc").onclick=()=>{ doc.allocation={savedAt:"",total:null,cashFx:null,memo:"",classes:[{id:newId(),region:"미국",name:"주식"},{id:newId(),region:"국내",name:"주식"},{id:newId(),region:"해외",name:"중국"},{id:newId(),region:"현금",name:"현금",cash:true}],groups:[],cash:[]}; saveSection("allocation"); render(); }; return; }
-  uiFolds.prune("asset.card.group.",a.groups.map(g=>allocCardFoldKey(`group:${g.id}`)));
-  uiFolds.prune("asset.class.",a.classes.map(c=>strategyClassFoldKey(c.id)));
   const s=allocationSummary(a,prices), profits=allocationProfitSummary(a,prices), rows=[...s.items.values()], live=rows.filter(r=>r.how!=="amount").length, count=rows.length, reviewed=a.groups.some(g=>g.items.some(it=>it.done));
   const now=Date.now();
   if(!strategy&&typeof futuresPnlMonthNow==="function")allocProfitMonth=futuresPnlMonthNow(now);

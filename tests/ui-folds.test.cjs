@@ -109,3 +109,59 @@ test('브라우저 탭 복귀는 다른 탭에서 바뀐 상태가 있을 때만
   docEvents.visibilitychange();events.pageshow({persisted:true});
   assert.deepEqual(seen,[true]);
 });
+
+for(const event of ['pageshow','visibilitychange'])for(const readBeforeReturn of [false,true]){
+  test(`시나리오 복귀: ${event}, 먼저 읽기=${readBeforeReturn}, storage 이벤트 없이 두 접기 경로 복원`,()=>{
+    const html=fs.readFileSync(require.resolve('../valuation.html'),'utf8');
+    const script=fs.readFileSync(require.resolve('../js/valuation.js'),'utf8');
+    const mobile=script.slice(script.indexOf('const restoreValuationMobileFolds=[];'),script.indexOf('document.querySelectorAll("[data-mirror]")'));
+    const [,uiFold]=html.match(/<details data-ui-fold="([^"]+)"/);
+    const controls=[...html.matchAll(/class="mobile-fold"[^>]*aria-controls="([^"]+)"/g)].map(([,id])=>id);
+    assert.equal(controls.length,6);
+    const buttons=controls.map(id=>{
+      const attrs=new Map([['aria-controls',id],['aria-expanded','false']]);
+      return {getAttribute:key=>attrs.get(key),setAttribute:(key,value)=>attrs.set(key,value),addEventListener(){}};
+    });
+    const bodies=new Map(controls.map(id=>[id,{classList:{toggle(_class,value){this.open=value;}}}]));
+    const detail={dataset:{uiFold},open:false,addEventListener(){}};
+    const events={},on=(name,fn)=>(events[name]??=[]).push(fn);
+    const document={hidden:false,addEventListener:on,querySelectorAll:sel=>sel==='.mobile-fold'?buttons:[detail]};
+    const ls=storage(),ctx=vm.createContext({localStorage:ls,document,el:id=>bodies.get(id),addEventListener:on});
+    vm.runInContext(source+'\n;'+mobile,ctx);
+    const change=open(ls);
+    for(const value of [true,false]){
+      for(const id of controls)change.set('scenario.'+id,value);
+      change.set(uiFold,value);
+      if(readBeforeReturn)assert.equal(vm.runInContext(`uiFolds.get(${JSON.stringify(uiFold)})`,ctx),value);
+      events[event].forEach(fn=>fn({persisted:true}));
+      assert.equal(detail.open,value);
+      for(const [i,id] of controls.entries()){
+        assert.equal(buttons[i].getAttribute('aria-expanded'),String(value),id);
+        assert.equal(bodies.get(id).classList.open,value,id);
+      }
+    }
+  });
+}
+
+test('플래너 복귀 중 입력을 유지하고 마지막 입력칸에서 나온 뒤에만 접기 복원',()=>{
+  const read=file=>fs.readFileSync(require.resolve(file),'utf8');
+  const boot=read('../js/start.js').split('\n').filter(line=>!line.startsWith('allocLink.')&&!line.startsWith('if(typeof goldEstimate')).join('\n');
+  const sync=read('../js/sync.js'),redraw=sync.slice(sync.indexOf('function redrawIdle(){'),sync.indexOf('function markSynced('));
+  const ls=storage(),events={},on=(name,fn)=>(events[name]??=[]).push(fn),tasks=[];
+  const input={tagName:'INPUT',value:'작성 중'},next={tagName:'TEXTAREA'};
+  const document={activeElement:input,hidden:false,addEventListener:on,querySelectorAll:()=>[]};
+  const seen=[],ctx=vm.createContext({localStorage:ls,document,addEventListener:on,setInterval(){},setTimeout:fn=>tasks.push(fn),sync:{},refreshFutureMarginHint(){}});
+  ctx.render=()=>seen.push(vm.runInContext('uiFolds.get("future.positions",false)',ctx));
+  vm.runInContext(source+'\n'+redraw+'\n'+boot,ctx);
+  open(ls).set('future.positions',true);
+  events.pageshow.forEach(fn=>fn({persisted:true}));
+  assert.deepEqual(seen,[],'포커스가 남아 있으면 입력을 유지한다');
+  const leave=element=>{
+    document.activeElement=element;
+    for(const fn of events.focusout||[])fn({relatedTarget:element});
+    tasks.splice(0).forEach(fn=>fn());
+  };
+  leave(next);assert.deepEqual(seen,[]);assert.equal(input.value,'작성 중');
+  leave(null);assert.deepEqual(seen,[true]);
+  leave(null);assert.deepEqual(seen,[true],'후속 초점 이동에 중복 렌더하지 않는다');
+});

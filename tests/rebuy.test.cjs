@@ -1017,3 +1017,21 @@ test('3차 ETF 초기화 버튼 뒤 첫 손절은 수집기가 빈 기록을 보
   h.ctx.applyRebuyCut(0,h.ctx.rebuyCutRecord(r,0,'20',true));
   for(const quiet of [false,true])assert.equal(worker.buildTradeAlertRules(d,{...priceData,rebuyStops:renewed},quiet).filter(x=>x.id.includes(':buy:')).length,4);
 });
+
+test('ETF 재매수: 실패한 삭제의 재렌더에서는 기기 접기를 보존하고 저장 성공 뒤에만 정리',()=>{
+  const key='etf-planner-ui-folds-v1',fold='rebuy.test-plan.cuts';
+  const db=new Map([[key,JSON.stringify({[fold]:true})]]);
+  const localStorage={getItem:k=>db.get(k)??null,setItem:(k,v)=>db.set(k,v)};
+  const r={...plan(load()),id:'test-plan'},state={rebuy:{items:[r]}},sync={localFailed:false};
+  const {ctx}=ui(state,{localStorage,sync});
+  sync.localFailed=true;
+  state.rebuy.items=[];
+  ctx.renderRebuy();
+  assert.equal(JSON.parse(db.get(key))[fold],true,'실패한 삭제는 기존 접기를 지우지 않는다');
+  state.rebuy.items=[r];
+  ctx.renderRebuy();
+  sync.localFailed=false;
+  state.rebuy.items=[];
+  ctx.renderRebuy();
+  assert.equal(Object.hasOwn(JSON.parse(db.get(key)),fold),false,'성공한 삭제는 정리한다');
+});
