@@ -250,7 +250,7 @@ const allocFuturesReasonText = new Map([
   ["월초 정산가 대기","손익 계산 대기"],
   ["이번 달 기준 없음","이번 달 손익 계산 불가"]
 ]);
-function allocFuturesCard(f){
+function allocFuturesCard(f,s){
   if(!f)return "";
   const months=[...f.byMonth.entries()].sort(([a],[b])=>a.localeCompare(b)), monthNumbers=months.map(([m])=>m.slice(4));
   const holdings=months.map(([m,n])=>{
@@ -262,12 +262,16 @@ function allocFuturesCard(f){
   if(f.price!==null)holdings.push(`${nf2.format(f.price)}원`);
   const staleDay=f.quoteStale&&/^\d{4}-(\d{2})-(\d{2})$/.exec(f.quoteDay);
   if(staleDay)holdings.push(`지난 시세 ${Number(staleDay[1])}/${Number(staleDay[2])}`);
+  // 노출·증거금은 참고 표시만 한다. 원 단위 금액을 일반 종목과 같은 만원 기준 비중으로 환산한다.
+  const weights=[f.price===null?"시세 대기":`달러 노출 ${pc(s.pct(f.contracts*FUTURE_CONTRACT_SIZE*f.price/1e4))}`];
+  if(f.cost!==undefined)weights.push(`증거금 ${pc(s.pct(f.cost/1e4))}`);
   const amount=f.reason?0:profitManRoundA(f.profit), rate=f.reason?null:f.profit/f.cost*100;
   const result=f.reason?escA(allocFuturesReasonText.get(f.reason)??f.reason):
     `이번 달 <b class="${profitColorA(amount)}">${profitManSignedA(amount)}</b><b class="${profitRateColorA(rate)}">${profitRateA(rate)}</b>`;
   return `<section class="card group-card alloc-futures-card"><div class="group-head">
     <div class="title-row"><h3>달러선물</h3><a class="btn icon-btn" href="index.html#futures" aria-label="달러선물 수정" title="달러선물 수정">${PEN}</a></div>
     <p><b>${f.cost===undefined?"—":man(f.cost/1e4)}</b> · 위탁증거금</p>
+    <small class="group-target">${weights.join(" · ")}</small>
     <div class="group-sub"><small class="group-target">${escA(holdings.join(" · "))}</small><span class="group-profit">${result}</span></div>
   </div></section>`;
 }
@@ -350,7 +354,7 @@ function renderAlloc(tab="alloc"){
   const now=Date.now();
   if(!strategy&&typeof futuresPnlMonthNow==="function")allocProfitMonth=futuresPnlMonthNow(now);
   const futureRecord=strategy?null:memberLink.readFutures?.(), futures=futureRecord?futuresMarginContribution(futureRecord,assetFutureMarginPrices(),now):null;
-  const futureCard=allocFuturesCard(futures);
+  const futureCard=allocFuturesCard(futures,s);
   const hasKrwBtcAverage=[...profits.items.values()].some(p=>p.currentPriceKRW!==undefined),profitTotal=profitTotalA(profits,s.fx,futures,s.base);
   const hasBenchmarkLoader=!strategy&&typeof loadSp500==="function"&&typeof loadGold==="function";
   if(hasBenchmarkLoader){loadSp500();loadGold();}
@@ -555,7 +559,7 @@ function renderAlloc(tab="alloc"){
     <div class="card empty assets-empty hidden" id="allocSearchEmpty"><h2>검색 결과가 없습니다</h2><p>종목명이나 코드를 확인하거나 검색어를 줄여보세요.</p></div>
     <div class="section-heading"><h2>현금</h2><span>${fxNote}</span><button class="btn mini" type="button" id="addCash">＋ 현금</button></div>
     <section class="card cash-card"><div class="cash-total">${foldButton("cash","allocCashBody","현금 상세",`<span>합계</span><b><span>${man(s.cash)}</span><small class="cash-pct" title="기준 총자산 대비 비중">(${cashPct})</small></b>`)}</div><div class="alloc-fold-body" id="allocCashBody"${allocOpenCards.has("cash")?"":" hidden"}>${cashRows||`<p class="group-empty">현금 항목 없음</p>`}</div></section>
-    <p class="footnote">금액은 만원 단위, 비중은 기준 총자산 대비입니다. 종목 이름을 눌러 목표를 수정하세요. 체크는 점검을 끝냈다는 직접 표시입니다. 달러선물 증거금은 비중·합계에 넣지 않고, 이번 달 손익만 보유 평가손익 합계에 더합니다.</p>`}
+    <p class="footnote">금액은 만원 단위, 비중은 기준 총자산 대비입니다. 종목 이름을 눌러 목표를 수정하세요. 체크는 점검을 끝냈다는 직접 표시입니다. 달러선물 카드의 비중은 참고용이며 자산 합계에 넣지 않습니다. 이번 달 손익만 보유 평가손익 합계에 더합니다.</p>`}
     <section class="card panel memo assets-memo"><div class="memo-head"><h2>${strategy?'<label for="allocMemo">배분 메모</label>':foldButton("memo","allocMemoBody","배분 메모","<span>배분 메모</span>")}</h2></div><div class="alloc-fold-body" id="allocMemoBody"${strategy||allocOpenCards.has("memo")?"":" hidden"}><textarea id="allocMemo" aria-label="배분 메모" maxlength="4000">${escA(a.memo||"")}</textarea></div></section>`;
   bindAllocIndex(view,index);
   view.querySelectorAll("[data-alloc-fold]").forEach(button=>{
