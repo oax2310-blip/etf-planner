@@ -1039,3 +1039,36 @@ for(const scope of ['planner','assets','scenario']){
     });
   }
 }
+
+test('실제 할부 창 테두리 밖 배경 클릭은 동기화 뒤 한 번 닫는다',async()=>{
+  const h=page();let busy=true,closed=0;
+  h.leave.register({syncing:()=>busy});
+  const {dlg,notice}=guarded(h,'installment-settings-panel');
+  const raw=fs.readFileSync(path.join(__dirname,'../js/assets-installments.js'),'utf8');
+  dlg.setAttribute('data-page-leave-backdrop',raw.match(/<dialog[^>]*data-page-leave-backdrop="(\w+)"[^>]*id="installment-settings-panel"/)?.[1]);
+  const handler=raw.match(/editor\.onclick=(e=>\{[\s\S]*?\n  \});/)?.[1];
+  assert.ok(handler,'assets-installments.js editor.onclick');
+  dlg.addEventListener('click',vm.runInContext('(editor=>'+handler+')',h.context)(dlg));
+  const close=dlg.close.bind(dlg);dlg.close=()=>{closed++;close();};
+  dlg.getBoundingClientRect=()=>({left:30,right:360,top:30,bottom:800});
+  assert.equal(dlg.dispatchEvent(new FakeEvent('click',{button:0,clientX:5,clientY:50})),false);
+  assert.equal(dlg.open,true);assert.equal(closed,0);
+  assert.match(notice().children[0].textContent,/동기화 중.*자동으로 닫힙니다/);
+  busy=false;h.leave.notifySyncState();await turn();
+  assert.equal(closed,1);assert.equal(dlg.open,false);assert.equal(notice(),undefined);
+});
+
+test('실제 시나리오 등록: 가정 저장 타이머가 끝난 뒤에야 원래 닫기 실행',async()=>{
+  const h=page(),state={timer:null,busy:true,state:'busy'};
+  registerRetryPage(h,'scenario',state);
+  const {dlg,button,notice}=guarded(h);let calls=0;
+  button.addEventListener('click',()=>{calls++;dlg.close();});
+  button.click();
+  assert.match(notice().children[0].textContent,/동기화 중.*자동으로 닫힙니다/);
+  h.context.assumptionSaveTimer=1;Object.assign(state,{busy:false,state:'done'});
+  h.leave.notifySyncState();await turn();
+  assert.equal(calls,0);assert.equal(dlg.open,true);
+  assert.match(notice().children[0].textContent,/이 기기에 저장 중.*자동으로 닫힙니다/);
+  h.context.assumptionSaveTimer=null;h.leave.notifySyncState();await turn();
+  assert.equal(calls,1);assert.equal(dlg.open,false);
+});
