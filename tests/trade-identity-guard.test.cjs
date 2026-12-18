@@ -10604,3 +10604,64 @@ for(const kind of ['분할매도','ETF 재매수']){
     }
   });
 }
+
+for(const form of ['빈 ID','ID 생략']){
+  test(`옛 분할매도 ${form}: 백업 복원 뒤 카드별 접기 유지와 저장본 불변`,async()=>{
+    const h=makePlanHarness({realStorage:true});
+    const backup=readPair(h)[0];
+    backup.plans=['111111','222222'].map(ticker=>{
+      const p=makeSellPlan('',ticker,{checked:[true,false]});
+      if(form==='ID 생략')delete p.id;
+      return p;
+    });
+    const attach=page=>{
+      vm.runInContext(loadFile('ui-folds.js'),page.ctx);
+      runTrade(page,'$("toggleCompletedSales")').querySelector=()=>makeEl();
+      page.ctx.renderPlans();
+    };
+    attach(h);
+    await pnlR1Restore(h,backup);
+    const renderedOpen=page=>/id="toggleCompletedSales"[^>]*aria-expanded="true"/.test(page.nodes.planMain.innerHTML);
+    const switchTo=(page,index)=>page.planButtons()[index].dispatch('click');
+    assert.equal(renderedOpen(h),false);
+    const before=diskPair(h);
+    h.nodes.toggleCompletedSales.dispatch('click');
+    const foldDoc=()=>JSON.parse(h.storage.getItem('etf-planner-ui-folds-v1')||'{}');
+    await eventually(()=>Object.values(foldDoc()).includes(true));
+    assert.deepEqual(diskPair(h),before,'접기만 바꾸면 투자 기록을 쓰지 않는다');
+    switchTo(h,1);
+    assert.equal(renderedOpen(h),false,'다른 카드로 열린 상태가 번지지 않는다');
+    switchTo(h,0);
+    assert.equal(renderedOpen(h),true);
+    const newTab=makePlanHarness({realStorage:true,storage:h.storage});
+    attach(newTab);
+    assert.equal(renderedOpen(newTab),true,'모듈을 다시 읽어도 첫 카드 복원');
+    switchTo(newTab,1);
+    assert.equal(renderedOpen(newTab),false);
+    const plans=readPair(newTab)[0].plans;
+    assert.deepEqual(plans.map(p=>p.id),backup.plans.map(p=>p.id),'옛 ID는 쓰거나 보충하지 않는다');
+    assert.doesNotMatch(h.storage.getItem('etf-planner-ui-folds-v1'),/111111|222222|undefined/);
+    await pnlR1Restore(newTab,{...backup,plans:[...backup.plans].reverse()});
+    assert.equal(renderedOpen(newTab),false,'백업에서 순서가 바뀌어도 상태는 카드에 남는다');
+    switchTo(newTab,1);
+    assert.equal(renderedOpen(newTab),true);
+    newTab.ctx.openPlanDialog(newTab.ctx.state.plans[1]);
+    newTab.nodes.deletePlanBtn.dispatch('click');
+    await eventually(()=>Object.keys(foldDoc()).length===0);
+    assert.equal(renderedOpen(newTab),false,'삭제 뒤 남은 카드에 접기가 옮겨 가지 않는다');
+  });
+}
+
+test('옛 분할매도에서 식별 근거까지 같은 두 카드는 한 탭의 객체별 상태만 사용',async()=>{
+  const h=makePlanHarness({realStorage:true});
+  vm.runInContext(loadFile('ui-folds.js'),h.ctx);
+  runTrade(h,'$("toggleCompletedSales")').querySelector=()=>makeEl();
+  const p=makeSellPlan('','111111',{checked:[true,false]});
+  const b={...readPair(h)[0],plans:[p,{...p,note:'카드 2'}]};
+  await pnlR1Restore(h,b);
+  const expanded=()=>/id="toggleCompletedSales"[^>]*aria-expanded="true"/.test(h.nodes.planMain.innerHTML);
+  h.nodes.toggleCompletedSales.dispatch('click');
+  h.planButtons()[1].dispatch('click');assert.equal(expanded(),false);
+  h.planButtons()[0].dispatch('click');assert.equal(expanded(),true);
+  assert.equal(h.storage.getItem('etf-planner-ui-folds-v1'),null,'구분할 수 없는 두 카드를 하나의 기기 키로 저장하지 않는다');
+});

@@ -1226,14 +1226,35 @@ function planShownName(p){
 // 옛 currentPrice·started·asOf·basisPrice는 값만 보존하며 계산·새 계획·수정 창에 쓰지 않는다.
 // 완료 회차는 기본 접기하되 표 순서의 마지막 완료 1개(last-done)는 남긴다. 마지막 완료는 그릴 때마다 고르고, 계획별 펼침 상태도 거래 기록·동기화에는 저장하지 않는다.
 // 완료 회차만 기기 화면 설정으로 저장한다.
-const openCompletedSales=new Set();
-const saleFoldKey=id=>"sale.completed."+(typeof uiFolds==="object"?uiFolds.id(id):String(id));
+const openCompletedSales=new WeakSet();
+const saleFoldPrefix="sale.completed.", saleLegacyFoldPrefix="sale.legacy-completed.";
+function saleLegacyFoldId(p){
+  // 옛 백업의 ID 없는 카드에는 순번 대신 화면용 ID를 만든다. 실제 코드·제목·매매값은 기기 설정에 쓰지 않는다.
+  const identity=JSON.stringify([typeof p.id==="string"?p.id.trim():"",planCardTicker(p),p.currency||"",p.title||""]);
+  let a=0x811c9dc5,b=0x9e3779b9;
+  for(let i=0;i<identity.length;i++){
+    const c=identity.charCodeAt(i);
+    a=Math.imul(a^c,0x01000193);b=Math.imul(b^c,0x5bd1e995);b^=b>>>13;
+  }
+  return (a>>>0).toString(36)+"-"+(b>>>0).toString(36);
+}
+function saleFoldKeys(plans){
+  const ids=new Map(),candidates=new Map(),counts=new Map();
+  for(const p of plans)if(typeof p.id==="string"&&p.id.trim())ids.set(p.id,(ids.get(p.id)||0)+1);
+  for(const p of plans){
+    const key=ids.get(p.id)===1?saleFoldPrefix+uiFolds.id(p.id):saleLegacyFoldPrefix+saleLegacyFoldId(p);
+    candidates.set(p,key);counts.set(key,(counts.get(key)||0)+1);
+  }
+  // 같은 근거를 가진 카드는 순서·삭제에 따라 상태가 옮겨 가지 않게 현재 화면에서만 객체별로 유지한다.
+  return new Map([...candidates].filter(([,key])=>counts.get(key)===1));
+}
 function pruneSaleFolds(){
   if(typeof uiFolds!=="object"||typeof sync==="object"&&sync.localFailed)return;
   const saved=typeof plannerFoldSnapshot==="function"?plannerFoldSnapshot():state;
-  if(saved)uiFolds.prune("sale.completed.",(Array.isArray(saved.plans)?saved.plans:[]).filter(p=>p?.id).map(p=>saleFoldKey(p.id)));
+  if(!saved)return;
+  const keys=[...saleFoldKeys(Array.isArray(saved.plans)?saved.plans:[]).values()];
+  for(const prefix of [saleFoldPrefix,saleLegacyFoldPrefix])uiFolds.prune(prefix,keys.filter(key=>key.startsWith(prefix)));
 }
-const saleFoldOpen=id=>typeof uiFolds==="object"?uiFolds.get(saleFoldKey(id),false):openCompletedSales.has(id);
 // 계획 진행 카드: 분할매수 진행 카드(purchases.js statusCard, CSS purchases.css .buy-track)와 같은 띠·양 끝·가운데 구성. 띠는 회차마다 한 칸이며 오른쪽이 1회다(CSS row-reverse).
 // 매도라 처음에는 모든 칸이 가득 차 있고(남은 매도 초록) 매도 완료 회차는 오른쪽부터 빈 칸, 부분 체결은 남은 비율만큼만 채운다(도달·부분 주황, 다음 파랑).
 // 도달은 회차표와 같은 기준(planStageDue)이다.
@@ -1293,7 +1314,8 @@ function renderPlans(){
   const main=$("planMain");
   if(!p){main.innerHTML=`<div class='card empty'><h2>${plans.length?"목록에서 분할매도 계획을 선택하세요":"분할매도 계획을 추가하세요"}</h2></div>`;return;}
   const done=p.checked.filter(Boolean).length, shares=p.holdings.reduce((s,h)=>s+Number(h.shares||0),0), ready=stagePrice(p,0)!=null;
-  const completedOpen=saleFoldOpen(p.id);
+  const completedKey=typeof uiFolds==="object"?saleFoldKeys(plans).get(p):null;
+  const completedOpen=completedKey?uiFolds.get(completedKey,false):openCompletedSales.has(p);
   const linkedSchedule=planLinkedSaleSchedule(p),linkedHeld=linkedSchedule?.rows.reduce((n,r)=>n+(r.held||0),0);
   const left=sharesLeft(p),started=done>0||Object.keys(p.fills||{}).length>0, pct=planSalePct(p);
   const startText=!(p.startPrice>0)?"":p.currency==="USD"&&Number.isInteger(Math.round(p.startPrice*1e6)/1e4)?Number(p.startPrice).toFixed(2):String(p.startPrice); // 달러는 소수 둘째 자리까지면 $80.00처럼
@@ -1317,8 +1339,8 @@ function renderPlans(){
   const completedToggle=$("toggleCompletedSales");
   let visibleCompleted=completedOpen;
   if(completedToggle)completedToggle.onclick=()=>{
-    const open=visibleCompleted=!visibleCompleted;if(typeof uiFolds==="object")uiFolds.set(saleFoldKey(p.id),open);
-    if(open)openCompletedSales.add(p.id);else openCompletedSales.delete(p.id);
+    const open=visibleCompleted=!visibleCompleted;if(completedKey)uiFolds.set(completedKey,open);
+    if(open)openCompletedSales.add(p);else openCompletedSales.delete(p);
     $("saleTable").classList.toggle("hide-completed",!open);completedToggle.setAttribute("aria-expanded",String(open));completedToggle.querySelector("[data-completed-action]").textContent=open?"접기":"펼치기";
   };
   // 첫 매도 기준가·달러 환율은 수정 창과 같은 필드. 카드에서 Enter/blur 저장·Esc 취소; 0 이하·빈 값은 원복, 폭은 글자 수.
