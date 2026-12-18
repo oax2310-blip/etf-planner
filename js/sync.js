@@ -1230,7 +1230,8 @@ if(typeof pageLeave==="object")pageLeave.register({
   dirty:()=>plannerUnpersisted()||plannerOnline()&&!sync.failed&&!sync.localFailed&&plannerLeavePending(),
   unpersisted:plannerUnpersisted,
   closeFailure:()=>sync.localFailed?"local":sync.failed||sync.blocked||sync.waitTyping?"remote":null,
-  settling:()=>plannerOnline()&&connected()&&!sync.waitTyping&&!sync.failed&&!sync.localFailed&&!sync.blocked&&!!sync.timer,
+  // 실패 표시는 실제 재시도가 시작될 때 지워진다. 예약이 있으면 그 결과까지 기다린다.
+  settling:()=>plannerOnline()&&connected()&&!sync.waitTyping&&!sync.localFailed&&!sync.blocked&&!!sync.timer,
   syncing:()=>plannerOnline()&&!sync.failed&&!sync.localFailed&&!sync.blocked&&connected()&&!!(sync.busy||sync.running),
 });
 // 같은 브라우저의 다른 페이지가 저장하면 바로 받고, 그 알림을 받지 못했을 수 있는 뒤로 가기 복원 때도 받는다(그 밖의 놓친 저장은 화면 복귀·동기화 직전에 받음).

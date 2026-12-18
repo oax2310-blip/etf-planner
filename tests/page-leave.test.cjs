@@ -982,3 +982,60 @@ for(const start of ['remote','local to remote','local and remote']){
     button.click();assert.equal(calls,1);
   });
 }
+
+// 페이지마다 실제 등록 객체를 불러오고, 이 테스트는 각 저장소의 상태와 타이머 진행만 대체한다.
+function registerRetryPage(h,scope,state){
+  const file={planner:'sync',assets:'assets-store',scenario:'valuation'}[scope];
+  const raw=fs.readFileSync(path.join(__dirname,'../js',file+'.js'),'utf8');
+  const actual=raw.match(/(?:pageLeave|scenarioLeave\(\)\?)\.register\(\{\s*pending:[\s\S]*?\}\);/)?.[0];
+  assert.ok(actual,file+' pageLeave.register');
+  const common={pageLeave:h.leave};
+  if(scope==='planner')Object.assign(common,{sync:state,connected:()=>true,plannerOnline:()=>true,
+    plannerUnpersisted:()=>false,plannerLeavePending:()=>false,flushPlanner:()=>{}});
+  else if(scope==='assets')Object.assign(common,{aSync:state,assetSyncRunning:null,assetConfig:()=>({}),
+    assetOnline:()=>true,linkedStorage:null,localSaveFailed:false,assetUnpersisted:()=>false,
+    assetLeavePending:()=>false,flushAssets:()=>{}});
+  else Object.assign(common,{scenarioSync:state,scenarioLeave:()=>h.leave,readSyncConfig:()=>({}),
+    scenarioOnline:()=>true,assumptionStorageOk:true,assumptionSaveTimer:null,scenarioMemoryOnly:false,
+    scenarioLeavePending:()=>false,flushScenarios:()=>{}});
+  Object.assign(h.context,common);
+  if(scope==='assets'){
+    const ready=raw.match(/^const assetLeaveReady=.*$/m)?.[0];
+    const syncing=raw.match(/^const assetLeaveSyncing=.*$/m)?.[0];
+    assert.ok(ready&&syncing);
+    vm.runInContext(ready+'\n'+syncing,h.context);
+  }
+  vm.runInContext(actual,h.context);
+}
+
+for(const scope of ['planner','assets','scenario']){
+  for(const result of ['success','failure','no retry']){
+    test('실제 '+scope+' 등록: 실패 후 원격 재시도와 닫기 '+result,async()=>{
+      const h=page(),write=deferred();
+      const state={timer:result==='no retry'?null:1,busy:false,failed:true,state:'error'};
+      registerRetryPage(h,scope,state);
+      const {dlg,button,notice}=guarded(h);let calls=0;
+      button.addEventListener('click',()=>{calls++;dlg.close();});
+      const pending=h.leave.trackLocalSave(write.promise);
+      button.click();
+      write.resolve(true);await pending;await turn();
+      assert.equal(calls,0);assert.equal(dlg.open,true);
+      if(result!=='no retry'){
+        assert.match(notice().children[0].textContent,/동기화 중.*자동으로 닫힙니다/);
+        Object.assign(state,{timer:null,busy:true,failed:false,state:'busy'});
+        h.leave.notifySyncState();await turn();
+        assert.equal(calls,0);assert.match(notice().children[0].textContent,/동기화 중/);
+        Object.assign(state,{busy:false,failed:result==='failure',state:result==='failure'?'error':'done'});
+        h.leave.notifySyncState();await turn();
+      }
+      if(result==='success'){assert.equal(calls,1);assert.equal(dlg.open,false);}
+      else{
+        assert.equal(calls,0);assert.equal(dlg.open,true);
+        assert.match(notice().children[0].textContent,/동기화를 완료하지 못했습니다/);
+        h.leave.notifySyncState();await turn();
+        assert.match(notice().children[0].textContent,/동기화를 완료하지 못했습니다/);
+        button.click();assert.equal(calls,1);
+      }
+    });
+  }
+}
