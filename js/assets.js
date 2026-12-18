@@ -278,6 +278,7 @@ function allocFuturesCard(f,s){
   const staleDay=f.quoteStale&&/^\d{4}-(\d{2})-(\d{2})$/.exec(f.quoteDay);
   if(staleDay)holdings.push(`지난 시세 ${Number(staleDay[1])}/${Number(staleDay[2])}`);
   // 노출·증거금은 참고 표시만 한다. 원 단위 금액을 일반 종목과 같은 만원 기준 비중으로 환산한다.
+  // 위탁증거금 줄 끝에 작은 글씨로 붙여 카드를 두 줄로 둔다(줄이 모자라면 비율 묶음만 다음 줄로, css/assets.css .alloc-futures-weights).
   const weights=[f.price===null?"시세 대기":`달러 노출 ${pc(s.pct(f.contracts*FUTURE_CONTRACT_SIZE*f.price/1e4))}`];
   if(f.cost!==undefined)weights.push(`증거금 ${pc(s.pct(f.cost/1e4))}`);
   const amount=f.reason?0:profitManRoundA(f.profit), rate=f.reason?null:f.profit/f.cost*100;
@@ -285,8 +286,7 @@ function allocFuturesCard(f,s){
     `이번 달 <b class="${profitColorA(amount)}">${profitManSignedA(amount)}</b><b class="${profitRateColorA(rate)}">${profitRateA(rate)}</b>`;
   return `<section class="card group-card alloc-futures-card"><div class="group-head">
     <div class="title-row"><h3>달러선물</h3><a class="btn icon-btn" href="index.html#futures" aria-label="달러선물 수정" title="달러선물 수정">${PEN}</a></div>
-    <p><b>${f.cost===undefined?"—":man(f.cost/1e4)}</b> · 위탁증거금</p>
-    <small class="group-target">${weights.join(" · ")}</small>
+    <p><b>${f.cost===undefined?"—":man(f.cost/1e4)}</b> · 위탁증거금 <small class="group-target alloc-futures-weights">· ${weights.join(" · ")}</small></p>
     <div class="group-sub"><small class="group-target">${escA(holdings.join(" · "))}</small><span class="group-profit">${result}</span></div>
   </div></section>`;
 }
