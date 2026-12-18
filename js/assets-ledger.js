@@ -51,13 +51,13 @@ function ledgerChartHtml(c, won, width, benchmarks=[]){
 }
 // 맨 위: 연도 칩 한 줄(가로로 밀기, 끝에 연도 추가) + 카드(선택한 지수 비교 또는 실현손익 금액, 그래프, 요약 2칸). 누적·실현손익은 선물·옵션 포함이며 따로 나눠 보이지 않는다.
 // 수익률/금액 선택은 화면 설정(ui.ledgerChart)이라 이 기기에만 기억하고 기록에 넣지 않는다.
-// 제목과 높은 쪽의 비교 대상은 그해 수익률(올해는 기록한 마지막 달 말 누적)으로 고른다. 모두에서도 제목은 같은 기간의 높은 지수를 쓴다.
-// 그 기간의 지수 값이 모두 없을 때만 연도별 요약의 bestBenchmark 결과를 쓴다.
+// 제목과 대표 보기의 지수는 연도별 요약과 같은 대표지수(ledger-benchmark.js representativeBenchmark, 시작부터 지금까지 연복리가 가장 높은 지수)로
+// 모든 연도에서 같게 둔다. 모두에서도 제목은 대표지수를 쓴다. 대표지수를 정할 비교 기간이 없을 때만 그해(올해는 기록한 마지막 달 말) 수익률이 높은 지수를 쓴다.
 let ledgerChartWidth=0, ledgerResizeTimer=0;
 function ledgerTopHtml(y, ys, years, c){
   const won=ui.ledgerChart==="won", view=el("ledgerView");
-  const today=new Date(), comparisons=ledgerBenchmarkChoices(years,today);
-  const winner=periodBenchmark(c.spAt,c.goldAt,ledgerBenchmarkWinner(comparisons),c.nasdaqAt);
+  const today=new Date(), representative=ledgerRepresentative(years,today).key;
+  const winner=representative??periodBenchmark(c.spAt,c.goldAt,"sp500",c.nasdaqAt);
   const benchmarks=[{key:"sp",id:"sp500",name:"S&amp;P 500",points:c.sp,at:c.spAt,diff:c.diff},
     {key:"nasdaq",id:"nasdaq",name:"NASDAQ",points:c.nasdaq,at:c.nasdaqAt,diff:c.nasdaqDiff},
     {key:"gold",id:"gold",name:"금",points:c.gold,at:c.goldAt,diff:c.goldDiff}];
@@ -74,7 +74,7 @@ function ledgerTopHtml(y, ys, years, c){
   const info=!c.month?"달마다 실현손익과 계좌 잔액을 넣으면 누적 그래프를 그립니다."
     :noRate?(c.unrated.length?"아래 표에서 그 달 계좌 잔액을 넣으면 그래프를 그립니다. ‘금액’에서는 실현손익 누적을 볼 수 있습니다.":"아래 표의 실현손익·선물·옵션과 총자산을 확인해 주세요. ‘금액’에서는 실현손익 누적을 볼 수 있습니다.")
     :won?"달마다 실현손익(선물·옵션 포함)을 더한 누적입니다."
-    :`${shown.some(b=>b.key!=="gold")?"S&amp;P 500·NASDAQ은 배당 재투자·원화 환산, ":""}${shown.some(b=>b.key==="gold")?"금은 GLDM 종가·원화 환산, ":""}내 수익률은 원화 실현손익(선물·옵션 포함) 기준 월 복리 누적 · 시세 출처: Yahoo Finance${shown.some(b=>b.key==="nasdaq")?" · NASDAQ: Nasdaq, Inc.(FRED·Yahoo Finance)":""}${!both?` · ${Number(y.year)===today.getFullYear()?`올해는 ${c.month}월 말까지`:"그해"} 수익률이 더 높은 지수 표시`:""}${shown.some(b=>b.points.length&&b.points[0].m!==1)?" · 1월부터 이어지지 않는 지수 값은 점으로 표시":""}`;
+    :`${shown.some(b=>b.key!=="gold")?"S&amp;P 500·NASDAQ은 배당 재투자·원화 환산, ":""}${shown.some(b=>b.key==="gold")?"금은 GLDM 종가·원화 환산, ":""}내 수익률은 원화 실현손익(선물·옵션 포함) 기준 월 복리 누적 · 시세 출처: Yahoo Finance${shown.some(b=>b.key==="nasdaq")?" · NASDAQ: Nasdaq, Inc.(FRED·Yahoo Finance)":""}${!both?` · ${representative?"시작부터 연복리가 가장 높은 대표지수 표시":`${Number(y.year)===today.getFullYear()?`올해는 ${c.month}월 말까지`:"그해"} 수익률이 더 높은 지수 표시`}`:""}${shown.some(b=>b.points.length&&b.points[0].m!==1)?" · 1월부터 이어지지 않는 지수 값은 점으로 표시":""}`;
   const cell=(label,value,neg)=>`<div><span>${label}</span><b class="${neg?"neg":""}">${value}</b></div>`;
   return `<h1 class="sr-only">월별 손익</h1>
     <div class="ledger-years" role="group" aria-label="연도 선택">${years.map(x=>`<button class="chip${x===y?" active":""}" type="button" data-pick-year="${escA(x.year)}" aria-pressed="${x===y}">${escA(x.year)}</button>`).join("")}<button class="chip add" id="addYear" type="button" aria-label="연도 추가" title="연도 추가">＋</button></div>
@@ -135,7 +135,7 @@ function renderLedger(){
     if(!confirm(`${next}년을 추가할까요? 계좌 목록은 ${last.year}년과 같게 시작합니다.`)) return;
     L.years.push({year:next,accounts:ledgerAccounts(last).map(x=>({...x.account})),months:[]}); setUi({year:next}); saveSection("ledger"); render(); };
 }
-// 연도별 요약 아래 지수 연복리 비교. 계산 기준은 ledger-benchmark.js의 비교 함수·bestBenchmark 주석.
+// 연도별 요약 아래 지수 연복리 비교. 계산 기준은 ledger-benchmark.js representativeBenchmark 주석(올해 누적 줄은 비교 함수의 current).
 // 세 값은 소수 둘째 자리로 표시한다. 표시 선택은 화면 설정(ui.ledgerBench)이라 이 기기에만 기억하고 기록에 넣지 않는다.
 const nfFixed2 = new Intl.NumberFormat("ko-KR",{minimumFractionDigits:2,maximumFractionDigits:2});
 const pct2 = (v, unit="%") => v===null||v===undefined||!Number.isFinite(Number(v)) ? "—" : `${unit==="%p"&&v>0?"+":""}${nfFixed2.format(Number(v))}${unit}`;
@@ -218,44 +218,57 @@ function ledgerBenchmarkChoices(years,today){
     {key:"gold",id:"gold",name:"금",c:goldComparison(years,today,goldData,usdKrwData)}
   ];
 }
-const ledgerBenchmarkWinner=([sp,nasdaq,gold])=>bestBenchmark(sp.c,gold.c,nasdaq.c);
-// 지원하는 지수의 공통 완료 연도가 있으면 같은 기간으로 비교한다. 공통 연도가 없으면 섞지 않고 지수별 기간을 안내한다.
+// 대표지수: 기록을 시작한 해부터 지금까지 같은 기간 연복리가 가장 높은 지수. 연도별 요약·맨 위 카드·자산 배분 칩이 함께 쓴다.
+function ledgerRepresentative(years,today){
+  return representativeBenchmark(years,today,[sp500Data,nasdaqData,goldData],usdKrwData);
+}
+// 자산 배분 칩용 대표지수 id. 월별 손익 기록이 없거나 비교 기간이 없으면 null(칩은 기존처럼 연초 누적이 높은 지수를 쓴다).
+function ledgerRepresentativeId(today=new Date()){
+  const years=Array.isArray(doc?.ledger?.years)?doc.ledger.years:[];
+  return years.length?ledgerRepresentative(years,today).key:null;
+}
+// 대표 보기는 내 연복리·대표지수 연복리·차이 세 칸, 모두 보기는 내 연복리와 세 지수(각 차이·대표 표시) 네 칸이다. 기간은 모두 같다.
+const LEDGER_BENCH_DEFS=[{key:"sp",id:"sp500",name:"S&amp;P 500"},{key:"nasdaq",id:"nasdaq",name:"NASDAQ"},{key:"gold",id:"gold",name:"금"}];
 function sp500Block(years){
   loadLedgerBenchmarks();
-  const today=new Date(), choices=ledgerBenchmarkChoices(years,today), winner=ledgerBenchmarkWinner(choices);
-  const active=choices.filter(x=>x.c.rows.length), common=(active[0]?.c.rows||[]).filter(r=>active.every(x=>x.c.rows.some(p=>p.year===r.year)));
-  const annualYears=years.filter(y=>Number(y.year)>=today.getFullYear()||common.some(r=>r.year===Number(y.year)));
-  const display=common.length&&active.length>1?ledgerBenchmarkChoices(annualYears,today):choices;
-  const picked=display.find(x=>x.id===winner), c=picked.c, both=ledgerBenchAll(), notes=[];
-  const sameList=(a,b)=>JSON.stringify(a)===JSON.stringify(b), period=x=>`${x.from}~${x.to}년 완료 ${x.years}개 연도`;
-  if(choices.every(x=>sameList(x.c.missing,choices[0].c.missing))){
-    if(choices[0].c.missing.length)notes.push(`${choices[0].c.missing.join("·")}년은 내 연 수익률이 없어 제외`);
-  }else for(const x of choices)if(x.c.missing.length)notes.push(`${x.name}: ${x.c.missing.join("·")}년은 내 연 수익률이 없어 제외`);
-  for(const x of choices)if(x.c.pending.length)notes.push(`${x.name}: ${x.c.pending.join("·")}년 값 반영 전`);
-  if(!choices.every(x=>sameList(x.c.rows.map(r=>r.year),choices[0].c.rows.map(r=>r.year))))for(const x of choices)if(x.c.years)notes.push(`${x.name} 자료: ${period(x.c)}`);
-  const cell=(label,value,neg,hint,high=false)=>`<div><span>${label}</span><strong class="${neg?"neg":""}">${value}</strong><small>${hint}</small>${high?'<small class="benchmark-best">연복리 높음</small>':""}</div>`;
-  const indexCell=x=>cell(`${x.name} 연복리`,x.c[x.key]===null?"반영 전":pct2(x.c[x.key]),x.c[x.key]<0,`차이 ${pct2(x.c.diff,"%p")}`,x.id===winner&&common.length>0&&display.some(o=>o.c[o.key]!==null&&o.c[o.key]<x.c[x.key]));
-  const grid=cell("내 연복리",pct2(c.mine),c.mine<0,"원화 · 실현손익")+(both?display.map(indexCell).join(""):
-    cell(`${picked.name} 연복리`,pct2(c[picked.key]),c[picked.key]<0,picked.id==="gold"?"GLDM 종가 · 원화 환산":"배당 재투자 · 원화 환산")+cell("차이",pct2(c.diff,"%p"),c.diff<0,`내 연복리 − ${picked.name}`));
-  const noCommon=active.length>1&&!common.length;
-  const higher=!both&&common.length>0&&display.some(x=>x.c[x.key]!==null&&x.c[x.key]<c[picked.key])&&display.every(x=>x===picked||x.c[x.key]===null||x.c[x.key]<c[picked.key]);
-  const hint=`${c.years?`${period(c)} · `:""}${noCommon?"공통 완료 연도 없음":"같은 연도 연복리"} · 원화 환산${!both&&c.years?` · ${higher?"연복리가 더 높은 ":""}${picked.name} 표시${!noCommon?display.filter(x=>x!==picked).map(x=>` · ${x.name} ${x.c[x.key]===null?"반영 전":pct2(x.c[x.key])}`).join(""):""}`:""}${notes.length?` · ${notes.join(" · ")}`:""}`;
+  const today=new Date(), r=ledgerRepresentative(years,today), choices=ledgerBenchmarkChoices(years,today), both=ledgerBenchAll();
+  const picked=LEDGER_BENCH_DEFS.find(d=>d.id===r.key), notes=[];
+  const period=r.partial?`올해 ${r.month>1?`1~${r.month}월`:"1월"} 누적`:r.years?`${r.from===r.to?r.from:`${r.from}~${r.to}`}년${r.month?` ${r.month}월`:""} · ${nf2.format(r.period)}년`:"";
+  const early=r.skipped.filter(year=>year<SP500_COMPARE_FROM), waiting=r.skipped.filter(year=>year>=SP500_COMPARE_FROM);
+  if(early.length)notes.push(`${early.join("·")}년은 지수 자료가 없어 제외`);
+  if(waiting.length)notes.push(`${waiting.join("·")}년은 지수 값 반영 전이라 제외`);
+  const waitText=d=>`${r.pending[d.key].join("·")}년 값 반영 전`;
+  // 대표 보기는 다른 지수 줄에서 반영 전 연도를 함께 적고, 모두 보기·대표가 없을 때는 안내로 적는다.
+  if(both||!picked)for(const d of LEDGER_BENCH_DEFS)if(r.pending[d.key].length)notes.push(`${d.name}: ${waitText(d)}`);
+  if(r.month&&r.last&&r.month<r.last)notes.push(`올해는 지수 월말 값이 있는 ${r.month}월까지`);
+  const value=d=>r[d.key]===null?"반영 전":pct2(r[d.key]);
+  const cell=(label,text,neg,hint,mark=false)=>`<div><span>${label}</span><strong class="${neg?"neg":""}">${text}</strong><small>${hint}</small>${mark?'<small class="benchmark-best">대표</small>':""}</div>`;
+  const indexCell=d=>cell(`${d.name} 연복리`,value(d),r[d.key]<0,`차이 ${pct2(r.diff[d.key],"%p")}`,d===picked);
+  const mine=cell("내 연복리",pct2(r.mine),r.mine<0,"원화 · 실현손익");
+  const grid=both?mine+LEDGER_BENCH_DEFS.map(indexCell).join(""):picked?mine+cell(`${picked.name} 연복리`,value(picked),r[picked.key]<0,picked.id==="gold"?"GLDM 종가 · 원화 환산":"배당 재투자 · 원화 환산")
+    +cell("차이",pct2(r.diff[picked.key],"%p"),r.diff[picked.key]<0,`내 연복리 − ${picked.name}`):"";
+  const others=!both&&picked?LEDGER_BENCH_DEFS.filter(d=>d!==picked).map(d=>` · ${d.name} ${r[d.key]===null&&r.pending[d.key].length?waitText(d):value(d)}`).join(""):"";
+  const hint=`${period?`${period} · `:""}같은 기간 연복리 · 원화 환산${!both&&picked?` · 시작부터 연복리가 가장 높은 ${picked.name} 기준${others}`:""}${notes.length?` · ${notes.join(" · ")}`:""}`;
   const [sp,nasdaq,gold]=choices;
-  const currentPicked=choices.find(x=>x.id===periodBenchmark(sp.c.current?.sp,gold.c.current?.gold,winner,nasdaq.c.current?.nasdaq));
-  return `<div class="benchmark"><div class="benchmark-head"><b>지수 비교</b><div class="ledger-seg" role="group" aria-label="지수 비교 표시"><button type="button" data-ledger-bench="best" aria-pressed="${!both}">높은 쪽</button><button type="button" data-ledger-bench="all" aria-pressed="${both}">모두</button></div><small>${hint}</small></div>
-    ${c.years&&!(both&&noCommon)?`<div class="benchmark-grid${both?" all":""}">${grid}</div>`:'<p class="benchmark-empty">비교할 완료 연도가 아직 없습니다.</p>'}
-    ${c.current&&c.current.rate!==null&&c.current.month?ledgerBenchmarkYtdRow(choices,currentPicked,both):""}
+  const currentId=r.key??periodBenchmark(sp.c.current?.sp,gold.c.current?.gold,"sp500",nasdaq.c.current?.nasdaq);
+  const currentPicked=choices.find(x=>x.id===currentId);
+  return `<div class="benchmark"><div class="benchmark-head"><b>지수 비교</b><div class="ledger-seg" role="group" aria-label="지수 비교 표시"><button type="button" data-ledger-bench="best" aria-pressed="${!both}">대표</button><button type="button" data-ledger-bench="all" aria-pressed="${both}">모두</button></div><small>${hint}</small></div>
+    ${r.years&&grid?`<div class="benchmark-grid${both?" all":""}">${grid}</div>`:`<p class="benchmark-empty">${r.years?"기록 기간 전체 값이 있는 지수가 아직 없습니다.":"비교할 기간이 아직 없습니다."}</p>`}
+    ${currentPicked.c.current&&currentPicked.c.current.rate!==null&&currentPicked.c.current.month?ledgerBenchmarkYtdRow(choices,currentPicked,both,r):""}
     ${ledgerBenchmarkLoadHint()}
   </div>`;
 }
-// 올해는 기록한 마지막 달 말까지 월 단위로 같은 기간을 비교한다. 위 연복리와 같은 열에 맞춘다.
-function ledgerBenchmarkYtdRow(choices,picked,both){
+// 올해는 기록한 마지막 달 말까지 월 단위로 같은 기간을 따로 보여 준다. 위 연복리와 같은 열에 맞춘다.
+// 대표지수가 있으면 그 지수를, 없을 때만 그 기간 누적이 높은 지수를 쓴다. 안내에는 올해가 위 연복리에 어디까지 들어갔는지 적는다.
+function ledgerBenchmarkYtdRow(choices,picked,both,r){
   const now=picked.c.current, span=now.month>1?`1~${now.month}월`:"1월";
   const item=(label,value,neg,hint="")=>`<span><small>${label}</small><b class="${neg?"neg":""}">${value}</b>${hint?`<small>${hint}</small>`:""}</span>`;
   const indexCell=x=>{const row=x.c.current;return item(`${x.name} 누적`,row[x.key]===null?"반영 전":pct2(row[x.key]),row[x.key]<0,both?`차이 ${pct2(row.diff,"%p")}`:"");};
-  const higher=!both&&Number.isFinite(now[picked.key])&&choices.some(x=>Number.isFinite(x.c.current[x.key])&&x.c.current[x.key]<now[picked.key])&&choices.every(x=>x===picked||x.c.current[x.key]===null||x.c.current[x.key]<now[picked.key]);
+  const higher=!r.key&&!both&&Number.isFinite(now[picked.key])&&choices.some(x=>Number.isFinite(x.c.current[x.key])&&x.c.current[x.key]<now[picked.key])&&choices.every(x=>x===picked||x.c.current[x.key]===null||x.c.current[x.key]<now[picked.key]);
   const shown=both?choices:[picked], status=shown.map(x=>`${x.name}${x.c.current[x.key]!==null?`은 ${now.month}월 말 기준`:` ${now.month}월 말 값 반영 전`}`).join(" · ");
-  return `<div class="benchmark-ytd"><div class="benchmark-ytd-head">올해 ${now.year}년 ${span} 누적<small>${higher?`누적이 더 높은 ${picked.name} 표시 · `:""}${status} · 연간 확정 후 연복리에 포함</small></div>
+  const row=r.rows.find(x=>x.year===now.year&&x.month!==null);
+  const included=!row?"지수 월말 값이 오면 위 연복리에 포함":row.month<now.month?`위 연복리에는 ${row.month}월까지 포함`:"위 연복리에 포함";
+  return `<div class="benchmark-ytd"><div class="benchmark-ytd-head">올해 ${now.year}년 ${span} 누적<small>${higher?`누적이 더 높은 ${picked.name} 표시 · `:""}${status} · ${included}</small></div>
     <div class="benchmark-ytd-cells${both?" all":""}">${item("내 누적",pct2(now.rate),now.rate<0)}${both?choices.map(indexCell).join(""):indexCell(picked)+item("차이",pct2(now.diff,"%p"),now.diff<0)}</div></div>`;
 }
 // 자주 적는 손익 항목은 빈 전용 칸으로 보여 준다. 실제 금액을 넣은 항목만 pnlEntries에 저장하고, 열기만 해서는 기록을 만들지 않는다.
