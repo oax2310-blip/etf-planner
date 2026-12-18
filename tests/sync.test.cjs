@@ -1493,13 +1493,22 @@ test('플래너 시세 실패·경고는 숨기지 않고 상태 줄과 주황 �
 test('플래너 시세 수집 지연은 숨기지 않고 상태 줄과 주황 점으로 표시한다', () => {
   const h=harness({connect:false}),status=h.elements.get('priceRefreshStatus'),dot=h.elements.get('priceRefreshDot');
   vm.runInContext(`sync.repo='me/fake-data';sync.token='fake-token';
-    priceData={updatedAt:new Date(Date.now()-10*3600000).toISOString(),stocks:{},futures:{}};priceStatus()`,h.context);
+    priceData={updatedAt:new Date(Date.now()-10*3600000).toISOString(),stocks:{'BTC-USD':{kind:'코인',asOf:'2026-01-01',close:1}},futures:{}};priceStatus()`,h.context);
   assert.equal(status.hidden,false);assert.equal(status.className,'late');assert.equal(status.textContent,'수집 지연');
   assert.equal(dot.className,'price-refresh-dot warn');
 });
 
+test('플래너 수집 지연 판정에 지금 시세 문서를 넘긴다(비트코인이 없으면 주말 예약 없음으로 본다)', () => {
+  const h=harness({connect:false});
+  vm.runInContext(`sync.repo='me/fake-data';sync.token='fake-token';
+    var lateCalls=[];priceCollectionLate=(...args)=>{lateCalls.push(args);return false;};
+    priceData={updatedAt:'2026-10-24T06:41:00+09:00',stocks:{'360750':{kind:'국내',asOf:'2026-10-23',close:1}},futures:{}};priceStatus()`,h.context);
+  assert.equal(vm.runInContext('lateCalls.length===1&&lateCalls[0][0]===priceData.updatedAt&&lateCalls[0][2]===priceData',h.context),true);
+  assert.equal(h.elements.get('priceRefreshStatus').textContent,'');
+});
+
 test('동기화 연결 해제는 시세 기준 시각을 유지하고 수집 지연 문구와 주황 점을 지운다', async () => {
-  const prices = {updatedAt: new Date(Date.now() - 10 * 3600000).toISOString(), stocks: {}, futures: {}};
+  const prices = {updatedAt: new Date(Date.now() - 10 * 3600000).toISOString(), stocks: {'BTC-USD': {kind: '코인', asOf: '2026-01-01', close: 1}}, futures: {}}; // 비트코인을 받는 동안: 요일과 무관하게 10시간은 지연
   const h = harness({remote: empty(), prices});
   await h.restored();
 

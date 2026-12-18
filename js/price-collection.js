@@ -50,14 +50,24 @@ async function collectPricesNow(cfg, progress=()=>{}, same=()=>true, dispatch=se
     throw Error(waitingMessage);
   }finally{clearTimeout(timer);}
 }
-// 정기 수집이 늦어졌는지: GitHub 예약 실행이 빠지거나 크게 늦으면 그동안 시세·알림도 멈춘다. 마지막 수집(시세 파일 updatedAt)이
-// 한국 시간 평일 10:20~15:20(국내 장중 약 30분마다, 실제 시작은 예약보다 13~41분 늦음)에는 70분, 그 밖에는 7시간 30분 넘게 지났으면 true.
-// 장중 한 번 빠짐은 보통 1시간 안팎이라 두 번 이상 빠지거나 크게 늦을 때 표시한다. 그 밖의 시간은 휴장일에 저녁 수집을 건너뛰어
-// 16:40→23:10 예약 사이가 최대 7시간 가까이 빌 수 있어 길게 둔다(주말 3시간·밤 최대 3시간 반 간격도 두 번 이상 빠질 때 표시).
-// 수집 시각을 모르면 false. 화면 표시용이며 기록은 바꾸지 않는다.
-function priceCollectionLate(updatedAt, now=new Date()){
+// 정기 수집이 늦어졌는지: NAS 예약 요청이 빠지거나 크게 늦으면 그동안 시세·알림도 멈춘다. 마지막 수집(시세 파일 updatedAt)에서
+// 지난 시간이 한국 시간 평일 10:20~15:20(국내 장중 30분마다)에는 70분, 그 밖에는 7시간 30분을 넘으면 true.
+// 장중 한 번 빠짐은 보통 1시간 안팎이라 두 번 이상 빠지거나 크게 늦을 때 표시한다. 그 밖의 시간(16:40 국내 마감 후·18:30~22:00 저녁·
+// 22:50~06:40 미국·주말 비트코인 3시간마다)은 가장 긴 예약 간격(06:40→09:30)도 두 번 이상 빠질 때 표시한다.
+// 시세 파일에 비트코인(kind '코인')이 없으면 수집기가 비트코인을 받지 않는 동안이라(데이터 저장소 kis_prices.crypto_targets)
+// NAS 주말 비트코인 예약을 꺼 둔다. 그때는 토요일 06:40(미국 마감 후 수집)~월요일 09:30(국내 장중 첫 수집)을 지난 시간에서 뺀다.
+// 비트코인이 있는데 주말 예약을 꺼 두었으면 주말에 지연으로 표시해 알린다. 수집 시각을 모르면 false. 화면 표시용이며 기록은 바꾸지 않는다.
+const PRICE_WEEKEND_QUIET=[(6*60+40)*60e3,((2*24+9)*60+30)*60e3]; // 토요일 0시(한국 시간)부터 잰 예약 없는 구간
+function priceCollectionLate(updatedAt, now=new Date(), prices=null){
   const at=Date.parse(updatedAt);if(!Number.isFinite(at))return false;
   const kst=new Date(now.getTime()+9*3600e3),day=kst.getUTCDay(),minute=kst.getUTCHours()*60+kst.getUTCMinutes();
-  const intraday=day>=1&&day<=5&&minute>=10*60+20&&minute<15*60+20;
-  return now.getTime()-at>(intraday?70:450)*60e3;
+  const intraday=day>=1&&day<=5&&minute>=10*60+20&&minute<15*60+20, limit=(intraday?70:450)*60e3, end=now.getTime();
+  let elapsed=end-at;
+  const crypto=Object.values(prices?.stocks&&typeof prices.stocks==="object"?prices.stocks:{}).some(e=>e?.kind==="코인");
+  if(!crypto&&elapsed>limit&&elapsed<35*864e5){ // 5주가 넘으면 주말을 빼도 늦다
+    const dayMs=864e5,local=at+9*3600e3,sinceSaturday=(new Date(local).getUTCDay()+1)%7;
+    for(let saturday=Math.floor(local/dayMs)*dayMs-sinceSaturday*dayMs-9*3600e3;saturday<end;saturday+=7*dayMs)
+      elapsed-=Math.max(0,Math.min(saturday+PRICE_WEEKEND_QUIET[1],end)-Math.max(saturday+PRICE_WEEKEND_QUIET[0],at));
+  }
+  return elapsed>limit;
 }

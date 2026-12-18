@@ -817,7 +817,7 @@ async function refreshPrices(){
 // 시세 줄: 종목 수(비트코인 제외)·달러선물 월물 수·현물 환율·비트코인(BTC-USD, 달러) 현재가
 function priceStatus(message,completed=false,refreshResult=false){const d=priceData,at=Date.parse(d?.updatedAt),fx=fxEntry(d),btc=btcEntry(d),stocks=Object.values(d?.stocks||{}).filter(e=>e?.kind!=="코인").length;
   const now=new Date(),updated=Number.isFinite(at)?new Date(at):null;
-  const late=!message&&connected()&&priceCollectionLate(d?.updatedAt,now); // 정기 수집이 늦어짐(예약 실행 누락·지연) — price-collection.js
+  const late=!message&&connected()&&priceCollectionLate(d?.updatedAt,now,d); // 정기 수집이 늦어짐(예약 실행 누락·지연) — price-collection.js
   const day=updated&&updated.toDateString()!==now.toDateString()?`${updated.toLocaleDateString("ko-KR",{month:"numeric",day:"numeric"})} `:"";
   const time=updated?.toLocaleTimeString("ko-KR",{hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
   $("priceRefreshTime").textContent=updated?`${day}${time} 시세 기준`:"시세 기준 대기";

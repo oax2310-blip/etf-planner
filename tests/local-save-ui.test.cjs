@@ -17,7 +17,7 @@ function assetsPage(failed=false,extra={}){
   const context=vm.createContext({assetStore:store,splitNotices:{initialize(){}},el:node,all:()=>[],doc:store.doc,prices:null,nf2:new Intl.NumberFormat('ko-KR'),
     location:{hash:'#alloc'},history:{replaceState(){}},openTab(){},updateLedgerDividendFx(){},redrawIdle(){},addEventListener(){},setInterval(){},refreshAssetMarginHint(){},scrollTo(){},priceCollectionLate:()=>false,...extra});
   for(const file of ['js/data-validation.js','js/assets-start.js'])vm.runInContext(read(file),context);
-  return {store,node,emit:type=>listeners.forEach(fn=>fn(type))};
+  return {store,node,context,emit:type=>listeners.forEach(fn=>fn(type))};
 }
 
 test('자산 경고는 첫 로딩·저장 실패·회복에 맞춰 바뀌며 기존 JSON 백업 버튼을 실행한다',()=>{
@@ -61,4 +61,13 @@ test('자산 화면 JSON 백업·보관 기록 파일 이름은 한국 날짜를
     document:{createElement:()=>({click(){names.push(this.download);}})}});
   h.node('exportBtn').click();h.node('downloadRecovery').click();
   assert.deepEqual(names,['etf-planner-assets-2026-11-08.json','etf-planner-assets-recovery-2026-11-08.json']);
+});
+
+test('자산 화면 수집 지연 판정에 지금 시세 문서를 넘긴다(비트코인이 없으면 주말 예약 없음으로 본다)',()=>{
+  const calls=[],prices={updatedAt:'2026-10-24T06:41:00+09:00',stocks:{'360750':{kind:'국내',asOf:'2026-10-23',close:1}}};
+  const h=assetsPage(false,{prices,priceCollectionLate:(...args)=>{calls.push(args);return true;}});
+  h.store.config=()=>({repo:'me/fake-data'});
+  h.context.priceLine('');
+  assert.equal(calls.at(-1)[0],prices.updatedAt);assert.equal(calls.at(-1)[2],prices);
+  assert.match(h.node('priceRefreshStatus').textContent,/수집 지연$/);assert.equal(h.node('priceRefreshStatus').className,'late');
 });
