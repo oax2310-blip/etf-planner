@@ -5016,6 +5016,33 @@ test('비트코인이 아닌 회차표의 남은 예상액은 반올림으로 �
   assert.doesNotMatch(u.html(),/회차표에서/);
 });
 
+test('분할매수 회차표 PC: 보유 포함 평단 등 보조 줄을 가격 옆 열로 올려 한 회차를 한 줄로 보이고, 폰·비트코인 표·순서 안내는 그대로 둔다',()=>{
+  const css='css/purchases.css',PC='@media(min-width:701px)',row='#purchaseTable.no-alert:not(.btc) .purchase-row';
+  const cols=cssRule(css,row,PC)['grid-template-columns'];
+  assert.match(cols,/^minmax\(var\(--check-round\),1fr\)minmax\(80px,auto\)minmax\(0,1\.3fr\)minmax\(58px,\.7fr\)minmax\(84px,\.6fr\)$/,'회차·수량·상태 비율은 그대로, 가격은 내용 폭, 보조 열이 남는 폭');
+  assert.equal(cssRule(css,`${row}>:is(.purchase-qty,.purchase-fill)`,PC)['grid-column'],'4','수량과 투명 입력은 보조 열 다음 같은 칸');
+  const sub=cssRule(css,`${row}>.purchase-sub:not(.purchase-order-note)`,PC);
+  assert.equal(sub['grid-column'],'3');assert.equal(sub['grid-row'],'1','보조 줄이 첫 줄로 올라온다');
+  assert.equal(cssRule(css,'.purchase-sub')['grid-column'],'2/-1','순서 안내와 폰은 기존처럼 아래 줄 전체');
+  assert.match(cssRule(css,row)['grid-template-columns'],/^minmax\(var\(--check-round\),1fr\)minmax\(0,1\.3fr\)minmax\(58px,\.7fr\)minmax\(84px,\.6fr\)$/,'폰(기본) 열은 그대로');
+  assert.equal(cssRule(css,'#purchaseTable:not(.btc) .purchase-row>:is(.purchase-qty,.purchase-fill)')['grid-column'],'3','폰은 수량이 셋째 칸');
+  const src=fs.readFileSync(path.join(__dirname,'..',css),'utf8').replace(/\/\*[\s\S]*?\*\//g,''),pc=src.slice(src.indexOf('@media(min-width:701px){\n  #purchaseTable.no-alert'));
+  assert.doesNotMatch(pc.slice(0,pc.indexOf('\n}')),/\.btc\b(?!\))/,'비트코인 표 규칙은 건드리지 않는다');
+  // 실제 회차 줄: 보유 포함 평단은 순서 안내가 아닌 보조 줄(.purchase-sub)로 그려져 PC 규칙을 받는다.
+  const r=setup({currency:'USD',manual:true,tracking:true,price:120,trackingPrice:15000,realStore:true,cachedPrices:true,completionHistory:true,seed(doc,it){
+    it.shares=0;
+    doc.allocation.groups[0].items.push({id:'deleted-later',ticker:'AAA',tradeTicker:'222222',shares:2,averagePrice:12000});
+    it.buyPlan.stages=[
+      {id:'first',price:100,shares:1,done:true,actual:1,tradeTargetId:'deleted-later',completionSnapshot:['2026-12-07T13:00:00.000Z',[
+        ['deleted-later','222222','KRW',2,12000]]]},
+      {id:'second',price:130,shares:1},
+    ];
+  }});
+  const avgSub=[...r.html().matchAll(/<small class="([^"]*)">[^<]*보유 포함 평단/g)].map(m=>m[1]);
+  assert.ok(avgSub.length>0,'보유 포함 평단 줄이 그려진다');
+  assert.ok(avgSub.every(c=>c==='purchase-sub'),avgSub.join(','));
+});
+
 test('분할매수 부분 체결: 긴 예상액은 수량과 독립된 상태 열에 표시한다',()=>{
   const css=cssRule('css/purchases.css','#purchaseTable.no-alert:not(.btc) .purchase-row');
   assert.match(css['grid-template-columns'],/minmax\(84px,\.6fr\)$/,'393px 실측: 약 9,999.9만원의 글자 폭은 약 78px');
