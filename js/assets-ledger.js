@@ -237,7 +237,9 @@ function sp500Block(years){
   const early=r.skipped.filter(year=>year<SP500_COMPARE_FROM), waiting=r.skipped.filter(year=>year>=SP500_COMPARE_FROM);
   if(early.length)notes.push(`${early.join("·")}년은 지수 자료가 없어 제외`);
   if(waiting.length)notes.push(`${waiting.join("·")}년은 지수 값 반영 전이라 제외`);
-  for(const d of LEDGER_BENCH_DEFS)if(r.pending[d.key].length)notes.push(`${d.name}: ${r.pending[d.key].join("·")}년 값 반영 전`);
+  const waitText=d=>`${r.pending[d.key].join("·")}년 값 반영 전`;
+  // 대표 보기는 다른 지수 줄에서 반영 전 연도를 함께 적고, 모두 보기·대표가 없을 때는 안내로 적는다.
+  if(both||!picked)for(const d of LEDGER_BENCH_DEFS)if(r.pending[d.key].length)notes.push(`${d.name}: ${waitText(d)}`);
   if(r.month&&r.last&&r.month<r.last)notes.push(`올해는 지수 월말 값이 있는 ${r.month}월까지`);
   const value=d=>r[d.key]===null?"반영 전":pct2(r[d.key]);
   const cell=(label,text,neg,hint,mark=false)=>`<div><span>${label}</span><strong class="${neg?"neg":""}">${text}</strong><small>${hint}</small>${mark?'<small class="benchmark-best">대표</small>':""}</div>`;
@@ -245,7 +247,7 @@ function sp500Block(years){
   const mine=cell("내 연복리",pct2(r.mine),r.mine<0,"원화 · 실현손익");
   const grid=both?mine+LEDGER_BENCH_DEFS.map(indexCell).join(""):picked?mine+cell(`${picked.name} 연복리`,value(picked),r[picked.key]<0,picked.id==="gold"?"GLDM 종가 · 원화 환산":"배당 재투자 · 원화 환산")
     +cell("차이",pct2(r.diff[picked.key],"%p"),r.diff[picked.key]<0,`내 연복리 − ${picked.name}`):"";
-  const others=!both&&picked?LEDGER_BENCH_DEFS.filter(d=>d!==picked).map(d=>` · ${d.name} ${value(d)}`).join(""):"";
+  const others=!both&&picked?LEDGER_BENCH_DEFS.filter(d=>d!==picked).map(d=>` · ${d.name} ${r[d.key]===null&&r.pending[d.key].length?waitText(d):value(d)}`).join(""):"";
   const hint=`${period?`${period} · `:""}같은 기간 연복리 · 원화 환산${!both&&picked?` · 시작부터 연복리가 가장 높은 ${picked.name} 기준${others}`:""}${notes.length?` · ${notes.join(" · ")}`:""}`;
   const [sp,nasdaq,gold]=choices;
   const currentId=r.key??periodBenchmark(sp.c.current?.sp,gold.c.current?.gold,"sp500",nasdaq.c.current?.nasdaq);
