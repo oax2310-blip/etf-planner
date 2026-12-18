@@ -572,7 +572,7 @@
 @media(min-width:701px){
   #purchaseTable.no-alert:not(.btc) .purchase-row{grid-template-columns:minmax(var(--check-round),1fr) minmax(80px,auto) minmax(0,1.3fr) minmax(58px,.7fr) minmax(84px,.6fr)}
   #purchaseTable.no-alert:not(.btc) .purchase-row>:is(.purchase-qty,.purchase-fill){grid-column:4}
-  #purchaseTable.no-alert:not(.btc) .purchase-row>.purchase-sub:not(.purchase-order-note){grid-column:3;grid-row:1;align-self:baseline;padding-left:6px}
+  #purchaseTable.no-alert:not(.btc) .purchase-row>.purchase-sub:not(.purchase-order-note){grid-column:3;grid-row:1;padding-left:6px}
 }
 #purchaseTable:not(.btc) .purchase-qty{justify-self:end;border-bottom:1.5px solid transparent;font-size:13px;font-weight:700;color:var(--text);white-space:nowrap}
 /* 고칠 수 있는 대기·도달 수량만 점선을 보이고, 체결 회차도 같은 두께의 투명한 밑줄을 둬 줄 높이를 맞춘다(알약은 밑줄 없이 18px). */
