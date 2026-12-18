@@ -33,7 +33,7 @@ function normalize(target=state){
   target.tab = target.tab || "plans";
 }
 normalize();
-function openTab(tab,redraw=true){ if(typeof leaveAlertCard==="function")leaveAlertCard();if(tab==="futures"&&state.tab!==tab&&typeof enterFutureRebuy==="function")enterFutureRebuy();state.tab=["plans","buys","futures","rebuy"].includes(tab)?tab:"plans"; tab=state.tab; save(); $$("nav.tabs .tab[data-tab]").forEach(b=>{ const active=b.dataset.tab===tab; b.classList.toggle("active",active); if(active)b.setAttribute("aria-current","page"); else b.removeAttribute("aria-current"); }); ["plans","buys","futures","rebuy"].forEach(x=>$(x+"View").classList.toggle("hidden",x!==tab)); if(redraw)render(); }
+function openTab(tab,redraw=true){ if(typeof leaveAlertCard==="function")leaveAlertCard();state.tab=["plans","buys","futures","rebuy"].includes(tab)?tab:"plans"; tab=state.tab; save(); $$("nav.tabs .tab[data-tab]").forEach(b=>{ const active=b.dataset.tab===tab; b.classList.toggle("active",active); if(active)b.setAttribute("aria-current","page"); else b.removeAttribute("aria-current"); }); ["plans","buys","futures","rebuy"].forEach(x=>$(x+"View").classList.toggle("hidden",x!==tab)); if(redraw)render(); }
 function openPlannerLocation(initial=false){
   if(typeof absorbPlanner==="function")absorbPlanner(); // 알림으로 다시 연 옛 화면이면 다른 페이지가 저장한 체결부터 받는다(sync.js)
   if(typeof openPushAlertFromHash==="function"&&openPushAlertFromHash())return;
@@ -79,4 +79,4 @@ function keepPlanListView(list,picked){
   const box=list.getBoundingClientRect(), r=item.getBoundingClientRect();
   if(r.top<box.top+pad)list.scrollTop-=box.top+pad-r.top; else if(r.bottom>box.bottom-pad)list.scrollTop+=r.bottom-box.bottom+pad;
 }
-function render(){ if(typeof applyPendingPushAlert==="function")applyPendingPushAlert(); if(state.tab==="buys") purchasePlanner.render(); if(state.tab==="plans") renderPlans(); if(state.tab==="futures") renderFutures(); if(state.tab==="rebuy") renderRebuy(); if(typeof renderAlerts==="function")renderAlerts(); if(typeof renderAlertHistory==="function")renderAlertHistory(); if(typeof schedulePendingPushAlert==="function")schedulePendingPushAlert(); if(typeof memberGo==="object")memberGo.schedule(); if(typeof splitNotices==="object")splitNotices.render(); }
+function render(){ if(typeof pruneSaleFolds==="function")pruneSaleFolds(); if(typeof pruneRebuyFolds==="function")pruneRebuyFolds(rebuyItems(state)); if(typeof applyPendingPushAlert==="function")applyPendingPushAlert(); if(state.tab==="buys") purchasePlanner.render(); if(state.tab==="plans") renderPlans(); if(state.tab==="futures") renderFutures(); if(state.tab==="rebuy") renderRebuy(); if(typeof renderAlerts==="function")renderAlerts(); if(typeof renderAlertHistory==="function")renderAlertHistory(); if(typeof schedulePendingPushAlert==="function")schedulePendingPushAlert(); if(typeof memberGo==="object")memberGo.schedule(); if(typeof splitNotices==="object")splitNotices.render(); }

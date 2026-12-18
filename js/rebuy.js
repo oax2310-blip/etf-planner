@@ -878,11 +878,48 @@ function rebuyLink(fn, ...args){
 // 완료 회차 접기는 분할매수·분할매도와 같은 화면 상태. 표 순서의 마지막 완료 1개(last-done)는 그릴 때마다 골라 남기고 저장하지 않는다. 전체 재매수 완료로 바뀔 때 다시 자동 접으며 재매수 표에는 그 줄만 남긴다.
 // rest: 가까운 손절 회차 뒤의 남은 회차, others: 배분 없는(또는 첫 회차를 산) 단계 띠의 펼침. tables: '1. 분할 손절'·'2. 반등 단계별 재매수' 표 펼침(rebuyTableOpen).
 const rebuyFolds=new Map();
+const rebuyFoldFields=["cuts","buys","complete","rest","others"];
+const rebuyTableKinds=["cuts","buys"];
+function rebuyFoldPrefix(r,doc=typeof state==="object"?state:null){
+  // ID가 없는 옛 단일 기록은 첫 편집 때 부여되는 기존 legacy-0 ID와 같은 화면 키를 쓴다.
+  const id=r.id||(doc?.rebuy===r&&!Array.isArray(r.items)?"legacy-0":null);
+  if(typeof id!=="string"||!id)return null;
+  return "rebuy."+(typeof uiFolds==="object"?uiFolds.id(id):id)+".";
+}
+function setRebuyFold(fold,key,value){
+  fold[key]=value;
+  if(fold.prefix&&typeof uiFolds==="object")uiFolds.set(fold.prefix+key,value);
+}
+function setRebuyTableOpen(t,open){
+  t.open=open;
+  if(t.prefix&&typeof uiFolds==="object")uiFolds.set(t.prefix+"open",open??"auto");
+}
+function pruneRebuyFolds(items){
+  if(typeof uiFolds==="object"&&!((typeof sync==="object")&&sync.localFailed)){
+    const saved=typeof plannerFoldSnapshot==="function"?plannerFoldSnapshot():undefined;
+    if(saved!==null){
+      const names=new Set((saved?rebuyItems(saved):items).map(r=>rebuyFoldPrefix(r,saved)).filter(Boolean));
+      uiFolds.prune("rebuy.",[...names].flatMap(p=>[
+        ...rebuyFoldFields.map(k=>p+k),...rebuyTableKinds.flatMap(k=>[p+k+".open",p+k+".due"])
+      ]));
+    }
+  }
+  const keys=new Set(items.map(r=>r.id||r));
+  for(const k of rebuyFolds.keys())if(!keys.has(k))rebuyFolds.delete(k);
+}
 function rebuyFoldState(r,s){
   const key=r.id||r,fold=rebuyFolds.get(key)||{cuts:false,buys:false,complete:false,rest:false,others:false,tables:{cuts:{open:null,due:""},buys:{open:null,due:""}}};
-  const complete=s.started&&(!s.rest||s.tranches.every(x=>x.done))&&!s.tranches.some(x=>x.partial)&&!s.cuts.some(x=>x.recorded&&!x.done);
-  if(complete&&!fold.complete){fold.cuts=false;fold.buys=false;}
-  fold.complete=complete;rebuyFolds.set(key,fold);return fold;
+  if(typeof uiFolds==="object"){
+    fold.prefix=rebuyFoldPrefix(r);
+    if(fold.prefix){
+      for(const k of rebuyFoldFields)fold[k]=uiFolds.get(fold.prefix+k,fold[k]);
+      for(const k of rebuyTableKinds)fold.tables[k].prefix=fold.prefix+k+".";
+    }
+  }
+  const complete=!!(s.started&&(!s.rest||s.tranches.every(x=>x.done))&&!s.tranches.some(x=>x.partial)&&!s.cuts.some(x=>x.recorded&&!x.done));
+  if(complete&&!fold.complete){setRebuyFold(fold,"cuts",false);setRebuyFold(fold,"buys",false);}
+  if(complete!==fold.complete)setRebuyFold(fold,"complete",complete);
+  rebuyFolds.set(key,fold);return fold;
 }
 // rebuy={items:[{id,…}]}(객체를 유지해 옛 화면/수집과 호환). 옛 단일 종목은 목록처럼 읽기만 한다.
 const rebuyItems = d => { const r=d?.rebuy; return !r||typeof r!=="object"?[]:Array.isArray(r.items)?r.items.filter(x=>x&&typeof x==="object"):[r]; };
@@ -1317,11 +1354,30 @@ function openRebuyRuleDialog(v){
   dialog.showModal();
 }
 // '1. 분할 손절'·'2. 반등 단계별 재매수' 표는 기본으로 펼친다(달러선물 futureTableOpen은 시점일 때만 펼침).
-// 사용자가 접은 상태는 다시 그려도 유지하고, 다른 회차가 새로 손절·재매수 시점(key)이 되면 다시 펼친다. 화면 상태라 저장하지 않는다.
-function rebuyTableOpen(t,key){if(key&&key!==t.due)t.open=null;t.due=key;return t.open??true;}
+// 사용자가 접은 상태는 다시 그려도 유지하고, 다른 회차가 새로 손절·재매수 시점(key)이 되면 다시 펼친다. 접기와 시점 키는 이 기기에서만 기억한다.
+function rebuyTableOpen(t,key){
+  const stores=t.prefix&&typeof uiFolds==="object";
+  if(stores){
+    const open=uiFolds.get(t.prefix+"open",t.open);
+    t.open=typeof open==="boolean"?open:null;
+    t.due=uiFolds.get(t.prefix+"due",t.due);
+  }
+  if(key!==t.due){
+    if(key)setRebuyTableOpen(t,null);
+    t.due=key;
+    if(stores)uiFolds.set(t.prefix+"due",key);
+  }
+  return t.open??true;
+}
 function bindRebuyTable(t,box){
-  if(!box)return;box.ontoggle=()=>{t.open=box.open?null:false;};
-  box.addEventListener?.("change",()=>{t.open=true;},true); // 체크·입력 처리(다시 그리기)보다 먼저 열린 상태를 남긴다
+  if(!box)return;
+  let shown=t.open??true;
+  box.ontoggle=()=>{
+    if(box.isConnected===false||box.open===shown)return;
+    shown=box.open;setRebuyTableOpen(t,shown);
+  };
+  if(typeof uiFolds==="object")uiFolds.clickSummary(box,box.ontoggle);
+  box.addEventListener?.("change",()=>{setRebuyTableOpen(t,true);},true); // 체크·입력 처리(다시 그리기)보다 먼저 열린 상태를 남긴다
   box.querySelector?.("summary")?.addEventListener("click",e=>{if(e.target.closest("button"))e.preventDefault();}); // 제목 줄의 연필·알림 버튼은 표를 접지 않는다
 }
 const REBUY_NEAR_CUTS=5; // 표에 바로 보이는 남은 손절 회차 수(손절 시점 회차는 이보다 많아도 모두 보이고, 나머지는 '남은 손절' 띠를 펼쳐 본다)
@@ -1337,6 +1393,7 @@ function renderRebuy(){
     r=rebuyPick(); // 읽음 저장이 다른 탭 자료를 합쳤으면 현재 객체로 버튼을 연결한다.
   }
   const items=rebuyItems(state),stopHistory=rebuyStopHistory(state,typeof priceData==="undefined"?null:priceData);
+  pruneRebuyFolds(items);
   $("rebuyList").innerHTML=items.length?items.map((x,i)=>{const s=rebuySummary(x,stopHistory.etf(x,i),stopHistory.split(i)), [,short]=rebuyStatus(x,s), name=String(x.name||"").trim()||"이름 없음", code=String(x.ticker||"").trim(), done=s.sellValue?Math.min(100,Math.round(s.buyValue/s.sellValue*100)):0;
     return `<button class="plan-item ${x===r?"active":""}" type="button" data-rebuy="${i}" title="${esc(name)}${code?` (${esc(code)})`:""} · ${esc(short)}"><span class="plan-row"><strong>${esc(name)}</strong><span class="plan-count">${esc(short)}</span></span><span class="plan-title">${esc(code)}</span><span class="plan-bar"><i style="width:${done}%"></i></span></button>`;}).join(""):"<div class='empty'>종목 없음</div>";
   $$("#rebuyList [data-rebuy]").forEach(b=>b.onclick=()=>{const x=items[Number(b.dataset.rebuy)];if(!rebuyItems(state).includes(x))return;if(typeof leaveAlertCard==="function")leaveAlertCard("rebuy");selectRebuyCard(x);save();renderRebuy();});
@@ -1456,7 +1513,7 @@ function renderRebuy(){
     <div class="reset-row"><button class="btn ghost mini" id="rReset" type="button" ${s.filledCuts||s.started?"":"disabled"}>체크 기록 초기화</button></div>
     <section class="card panel memo" style="margin-top:16px"><div class="memo-head"><h2>메모</h2><span id="rNoteCount" class="memo-count">${memoCount(r.note)}</span><button class="btn mini" id="rSave" type="button">저장</button></div><textarea id="rNote" maxlength="4000">${esc(r.note||"")}</textarea></section>
     <p class="footnote">자산 배분에 같은 종목 코드가 있으면 체크할 때 그 계좌 보유량도 줄이거나 늘리고(계좌가 여럿이면 고르며 표 위 손절·재매수 계좌가 먼저 선택됨), 체결 수량·가격을 고치면 같이 맞추며, 체크를 풀면 되돌립니다. 재매수 시점은 현재가 시세가 있어야 표시됩니다. 수량은 정수 주로 나누며 수수료·세금은 빼지 않았습니다.</p>`;
-  for(const [key,buttonId] of [["cuts","toggleRebuyCuts"],["buys","toggleRebuyBuys"],["rest","toggleRebuyCutRest"],["others","toggleRebuyStages"]])if($(buttonId))$(buttonId).onclick=()=>{fold[key]=!fold[key];fold.tables[key==="cuts"||key==="rest"?"cuts":"buys"].open=true;renderRebuy();$(buttonId)?.focus?.({preventScroll:true});};
+  for(const [key,buttonId] of [["cuts","toggleRebuyCuts"],["buys","toggleRebuyBuys"],["rest","toggleRebuyCutRest"],["others","toggleRebuyStages"]])if($(buttonId))$(buttonId).onclick=()=>{setRebuyFold(fold,key,!fold[key]);setRebuyTableOpen(fold.tables[key==="cuts"||key==="rest"?"cuts":"buys"],true);renderRebuy();$(buttonId)?.focus?.({preventScroll:true});};
   bindRebuyTable(fold.tables.cuts,$("rCuts"));bindRebuyTable(fold.tables.buys,$("rBuys"));
   $$("#rebuyMain [aria-checked=mixed]").forEach(input=>{input.indeterminate=true;});
   if(typeof bindTradeCardSwitch==="function")bindTradeCardSwitch("rebuy",ticker,renderRebuy);

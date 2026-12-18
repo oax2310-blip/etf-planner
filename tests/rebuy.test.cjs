@@ -303,6 +303,10 @@ function ui(state = {}, env = {}) {
     shown: v => String(v), memoCount: () => '', stockEntry: () => null, priceData: null, priceStamp: () => '', priceWarning: () => '', maKey, hourKey, autoKey, usTicker, cleanRebuyCutUnits, ...env,
   });
   vm.runInContext(source, ctx);
+  if(env.localStorage){
+    ctx.document.querySelectorAll=()=>[];
+    vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../js/ui-folds.js'),'utf8'),ctx);
+  }
   ctx.renderRebuy();
   // 종목 추가(edit 없음) 또는 연필(rEdit)로 연 창에 이름·코드를 넣고 저장
   const submit = (opener, name, ticker = '') => { opener(); const f = els.rebuyForm.elements; f.name.value = name; f.ticker.value = ticker; els.rebuyForm.onsubmit({preventDefault() {}}); };
@@ -643,6 +647,38 @@ test('ETF 전체 재매수 완료·접힘은 줄 묶음에 hidden 없이 마지�
   ctx.renderRebuy();assert.equal(JSON.stringify(state),before,'접기·펼치기·재렌더 모두 기록 JSON을 바꾸지 않는다');
 });
 
+test('ETF 재매수: 완료·표 상태와 마지막 시점이 새 모듈에도 이어지고 삭제 시 해당 ID만 정리한다',()=>{
+  let stored=null;
+  const localStorage={getItem:()=>stored,setItem:(_,v)=>{stored=v;}};
+  const item={...fillFixture(),currentPrice:9900,cuts:[{shares:2,price:10000}],
+    stages:[{name:'25선',price:9900,done:true,shares:2,execPrice:9900}]};
+  const other={...fillFixture(),id:'other'};
+  const state={selectedRebuy:item.id,rebuy:{items:[item,other]}},env={localStorage};
+  const first=ui(state,env);
+  const expanded=/<button[^>]*id="toggleRebuyBuys"[^>]*aria-expanded="true"/,cutsOpen=/<details[^>]+id="rCuts" open>/;
+  first.els.toggleRebuyBuys.onclick();
+  first.els.rCuts.open=false;first.els.rCuts.ontoggle();
+  const second=ui(state,env);
+  assert.match(second.els.rebuyMain.innerHTML,expanded,'이미 완료된 계획을 다시 열 때 수동으로 펼친 완료 띠를 접지 않는다');
+  assert.doesNotMatch(second.els.rebuyMain.innerHTML,cutsOpen,'같은 시점의 표는 다시 접혀 있다');
+  // 완료가 풀린 뒤 실제 도달 조건을 만든다. 이미 완료된 계획에서는 다음 손절 시점을 자동 펼침 근거로 쓰지 않는다.
+  item.stages[0]={name:'25선',price:9900};
+  item.currentPrice=9800;
+  assert.match(ui(state,env).els.rebuyMain.innerHTML,cutsOpen);
+  const reached=ui(state,env);
+  reached.els.rCuts.open=false;reached.els.rCuts.ontoggle();
+  const same=ui(state,env);
+  assert.doesNotMatch(same.els.rebuyMain.innerHTML,cutsOpen,'지금 회차 키를 보존해 다시 열어도 접힌다');
+  item.currentPrice=20000;same.ctx.renderRebuy();
+  item.currentPrice=9800;
+  assert.match(ui(state,env).els.rebuyMain.innerHTML,cutsOpen);
+  const third=ui(state,env);
+  third.els.rEdit.onclick();third.els.deleteRebuyBtn.onclick();
+  assert.equal(state.rebuy.items.length,1);
+  assert.equal(state.rebuy.items[0].id,other.id);
+  assert.ok(!Object.keys(JSON.parse(stored)).some(k=>k.startsWith("rebuy."+item.id+".")));
+});
+
 test('옛 완료·단일 종목 기록은 조회·화면 복원 때 바꾸지 않고 새 필드를 생성하지 않는다', () => {
   const old={...fillFixture(),cuts:[{shares:10,price:9900}],stages:[{name:'25분봉',price:9900,done:true,shares:10,execPrice:9900}]};
   delete old.id;const state={rebuy:old},before=JSON.stringify(state),{ctx,els}=ui(state);
@@ -980,4 +1016,37 @@ test('3차 ETF 초기화 버튼 뒤 첫 손절은 수집기가 빈 기록을 보
   assert.notEqual(r.stopEpoch,epoch);
   h.ctx.applyRebuyCut(0,h.ctx.rebuyCutRecord(r,0,'20',true));
   for(const quiet of [false,true])assert.equal(worker.buildTradeAlertRules(d,{...priceData,rebuyStops:renewed},quiet).filter(x=>x.id.includes(':buy:')).length,4);
+});
+
+test('ETF 재매수: 실패한 삭제의 재렌더에서는 기기 접기를 보존하고 저장 성공 뒤에만 정리',()=>{
+  const key='etf-planner-ui-folds-v1',fold='rebuy.test-plan.cuts';
+  const db=new Map([[key,JSON.stringify({[fold]:true})]]);
+  const localStorage={getItem:k=>db.get(k)??null,setItem:(k,v)=>db.set(k,v)};
+  const r={...plan(load()),id:'test-plan'},state={rebuy:{items:[r]}},sync={localFailed:false};
+  const {ctx}=ui(state,{localStorage,sync});
+  sync.localFailed=true;
+  state.rebuy.items=[];
+  ctx.renderRebuy();
+  assert.equal(JSON.parse(db.get(key))[fold],true,'실패한 삭제는 기존 접기를 지우지 않는다');
+  state.rebuy.items=[r];
+  ctx.renderRebuy();
+  sync.localFailed=false;
+  state.rebuy.items=[];
+  ctx.renderRebuy();
+  assert.equal(Object.hasOwn(JSON.parse(db.get(key)),fold),false,'성공한 삭제는 정리한다');
+});
+
+test('#636 빈 ID의 옛 단일 재매수는 읽기 때도 첫 편집과 같은 legacy-0 접기 키를 쓴다',()=>{
+  const key='etf-planner-ui-folds-v1',fold='rebuy.legacy-0.cuts.open';
+  const db=new Map([[key,JSON.stringify({[fold]:false})]]);
+  const localStorage={getItem:k=>db.get(k)??null,setItem:(k,v)=>db.set(k,v)};
+  const state={rebuy:{...plan(load()),id:''}};
+  const {ctx,els}=ui(state,{localStorage});
+  assert.match(els.rebuyMain.innerHTML,/id="rCuts"><summary>/,'저장된 접힘을 그대로 복원');
+  assert.equal(state.rebuy.id,'','읽기는 옛 기록을 수정하지 않는다');
+  ctx.editRebuy();
+  ctx.renderRebuy();
+  assert.equal(state.rebuy.items[0].id,'legacy-0');
+  assert.match(els.rebuyMain.innerHTML,/id="rCuts"><summary>/,'첫 편집 뒤에도 같은 접힘을 사용');
+  assert.equal(JSON.parse(db.get(key))[fold],false);
 });

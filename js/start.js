@@ -6,3 +6,15 @@ if(typeof goldEstimate==="object")goldEstimate.initialize({prices:()=>priceData,
 // 조정 시각을 넘긴 채 열린 화면에서도 입력을 건드리지 않고 안내만 갱신한다.
 setInterval(refreshFutureMarginHint,30000);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)refreshFutureMarginHint();});
+if(typeof uiFolds==="object"){
+  let foldRedrawPending=false;
+  // 복귀 때 입력 중이면 입력을 보존하고, 마지막 입력칸에서 나온 뒤 화면 상태를 반영한다.
+  const redrawReturnedFolds=()=>{
+    foldRedrawPending=/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName);
+    if(!foldRedrawPending)redrawIdle();
+  };
+  uiFolds.onReturn(redrawReturnedFolds);
+  document.addEventListener("focusout",()=>{
+    if(foldRedrawPending)setTimeout(()=>{if(foldRedrawPending)redrawReturnedFolds();},0);
+  });
+}

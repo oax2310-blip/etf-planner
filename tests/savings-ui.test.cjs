@@ -7,8 +7,8 @@ const vm=require('node:vm');
 const root=path.join(__dirname,'..'),key='etf-planner-assets-v1';
 const readSources=files=>files.map(f=>fs.readFileSync(path.join(root,f),'utf8')).join('\n;\n');
 const sharedSources=['js/ma-ladder.js','js/data-validation.js','js/assets-calc.js','js/money-input.js'];
-const uiSources=['js/assets.js','js/assets-ledger.js','js/assets-savings.js','js/assets-installments.js','js/assets-start.js'];
-const source=readSources([...sharedSources,...uiSources]);
+const uiSources=['js/ledger-benchmark.js','js/ui-folds.js','js/assets.js','js/assets-ledger.js','js/assets-savings.js','js/assets-installments.js','js/assets-start.js'];
+const source=readSources([...sharedSources,'js/member-link.js','js/futures-holdings.js',...uiSources]);
 const realSource=readSources([...sharedSources,'js/repo-security.js','js/gold-estimate.js','js/prices.js','js/futures-holdings.js','js/split-auto.js','js/price-collection.js','js/split-adjust.js','js/purchase-history.js','js/assets-store.js','js/member-link.js','js/stock-names.js',...uiSources]);
 const fixture=()=>({version:1,savings:{savedAt:'2026-01-01',startYear:2025,startAge:31,actual:[{ym:'2025-12',total:1000,note:'기존 필드'}],scenarios:[{id:'base',name:'기본',salary:100,giving:10,spending:50,spendingYear:2025,growth:2,returnRate:5,endAge:60,stages:[]},{id:'other',name:'비교',salary:100,giving:10,spending:50,spendingYear:2025,growth:2,returnRate:3,endAge:60,stages:[]}]}});
 function setup(data=fixture(),year=2026,shared,{cloneOnSave=false,realStore=false,tab='savings'}={}){
@@ -22,7 +22,7 @@ function setup(data=fixture(),year=2026,shared,{cloneOnSave=false,realStore=fals
   const voids=new Set(['input','br','hr','img','meta','link']),selectors=new Map();
   function element(tag='div'){
     let attrs=new Map(),children=[],value,focusedValue;const handlers=new Map();
-    const n={tagName:tag.toUpperCase(),parentElement:null,validity:{valid:true},
+    const n={tagName:tag.toUpperCase(),parentElement:null,validity:{valid:true},scrollIntoView(){},
       get attributes(){return [...attrs].map(([name,value])=>({name,value}));},
       get dataset(){return Object.fromEntries([...attrs].filter(([k])=>k.startsWith('data-')).map(([k,v])=>[k.slice(5).replace(/-([a-z])/g,(_,c)=>c.toUpperCase()),v]));},
       get children(){return children.filter(x=>typeof x!=='string');},
@@ -49,7 +49,7 @@ function setup(data=fixture(),year=2026,shared,{cloneOnSave=false,realStore=fals
       get title(){return attrs.get('title')||'';},set title(v){attrs.set('title',v);},
       get tabIndex(){return Number(attrs.get('tabindex')??0);},set tabIndex(v){attrs.set('tabindex',String(v));},
       get className(){return attrs.get('class')||'';},set className(v){attrs.set('class',v);},
-      classList:{toggle(name,force){const classes=new Set((attrs.get('class')||'').split(' ').filter(Boolean)),active=force??!classes.has(name);if(active)classes.add(name);else classes.delete(name);attrs.set('class',[...classes].join(' '));}},
+      classList:{contains(name){return n.className.split(' ').includes(name);},toggle(name,force){const classes=new Set((attrs.get('class')||'').split(' ').filter(Boolean)),active=force??!classes.has(name);if(active)classes.add(name);else classes.delete(name);attrs.set('class',[...classes].join(' '));}},
       getAttribute:k=>attrs.get(k),setAttribute:(k,v)=>attrs.set(k,String(v)),hasAttribute:k=>attrs.has(k),removeAttribute:k=>attrs.delete(k),
       appendText:t=>children.push(t),appendChild:child=>n.insertBefore(child,null),
       insertBefore(child,before){child.parentElement?.removeChild(child);child.parentElement=n;const i=children.indexOf(before);children.splice(i<0?children.length:i,0,child);return child;},
@@ -79,17 +79,19 @@ function setup(data=fixture(),year=2026,shared,{cloneOnSave=false,realStore=fals
   const view=element();view.setAttribute('id','savingsView');nodes.set('savingsView',view);views.appendChild(view);
   const alloc=element();alloc.setAttribute('id','allocView');nodes.set('allocView',alloc);views.appendChild(alloc);
   const strategy=element();strategy.setAttribute("id","strategyView");nodes.set("strategyView",strategy);views.appendChild(strategy);
+  const installments=element();installments.setAttribute('id','installmentsView');nodes.set('installmentsView',installments);views.appendChild(installments);
   const node=id=>views.querySelector(`#${id}`)||nodes.get(id)||(()=>{const n=element();n.setAttribute('id',id);n.querySelector=sel=>node(`${id}:${sel}`);nodes.set(id,n);return n;})();
+  const onEvent=(kind,name,fn)=>{const key=kind+":"+name,prior=events.get(key);events.set(key,event=>{prior?.(event||{});fn(event||{});});};
   const document={hidden:false,activeElement:null,getElementById:node,createElement:element,
-    querySelector:sel=>views.querySelector(sel)||node(sel),querySelectorAll:sel=>views.querySelectorAll(sel),addEventListener:(name,fn)=>events.set(`document:${name}`,fn)};
+    querySelector:sel=>views.querySelector(sel)||node(sel),querySelectorAll:sel=>views.querySelectorAll(sel),addEventListener:(name,fn)=>onEvent("document",name,fn)};
   const store={doc:data,prices:null,status:{state:'off'},config:()=>null,recovery:()=>[],subscribe:fn=>listeners.push(fn),start(){},
     saveSection(){saves++;if(cloneOnSave){store.doc=JSON.parse(JSON.stringify(store.doc));storage.set(key,JSON.stringify(store.doc));}listeners.forEach(fn=>fn('change'));},
     saveSavingsMilestone(record){store.doc.savings.milestoneRecord={ym:record.ym,age:record.age};storage.set(key,JSON.stringify(store.doc));saves++;listeners.forEach(fn=>fn('change'));return true;}};
   const leave=[];
   const ctx=vm.createContext({Date:SystemDate,document,...(realStore?{pageLeave:{register:h=>leave.push(h)}}:{assetStore:store}),splitNotices:{initialize(){}},crypto:require('node:crypto').webcrypto,
     localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,String(v))},
-    addEventListener:(name,fn)=>events.set(`window:${name}`,fn),setInterval:(fn,ms)=>intervals.push({fn,ms}),clearTimeout(){},setTimeout:fn=>{timers.push(fn);return timers.length;},
-    location:{hash:`#${tab}`},history:{replaceState(){}},scrollTo(){}});
+    addEventListener:(name,fn)=>onEvent("window",name,fn),setInterval:(fn,ms)=>intervals.push({fn,ms}),clearTimeout(){},setTimeout:fn=>{timers.push(fn);return timers.length;},
+    location:{hash:`#${tab}`},history:{replaceState(){}},scrollTo(){},getComputedStyle:()=>({top:'0px'}),scrollY:0});
   vm.runInContext(realStore?realSource:source,ctx);flush();
   const buttons=()=>view.querySelectorAll('[data-savings-year]');
   return {ctx,document,storage,events,node,store,leave,flush,emit:type=>listeners.forEach(fn=>fn(type)),inputs:()=>view.querySelectorAll('input'),html:()=>view.innerHTML.replace(/ data-savings-result="[^"]*"/g,''),saves:()=>saves,
@@ -109,7 +111,7 @@ const paramInput=(h,key)=>h.inputs().find(x=>x.dataset.param===key);
 const arrivalButton=(h,id)=>h.document.querySelectorAll('[data-savings-scenario]').find(x=>x.dataset.savingsScenario===id);
 const spendingNow=h=>vm.runInContext('Math.round((()=>{const s=doc.savings,c=s.scenarios.find(x=>x.id===ui.scenario)||s.scenarios[0],months=s.actual.filter(a=>finite(a.total)!==null).map(a=>ymNum(a.ym)).filter(n=>n!==null),y=finite(s.startYear)??(months.length?Math.floor(Math.min(...months)/12):new Date().getFullYear());return savingsSpending(c,y,finite(s.startAge)??0,months.length?Math.floor(Math.max(...months)/12):y)(new Date().getFullYear());})())',h.ctx);
 
-test('지난 기록 묶음: 기본 접힘·범위·지난 빠진 달만·지난해 금액을 표시하며 조회·토글·새로고침은 저장하지 않는다',()=>{
+test('지난 기록 묶음: 기본 접힘·범위·지난 빠진 달만·지난해 금액을 표시하며 새로고침 뒤 토글 상태를 복원하되 기록은 쓰지 않는다',()=>{
   const data=fixture();Object.assign(data.savings,{startYear:2024,startAge:30,actual:[{ym:'2024-12',total:100000000},{ym:'2025-02',total:110000000},{ym:'2025-12',total:125000000},{ym:'2026-03',total:130000000}]});
   const before=JSON.stringify(data),h=setup(data),stored=[...h.storage],button=h.node('toggleSavingsPast');
   assert.equal(button.getAttribute('aria-expanded'),'false');assert.equal(button.getAttribute('aria-controls'),'savingsPastYears');
@@ -124,8 +126,8 @@ test('지난 기록 묶음: 기본 접힘·범위·지난 빠진 달만·지난�
   const input=h.inputs().find(x=>x.dataset.actual==='2025-01');button.click();h.click(2025);
   assert.equal(button.getAttribute('aria-expanded'),'true');assert.equal(h.node('savingsPastYears').hidden,false);assert.equal(h.inputs().find(x=>x.dataset.actual==='2025-01'),input);
   h.node('savingsTabRecords').click();h.render();assert.equal(h.node('savingsPastYears').hidden,false);
-  const reload=setup(JSON.parse(before),2026,h.storage);assert.equal(reload.node('savingsPastYears').hidden,true);assert.deepEqual(openYears(reload),[2026]);
-  assert.equal(JSON.stringify(data),before);assert.deepEqual([...h.storage],stored);assert.equal(h.saves(),0);
+  const reload=setup(JSON.parse(before),2026,h.storage);assert.equal(reload.node('savingsPastYears').hidden,false);assert.deepEqual(openYears(reload),[2025,2026]);
+  assert.equal(JSON.stringify(data),before);assert.equal(h.storage.get(key),new Map(stored).get(key));assert.equal(h.saves(),0);
   const css=fs.readFileSync(path.join(root,'css/assets.css'),'utf8');assert.match(css,/\.savings-past-missing\{[^}]*color:var\(--warn\)/);
   assert.match(css,/\.savings-years-head,\.savings-year-toggle,\.savings-past-toggle\{[^}]*grid-template-columns:/,'묶음·연도·제목은 같은 열을 사용한다');
   assert.match(css,/\.savings-past-summary\{grid-column:1\/3;display:flex;/,'첫 두 열 영역의 오른쪽 끝이 연말 저축총액 열의 끝이다');
@@ -138,8 +140,8 @@ test('지난 기록 묶음: 현재 연도 이전이 없으면 숨기고 새해�
   h.setYear(2027);h.tick();assert.equal(h.document.querySelector('.savings-past').hidden,false);assert.equal(h.node('savingsPastYears').hidden,true);
   assert.equal(yearButton(h,2026).closest('section').parentElement,h.node('savingsPastYears'));assert.deepEqual(openYears(h),[2027]);
   h.node('toggleSavingsPast').click();h.setYear(2028);h.events.get('window:focus')();
-  assert.equal(h.node('toggleSavingsPast').getAttribute('aria-expanded'),'false');assert.match(h.node('toggleSavingsPast').textContent,/2026–2027 · 2년/);
-  assert.deepEqual(openYears(h),[2028]);assert.deepEqual([...h.storage],stored);assert.equal(h.saves(),0);
+  assert.equal(h.node('toggleSavingsPast').getAttribute('aria-expanded'),'true');assert.match(h.node('toggleSavingsPast').textContent,/2026–2027 · 2년/);
+  assert.deepEqual(openYears(h),[2028]);assert.equal(h.storage.get(key),new Map(stored).get(key));assert.equal(h.saves(),0);
 });
 
 test('지난 기록 묶음: 모든 지난 연도를 담고 모든 연도 보기의 줄임과 개수는 미래 연도에만 적용한다',()=>{
@@ -147,7 +149,7 @@ test('지난 기록 묶음: 모든 지난 연도를 담고 모든 연도 보기�
   const h=setup(data),past=h.node('savingsPastYears');assert.equal(past.querySelectorAll('[data-savings-year]').length,26);
   assert.equal(h.node('toggleYears').textContent,'모든 연도 보기 (24년)');
   const future=()=>h.state().filter(([y])=>y>2026).map(([y])=>y),short=future();assert.ok(short.length<24);
-  h.node('toggleYears').click();assert.equal(future().length,24);assert.equal(h.node('savingsPastYears').querySelectorAll('[data-savings-year]').length,26);assert.equal(h.node('savingsPastYears').hidden,true);
+  h.node('toggleYears').click();assert.equal(future().length,24);const reload=setup(structuredClone(data),2026,h.storage);assert.equal(reload.state().filter(([year])=>year>2026).length,24);assert.equal(h.node('savingsPastYears').querySelectorAll('[data-savings-year]').length,26);assert.equal(h.node('savingsPastYears').hidden,true);
   h.node('toggleYears').click();assert.deepEqual(future(),short);assert.deepEqual(openYears(h),[2026]);assert.equal(h.saves(),0);
 });
 
@@ -296,7 +298,7 @@ test('저축 연도 상태: 요약 상태 줄 없이 예상 금액만 흐리게 
   assert.match(yearRow(h,2022),/class="savings-year-balance"><b>—<\/b>/);
   assert.match(yearRow(h,2023),/class="savings-year-balance"><b>0원<\/b>/,'실제 0원은 미기록과 다르다');
   h.node('savingsTabRecords').onclick();h.click(2023);h.click(2026);h.render();
-  assert.deepEqual(simulation(),calculated);assert.equal(JSON.stringify(data),before);assert.deepEqual([...h.storage],stored);assert.equal(h.saves(),0);
+  assert.deepEqual(simulation(),calculated);assert.equal(JSON.stringify(data),before);assert.deepEqual([...h.storage].filter(([k])=>k!==assetFoldStorageKey),stored);assert.equal(h.saves(),0);
   data.savings.actual.push({ym:'2026-12',total:127947465});h.render();
   assert.doesNotMatch(yearButton(h,2026).outerHTML,/savings-year-predicted|savings-balance-note/);
   assert.match(yearButton(h,2026).getAttribute('aria-label'),/실제 · 12월까지/,'12월 실제 기록 뒤에는 혼합이 아닌 실제로 표시한다');
@@ -323,7 +325,7 @@ test('저축 연도 금액: 축약 금액의 원은 붙이고 펼친 본문 첫 
   h.click(2025);assert.match(yearButton(h,2025).getAttribute('aria-label'),/월별 기록 펼치기$/);
   h.render();assert.match(yearButton(h,2025).getAttribute('aria-label'),/월별 기록 펼치기$/);
   assert.match(savingsYearsHtml(h),/<span>연도<\/span><span>연말 저축총액<\/span><span>투자수익<\/span><span title="월급 기부 \+ 투자수익 기부">기부금<\/span>/);
-  assert.equal(JSON.stringify(data),before);assert.deepEqual([...h.storage],stored);assert.equal(h.saves(),0);
+  assert.equal(JSON.stringify(data),before);assert.deepEqual([...h.storage].filter(([k])=>k!==assetFoldStorageKey),stored);assert.equal(h.saves(),0);
   data.savings.actual[0].total=-127947465;h.render();
   assert.match(yearRow(h,2025),/<b>−1억 2,795만\u00a0원<\/b>/);
   assert.match(yearButton(h,2025).getAttribute('aria-label'),/연말 저축총액 -127,947,465원/);
@@ -680,7 +682,9 @@ test('저축 가정: 입력 묶음을 바로 보여 주고 계산 방식만 기�
   assert.equal(detail().open,false);detail().open=true;detail().ontoggle();h.render();
   assert.equal(detail().open,true);assert.equal(h.node('savingsAssumptionsBody').hidden,false);
   h.node('savingsTabOverview').onclick();h.node('savingsTabAssumptions').onclick();
-  assert.equal(detail().open,true);assert.equal(JSON.stringify(data),before);assert.deepEqual([...h.storage],stored);assert.equal(h.saves(),0);
+  assert.equal(detail().open,true);assert.equal(JSON.stringify(data),before);assert.equal(h.storage.get(key),new Map(stored).get(key));assert.equal(h.saves(),0);
+  const reload=setup(JSON.parse(before),2026,h.storage);
+  assert.equal(reload.document.querySelector('[data-savings-detail="method"]').open,true);
   const single=fixture();single.savings.scenarios.length=1;
   assert.doesNotMatch(setup(single).html(),/id="deleteScenario"/);
 });
@@ -786,16 +790,16 @@ test('저축 연도별: 시스템 현재 연도만 기본 펼침이고 화면 �
   assert.equal(h.storage.get(key),before);assert.equal(h.saves(),0);
 });
 
-test('저축 연도별: 수동 상태는 다시 그리기·시나리오 전환 때 유지하고 새로고침 때 초기화한다',()=>{
+test('저축 연도별: 수동 상태는 다시 그리기·시나리오 전환·새로고침 뒤 유지한다',()=>{
   const h=setup(),before=h.storage.get(key),storedUi=h.storage.get('etf-planner-assets-ui');
   h.click(2025);h.click(2026);h.click(2027);h.render();h.tick();
   assert.deepEqual(openYears(h),[2025,2027]);
-  assert.equal(h.storage.get('etf-planner-assets-ui'),storedUi,'펼침 상태는 브라우저 저장소에 쓰지 않는다');
+  assert.equal(h.storage.get('etf-planner-assets-ui'),storedUi,'기존 자산 UI 키에는 쓰지 않는다');
   selectScenario(h,'other');
   assert.deepEqual(openYears(h),[2025,2027]);
   assert.equal(h.storage.get(key),before);assert.equal(h.saves(),0);
   const reloaded=setup(JSON.parse(before),2026,h.storage);
-  assert.deepEqual(openYears(reloaded),[2026]);
+  assert.deepEqual(openYears(reloaded),[2025,2027]);
 });
 
 test('저축 연도별: 줄여 보기에서 현재 연도를 접어도 계속 표시한다',()=>{
@@ -806,12 +810,12 @@ test('저축 연도별: 줄여 보기에서 현재 연도를 접어도 계속 �
   assert.ok(h.state().some(([year,open])=>year===2026&&!open));
 });
 
-test('저축 연도별: 연도 변경을 주기적으로 확인하고 새 현재 연도만 펼친다',()=>{
+test('저축 연도별: 연도 변경 시 새 현재 연도를 기본으로 펼치고 직접 펼친 연도는 유지한다',()=>{
   const h=setup(),before=h.storage.get(key);h.click(2025);h.click(2027);
   h.setYear(2027);h.tick();
-  assert.deepEqual(openYears(h),[2027]);
+  assert.deepEqual(openYears(h),[2025,2027]);
   assert.match(h.html(),/class="savings-year savings-year-current"><button[^>]+data-savings-year="2027"/);
-  h.click(2028);h.render();assert.deepEqual(openYears(h),[2027,2028]);
+  h.click(2028);h.render();assert.deepEqual(openYears(h),[2025,2027,2028]);
   assert.equal(h.storage.get(key),before);assert.equal(h.saves(),0);
 });
 
@@ -820,11 +824,11 @@ test('저축 연도별: 화면 복귀·탭 전환 때 연도를 확인하고 입
   h.document.activeElement={tagName:'INPUT',closest:()=>null};
   h.tick();assert.deepEqual(openYears(h),[2025,2026]);
   h.document.activeElement=null;h.events.get('document:focusout')();h.flush();
-  assert.deepEqual(openYears(h),[2027]);
-  h.setYear(2028);h.events.get('window:focus')();assert.deepEqual(openYears(h),[2028]);
-  h.setYear(2029);h.events.get('document:visibilitychange')();assert.deepEqual(openYears(h),[2029]);
-  vm.runInContext('ui.tab="ledger"',h.ctx);h.setYear(2030);h.tick();assert.deepEqual(openYears(h),[2029]);
-  vm.runInContext('ui.tab="savings"',h.ctx);h.render();assert.deepEqual(openYears(h),[2030]);
+  assert.deepEqual(openYears(h),[2025,2027]);
+  h.setYear(2028);h.events.get('window:focus')();assert.deepEqual(openYears(h),[2025,2028]);
+  h.setYear(2029);h.events.get('document:visibilitychange')();assert.deepEqual(openYears(h),[2025,2029]);
+  vm.runInContext('ui.tab="ledger"',h.ctx);h.setYear(2030);h.tick();assert.deepEqual(openYears(h),[2025,2029]);
+  vm.runInContext('ui.tab="savings"',h.ctx);h.render();assert.deepEqual(openYears(h),[2025,2030]);
 });
 
 test('저축 연도별: 현재 연도가 계획 범위 밖이어도 기록·계산 범위를 늘리지 않는다',()=>{
@@ -1004,4 +1008,55 @@ test('실제 배분 메모 입력은 change 전과 저장·원복 뒤를 구분�
   memo.value='저장할 메모';memo.blur();
   assert.equal(JSON.parse(h.storage.get(key)).allocation.memo,'저장할 메모');
   assert.equal(guard.unpersisted(),false);
+});
+
+const assetFoldStorageKey='etf-planner-ui-folds-v1';
+test('자산 배분 접기: 검색 임시 펼침은 기록하지 않고 카드·편입·분류 선택을 새로 열어도 복원한다',()=>{
+  const data=fixture();
+  data.allocation={classes:[{id:'c1',region:'국내',name:'가상 분류'}],groups:[{id:'g1',name:'가상 그룹',classId:'c1',items:[{id:'r1',name:'특정 종목',amount:10}]}],cash:[]};
+  const h=setup(data,2026,undefined,{tab:'alloc'}),stored=h.storage.get(key),query=(ctx,name)=>ctx.document.querySelector(name);
+  const selector='[data-alloc-fold="group:g1"]';
+  const expanded=(ctx,name)=>query(ctx,name)?.getAttribute('aria-expanded');
+  const toggle=(ctx,name)=>query(ctx,name).onclick({detail:1});
+  const nativeToggle=(detail,value)=>{detail.open=value;detail.ontoggle();};
+  assert.equal(expanded(h,selector),'false');
+  const search=h.node('allocSearch');search.value='특정';search.oninput();
+  assert.equal(expanded(h,selector),'true');assert.equal(h.storage.has(assetFoldStorageKey),false);
+  search.value='';search.oninput();assert.equal(expanded(h,selector),'false');
+  toggle(h,selector);toggle(h,'[data-alloc-fold="cash"]');toggle(h,'[data-alloc-fold="memo"]');
+  nativeToggle(h.node('allocMembers'),true);
+  h.ctx.openTab('strategy');
+  toggle(h,'[data-class-toggle="c1"]');h.ctx.openTab("alloc");
+  const reload=setup(structuredClone(data),2026,h.storage,{tab:'alloc'});
+  for(const name of [selector,'[data-alloc-fold="cash"]','[data-alloc-fold="memo"]'])assert.equal(expanded(reload,name),'true');
+  assert.equal(reload.node('allocMembers').open,true);
+  reload.ctx.openTab('strategy');assert.equal(expanded(reload,'[data-class-toggle="c1"]'),'true');
+  reload.ctx.openTab('alloc');toggle(reload,selector);
+  h.events.get('window:storage')({key:assetFoldStorageKey});
+  h.events.get('document:visibilitychange')();
+  assert.equal(expanded(h,selector),'false','다른 탭이 고른 상태를 화면 복귀에 읽는다');
+  const more=structuredClone(data);
+  more.allocation.groups.push({id:'g2',name:'다른 탭의 새 그룹',classId:'c1',items:[{id:'r2',name:'가상 종목',amount:10}]});
+  const newer=setup(more,2026,h.storage,{tab:'alloc'});
+  toggle(newer,'[data-alloc-fold="group:g2"]');
+  h.ctx.renderAlloc();
+  assert.equal(JSON.parse(h.storage.get(assetFoldStorageKey))['asset.card.group.g2'],true,'옛 탭에서 보지 못한 그룹의 화면 상태는 지우지 않는다');
+  data.allocation.groups=[];data.allocation.classes=[];
+  h.ctx.renderAlloc();
+  assert.deepEqual(Object.keys(JSON.parse(h.storage.get(assetFoldStorageKey))).sort(),['asset.card.cash','asset.card.group.g2','asset.card.memo','asset.member']);
+  assert.equal(h.storage.get(key),stored);assert.equal(h.saves(),0);
+});
+
+test('할부 상세: 페이지 결과는 새로고침 후 복원하고 편집창 선택 입력은 유지하지 않는다',()=>{
+  const h=setup(fixture(),2026,undefined,{tab:'installments'});
+  const nativeToggle=(detail,value)=>{detail.open=value;detail.ontoggle();};
+  const details=(ctx,section)=>ctx.document.querySelector('[data-installment-details="'+section+'"]');
+  const schedule=h.document.querySelector('[data-open-installment="schedule"]');
+  for(const section of ['future','amounts','longterm','schedule','assumptions','dates'])assert.equal(details(h,section).open,false);
+  schedule.onclick();assert.equal(details(h,'schedule').open,true);
+  for(const section of ['future','amounts','longterm','assumptions','dates'])nativeToggle(details(h,section),true);
+  const reload=setup(fixture(),2026,h.storage,{tab:'installments'});
+  for(const section of ['future','amounts','longterm','schedule','assumptions'])assert.equal(details(reload,section).open,true);
+  assert.equal(details(reload,'dates').open,false);
+  assert.equal(h.saves(),0);assert.equal(reload.saves(),0);
 });

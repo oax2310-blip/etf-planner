@@ -17,7 +17,7 @@ const estimatedValue=(r,i)=>{
 const roundedWon=value=>`${Math.round(value).toLocaleString('ko-KR')}원`;
 
 // 실제 렌더·입력 핸들러와 자산 반영 코드를 함께 실행한다. DOM은 입력값·이벤트를 담는 최소 대역이다.
-function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,manual=false,manualShares=8,manualAmount=8.9,ma=null,names=['25선'],wait=null,tracking=false,trackingPrice=10000,trackingCurrency='KRW',missingTracking=false,manualTrackingPrice=null,fx=1000,bitcoin=false,realStore=false,storageFailure=false,dismissed=null,cachedPrices=false,interactiveFocus=false,completionHistory=false,seed=null,snapshotWrites=null,locks=null,changeOnDetach=false,inspectAverage=null,inspectCurveSide=null,fixturePrices=null}={}){
+function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,manual=false,manualShares=8,manualAmount=8.9,ma=null,names=['25선'],wait=null,tracking=false,trackingPrice=10000,trackingCurrency='KRW',missingTracking=false,manualTrackingPrice=null,fx=1000,bitcoin=false,realStore=false,storageFailure=false,dismissed=null,cachedPrices=false,interactiveFocus=false,completionHistory=false,seed=null,snapshotWrites=null,locks=null,changeOnDetach=false,inspectAverage=null,inspectCurveSide=null,fixturePrices=null,foldStorage=null}={}){
   const ticker=bitcoin?'BTC-USD':currency==='USD'?'AAA':'111111',item={id:'a',name:'테스트 종목',ticker,shares:bitcoin?0.01:legacy?19:10,amount:0,
     buyPlan:wait?{wait:{line:wait},notify:{stages:true}}:manual?{stages:[{id:'s',price,...(manualShares===null?{}:{shares:manualShares}),amount:manualAmount}]}:{lines:{names,...(end===null?{}:{end}),budget}}};
   if(currency==='USD')item.buyPlan.currency='USD';
@@ -112,16 +112,17 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
     return appendToBody.call(this,child);
   };
   const storage=new Map([['etf-planner-assets-v1',JSON.stringify(doc)]]);
+  if(foldStorage?.raw)storage.set('etf-planner-ui-folds-v1',foldStorage.raw);
   if(cachedPrices)storage.set('etf-planner-assets-prices',JSON.stringify(prices));
   if(dismissed)storage.set('etf-planner-purchase-note-dismissed',JSON.stringify(dismissed));
   let clock=Date.parse("2026-12-07T13:00:00Z");
   if(completionHistory)ctx.Date=class extends Date{constructor(...args){super(...(args.length?args:[clock]));}static now(){return clock;}};
-  ctx.localStorage={getItem:key=>{if(storageFailure)throw Error('storage read blocked');return storage.get(key)??null;},setItem:(key,value)=>{snapshotWrites?.(key,value);if(storageFailure)throw Error('storage write blocked');storage.set(key,String(value));},removeItem:key=>storage.delete(key)};
+  ctx.localStorage={getItem:key=>{if(storageFailure)throw Error('storage read blocked');return storage.get(key)??null;},setItem:(key,value)=>{snapshotWrites?.(key,value);if(key==='etf-planner-ui-folds-v1'&&foldStorage)foldStorage.raw=value;if(storageFailure)throw Error('storage write blocked');storage.set(key,String(value));},removeItem:key=>storage.delete(key)};
   if(realStore)Object.assign(ctx,{setInterval(){},addEventListener(){}});
   if(locks)ctx.navigator={locks};
   if(inspectAverage)ctx.inspectAverage=inspectAverage;
   if(inspectCurveSide)ctx.inspectCurveSide=inspectCurveSide;
-  const code=['gold-estimate.js','money-input.js','ma-ladder.js','prices.js','futures-holdings.js','price-chart.js','price-chart-view.js','data-validation.js','assets-calc.js',...(completionHistory?['purchase-history.js','split-adjust.js']:[]),...(realStore?[...(locks?['trade-storage.js']:[]),'assets-store.js']:[]),'alloc-link.js','rebuy.js','stock-names.js','item-search.js','purchases.js'].map(f=>{
+  const code=['gold-estimate.js','money-input.js','ma-ladder.js','prices.js','futures-holdings.js','price-chart.js','price-chart-view.js','data-validation.js','assets-calc.js',...(completionHistory?['purchase-history.js','split-adjust.js']:[]),...(realStore?[...(locks?['trade-storage.js']:[]),'assets-store.js']:[]),'alloc-link.js','rebuy.js','stock-names.js','item-search.js',...(foldStorage?['ui-folds.js']:[]),'purchases.js'].map(f=>{
     let source=fs.readFileSync(path.join(__dirname,'../js',f),'utf8');
     // 계산·시각 판정 결과는 렌더 입구에서 그대로 읽는다. 표식/안내 제거 이후에도 기존 계산 회귀를 유지한다.
     if(f==='purchases.js')source=source.replace('return {render:renderPurchases,','globalThis.curveForTest=purchaseCurveCard;return {render:renderPurchases,').replace('    const historicalOf=', `    globalThis.historyModel=rows;globalThis.historyPast=past;globalThis.historyReason=estimated?.reason;globalThis.historyGroups=[];
@@ -8328,4 +8329,55 @@ test('기존 항목 연결: 기기 쓰기 실패 시 원본과 열린 창을 보
   assert.equal(r.dialog.open,true);assert.equal(r.stored(),before);assert.equal(r.candidate().ticker,'333333');
   assert.match(r.alerts.at(-1),/연결을 저장하지 못했습니다/);
   fail=false;assert.equal(await r.save(),true);assert.equal(r.candidate().ticker,'111111');
+});
+
+test('기기 접기: 실제 매수 회차/계좌 핸들러 → 새 읽기 → 불가능해진 회차 접기 초기화',()=>{
+  const foldStorage={},opts={manual:true,foldStorage};
+  let r=setup(opts);
+  const fold=()=>r.input('[data-purchase-fold]');
+  const accounts=()=>r.element('purchaseAccountToggle');
+  r.change('[data-purchase-done]',true);r.input('[data-purchase-exec-confirm]').onclick();
+  const plan=JSON.stringify(r.item.buyPlan);
+  assert.equal(fold().getAttribute('aria-expanded'),'false');
+  assert.equal(accounts().getAttribute('aria-expanded'),'false');
+  accounts().onclick();
+  fold().querySelector=()=>({});fold().onclick();
+  assert.equal(JSON.stringify(r.item.buyPlan),plan);
+  const seed=(_doc,item)=>{item.buyPlan=JSON.parse(plan);};
+  r=setup({...opts,seed});
+  assert.equal(fold().getAttribute('aria-expanded'),'true');
+  assert.equal(accounts().getAttribute('aria-expanded'),'true');
+  const empty=setup(opts);
+  assert.equal(empty.input('[data-purchase-fold]').disabled,true);
+  r=setup({...opts,seed});
+  assert.equal(fold().getAttribute('aria-expanded'),'false');
+  assert.equal(accounts().getAttribute('aria-expanded'),'true');
+});
+
+test('기기 접기: 대표 계좌 삭제로 계획을 옮긴 뒤 같은 기기에서 다시 열기',()=>{
+  const foldStorage={},r=setup({foldStorage});
+  r.doc.allocation.groups[0].items.push({id:'b',name:'가상 계좌',ticker:r.item.ticker,shares:0});r.render();
+  r.element('purchaseAccountToggle').onclick();r.element('purchaseAccountDeleteToggle').onclick();r.ctx.confirm=()=>true;
+  r.inputs('[data-purchase-account-delete]').find(x=>x.dataset.purchaseAccountDelete==='a').onclick();
+  const keys=JSON.parse(foldStorage.raw);
+  assert.equal(keys['purchase.accounts.a'],undefined);
+  assert.equal(keys['purchase.accounts.b'],true);
+  const n=setup({foldStorage,seed:(doc)=>{doc.allocation.groups[0].items=JSON.parse(JSON.stringify(r.doc.allocation.groups[0].items));}});
+  assert.equal(n.element('purchaseAccountToggle').getAttribute('aria-expanded'),'true');
+});
+
+test('기기 접기: 실제 자산 쓰기에 실패하면 대표 계좌의 접기 키를 이동하거나 지우지 않는다',()=>{
+  const foldStorage={},r=setup({foldStorage,realStore:true,seed:(_doc,item)=>{item.buyPlan.lines.budget=10;}});
+  r.doc.allocation.groups[0].items.push({id:'b',name:'가상 계좌',ticker:r.item.ticker,shares:0});
+  r.store.saveSection('allocation');r.render();
+  r.element('purchaseAccountToggle').onclick();r.element('purchaseAccountDeleteToggle').onclick();r.ctx.confirm=()=>true;
+  const original=r.ctx.localStorage.setItem;
+  const before=r.ctx.localStorage.getItem('etf-planner-assets-v1');
+  r.ctx.localStorage.setItem=(key,value)=>{if(key==='etf-planner-assets-v1')throw Error('quota');return original(key,value);};
+  r.inputs('[data-purchase-account-delete]').find(x=>x.dataset.purchaseAccountDelete==='a').onclick();
+  assert.equal(r.ctx.localStorage.getItem('etf-planner-assets-v1'),before);
+  assert.equal(r.store.localSaveFailed,true);
+  const keys=JSON.parse(foldStorage.raw);
+  assert.equal(keys['purchase.accounts.a'],true);
+  assert.equal(keys['purchase.accounts.b'],undefined);
 });

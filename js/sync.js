@@ -135,6 +135,16 @@ function scheduleSync(delay=1500){
 // 저장소까지 되돌린다(서버는 미완료 회차로 보고 재알림). 그래서 쓰기 전(storePlanner)·받을 때(absorbPlanner) 다른 페이지 기록과 합친다.
 const PLANNER_FIELDS=["plans","futures","actions","rebuy","alerts","alertHistory","splitLog"]; // snapshotOf의 동기화 항목
 const parsePlanner=text=>{try{const value=text?JSON.parse(text):null;return value&&typeof value==="object"&&!Array.isArray(value)?value:null;}catch{return null;}};
+// 접기 키 정리는 화면의 낙관적 목록이 아니라 이 페이지가 확인한 기기 저장본만 따른다.
+let plannerFoldRaw,plannerFoldDoc;
+function plannerFoldSnapshot(){
+  if(sync.localFailed||linkedTrade)return null;
+  let raw;
+  try{if(plannerTradeStorage?.pending())return null;raw=plannerLocalRaw();}catch{return null;}
+  if(raw!==sync.stored)return null; // 다른 탭이 저장했다면 정상 병합·재렌더를 기다린다.
+  if(raw!==plannerFoldRaw){plannerFoldRaw=raw;plannerFoldDoc=parsePlanner(raw);}
+  return plannerFoldDoc;
+}
 // 새 계획·보관·보유·손절을 한쪽 기록으로 고른다. 선행 세대를 바꾼 쪽보다 기존 세대의 체결을 우선한다.
 // 양쪽이 다시 시작했다면 이미 저장된 상대 쪽을 우선하고, 버리는 쪽은 기기 복구본에 남긴다.
 let futureBuyRestartNotice="";
@@ -473,6 +483,11 @@ function savePlannerNow(next,input){
   return stored;
 }
 function afterPlannerSave(merged=false){
+  // 비동기 잠금을 기다렸다 저장한 경우, 화면을 다시 그리지 않아도 접기 키는 저장 성공 뒤 정리한다.
+  if(typeof uiFolds==="object"){
+    if(typeof pruneSaleFolds==="function")pruneSaleFolds();
+    if(typeof pruneRebuyFolds==="function")pruneRebuyFolds(rebuyItems(state));
+  }
   if(merged){sync.redraw=true;Promise.resolve().then(()=>{if(sync.redraw)redrawIdle();});}
   if(connected()&&!plannerTradeStorage?.pending()&&dataSnapshot()!==sync.base)scheduleSync();
   if(typeof stockNames==="object")stockNames.remember();

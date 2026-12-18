@@ -48,7 +48,7 @@ function page(data, prices, hash = '#strategy', fixture = {}) {
     localStorage: {getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v))}, addEventListener:(event,fn)=>(listeners[event]??=[]).push(fn),
     setInterval:fn=>interval.push(fn), setTimeout: fn => { fn(); return 1; },
     location: {hash}, history: {replaceState() {}}, scrollTo() {}});
-  const files=['js/ma-ladder.js','js/prices.js','js/futures-holdings.js','js/data-validation.js','js/assets-calc.js','js/member-link.js','js/ledger-benchmark.js','js/money-input.js','js/assets.js','js/assets-ledger.js','js/assets-savings.js','js/assets-installments.js'];
+  const files=['js/ma-ladder.js','js/prices.js','js/futures-holdings.js','js/data-validation.js','js/assets-calc.js','js/member-link.js','js/ledger-benchmark.js','js/money-input.js','js/ui-folds.js','js/assets.js','js/assets-ledger.js','js/assets-savings.js','js/assets-installments.js'];
   vm.runInContext(files.map(read).join('\n;\n'),ctx);
   let calculations=0;
   const contribution=ctx.futuresMarginContribution;
@@ -826,4 +826,33 @@ test('총자산의 같은 억·만원·원 표기는 두 탭에서 초안이나 
     assert.equal(saves,1);
     assert.equal(state.allocation.total,10009.0001);
   }
+});
+
+test('자산 배분·투자구성: 실패한 삭제의 접기를 보존하고 저장 성공 뒤 정리',()=>{
+  const data=alloc({classes:classes.slice(),groups:[group('a','us',400)]});
+  const {groups,classes:beforeClasses}=data.allocation;
+  const keys=['asset.card.group.a','asset.class.us'],key='etf-planner-ui-folds-v1';
+  let h;page(data,null,'#alloc',{capture:value=>h=value});
+  h.storage.set(key,JSON.stringify(Object.fromEntries(keys.map(k=>[k,true]))));
+  data.allocation.groups=[];
+  data.allocation.classes=[];
+  h.store.localSaveFailed=true;
+  h.ctx.renderAlloc('alloc');h.ctx.renderAlloc('strategy');
+  for(const k of keys)assert.equal(JSON.parse(h.storage.get(key))[k],true,k);
+  Object.assign(data.allocation,{groups,classes:beforeClasses});
+  h.ctx.renderAlloc('alloc');h.ctx.renderAlloc('strategy');
+  h.store.localSaveFailed=false;
+  data.allocation.groups=[];
+  data.allocation.classes=[];
+  h.ctx.renderAlloc('alloc');h.ctx.renderAlloc('strategy');
+  for(const k of keys)assert.equal(Object.hasOwn(JSON.parse(h.storage.get(key)),k),false,k);
+});
+
+test('정상 동기화에서 자산 배분 전체가 사라져도 본 적 있는 그룹·분류 접기만 정리',()=>{
+  const data=alloc();
+  let h;page(data,null,'#alloc',{capture:value=>h=value});
+  const key='etf-planner-ui-folds-v1';
+  h.storage.set(key,JSON.stringify({'asset.card.group.a':true,'asset.class.us':false,'asset.card.group.unseen':true}));
+  vm.runInContext('doc={version:1};renderAlloc()',h.ctx);
+  assert.deepEqual(JSON.parse(h.storage.get(key)),{'asset.card.group.unseen':true});
 });

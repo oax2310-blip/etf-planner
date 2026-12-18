@@ -144,8 +144,7 @@ function profitTotalA(summary,fx,futures,base){
 // ---------- 자산 배분 ----------
 // 검색(이름·티커·실제 ETF 코드·그룹·소분류)은 메모리에만 두고 화면 목록만 거른다. 입력칸을 다시 만들지 않아 한글 조합·포커스를 유지하며 기록·합계는 바꾸지 않는다.
 let allocQuery = "";
-// 플래너 편입 점검 패널의 펼침(현재 화면 메모리에만 둠). 편입 계산은 실패해도 자산 배분 화면을 막지 않는다.
-let memberPanelOpen = false;
+// 편입 계산은 실패해도 자산 배분 화면을 막지 않는다.
 let memberRaw = null,memberPriceRaw=null;
 const plannerRaw = () => memberLink.plannerRaw();
 function memberInfo(a){ memberRaw=plannerRaw(); memberPriceRaw=memberLink.plannerPriceRaw?.(); try{ return memberLink.collect(a,prices); }catch{ return null; } }
@@ -154,19 +153,35 @@ function memberRefresh(){ if(ui.tab==="alloc"&&memberRaw!==null&&(plannerRaw()!=
 addEventListener("storage",e=>{ if(e.key===memberLink.PLANNER_KEY||e.key===memberLink.PRICE_KEY||e.key===null||typeof tradeStorage==="object"&&e.key===tradeStorage.key)memberRefresh(); });
 addEventListener("pageshow",memberRefresh);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden){memberRefresh();refreshAssetMarginHint();}});
-// 그룹·현금·메모는 기본 접기. 펼침은 현재 화면 메모리에만 두며 다시 그려도 유지하고, 새로 열면 접는다.
-const allocOpenCards = new Set();
-// 투자구성 분류 줄의 편입 목록 펼침도 현재 화면 메모리에만 두며 다시 그려도 유지하고, 새로 열면 접는다.
-const strategyOpenClasses = new Set();
+// 그룹·현금·메모·투자구성 분류는 기본 접기. 사용자 선택은 투자 기록이 아닌 기기 UI에만 둔다.
+const allocCardFoldKey=key=>`asset.card.${key.startsWith("group:")?`group.${uiFolds.id(key.slice(6))}`:key}`;
+const allocCardIsOpen=key=>uiFolds.get(allocCardFoldKey(key),false);
+const rememberAllocCard=(key,open)=>uiFolds.set(allocCardFoldKey(key),open);
+const strategyClassFoldKey=id=>"asset.class."+uiFolds.id(id);
+const strategyClassIsOpen=id=>uiFolds.get(strategyClassFoldKey(id),false);
+// details를 다시 그릴 때 생기는 최초 toggle은 다른 탭의 더 최신 선택을 덮지 않는다.
+const boundAssetFoldDetails=new WeakSet();
+function bindAssetDetailFold(detail,changed){
+  let open=detail.open;
+  detail.ontoggle=()=>{
+    if(detail.open===open)return;
+    open=detail.open;
+    changed(open);
+  };
+  if(!boundAssetFoldDetails.has(detail)){
+    uiFolds.clickSummary(detail,()=>detail.ontoggle());
+    boundAssetFoldDetails.add(detail);
+  }
+}
 // 이 분류에 합산되는 그룹: 그룹 분류가 같거나, 소분류 지정으로 종목 일부가 이 분류에 들어오는 그룹(기록 순서).
 function classGroups(a,id){ return (a?.groups||[]).filter(g=>g.classId===id||(g.items||[]).some(it=>sectionClassId(a,g,it.section)===id)); }
 // 투자구성 → 자산 배분: 이 분류의 그룹 카드(현금 분류면 현금 카드도)를 펼치고 화면에서 가장 위의 카드로 옮긴다.
-// 검색어는 비워 모든 카드가 보이게 한다. 기록·저장은 바꾸지 않는다. 고정된 윗줄(.top)이 가리지 않게 보이는 높이만큼 띄운다.
+// 검색어는 비워 모든 카드가 보이게 한다. 카드 펼침만 기기에 저장한다. 고정된 윗줄(.top)이 가리지 않게 보이는 높이만큼 띄운다.
 function showClassInAlloc(id,keyboard=false){
   const a=doc.allocation,c=a?.classes.find(x=>x.id===id);if(!c)return;
   const groups=classGroups(a,id);
-  for(const g of groups)allocOpenCards.add(`group:${g.id}`);
-  if(c.cash)allocOpenCards.add("cash");
+  for(const g of groups)rememberAllocCard(`group:${g.id}`,true);
+  if(c.cash)rememberAllocCard("cash",true);
   allocQuery="";openTab("alloc");history.replaceState(null,"","#alloc");
   const cards=[...groups.map(g=>el(`allocGroup-${encodeURIComponent(g.id)}`)?.closest(".group-card")),c.cash?el("allocCashBody")?.closest(".cash-card"):null].filter(Boolean);
   if(!cards.length){scrollTo(0,0);return;}
@@ -209,7 +224,7 @@ function filterAllocItems(){
   if(futures){count++;futures.classList.toggle("hidden",!futuresMatch);}
   list.querySelectorAll(".asset-section, .group-card:not(.alloc-futures-card), .alloc-class:not(.alloc-futures-block)").forEach(box=>box.classList.toggle("hidden",!!terms.length&&!box.querySelector(".asset-row:not(.hidden)")));
   // 검색 중에는 일치한 그룹을 펼쳐 종목을 보여 주고, 검색을 비우면 직접 고른 접힘 상태로 돌아간다.
-  list.querySelectorAll("[data-alloc-fold]").forEach(button=>setAllocCardOpen(button,terms.length?!button.closest(".group-card").classList.contains("hidden"):allocOpenCards.has(button.dataset.allocFold)));
+  list.querySelectorAll("[data-alloc-fold]").forEach(button=>setAllocCardOpen(button,terms.length?!button.closest(".group-card").classList.contains("hidden"):allocCardIsOpen(button.dataset.allocFold)));
   const found=matches.size+(futuresMatch?1:0);
   el("allocSearchStatus").textContent=terms.length?`검색 결과 ${found} / ${count}개 종목`:`전체 ${count}개 종목`;
   el("allocSearchClear").classList.toggle("hidden",!allocQuery);
@@ -349,6 +364,10 @@ function sameAllocationTotal(a,b){
 function renderAlloc(tab="alloc"){
   const a=doc.allocation, view=el(tab+"View"), strategy=tab==="strategy";
   el((strategy?"alloc":"strategy")+"View").innerHTML=""; // 같은 입력칸 id가 두 화면에 남지 않게
+  if(!assetStore.localSaveFailed){
+    uiFolds.prune("asset.card.group.",(a?.groups||[]).map(g=>allocCardFoldKey(`group:${g.id}`)));
+    uiFolds.prune("asset.class.",(a?.classes||[]).map(c=>strategyClassFoldKey(c.id)));
+  }
   if(!a){ view.innerHTML=emptyCard("자산 배분 기록이 없습니다","데이터 저장소에 etf-planner-assets.json이 있으면 동기화할 때 불러옵니다. 동기화 창의 JSON 복원으로 넣거나 새로 시작할 수 있습니다.",`<button class="btn primary" id="startAlloc" type="button">새로 시작</button>`);
     el("startAlloc").onclick=()=>{ doc.allocation={savedAt:"",total:null,cashFx:null,memo:"",classes:[{id:newId(),region:"미국",name:"주식"},{id:newId(),region:"국내",name:"주식"},{id:newId(),region:"해외",name:"중국"},{id:newId(),region:"현금",name:"현금",cash:true}],groups:[],cash:[]}; saveSection("allocation"); render(); }; return; }
   const s=allocationSummary(a,prices), profits=allocationProfitSummary(a,prices), rows=[...s.items.values()], live=rows.filter(r=>r.how!=="amount").length, count=rows.length, reviewed=a.groups.some(g=>g.items.some(it=>it.done));
@@ -379,10 +398,10 @@ function renderAlloc(tab="alloc"){
     const tip=`목표 대비 ${g.text}p (${basis})${g.state==="over"?" · 목표 초과":g.state==="under"?" · 목표 미달":g.muted?` · ${why} 경고 색을 쓰지 않습니다`:" · 1.0%p 이내"}`;
     return `<b class="target-gap${g.state?` ${g.state}`:""}" title="${escA(tip)}">${g.text}</b>`; };
   const bar=(cur,t)=>{ const top=Math.max(cur,finite(t)||0,.01); return `<span class="bar" aria-hidden="true"><i style="width:${Math.min(100,cur/top*100)}%"></i>${finite(t)!==null?`<em style="left:${Math.min(100,t/top*100)}%"></em>`:""}</span>`; };
-  const foldButton=(key,id,label,title)=>{const open=allocOpenCards.has(key);return `<button class="alloc-fold" type="button" data-alloc-fold="${escA(key)}" data-fold-label="${escA(label)}" aria-expanded="${open}" aria-controls="${escA(id)}" aria-label="${escA(label)} ${open?"접기":"펼치기"}">${title}<span class="alloc-fold-action" data-alloc-fold-action>${open?"접기":"펼치기"}</span></button>`;};
+  const foldButton=(key,id,label,title)=>{const open=allocCardIsOpen(key);return `<button class="alloc-fold" type="button" data-alloc-fold="${escA(key)}" data-fold-label="${escA(label)}" aria-expanded="${open}" aria-controls="${escA(id)}" aria-label="${escA(label)} ${open?"접기":"펼치기"}">${title}<span class="alloc-fold-action" data-alloc-fold-action>${open?"접기":"펼치기"}</span></button>`;};
   const foldAllButton=(id,extra="")=>`<button class="btn mini${extra}" type="button" id="${id}" data-alloc-fold-all aria-expanded="false" aria-controls="allocItems allocCashBody allocMemoBody">전체 펼치기</button>`;
   const classLabels=new Map(s.regions.flatMap(r=>r.classes.map(c=>[c.id,`${r.name} · ${c.name}`])));
-  // 투자구성 분류 줄을 누르면 아래에 이 분류에 합산되는 그룹·종목과 현금을 펼친다(읽기 전용, 펼침은 strategyOpenClasses).
+  // 투자구성 분류 줄을 누르면 아래에 이 분류에 합산되는 그룹·종목과 현금을 펼친다(읽기 전용, 펼침은 기기 UI에 보관).
   // 종목은 allocationSummary와 같은 sectionClassId 기준: 소분류를 다른 분류로 지정한 종목은 그 분류에, 나머지는 그룹 분류에 넣는다.
   // 그룹 분류가 이 분류면 종목이 없어도 그룹을 보이고, 일부 소분류만 들어오면 '일부 소분류'로 표시한다. 순서는 자산 배분 기록 순서 그대로.
   // 현금 분류는 현금 목록을 자산 배분 현금 줄처럼 보인다(빼는 항목은 '차감'과 − 금액).
@@ -418,12 +437,12 @@ function renderAlloc(tab="alloc"){
     });
     if(c.cash)blocks.push(`<div class="class-member-group">${head("현금",s.cash)}${a.cash.map(x=>line(x.name,[x.place,x.minus?"차감":""].filter(Boolean).join(" · "),Math.abs(cashValue(x,s.fx)),null,x.minus?"−":"")).join("")||'<p class="class-member-empty">현금 항목 없음</p>'}</div>`);
     const count=groups.reduce((n,x)=>n+x.rows.length,0), tag=`${escA(c.name)} 분류`;
-    return `<div class="class-members" id="classMembers-${escA(encodeURIComponent(c.id))}" role="region" aria-label="${tag} 편입 목록"${strategyOpenClasses.has(c.id)?"":" hidden"}>
+    return `<div class="class-members" id="classMembers-${escA(encodeURIComponent(c.id))}" role="region" aria-label="${tag} 편입 목록"${strategyClassIsOpen(c.id)?"":" hidden"}>
       ${blocks.join("")||'<p class="class-member-empty">편입된 그룹·종목이 없습니다. 자산 배분의 그룹 수정 창에서 이 분류를 고르면 여기에 표시됩니다.</p>'}
       <div class="class-members-foot"><span>${groups.length?`그룹 ${groups.length}개 · 종목 ${count}개`:""}${c.cash?`${groups.length?" · ":""}현금 ${a.cash.length}개`:""}</span>${blocks.length?`<button class="btn mini" type="button" data-class-go="${escA(c.id)}" aria-label="${tag}를 자산 배분에서 보기">자산 배분에서 보기</button>`:""}<button class="btn mini ghost" type="button" data-class="${escA(c.id)}" aria-label="${tag} 수정">분류 수정</button></div></div>`;
   };
   const regionCards=s.regions.map(r=>`<div class="card region-card"><div class="region-head"><h3>${escA(r.name)}</h3><b>${man(r.value)}</b><span>${pc(s.pct(r.value))}${r.target!==null?` <small>/ 목표 ${pc(r.target)}</small>`:""}</span></div>
-    ${r.classes.map(c=>{const v=s.classes.get(c.id)||0,cur=s.pct(v),t=s.targets.classes.get(c.id),open=strategyOpenClasses.has(c.id);return `<div class="class-item"><button class="class-row" type="button" data-class-toggle="${escA(c.id)}" aria-expanded="${open}" aria-controls="classMembers-${escA(encodeURIComponent(c.id))}" title="편입 종목 ${open?"접기":"펼치기"}"><span class="class-name">${escA(c.name)}${c.cash?` <small>현금</small>`:""}</span><span class="class-val">${man(v)}</span><span class="class-pct">${pc(cur)}<small>${t.target!==null?`목표 ${pc(t.target)}${t.linked?" · 합산":""}`:"목표 없음"}</small></span><span class="class-fold" aria-hidden="true"></span>${bar(cur,t.target)}${gap(t.target,v)}</button>${classMembers(c)}</div>`;}).join("")}</div>`).join("");
+    ${r.classes.map(c=>{const v=s.classes.get(c.id)||0,cur=s.pct(v),t=s.targets.classes.get(c.id),open=strategyClassIsOpen(c.id);return `<div class="class-item"><button class="class-row" type="button" data-class-toggle="${escA(c.id)}" aria-expanded="${open}" aria-controls="classMembers-${escA(encodeURIComponent(c.id))}" title="편입 종목 ${open?"접기":"펼치기"}"><span class="class-name">${escA(c.name)}${c.cash?` <small>현금</small>`:""}</span><span class="class-val">${man(v)}</span><span class="class-pct">${pc(cur)}<small>${t.target!==null?`목표 ${pc(t.target)}${t.linked?" · 합산":""}`:"목표 없음"}</small></span><span class="class-fold" aria-hidden="true"></span>${bar(cur,t.target)}${gap(t.target,v)}</button>${classMembers(c)}</div>`;}).join("")}</div>`).join("");
   // 분할매수·분할매도·재매수 편입 표시(읽기 전용, member-link.js). 계산이 실패해도 자산 배분 화면은 그대로 그린다.
   const members=strategy?null:memberInfo(a);
   const memberChips=it=>{
@@ -447,7 +466,7 @@ function renderAlloc(tab="alloc"){
       return {key,name,have:rows.length-miss.length,miss:miss.map(x=>nameOf(x,dup))};
     });
     const tabName=key=>memberLink.TABS.find(t=>t.key===key).name;
-    return `<details class="card alloc-members" id="allocMembers"${memberPanelOpen?" open":""}><summary><b>플래너 편입 점검</b><span>${tabs.map(t=>`${t.name} ${t.have}/${rows.length}`).join(" · ")}${members.guesses.length?` · 추정 ${members.guesses.length}건`:""}</span></summary><div class="alloc-members-body">
+    return `<details class="card alloc-members" id="allocMembers"${uiFolds.get("asset.member",false)?" open":""}><summary><b>플래너 편입 점검</b><span>${tabs.map(t=>`${t.name} ${t.have}/${rows.length}`).join(" · ")}${members.guesses.length?` · 추정 ${members.guesses.length}건`:""}</span></summary><div class="alloc-members-body">
       ${tabs.map(t=>`<p><b>${t.name} 미편입 ${t.miss.length}개</b>${t.miss.length?`<span>${t.miss.join(" · ")}</span>`:""}</p>`).join("")}
       <p><b>이름으로 추정해 연결한 ${members.guesses.length}건</b>${members.guesses.length?`<span>${members.guesses.map(g=>`${escA(g.item.name)} ↔ ${tabName(g.tab)} ‘${escA(g.label)}’ (${memberLink.HOW_TEXT[g.how]})`).join(" · ")}</span>`:"<span>없음 — 모두 종목 코드로 연결됐습니다.</span>"}</p>
       ${members.unlinked.length?`<p><b>자산 배분과 연결되지 않은 플래너 항목 ${members.unlinked.length}건</b><span>${members.unlinked.map(u=>`${tabName(u.tab)} ‘${escA(u.label)}’`).join(" · ")}</span></p>`:""}
@@ -503,7 +522,7 @@ function renderAlloc(tab="alloc"){
     const amountLine=`<p><b>${man(v)}</b> · ${pc(s.pct(v))}${t!==null?` / 목표 ${pc(t)} · <span class="group-gap">목표 대비 ${gapHtml(allocTargetGap(s.pct(v),t,g.items.length>0&&g.items.every(it=>itemGap(it).gray)),{why:"종목마다 1.0%p 이내이거나 매수중·매도중이라"})}</span>`:""}</p>`;
     return `<section class="card group-card"><div class="group-head"><div class="title-row"><h3>${foldButton(key,bodyId,`${g.name} 상세`,`<span>${escA(g.name)}</span>`)}</h3><button class="btn icon-btn" type="button" data-group="${escA(g.id)}" aria-label="${escA(g.name)} 그룹 수정" title="그룹 수정">${PEN}</button></div>
       ${t!==null?`${amountLine}<div class="group-sub"><small class="group-target">목표 금액 ${man(t/100*s.base)}${target.linked?" · 하위 합산":""}</small>${profit}</div>`:`<div class="group-sub">${amountLine}${profit}</div>`}</div>
-      <div class="alloc-fold-body" id="${escA(bodyId)}"${allocOpenCards.has(key)?"":" hidden"}>
+      <div class="alloc-fold-body" id="${escA(bodyId)}"${allocCardIsOpen(key)?"":" hidden"}>
       ${g.note?`<p class="group-note" title="${escA(g.note)}"><span class="alloc-note-label">메모</span>${noteLineA(g.note)}</p>`:""}
       ${plain.map(itemRow).join("")}${names.map(n=>`<div class="asset-section">${sec(n)}${g.items.filter(it=>it.section===n).map(itemRow).join("")}</div>`).join("")}
       ${g.items.length?"":`<p class="group-empty">종목 없음</p>`}<div class="group-foot"><button class="btn mini ghost" type="button" data-add-item="${escA(g.id)}">＋ 종목</button></div></div></section>`; };
@@ -559,9 +578,9 @@ function renderAlloc(tab="alloc"){
     <div id="allocItems">${detail||(!futureCard?`<div class="card empty" id="allocGroupsEmpty">그룹이 없습니다</div>`:"")}${futureCard?`<div class="alloc-class alloc-futures-block"><div class="class-label">선물</div>${futureCard}</div>`:""}</div>
     <div class="card empty assets-empty hidden" id="allocSearchEmpty"><h2>검색 결과가 없습니다</h2><p>종목명이나 코드를 확인하거나 검색어를 줄여보세요.</p></div>
     <div class="section-heading"><h2>현금</h2><span>${fxNote}</span><button class="btn mini" type="button" id="addCash">＋ 현금</button></div>
-    <section class="card cash-card"><div class="cash-total">${foldButton("cash","allocCashBody","현금 상세",`<span>합계</span><b><span>${man(s.cash)}</span><small class="cash-pct" title="기준 총자산 대비 비중">(${cashPct})</small></b>`)}</div><div class="alloc-fold-body" id="allocCashBody"${allocOpenCards.has("cash")?"":" hidden"}>${cashRows||`<p class="group-empty">현금 항목 없음</p>`}</div></section>
+    <section class="card cash-card"><div class="cash-total">${foldButton("cash","allocCashBody","현금 상세",`<span>합계</span><b><span>${man(s.cash)}</span><small class="cash-pct" title="기준 총자산 대비 비중">(${cashPct})</small></b>`)}</div><div class="alloc-fold-body" id="allocCashBody"${allocCardIsOpen("cash")?"":" hidden"}>${cashRows||`<p class="group-empty">현금 항목 없음</p>`}</div></section>
     <p class="footnote">금액은 만원 단위, 비중은 기준 총자산 대비입니다. 종목 이름을 눌러 목표를 수정하세요. 체크는 점검을 끝냈다는 직접 표시입니다. 달러선물 카드의 비중은 참고용이며 자산 합계에 넣지 않습니다. 이번 달 손익만 보유 평가손익 합계에 더합니다.</p>`}
-    <section class="card panel memo assets-memo"><div class="memo-head"><h2>${strategy?'<label for="allocMemo">배분 메모</label>':foldButton("memo","allocMemoBody","배분 메모","<span>배분 메모</span>")}</h2></div><div class="alloc-fold-body" id="allocMemoBody"${strategy||allocOpenCards.has("memo")?"":" hidden"}><textarea id="allocMemo" aria-label="배분 메모" maxlength="4000">${escA(a.memo||"")}</textarea></div></section>`;
+    <section class="card panel memo assets-memo"><div class="memo-head"><h2>${strategy?'<label for="allocMemo">배분 메모</label>':foldButton("memo","allocMemoBody","배분 메모","<span>배분 메모</span>")}</h2></div><div class="alloc-fold-body" id="allocMemoBody"${strategy||allocCardIsOpen("memo")?"":" hidden"}><textarea id="allocMemo" aria-label="배분 메모" maxlength="4000">${escA(a.memo||"")}</textarea></div></section>`;
   bindAllocIndex(view,index);
   view.querySelectorAll("[data-alloc-fold]").forEach(button=>{
     // 입력 저장으로 화면이 다시 그려져 클릭이 사라지지 않게, 접힘을 먼저 바꾼 뒤 포커스를 옮긴다.
@@ -569,7 +588,7 @@ function renderAlloc(tab="alloc"){
     button.onpointerdown=e=>{if(e.button===0)e.preventDefault();};
     button.onclick=e=>{
       const open=button.getAttribute("aria-expanded")!=="true",key=button.dataset.allocFold;
-      if(open)allocOpenCards.add(key);else allocOpenCards.delete(key);
+      rememberAllocCard(key,open);
       setAllocCardOpen(button,open);
       updateAllocFoldAll();
       if(document.activeElement!==button)document.activeElement?.blur();
@@ -583,7 +602,7 @@ function renderAlloc(tab="alloc"){
       const open=!folds.every(b=>b.getAttribute("aria-expanded")==="true");
       folds.forEach(button=>{
         const key=button.dataset.allocFold;
-        if(open)allocOpenCards.add(key);else allocOpenCards.delete(key);
+        rememberAllocCard(key,open);
         setAllocCardOpen(button,open);
       });
       updateAllocFoldAll();
@@ -648,13 +667,13 @@ function renderAlloc(tab="alloc"){
   view.querySelectorAll("[data-class-toggle]").forEach(b=>{
     b.onpointerdown=e=>{if(e.button===0)e.preventDefault();};
     b.onclick=()=>{const id=b.dataset.classToggle,open=b.getAttribute("aria-expanded")!=="true",body=el(b.getAttribute("aria-controls"));
-      if(open)strategyOpenClasses.add(id);else strategyOpenClasses.delete(id);
+      uiFolds.set(strategyClassFoldKey(id),open);
       b.setAttribute("aria-expanded",String(open));b.title=`편입 종목 ${open?"접기":"펼치기"}`;if(body)body.hidden=!open;};
   });
   view.querySelectorAll("[data-class-go]").forEach(b=>b.onclick=e=>showClassInAlloc(b.dataset.classGo,!e?.detail));
   all("[data-cash]").forEach(b=>b.onclick=()=>openCash(b.dataset.cash));
   if(el("addGroup"))el("addGroup").onclick=()=>openGroup(null); if(el("addClass"))el("addClass").onclick=()=>openClass(null); if(el("addCash"))el("addCash").onclick=()=>openCash(null);
-  const panel=el("allocMembers");if(panel)panel.ontoggle=()=>{memberPanelOpen=panel.open;};
+  const panel=el("allocMembers");if(panel)bindAssetDetailFold(panel,open=>uiFolds.set("asset.member",open));
   const search=el("allocSearch");
   if(search){
     const clear=()=>{search.value="";filterAllocItems();search.focus();};
@@ -715,8 +734,8 @@ function saveAssetDialog(form,dialogId,persist,after=render){
   if(saved?.then)return saved.then(settle,fail).finally(reset);
   try{settle(saved);}finally{reset();}
 }
-function saveAllocationDialog(form,dialogId,edit){
-  return saveAssetDialog(form,dialogId,(isCurrent,signal,onWait)=>assetStore.saveSectionEdit("allocation",edit,isCurrent,signal,onWait));
+function saveAllocationDialog(form,dialogId,edit,after){
+  return saveAssetDialog(form,dialogId,(isCurrent,signal,onWait)=>assetStore.saveSectionEdit("allocation",edit,isCurrent,signal,onWait),after);
 }
 const setNum = (obj, key, v) => { const n=numIn(v); if(n===null) delete obj[key]; else obj[key]=n; };
 const setText = (obj, key, v) => { const t=String(v??"").trim(); if(t) obj[key]=t; else delete obj[key]; };
@@ -727,6 +746,16 @@ const setText = (obj, key, v) => { const t=String(v??"").trim(); if(t) obj[key]=
 // dry면 기록을 바꾸지 않고 {moved:[{from,to}], lost:[줄]}만 돌려준다(삭제 확인 문구용).
 function keepBuyPlans(alloc, removed, dry=false){
   return allocLink.keepBuyPlans(alloc, removed, dry);
+}
+// 다른 탭이 커밋 직후 이전 ID를 먼저 정리해도 이동 전 선택을 복원한다.
+function assetPurchaseFoldTransfer(result){
+  const moves=[],lost=[];
+  for(const kind of ["accounts","completed"]){
+    const key=id=>"purchase."+kind+"."+uiFolds.id(id);
+    for(const {from,to} of result.moved)moves.push([key(from.id),key(to.id),uiFolds.get(key(from.id),undefined)]);
+    for(const item of result.lost)lost.push(key(item.id));
+  }
+  return ()=>{for(const entry of moves)uiFolds.move(...entry);for(const key of lost)uiFolds.remove(key);};
 }
 // 같은 종목의 목표 비중은 대표 계좌 줄 하나에 둔다. 목표가 있는 줄을 지우면 같은 그룹·소분류에 남는 같은 기준 코드 줄로 목표를 옮긴다
 // (기준 코드가 모두 비었으면 같은 실제 매수 코드로 구분한다).
@@ -836,14 +865,16 @@ function openItem(id, groupId){
     if(!confirm(`'${it.name}' 종목${keep.lost.length?"과 분할매수 계획":""}을 삭제할까요?${notes.map(n=>`\n${n}`).join("")}`)) return;
     assetStore.absorbLocal?.();
     if(assetStore.doc.allocation!==a){alert("자산 기록이 바뀌었습니다. 수정 창을 다시 열어 주세요.");return;}
+    let foldTransfer;
     saveAllocationDialog(f,"itemDialog",alloc=>{
       const group=alloc.groups.find(x=>x.id===g.id), item=group?.items.find(x=>x.id===id);
       if(!item)return false;
       const removed=new Set([item]), result=keepBuyPlans(alloc,removed);
       if(result.blocked)return false;
+      foldTransfer=assetPurchaseFoldTransfer(result);
       keepTargets(alloc,removed,result.moved);group.items=group.items.filter(x=>x!==item);
       return true;
-    });
+    },()=>foldTransfer?.());
   };
   f.onsubmit=e=>{
     e.preventDefault();if(assetDialogWrites.has(f))return;
@@ -1064,12 +1095,16 @@ function openGroup(id){
     if(!confirm(`'${g.name}' 그룹${g.items.length?`과 종목 ${g.items.length}개`:""}를 삭제할까요?${notes.map(n=>`\n${n}`).join("")}`)) return;
     assetStore.absorbLocal?.();
     if(assetStore.doc.allocation!==a){alert("자산 기록이 바뀌었습니다. 수정 창을 다시 열어 주세요.");return;}
+    let foldTransfer;
     saveAllocationDialog(f,"groupDialog",alloc=>{
       const group=alloc.groups.find(x=>x.id===id);
-      if(!group||keepBuyPlans(alloc,new Set(group.items)).blocked)return false;
+      if(!group)return false;
+      const result=keepBuyPlans(alloc,new Set(group.items));
+      if(result.blocked)return false;
+      foldTransfer=assetPurchaseFoldTransfer(result);
       alloc.groups=alloc.groups.filter(x=>x!==group);
       return true;
-    });
+    },()=>foldTransfer?.());
   };
   clearAssetDialogWrite(f);
   const submitGroup=f.onsubmit=e=>{

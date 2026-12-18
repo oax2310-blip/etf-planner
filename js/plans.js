@@ -1225,7 +1225,15 @@ function planShownName(p){
 // 모바일 카드 한 줄·'회' 숨김. 상태는 실제 체결/완료 수로: 시작 전 → 진행 중 → 전량(비중<100이면 계획) 매도 완료.
 // 옛 currentPrice·started·asOf·basisPrice는 값만 보존하며 계산·새 계획·수정 창에 쓰지 않는다.
 // 완료 회차는 기본 접기하되 표 순서의 마지막 완료 1개(last-done)는 남긴다. 마지막 완료는 그릴 때마다 고르고, 계획별 펼침 상태도 거래 기록·동기화에는 저장하지 않는다.
+// 완료 회차만 기기 화면 설정으로 저장한다.
 const openCompletedSales=new Set();
+const saleFoldKey=id=>"sale.completed."+(typeof uiFolds==="object"?uiFolds.id(id):String(id));
+function pruneSaleFolds(){
+  if(typeof uiFolds!=="object"||typeof sync==="object"&&sync.localFailed)return;
+  const saved=typeof plannerFoldSnapshot==="function"?plannerFoldSnapshot():state;
+  if(saved)uiFolds.prune("sale.completed.",(Array.isArray(saved.plans)?saved.plans:[]).filter(p=>p?.id).map(p=>saleFoldKey(p.id)));
+}
+const saleFoldOpen=id=>typeof uiFolds==="object"?uiFolds.get(saleFoldKey(id),false):openCompletedSales.has(id);
 // 계획 진행 카드: 분할매수 진행 카드(purchases.js statusCard, CSS purchases.css .buy-track)와 같은 띠·양 끝·가운데 구성. 띠는 회차마다 한 칸이며 오른쪽이 1회다(CSS row-reverse).
 // 매도라 처음에는 모든 칸이 가득 차 있고(남은 매도 초록) 매도 완료 회차는 오른쪽부터 빈 칸, 부분 체결은 남은 비율만큼만 채운다(도달·부분 주황, 다음 파랑).
 // 도달은 회차표와 같은 기준(planStageDue)이다.
@@ -1265,6 +1273,7 @@ function renderPlans(){
     p=selected(); // 읽음 저장이 다른 탭 자료를 합쳤으면 현재 객체로 화면·버튼을 연결한다.
   }
   const plans=state.plans;
+  pruneSaleFolds();
   const shownNames=new Map(plans.map(x=>[x,planShownName(x)])), auto=plans.filter(x=>!String(x.cardName||"").trim()).map(x=>({name:shownNames.get(x),code:x.ticker})), clash=stockNames.clashes(auto);
   list.innerHTML=plans.length?plans.map((x,i)=>{const n=x.checked.filter(Boolean).length, sub=String(x.ticker||"").trim(), card=String(x.cardName||"").trim(), main=card||shownNames.get(x), showCode=!card&&sub&&sub!==main&&clash(main), fullDue=planFullSellState(x)?.due===true;
     return `<div class="plan-cell"><button class="plan-item ${x===p?"active":""}${showCode?" show-code":""}" type="button" data-plan="${esc(x.id)}" data-plan-index="${i}" aria-pressed="${x===p}" aria-controls="planMain" title="${esc(main)}${sub&&sub!==main?` (${esc(sub)})`:""} · ${n} / ${esc(x.stages)}회 완료${fullDue?" · 전액매도 시점":""}"><span class="plan-row"><strong>${esc(main)}</strong><span class="plan-count${fullDue?" due":""}">${n}/${esc(x.stages)}<span class="plan-unit">회</span></span></span><span class="plan-title">${sub&&sub!==main?esc(sub):""}</span><span class="plan-bar"><i style="width:${Math.round(n/Math.max(x.stages,1)*100)}%"></i></span></button><button class="plan-rename" type="button" data-rename="${esc(x.id)}" data-rename-index="${i}" aria-label="${esc(main)} 카드 이름 변경" title="카드 이름 변경">${pencil}</button></div>`;}).join(""):"<div class='empty'>계획 없음</div>";
@@ -1284,7 +1293,7 @@ function renderPlans(){
   const main=$("planMain");
   if(!p){main.innerHTML=`<div class='card empty'><h2>${plans.length?"목록에서 분할매도 계획을 선택하세요":"분할매도 계획을 추가하세요"}</h2></div>`;return;}
   const done=p.checked.filter(Boolean).length, shares=p.holdings.reduce((s,h)=>s+Number(h.shares||0),0), ready=stagePrice(p,0)!=null;
-  const completedOpen=openCompletedSales.has(p.id);
+  const completedOpen=saleFoldOpen(p.id);
   const linkedSchedule=planLinkedSaleSchedule(p),linkedHeld=linkedSchedule?.rows.reduce((n,r)=>n+(r.held||0),0);
   const left=sharesLeft(p),started=done>0||Object.keys(p.fills||{}).length>0, pct=planSalePct(p);
   const startText=!(p.startPrice>0)?"":p.currency==="USD"&&Number.isInteger(Math.round(p.startPrice*1e6)/1e4)?Number(p.startPrice).toFixed(2):String(p.startPrice); // 달러는 소수 둘째 자리까지면 $80.00처럼
@@ -1306,8 +1315,10 @@ function renderPlans(){
     <div class="control-grid"><section class="card panel memo"><div class="memo-head"><h2>메모</h2><span id="memoCount" class="memo-count">${memoCount(p.note)}</span><button class="btn mini" id="saveNote">저장</button></div><textarea id="planNote" maxlength="4000" rows="3" aria-label="메모">${esc(p.note||"")}</textarea></section></div>
     <div class="section-heading"><h2>분할매도 체크</h2>${typeof tradeCardSwitch==="function"?tradeCardSwitch("plan",planTicker(p.ticker),"분할매도"):""}<span>${done} / ${esc(p.stages)}회 완료</span></div><section class="card table-card purchase-table sale-table${completedOpen?"":" hide-completed"} no-alert${isBitcoinTicker(p.ticker)?" btc":""}" id="saleTable">${planSellerHead(sellers,p)}<div class="purchase-table-head"><span>회차</span><span>기준가</span>${isBitcoinTicker(p.ticker)?`<span>매도 / 체결 <small>BTC${saleRows.some(x=>x.r.execution)?"·주":""}</small></span>`:"<span>매도</span><span>체결</span>"}<span>상태</span></div>${done?`<button class="completed-fold-bar" id="toggleCompletedSales" type="button" aria-expanded="${completedOpen}" aria-controls="saleRows"><span>매도 완료 <b>${done}회</b></span><span class="completed-fold-action" data-completed-action>${completedOpen?"접기":"펼치기"}</span></button>`:""}<div id="saleRows">${(marks=>saleRows.map(x=>(marks.has(x.i)?planLineMark(p,marks.get(x.i),x.r.done,x===lastDone):"")+planSaleRow(p,x.i,sellers,x,x===lastDone)).join(""))(planLineMarks(p,saleRows))}</div>${done===p.stages?'<div class="completed-fold-empty">모든 회차의 매도가 완료되었습니다.</div>':""}</section>`;
   const completedToggle=$("toggleCompletedSales");
+  let visibleCompleted=completedOpen;
   if(completedToggle)completedToggle.onclick=()=>{
-    const open=!openCompletedSales.has(p.id);if(open)openCompletedSales.add(p.id);else openCompletedSales.delete(p.id);
+    const open=visibleCompleted=!visibleCompleted;if(typeof uiFolds==="object")uiFolds.set(saleFoldKey(p.id),open);
+    if(open)openCompletedSales.add(p.id);else openCompletedSales.delete(p.id);
     $("saleTable").classList.toggle("hide-completed",!open);completedToggle.setAttribute("aria-expanded",String(open));completedToggle.querySelector("[data-completed-action]").textContent=open?"접기":"펼치기";
   };
   // 첫 매도 기준가·달러 환율은 수정 창과 같은 필드. 카드에서 Enter/blur 저장·Esc 취소; 0 이하·빈 값은 원복, 폭은 글자 수.

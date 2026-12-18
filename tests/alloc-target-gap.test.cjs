@@ -15,7 +15,7 @@ function page(data, planner, hash = '#alloc', save = null, prices = null) {
   const ctx = vm.createContext({document, assetStore: store, splitNotices:{initialize(){}}, URLSearchParams, AbortController, crypto: require('node:crypto').webcrypto,
     localStorage: {getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v))}, addEventListener() {}, setInterval() {}, setTimeout: fn => { fn(); return 1; },
     location: {hash}, history: {replaceState() {}}, scrollTo() {}});
-  vm.runInContext(['js/ma-ladder.js', 'js/data-validation.js', 'js/assets-calc.js', 'js/member-link.js', 'js/ledger-benchmark.js', 'js/money-input.js','js/assets.js', 'js/assets-ledger.js', 'js/assets-savings.js', 'js/assets-installments.js', 'js/assets-start.js'].map(read).join('\n;\n'), ctx);
+  vm.runInContext(['js/ma-ladder.js', 'js/data-validation.js', 'js/assets-calc.js', 'js/member-link.js', 'js/ledger-benchmark.js', 'js/money-input.js','js/ui-folds.js','js/assets.js', 'js/assets-ledger.js', 'js/assets-savings.js', 'js/assets-installments.js', 'js/assets-start.js'].map(read).join('\n;\n'), ctx);
   const html = node(hash.slice(1) + 'View').innerHTML;
   // 종목 줄 하나: data-alloc-item부터 다음 종목 줄 또는 그룹 끝(＋ 종목 줄) 전까지.
   const row = id => { const start = html.indexOf(`data-alloc-item="${id}"`); assert.ok(start >= 0, id); const ends = ['class="asset-row', 'class="group-foot"'].map(k => html.indexOf(k, start)).filter(i => i >= 0); return html.slice(start, ends.length ? Math.min(...ends) : undefined); };
@@ -322,7 +322,7 @@ test('투자구성 분류 줄을 누르면 이 분류에 합산되는 그룹·�
   let scrolled = null;ctx.scrollTo = (x, y) => { scrolled = y; };
   vm.runInContext('allocQuery="은"; showClassInAlloc("c-raw")', ctx);
   assert.equal(vm.runInContext('ui.tab', ctx), 'alloc');assert.equal(vm.runInContext('allocQuery', ctx), '');
-  assert.equal(vm.runInContext('[...allocOpenCards].join()', ctx), 'group:g-alt,group:g-raw');
+  assert.equal(vm.runInContext('allocCardIsOpen("group:g-alt")&&allocCardIsOpen("group:g-raw")', ctx), true);
   assert.equal(scrolled, 100 - 50 - 12, '화면에서 가장 위 카드로, 윗줄 높이만큼 띄워 이동');
   assert.match(node('allocView').innerHTML, /<div class="alloc-class" data-class-block="c-raw">/);
   assert.equal(JSON.stringify(data), before);

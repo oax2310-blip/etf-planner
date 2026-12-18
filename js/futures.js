@@ -164,7 +164,7 @@ function undoFuturePositionDeletion(){
     }
     if(futurePositionUndo===record)futurePositionUndo=null;
     renderFutures();
-    const positions=$("futurePositions");if(positions)positions.open=true;
+    const positions=$("futurePositions");if(positions){positions.open=true;if(typeof uiFolds==="object")uiFolds.set("future.positions",true);}
     $("addPosition")?.focus({preventScroll:true});
   });
 }
@@ -333,7 +333,7 @@ function futureLadderHtml(f,fe){
   return `<section class="card future-ladder" id="futureLadder"><div class="future-ladder-head"><h2>환율별 총손익</h2><span>누적 정산 포함</span></div>${futureQuote(f,spot)}${Number(fe?.close)>0?`<p class="hint" title="${esc(futureQuoteTime(fe,prices?.updatedAt).text)}">선물 ${fmtPrice(fe.close)}원 · 체결 참고 / 현재 보유 손익 기준</p>`:""}<div class="future-ladder-rows" style="--axis-top:${half(rows[0])}px;--axis-bottom:${half(rows.at(-1))}px">${rows.map(row).join("")}</div>${unpriced?`<p class="future-ladder-hint">가격 미입력 ${unpriced}계약은 분할매수 계산에서 뺍니다.</p>`:""}</section>`;
 }
 // 매수 완료는 기본 접기하되 정렬한 표 순서의 마지막 완료 1개(last-done)는 그릴 때마다 골라 남긴다. 펼침 상태도 저장·동기화하지 않는다.
-let futureCompletedOpen=false;
+let futureCompletedOpen=false; // 회차 펼침은 기기 화면 설정에만 저장
 
 const FUTURE_QUOTE_DELAY_MIN = 60;
 const FUTURE_QUOTE_NIGHT_DELAY_MIN = 90;
@@ -528,7 +528,9 @@ function saveFutureBrokerDraft(futures,fresh,failed){
 
 function renderFutures(){
   const f=state.futures;refreshFutureTrustedBuyPrices(f);const s=futuresSummary(f),target=decimal.format(futureTargetOf(f)),near=nearestMonth(f),months=[...new Set(f.positions.map(p=>String(p.month)).filter(monthOk))].sort();
-  const open=id=>$(id)?.open?' open':"",positionOpen=open("futurePositions"),archivePlans=futureArchivedBuyPlans(f);
+  const detailKey={futurePositions:"future.positions",futureBuyArchive:"future.archive",futureRollDetails:"future.roll"};
+  if(typeof uiFolds==="object")futureCompletedOpen=uiFolds.get("future.completed",false);
+  const open=id=>(typeof uiFolds==="object"?uiFolds.get(detailKey[id],false):$(id)?.open)?' open':"",positionOpen=open("futurePositions"),archivePlans=futureArchivedBuyPlans(f);
   const restartNotice=typeof futureBuyRestartNotice==="string"?futureBuyRestartNotice:"";
   // 월물교체 장기 예상: 마우스 PC에서만 접기 없는 카드, 터치 기기는 접어 두고 펼침 상태를 유지한다(theme.js와 같은 기기 구분).
   // 목표 환율 기대수익(rollEstimate)과 확인 환율 손익(lossCheck, 손실 상쇄 비율)에 교체 이득을 더한 총손익을 연도별로 보인다.
@@ -550,11 +552,16 @@ function renderFutures(){
     return setFuturesPnlManual(f,prices,input.dataset.monthSettlement,value);
   },renderFutures,()=>save());
   const archive=$("futureBuyArchive");
-  if(archive)archive.ontoggle=()=>{if(archive.open){const rows=$("futureBuyArchiveRows");if(!rows.childElementCount)rows.innerHTML=futureBuyArchiveRows(archivePlans);}};
+  const fillArchive=()=>{if(archive.open){const rows=$("futureBuyArchiveRows");if(!rows.childElementCount)rows.innerHTML=futureBuyArchiveRows(archivePlans);}};
+  if(typeof uiFolds==="object"){
+    uiFolds.bind(archive,detailKey.futureBuyArchive,fillArchive);
+    uiFolds.bind($("futurePositions"),detailKey.futurePositions);
+    if(!desktop)uiFolds.bind($("futureRollDetails"),detailKey.futureRollDetails);
+  }else if(archive)archive.ontoggle=fillArchive;
   if(typeof bindTradeCardSwitch==="function")bindTradeCardSwitch("future",priceMonth(f,priceData),renderFutures);
   if(typeof visitAlertCard==="function")visitAlertCard("future",priceMonth(f,priceData));
   $("editFuturePlan").onclick=openFuturePlanDialog;if($("startFuturePlan"))$("startFuturePlan").onclick=openFuturePlanDialog;
-  const completedToggle=$("toggleCompletedFutureBuys");if(completedToggle)completedToggle.onclick=()=>{futureCompletedOpen=!futureCompletedOpen;$("futureBuyTable").classList.toggle("hide-completed",!futureCompletedOpen);completedToggle.setAttribute("aria-expanded",String(futureCompletedOpen));completedToggle.querySelector("[data-completed-action]").textContent=futureCompletedOpen?"접기":"펼치기";};
+  const completedToggle=$("toggleCompletedFutureBuys");if(completedToggle)completedToggle.onclick=()=>{futureCompletedOpen=!futureCompletedOpen;if(typeof uiFolds==="object")uiFolds.set("future.completed",futureCompletedOpen);$("futureBuyTable").classList.toggle("hide-completed",!futureCompletedOpen);completedToggle.setAttribute("aria-expanded",String(futureCompletedOpen));completedToggle.querySelector("[data-completed-action]").textContent=futureCompletedOpen?"접기":"펼치기";};
   $$("#futuresView input[data-money]").forEach(el=>moneyInputValidate(el));
   onEdit("#ftarget",(v,el)=>{if(!moneyInputValidate(el)){el.reportValidity();return false;}v=moneyInputNumber(v);if(!(v>0))return false;f.targetPrice=v;delete f.targetLine;},renderFutures,()=>save(undefined,"futures"));onEdit("#fpnl",(v,el)=>editFutureBrokerPnl(f,v,el));
   onEdit("#fmarginRate",(_v,el)=>setFutureMarginRate(f,el),renderFutures);

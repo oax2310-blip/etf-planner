@@ -49,3 +49,4 @@ if(typeof goldEstimate==="object")goldEstimate.initialize({prices:()=>assetStore
 
 // 시세 재조회나 다른 기록 편집 없이도 정기조정 안내를 갱신한다.
 setInterval(refreshAssetMarginHint,30000);
+if(typeof uiFolds==="object")uiFolds.onReturn(redrawIdle); // 다른 페이지를 다녀오는 동안 바뀐 기기 화면 상태만 다시 읽는다.

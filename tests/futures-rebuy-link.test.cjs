@@ -11,8 +11,9 @@ const futures=(extra={})=>({targetPrice:1480,baselinePnl:50000,positions:[{month
 const held=f=>f.positions.reduce((n,p)=>n+p.contracts,0);
 const plain=x=>JSON.parse(JSON.stringify(x));
 
-function futureRenderHarness(f,priceData=null){
+function futureRenderHarness(f,priceData=null,localStorage=null){
   const ctx=load(),els={};
+  if(localStorage){ctx.localStorage=localStorage;vm.runInContext(fs.readFileSync(path.join(__dirname,"../js/ui-folds.js"),"utf8"),ctx);}
   const el=id=>els[id]||(els[id]={id,innerHTML:'',open:true,classList:{toggle(){}},setAttribute(){},querySelector:()=>({textContent:'',addEventListener(){}}),addEventListener(){}});
   Object.assign(ctx,{$:el,$$:()=>[],onEdit(){},esc:v=>String(v),money:v=>`${Math.round(v)}원`,shown:v=>String(v),PENCIL:'',priceData,decimal:new Intl.NumberFormat('ko-KR',{maximumFractionDigits:1}),save(){assert.fail("펼치기·접기에서 기록을 저장하지 않는다");},renderFutures(){draw();}});
   const draw=()=>{const before=JSON.stringify(f);ctx.renderFutureRebuy(f);assert.equal(JSON.stringify(f),before,'손절·재매수 표를 그려도 기록 JSON은 같다');return els.futureRebuyPanel.innerHTML;};
@@ -568,6 +569,37 @@ test('접어 둔 재매수 섹션에서 새 손절 시점이나 경고가 생기
   const warning=draw();
   assert.match(warning,sectionExpanded);
   assert.match(warning,/보유 월물·누적 정산손익에 반영되지 않았습니다/);
+});
+
+test('달러선물 섹션과 표: 새 모듈에서 같은 시점에 접힌 상태를 유지하고 경고·새 시점에 펼친다',()=>{
+  let stored=null;
+  const storage={getItem:()=>stored,setItem:(_,v)=>{stored=v;}};
+  const f=futures({currentPrice:1400,contracts:8});
+  const first=futureRenderHarness(f,null,storage),cutsOpen=/<details[^>]+id="frCuts" open>/;
+  assert.match(first.draw(),cutsOpen);
+  first.els.frCuts.open=false;first.els.frCuts.ontoggle();
+  first.els.frToggle.onclick();
+  const second=futureRenderHarness(f,null,storage);
+  assert.match(second.draw(),sectionFolded,'같은 매매 시점은 접은 상태를 복원한다');
+  second.els.frToggle.onclick({preventDefault(){}});
+  assert.doesNotMatch(second.draw(),cutsOpen,'안쪽 표도 그 회차에서는 접혀 있다');
+  second.els.frToggle.onclick();
+  f.rebuy.currentPrice=1450;
+  assert.match(futureRenderHarness(f,null,storage).draw(),sectionFolded);
+  f.rebuy.currentPrice=1400;
+  const third=futureRenderHarness(f,null,storage);
+  assert.match(third.draw(),sectionExpanded);
+  assert.match(third.draw(),cutsOpen,'같은 회차여도 시점이 사라졌다 다시 오면 자동으로 연다');
+  third.els.frToggle.onclick();
+  f.rebuy.cuts=[{contracts:1,price:1400,targetPrice:1400}];
+  const warning=futureRenderHarness(f,null,storage);
+  assert.match(warning.draw(),sectionExpanded,'닫아 둔 사이 새 경고가 발생하면 다시 연다');
+  warning.els.frToggle.onclick();
+  const sameWarning=futureRenderHarness(f,null,storage);
+  assert.match(sameWarning.draw(),sectionFolded,'같은 경고가 계속되면 새로 열어도 접힌 상태다');
+  f.rebuy.cuts[0].contracts=2;
+  assert.match(sameWarning.draw(),sectionExpanded,'현재 화면에서는 같은 미반영 경고의 수량 변경도 새 경고로 알아차린다');
+  assert.doesNotMatch(stored,/1400|계약|손절/,'경고 키에는 금액과 계약 수를 남기지 않는다');
 });
 
 test('분할 손절 체결 칸은 분할매도처럼 누적 체결이고, 계획보다 적으면 남은 계약을 그 회차에 두며 체크로 채운다',()=>{
