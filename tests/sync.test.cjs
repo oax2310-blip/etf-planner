@@ -1507,6 +1507,24 @@ test('플래너 수집 지연 판정에 지금 시세 문서를 넘긴다(비트
   assert.equal(h.elements.get('priceRefreshStatus').textContent,'');
 });
 
+test('플래너: 비트코인 첫 조회가 실패해 오류만 남은 시세 파일은 일요일에 지연을 표시하고 비트코인 키가 없으면 주말을 뺀다', () => {
+  // 토 06:41 미국 마감 수집에서 다시 추가한 비트코인의 첫 조회가 실패(수집기 keep_old → {error})한 파일을 일 20:00에 연다.
+  const sunday=Date.parse('2026-10-25T20:00:00+09:00');
+  const FixedDate=class extends Date{constructor(...a){super(...(a.length?a:[sunday]));}static now(){return sunday;}};
+  for(const [stocks,late] of [[{'360750':{kind:'국내',asOf:'2026-10-23',close:1},'BTC-USD':{error:'조회 실패'}},true],
+    [{'360750':{kind:'국내',asOf:'2026-10-23',close:1}},false]]){
+    const h=harness({connect:false}),status=h.elements.get('priceRefreshStatus');
+    h.context.raw={updatedAt:'2026-10-24T06:41:00+09:00',stocks,futures:{}};
+    vm.runInContext(`sync.repo='me/fake-data';sync.token='fake-token';acceptPlannerPrices({},raw,"fake-etag")`,h.context);
+    assert.equal(vm.runInContext(`Object.hasOwn(priceData.stocks,'BTC-USD')`,h.context),late,'시세 축약(slimPrices)은 오류만 있는 항목의 키를 남긴다');
+    h.context.Date=FixedDate;vm.runInContext('priceStatus()',h.context);
+    assert.equal(status.className,late?'late':'',JSON.stringify(stocks));assert.equal(status.textContent,late?'수집 지연':'');
+    const detail=h.elements.get('priceStatus').textContent;
+    assert.equal(detail.includes('정기 수집이 예정보다 늦어지고 있습니다(NAS 예약 요청 지연·누락)'),late);
+    assert.doesNotMatch(detail,/GitHub 예약/);
+  }
+});
+
 test('동기화 연결 해제는 시세 기준 시각을 유지하고 수집 지연 문구와 주황 점을 지운다', async () => {
   const prices = {updatedAt: new Date(Date.now() - 10 * 3600000).toISOString(), stocks: {'BTC-USD': {kind: '코인', asOf: '2026-01-01', close: 1}}, futures: {}}; // 비트코인을 받는 동안: 요일과 무관하게 10시간은 지연
   const h = harness({remote: empty(), prices});

@@ -95,4 +95,6 @@ test('정기 수집 지연: 비트코인을 받지 않으면 토요일 06:40~월
   }
   const btc={stocks:{...stocks.stocks,'BTC-USD':{kind:'코인',close:1,stale:true}}};
   assert.equal(context.priceCollectionLate(kst('2026-10-24T06:41:00'),new Date(kst('2026-10-25T20:00:00')),btc),true,'비트코인을 받는데 주말 예약이 없으면 알린다');
+  for(const entry of [{error:'조회 실패'},{error:true},{}]) // 다시 추가한 비트코인의 첫 조회 실패: 종류 없이 키만 남은 항목도 비트코인 수집 중
+    assert.equal(context.priceCollectionLate(kst('2026-10-24T06:41:00'),new Date(kst('2026-10-25T20:00:00')),{stocks:{...stocks.stocks,'BTC-USD':entry}}),true,JSON.stringify(entry));
 });

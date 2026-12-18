@@ -60,6 +60,16 @@ test('자산 화면도 연결 왕복 뒤 늦은 404로 마지막 시세를 지�
   assert.equal(JSON.parse(h.storage.get('etf-planner-assets-prices')??'null')?.stocks.FAKEA.close,104);
 });
 
+test('자산 시세 acceptPrices는 오류만 남은 비트코인 항목의 키를 남겨 주말 수집 지연 판정이 비트코인 수집 중으로 본다',()=>{
+  const h=setup(),cfg={repo:'example/private-data',token:'fake-token'},sunday=new Date('2026-10-25T20:00:00+09:00');
+  h.storage.set('etf-planner-data-repo',cfg.repo);h.storage.set('etf-planner-github-token',cfg.token);
+  for(const [stocks,late] of [[{'360750':{kind:'국내',close:1,asOf:'2026-10-23'},'BTC-USD':{error:'조회 실패'}},true],[{'360750':{kind:'국내',close:1,asOf:'2026-10-23'}},false]]){
+    h.store.acceptPrices(cfg,{updatedAt:'2026-10-24T06:41:00+09:00',stocks});
+    assert.equal(Object.hasOwn(h.store.prices.stocks,'BTC-USD'),late);
+    assert.equal(h.context.priceCollectionLate(h.store.prices.updatedAt,sunday,h.store.prices),late,JSON.stringify(stocks));
+  }
+});
+
 test('자산 시세 acceptPrices와 초기 캐시는 검증된 goldEstimateStatus만 보존한다',()=>{
   const at='2026-11-06T10:12:00+09:00',status={at,ran:true,computed:0,holds:{base:1},streak:1,since:at,last:{code:'base',at}};
   const h=setup(),raw={updatedAt:at,stocks:{GLDM:{kind:'해외',close:80,asOf:'2026-11-05'}},goldEstimateStatus:status};

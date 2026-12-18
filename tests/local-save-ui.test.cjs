@@ -71,3 +71,18 @@ test('자산 화면 수집 지연 판정에 지금 시세 문서를 넘긴다(�
   assert.equal(calls.at(-1)[0],prices.updatedAt);assert.equal(calls.at(-1)[2],prices);
   assert.match(h.node('priceRefreshStatus').textContent,/수집 지연$/);assert.equal(h.node('priceRefreshStatus').className,'late');
 });
+
+test('자산 화면: 비트코인 첫 조회가 실패해 오류만 남은 시세는 일요일에 지연을 표시하고 비트코인 키가 없으면 주말을 뺀다',()=>{
+  const sunday=Date.parse('2026-10-25T20:00:00+09:00');
+  const FixedDate=class extends Date{constructor(...a){super(...(a.length?a:[sunday]));}static now(){return sunday;}};
+  const lateContext=vm.createContext({});vm.runInContext(read('js/price-collection.js'),lateContext); // 실제 판정 함수
+  // 자산 시세 캐시 모양: assets-store.js acceptPrices는 종가가 없는 항목을 {error:true}로 키와 함께 남긴다(assets-store.test.cjs).
+  for(const [stocks,late] of [[{'360750':{kind:'국내',asOf:'2026-10-23',close:1},'BTC-USD':{error:true}},true],[{'360750':{kind:'국내',asOf:'2026-10-23',close:1}},false]]){
+    const prices={updatedAt:'2026-10-24T06:41:00+09:00',stocks};
+    const h=assetsPage(false,{prices,Date:FixedDate,priceCollectionLate:lateContext.priceCollectionLate});
+    h.store.config=()=>({repo:'me/fake-data'});
+    h.context.priceLine('');
+    assert.equal(h.node('priceRefreshStatus').className,late?'late':'',JSON.stringify(stocks));
+    assert.equal(/ · 수집 지연$/.test(h.node('priceRefreshStatus').textContent),late);
+  }
+});
