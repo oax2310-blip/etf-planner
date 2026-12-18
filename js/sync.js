@@ -1229,6 +1229,8 @@ if(typeof pageLeave==="object")pageLeave.register({
   pending:()=>!sync.failed&&plannerLeavePending(),flush:flushPlanner,
   dirty:()=>plannerUnpersisted()||plannerOnline()&&!sync.failed&&!sync.localFailed&&plannerLeavePending(),
   unpersisted:plannerUnpersisted,
+  closeFailure:()=>sync.localFailed?"local":sync.failed||sync.blocked||sync.waitTyping?"remote":null,
+  settling:()=>plannerOnline()&&connected()&&!sync.waitTyping&&!sync.failed&&!sync.localFailed&&!sync.blocked&&!!sync.timer,
   syncing:()=>plannerOnline()&&!sync.failed&&!sync.localFailed&&!sync.blocked&&connected()&&!!(sync.busy||sync.running),
 });
 // 같은 브라우저의 다른 페이지가 저장하면 바로 받고, 그 알림을 받지 못했을 수 있는 뒤로 가기 복원 때도 받는다(그 밖의 놓친 저장은 화면 복귀·동기화 직전에 받음).

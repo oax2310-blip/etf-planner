@@ -829,7 +829,9 @@ function assetMemoryOnly(){
 }
 const assetUnpersisted=()=>assetInputDraft()||installmentInputDraft()||assetMemoryOnly();
 if(typeof pageLeave==="object")pageLeave.register({pending:assetLeavePending,dirty:()=>assetUnpersisted()||assetLeavePending(),
-  unpersisted:assetUnpersisted,syncing:assetLeaveSyncing,flush:flushAssets});
+  unpersisted:assetUnpersisted,syncing:assetLeaveSyncing,flush:flushAssets,
+  closeFailure:()=>localSaveFailed?"local":aSync.state==="error"||aSync.choice?"remote":null,
+  settling:()=>assetLeaveReady()&&!!aSync.timer});
 function scheduleAssetSync(delay,mark=true){
   const cfg=assetConfig();if(!cfg)return;
   if(mark&&!localSaveFailed)assetMarkPending(cfg.repo);
