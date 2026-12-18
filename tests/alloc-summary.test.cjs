@@ -631,6 +631,27 @@ test('실제 자산 배분 렌더의 지수 칸은 자료 도착 후 나타나�
   assert.doesNotMatch(card(),/alloc-index-pill/);
 });
 
+test('자산 배분 지수 칸은 이번 달 누적이 더 높은 지수가 아니라 월별 손익의 대표지수를 쓰고, 대표의 이번 달 값이 없으면 반영 전으로 둔다',()=>{
+  const ledger={savedAt:'',years:[{year:2025,accounts:[{name:'가상 계좌'}],months:Array.from({length:12},(_,i)=>({m:i+1,pnl:10000,balances:[1000000]}))}]};
+  const asset={...alloc({groups:[{id:'g',classId:'kr',name:'가상 그룹',items:[{id:'it',name:'가상 종목',ticker:'111111',shares:100,averagePrice:15000}]}]}),ledger};
+  const before=JSON.stringify(ledger),price={stocks:{'111111':{kind:'국내',asOf:'2026-12-11',close:17800}}};
+  let h;page(asset,price,'#alloc',{now:'2026-12-14T00:00:00Z',capture:x=>{h=x;}});
+  const load=goldMonth=>vm.runInContext(`sp500Data=cleanSp500Data({symbol:"^SP500TR",currency:"USD",schemaVersion:1,latest:{date:"2026-12-11",close:105},
+    yearEnd:[{year:2025,date:"2025-12-31",close:90}],monthEnd:[{ym:"2026-11",date:"2026-11-30",close:100}]});
+    goldData=cleanGoldData({symbol:"GLDM",currency:"USD",schemaVersion:1,latest:{date:"2026-12-11",close:101},
+    yearEnd:[{year:2025,date:"2025-12-31",close:100}],monthEnd:${goldMonth?'[{ym:"2026-11",date:"2026-11-30",close:100}]':'[]'}});
+    ledgerSp500Request.status="success";ledgerGoldRequest.status="success";ledgerNasdaqRequest.failed=true;ledgerUsdKrwRequest.status="success";
+    usdKrwData={days:Array.from({length:760},(_,i)=>[new Date(Date.UTC(2024,11,1+i)).toISOString().slice(0,10),1200])};renderAlloc("alloc");`,h.ctx);
+  load(true);
+  assert.equal(vm.runInContext('ledgerRepresentativeId(new Date(2026,11,14))',h.ctx),'gold','2025년 원화 수익률은 금이 가장 높다');
+  const card=()=>profitCard(h.node('allocView').innerHTML);
+  assert.match(card(),/aria-label="금 수익률 비교"/,'올해 누적은 S&P 500이 높아도 대표지수 금');
+  assert.match(card(),/id="allocIndexValue"[^>]+>금 이번 달 수익률 \+1\.00%/);assert.doesNotMatch(card(),/S&amp;P 500/);
+  load(false);
+  assert.doesNotMatch(card(),/alloc-index-pill/,'금 11월 말 값이 없으면 S&P 500으로 바꾸지 않는다');assert.match(card(),/지수 자료 반영 전/);
+  assert.equal(JSON.stringify(ledger),before,'조회만으로 기록을 바꾸지 않는다');
+});
+
 test('환율 대기이면 실제 카드에서 지수 이름·값·트랙만 그리고 클릭을 제공하지 않는다',()=>{
   const asset=alloc({groups:[{id:'g',classId:'us',name:'가상 그룹',items:[{id:'it',name:'가상 달러 종목',ticker:'FAKEA',shares:10,averagePrice:10}]}]});
   const price={stocks:{FAKEA:{kind:'해외',asOf:'2026-12-11',close:13}}};

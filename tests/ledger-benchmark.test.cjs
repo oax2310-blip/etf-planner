@@ -194,34 +194,57 @@ const benchmarkCells=(html,kind='benchmark-grid')=>{
   return [...section.slice(0,section.indexOf('class="benchmark-ytd"')).matchAll(/<div(?: class="[^"]*")?>([\s\S]*?)<\/div>/g)].map(m=>m[1]);
 };
 
-test('연도별 요약 아래 기본 높은 쪽은 금 연복리·차이를 표시하고 조회만으로 기록을 바꾸지 않는다',()=>{
+// 세 지수의 가짜 수집 자료를 넣고 다시 그린다(NASDAQ·원·달러 요청은 테스트 내내 응답하지 않는다). 실제 시세가 아닌 검증용 종가다.
+const nasdaqCollected=()=>({schemaVersion:1,symbol:'^XNDX',currency:'USD',yearEnd:[{year:2025,date:'2025-12-31',close:1000}],monthEnd:[{ym:'2026-09',date:'2026-09-30',close:1080}]});
+function loadIndexData(page,{gold=goldCollected(),nasdaq=nasdaqCollected(),sp=null}={}){
+  page.ctx.fakeGold=gold;page.ctx.fakeNasdaq=nasdaq;page.ctx.fakeSp=sp;
+  vm.runInContext('goldData=fakeGold?cleanGoldData(fakeGold):null;nasdaqData=fakeNasdaq?cleanNasdaqData(fakeNasdaq):null;sp500Data=fakeSp?cleanSp500Data(fakeSp):null;renderLedger();',page.ctx);
+  return page.html;
+}
+// fixture(2021~2025년 + 2026년 1~9월)의 같은 기간 연복리. 지수는 완료 5년 공표·상수 값 × 2026년 9월 말 누적(환율 변동 없음).
+const fixtureMine=((fixtureGrowth*1.01**9)**(1/(5+9/12))-1)*100;
+const NASDAQ_FIX=[27.51,-32.38,55.13,25.88,21.02];
+const periodCompound=(rates,ytd)=>((rates.reduce((g,r)=>g*(1+r/100),1)*(1+ytd/100))**(1/(5+9/12))-1)*100;
+
+test('연도별 요약 아래 기본 대표 보기는 시작부터 같은 기간 연복리가 가장 높은 금과 비교하고 조회만으로 기록을 바꾸지 않는다',()=>{
   const data={version:1,ledger:{savedAt:'2026-01-01',years:fixture()}},before=JSON.stringify(data);
-  const html=ledgerHtml(data,new Date(2026,9,16).getTime()),block=html.slice(html.indexOf('class="benchmark"'));
-  includes(html,`연복리 수익률 <small>2021~2026년 9월 · 5.75년</small></span><strong class="">${(((fixtureGrowth*1.01**9)**(1/(5+9/12))-1)*100).toFixed(1)}%</strong>`,'올해를 마지막 기록 달까지 기간에 포함');
+  const page=ledgerPage(data,new Date(2026,9,16).getTime()),html=loadIndexData(page),block=benchmarkHtml(html);
+  includes(html,`연복리 수익률 <small>2021~2026년 9월 · 5.75년</small></span><strong class="">${fixtureMine.toFixed(1)}%</strong>`,'올해를 마지막 기록 달까지 기간에 포함');
   assert.match(html,/연 수익률\(월 복리\) · 선물·옵션 포함/);
-  const ends=require('../js/ledger-benchmark.js').GOLD_ETF_YEAR_END,goldRate=((ends[2025]/ends[2020])**(1/5)-1)*100;
+  const goldRate=((goldEnds[2025]/goldEnds[2020]*1.1)**(1/(5+9/12))-1)*100,spRate=periodCompound(SP,c.SP500_TR_YTD['2026-09']),nasdaqRate=periodCompound(NASDAQ_FIX,8);
+  assert.ok(goldRate>spRate&&goldRate>nasdaqRate,'가짜 자료에서 금이 가장 높다');
   assert.match(block,/>지수 비교<\/b>/);
-  assert.match(block,/2021~2025년 완료 5개 연도 · 같은 연도 연복리 · 원화 환산 · 연복리가 더 높은 금 표시/);
-  includes(block,spCompound.toFixed(2)+'%');
-  assert.match(block,/data-ledger-bench="best" aria-pressed="true"/);assert.match(block,/data-ledger-bench="all" aria-pressed="false"/);
+  includes(block,`2021~2026년 9월 · 5.75년 · 같은 기간 연복리 · 원화 환산 · 시작부터 연복리가 가장 높은 금 기준 · S&amp;P 500 ${spRate.toFixed(2)}% · NASDAQ ${nasdaqRate.toFixed(2)}%`);
+  assert.match(block,/data-ledger-bench="best" aria-pressed="true">대표<\/button>/);assert.match(block,/data-ledger-bench="all" aria-pressed="false">모두<\/button>/);
   const cells=benchmarkCells(block);assert.equal(cells.length,3,'폰에서도 세 칸 구조');
-  includes(cells[0],'내 연복리');includes(cells[0],completedCompound.toFixed(2)+'%');
+  includes(cells[0],'내 연복리');includes(cells[0],fixtureMine.toFixed(2)+'%');
   includes(cells[1],'금 연복리');includes(cells[1],goldRate.toFixed(2)+'%');
-  includes(cells[2],'차이');includes(cells[2],(completedCompound-goldRate).toFixed(2)+'%p');
+  includes(cells[2],'차이');includes(cells[2],(fixtureMine-goldRate).toFixed(2)+'%p');
   assert.doesNotMatch(cells[1],/S&amp;P 500 연복리/);
-  assert.match(block,/올해 2026년 1~9월 누적/);
+  assert.match(block,/올해 2026년 1~9월 누적/);includes(block,'금은 9월 말 기준 · 위 연복리에 포함');
   const current=benchmarkCells(block,'benchmark-ytd-cells');assert.equal(current.length,3);
-  includes(current[0],'내 누적');includes(current[0],((1.01**9-1)*100).toFixed(2)+'%');includes(current[1],'S&amp;P 500 누적');includes(current[1],c.SP500_TR_YTD['2026-09'].toFixed(2)+'%');includes(block,'S&amp;P 500은 9월 말 기준');
-  assert.doesNotMatch(html,/연평균|산술평균|LBMA/);
+  includes(current[0],'내 누적');includes(current[0],((1.01**9-1)*100).toFixed(2)+'%');includes(current[1],'금 누적');includes(current[1],'10.00%');
+  assert.doesNotMatch(html,/연평균|산술평균|LBMA|높은 쪽/);
   assert.doesNotMatch(block,/benchmark-note|원·달러 환율 변동이 빠져|평가손익이 빠져/,'지수 비교 아래 긴 기준 안내 문단은 두지 않는다');
   assert.equal(JSON.stringify(data),before);
-  const pending=benchmarkHtml(ledgerHtml({version:1,ledger:{savedAt:'',years:fixture()}},new Date(2027,0,5).getTime()));
-  assert.match(pending,/2026년/);assert.match(pending,/S&amp;P 500.*반영 전/);assert.match(pending,/금.*반영 전/);
-  assert.doesNotMatch(pending,/올해 2027년/);
-  const october=benchmarkHtml(ledgerHtml({version:1,ledger:{savedAt:'',years:fixture().map(y=>y.year===2026?yearOf(2026,Array(10).fill(1)):y)}},new Date(2026,10,3).getTime()));
-  assert.match(october,/올해 2026년 1~10월 누적/);includes(benchmarkCells(october,'benchmark-ytd-cells')[1],'반영 전');
   const empty=ledgerHtml({version:1,ledger:{savedAt:'',years:[yearOf(2026,[1])]}},new Date(2026,9,16).getTime());
-  assert.match(empty,/비교할 완료 연도가 아직 없습니다/);assert.doesNotMatch(empty,/benchmark-grid/);assert.match(empty,/올해 2026년 1월 누적/);
+  assert.match(empty,/비교할 기간이 아직 없습니다/);assert.doesNotMatch(empty,/benchmark-grid/);assert.match(empty,/올해 2026년 1월 누적/);
+  includes(empty,'지수 월말 값이 오면 위 연복리에 포함','1월 말 지수 값이 없으면 올해를 비교에서 빼고 그 사실을 적는다');
+});
+
+test('해가 바뀌어 지난해 연간 값이 아직 없는 지수는 반영 전으로 두고 대표는 값이 있는 지수에서 고른다',()=>{
+  const years=fixture(),at=new Date(2027,0,5).getTime(),gold={...goldCollected(),yearEnd:goldCollected().yearEnd.slice(0,1)};
+  let block=benchmarkHtml(loadIndexData(ledgerPage({version:1,ledger:{savedAt:'',years}},at),{gold,sp:collected()}));
+  includes(block,'2021~2026년 · 6년');includes(block,'NASDAQ: 2026년 값 반영 전');includes(block,'금: 2026년 값 반영 전');
+  includes(block,'시작부터 연복리가 가장 높은 S&amp;P 500 기준 · NASDAQ 반영 전 · 금 반영 전');assert.doesNotMatch(block,/올해 2027년/);
+  const cells=benchmarkCells(block);includes(cells[1],'S&amp;P 500 연복리');
+  includes(cells[1],(((SP.reduce((g,r)=>g*(1+r/100),1)*1.15)**(1/6)-1)*100).toFixed(2)+'%');
+  const all=benchmarkCells(benchmarkHtml(loadIndexData(ledgerPage({version:1,ledger:{savedAt:'',years}},at,{ledgerBench:'all'}),{gold,sp:collected()})));
+  includes(all[2],'반영 전');includes(all[3],'반영 전');includes(all[1],'대표');
+  block=benchmarkHtml(loadIndexData(ledgerPage({version:1,ledger:{savedAt:'',years}},at),{gold}));
+  includes(block,'2021~2025년 · 5년');includes(block,'2026년은 지수 값 반영 전이라 제외','세 지수 모두 값이 없는 해는 같이 빼고 이유를 적는다');
+  const early=benchmarkHtml(loadIndexData(ledgerPage({version:1,ledger:{savedAt:'',years:[yearOf(2020,[1]),...years]}},new Date(2026,9,16).getTime())));
+  includes(early,'2021~2026년 9월 · 5.75년');includes(early,'2020년은 지수 자료가 없어 제외');
 });
 
 test('연복리 표시 줄은 올해만 있으면 누적 안내, 완료 연도만 있으면 정수 기간, 계산할 해가 없으면 빈 값이다',()=>{
@@ -338,25 +361,28 @@ test('0 이하인 월·연 합계 인수는 수익률 그래프를 비우고 카
   const g=c.ledgerChartData(missing,today);assert.deepEqual([g.rate,g.total,g.unrated],[null,null,[]],'연 합계가 있는데 마지막 총자산이 0이면 그래프도 계산 불가');
 });
 
-test('월별 손익 맨 위 카드: 고른 기간 누적이 높은 S&P 500과 비교하고 선물·옵션은 따로 나눠 보이지 않으며, 금액 보기는 이 기기 화면 설정',()=>{
+test('월별 손익 맨 위 카드: 시작부터 연복리가 가장 높은 대표지수(금)와 비교하고 선물·옵션은 따로 나눠 보이지 않으며, 금액 보기는 이 기기 화면 설정',()=>{
   const years=fixture().map(y=>y.year===2026?yearOf(2026,Array(9).fill(1),{futures:-20000}):y),data={version:1,ledger:{savedAt:'',years}},before=JSON.stringify(data),at=new Date(2026,9,16).getTime();
-  const page=ledgerPage(data,at),raw=goldCollected(),rate=(1.01**9*.98-1)*100,spRate=c.SP500_TR_YTD['2026-09'];
+  const page=ledgerPage(data,at),raw=goldCollected(),rate=(1.01**9*.98-1)*100,goldRate=(raw.monthEnd[1].close/goldEnds[2025]-1)*100;
   page.ctx.fakeGold=raw;vm.runInContext('goldData=cleanGoldData(fakeGold);renderLedger();',page.ctx);
+  assert.equal(goldCalc.representativeBenchmark(years,new Date(at),[null,null,goldCalc.cleanGoldData(raw)]).key,'gold','fixture의 대표지수가 바뀌면 화면 기대를 임의 변경하지 않는다');
   const html=page.html;
   assert.match(html,/<h1 class="sr-only">월별 손익<\/h1>/);assert.doesNotMatch(html,/class="card metrics"/,'세 칸 지표 카드 대신 맨 위 카드');
   assert.match(html,/data-pick-year="2026" aria-pressed="true">2026<\/button><button class="chip add" id="addYear"/,'연도 칩 끝에 연도 추가');
-  assert.match(html,/2026년 1~9월 누적 수익률/);includes(html,`S&amp;P 500보다 <em class="down">${(spRate-rate).toFixed(2)}%p 낮아요</em>`);
-  includes(html,`내 누적<b>${rate.toFixed(2)}%</b></span><span class="ledger-key"><i class="sp"></i>S&amp;P 500<b>${spRate.toFixed(2)}%</b>`);
+  assert.match(html,/2026년 1~9월 누적 수익률/);includes(html,`금보다 <em class="down">${(goldRate-rate).toFixed(2)}%p 낮아요</em>`);
+  includes(html,`내 누적<b>${rate.toFixed(2)}%</b></span><span class="ledger-key"><i class="gold"></i>금<b>${goldRate.toFixed(2)}%</b>`);
+  assert.doesNotMatch(html.slice(0,html.indexOf('</section>')),/class="sp(?:-dot)?"/,'대표 보기는 대표지수 하나만');
+  assert.match(html,/시작부터 연복리가 가장 높은 대표지수 표시/);
   const card=html.slice(0,html.indexOf('</section>')).replace('원화 실현손익(선물·옵션 포함) 기준','원화 실현손익 기준');
   assert.doesNotMatch(card,/선물·옵션|ledger-calc|class="(?:drop|mid)/,'카드에 선물·옵션을 따로 쓰거나 그리지 않음');assert.match(html,/원화 실현손익\(선물·옵션 포함\) 기준 월 복리 누적/);
-  assert.equal((card.match(/<circle /g)||[]).length,3,'점은 S&P 500 8·9월과 내 누적 끝만');
+  assert.equal((card.match(/<circle /g)||[]).length,3,'점은 금 8·9월과 내 누적 끝만');
   assert.equal((html.match(/class="month(?: on)?" style="left:/g)||[]).length,12,'월 글자 12개');assert.match(html,/class="month on" style="left:[\d.]+%">9</,'마지막 기록 달 강조');
   assert.match(html,/<div class="ledger-cells"><div><span>실현손익<\/span><b class="">7만원<\/b><\/div><div><span>총자산 9월 말<\/span><b class="">100만원<\/b><\/div><\/div>/);
   includes(html,`<small>연환산 ${(((1.01**9*.98)**(12/9)-1)*100).toFixed(1)}%</small></span></div></section>`,'연환산은 합계 줄로, 선물·옵션 포함 복리 환산');
   const won=ledgerHtml(data,at,{ledgerChart:'won'});
   assert.match(won,/2026년 1~9월 누적 실현손익/);assert.match(won,/실현손익 <em class="up">70,000원<\/em>/);assert.doesNotMatch(won,/class="ledger-key"><i class="(?:sp|gold)">/,'금액 보기에는 지수 없음');
   assert.match(won,/<i><\/i>월 손익 누적<\/span>/);assert.match(won,/달마다 실현손익\(선물·옵션 포함\)을 더한 누적입니다/);assert.doesNotMatch(won.slice(0,won.indexOf('</section>')).replace('(선물·옵션 포함)',''),/선물·옵션|ledger-calc|class="(?:drop|mid)/,'금액 보기도 선물·옵션을 따로 나누지 않음');
-  const past=ledgerHtml(data,at,{year:2025});
+  vm.runInContext('setUi({year:2025});renderLedger();',page.ctx);const past=page.html;
   assert.match(past,/2025년 1~12월 누적 수익률/);includes(past,`금보다 <em class="down">${((goldEnds[2025]/goldEnds[2024]-1)*100-(1.01**12-1)*100).toFixed(2)}%p 낮아요</em>`);assert.match(past,/1월부터 이어지지 않는 지수 값은 점으로 표시/);
   const gap=JSON.parse(before);gap.ledger.years[5].months[3].balances=[];
   assert.match(ledgerHtml(gap,at),/<h2 class="warn">4월 총자산이 없어 수익률을 계산하지 못했습니다<\/h2>/);
@@ -959,8 +985,8 @@ test('연도 설정에서 마지막 RP 계좌를 지우면 비어 있는 rp를 �
 
 // 금 비교도 같은 가상 기록으로 검증한다. 아래 수집 자료는 실제 시세가 아닌 검증용 종가다.
 const goldRaw=vm.runInThisContext(`(function(){${['js/ma-ladder.js','js/assets-calc.js','js/ledger-benchmark.js'].map(read).join('\n;\n')}
-return {GOLD_LBMA_YEAR_END,GOLD_ETF_YEAR_END,cleanGoldData,goldYearReturn,goldYtdAt,goldComparison,bestBenchmark,periodBenchmark,ledgerChartData};})()`);
-const goldCalc=withFlatKrw(goldRaw);
+return {GOLD_LBMA_YEAR_END,GOLD_ETF_YEAR_END,cleanGoldData,goldYearReturn,goldYtdAt,goldComparison,representativeBenchmark,periodBenchmark,ledgerChartData,cleanNasdaqData,cleanSp500Data};})()`);
+const goldCalc={...withFlatKrw(goldRaw),representativeBenchmark:(y,t,sources=[])=>goldRaw.representativeBenchmark(y,t,sources,flatKrw)};
 const goldEnds=goldCalc.GOLD_ETF_YEAR_END;
 const goldCollected=()=>({schemaVersion:1,symbol:'GLDM',currency:'USD',
   yearEnd:[{year:2025,date:'2025-12-30',close:goldEnds[2025]},{year:2026,date:'2026-12-30',close:goldEnds[2025]*1.12},{year:2027,date:'2027-12-30',close:goldEnds[2025]*1.12*1.05}],
@@ -1044,7 +1070,7 @@ test('금 비교는 같은 완료 5개 연도의 연복리와 반올림 전 차�
   assert.deepEqual(r.rows.map(x=>x.year),[2021,2022,2023,2024,2025]);assert.deepEqual([r.from,r.to,r.end,r.years,r.missing,r.pending],[2021,2025,2025,5,[],[]]);
   r.rows.forEach((row,i)=>{assert.deepEqual(Object.keys(row),['year','mine','gold']);near(row.mine,fixtureRates[i]);near(row.gold,goldCalc.goldYearReturn(row.year));});
   near(r.mine,completedCompound,'내 연복리');near(r.gold,goldCompound,'금 연복리');near(r.diff,completedCompound-goldCompound,'내 − 금');
-  assert.equal(r.diff,r.mine-r.gold);assert.equal(goldCalc.bestBenchmark(sp,r),'gold');
+  assert.equal(r.diff,r.mine-r.gold);
   assert.deepEqual({...r.current,rate:null,gold:null,diff:null},{year:2026,rate:null,months:9,month:9,gold:null,diff:null});
   near(r.current.rate,(1.01**9-1)*100);near(r.current.gold,(1.1-1)*100);near(r.current.diff,(1.01**9-1)*100-(1.1-1)*100);
   assert.equal(goldCalc.goldComparison(years,today).current.gold,null,'월 수집값은 연말 상수로 대체하지 않는다');
@@ -1077,21 +1103,64 @@ test('금 비교도 0 이하인 연복리 인수는 해당 값과 차이만 null
   assert.equal(r.rows[0].gold,-100);assert.equal(r.gold,null);assert.equal(r.diff,null);near(r.mine,(1.01-1)*100);
 });
 
-test('최상위 지수는 공통 연도의 수익률로 연복리를 다시 계산하며 사전 집계값이나 산술평균을 쓰지 않는다',()=>{
-  const sp={sp:1000,rows:[{year:2021,sp:1000},{year:2022,sp:5}]},gold={gold:-99,rows:[{year:2022,gold:10},{year:2023,gold:-99}]};
-  const before=structuredClone({sp,gold});
-  assert.equal(goldCalc.bestBenchmark(sp,gold),'gold','겹치지 않는 연도와 사전 집계값 제외');
-  assert.equal(goldCalc.bestBenchmark({rows:[{year:2022,sp:10}]},{rows:[{year:2021,gold:1000},{year:2022,gold:5}]}),'sp500');
-  assert.equal(goldCalc.bestBenchmark({rows:[{year:2021,sp:100},{year:2022,sp:-50}]},{rows:[{year:2022,gold:10},{year:2021,gold:10}]}),'gold','같은 해를 맞춰 복리로 계산');
-  assert.deepEqual({sp,gold},before,'조회 중 rows를 정렬하거나 바꾸지 않는다');
+// 대표지수 계산은 공개 함수로 직접 검증한다. 가짜 수집 자료는 실제 시세가 아닌 검증용 종가다.
+const repSources=({gold=goldCollected(),nasdaq=nasdaqCollected(),sp=null}={})=>[sp&&goldRaw.cleanSp500Data(sp),nasdaq&&goldRaw.cleanNasdaqData(nasdaq),gold&&goldRaw.cleanGoldData(gold)];
+const rep=(years,today,sources)=>goldRaw.representativeBenchmark(years,today,sources,flatKrw);
+
+test('대표지수는 기록을 시작한 해부터 지금까지 같은 기간의 원화 연복리로 고르고 사전 집계값이나 산술평균을 쓰지 않는다',()=>{
+  const years=fixture(),today=new Date(2026,9,16),before=structuredClone(years),sources=repSources(),r=rep(years,today,sources);
+  assert.deepEqual(r.rows.map(x=>[x.year,x.month,x.period]),[[2021,null,1],[2022,null,1],[2023,null,1],[2024,null,1],[2025,null,1],[2026,9,.75]]);
+  assert.deepEqual([r.years,r.period,r.partial,r.from,r.to,r.month,r.last,r.skipped],[6,5.75,false,2021,2026,9,9,[]]);
+  near(r.mine,fixtureMine,'내 연복리');
+  const spRate=periodCompound(SP,c.SP500_TR_YTD['2026-09']),nasdaqRate=periodCompound(NASDAQ_FIX,8),goldRate=((goldEnds[2025]/goldEnds[2020]*1.1)**(1/5.75)-1)*100;
+  near(r.sp,spRate,'S&P 500');near(r.nasdaq,nasdaqRate,'NASDAQ');near(r.gold,goldRate,'금');
+  for(const k of ['sp','nasdaq','gold'])assert.equal(r.diff[k],r.mine-r[k]);
+  assert.equal(r.key,'gold');assert.deepEqual(r.pending,{sp:[],nasdaq:[],gold:[]});
+  assert.deepEqual(years,before,'조회만으로 기록을 바꾸지 않는다');
+  r.rows[0].values[0]=999;assert.notEqual(rep(years,today,sources).rows[0].values[0],999,'돌려준 rows는 사본');
+  const short=rep(years.slice(4),today,sources);assert.deepEqual([short.from,short.period],[2025,1.75],'시작 연도가 바뀌면 기간도 같이 바뀐다');
+  near(short.gold,((goldEnds[2025]/goldEnds[2024]*1.1)**(1/1.75)-1)*100,'금');
 });
 
-test('최상위 지수는 동점·빈 비교에 S&P 500을 쓰고 한쪽에만 rows가 있으면 그쪽을 고른다',()=>{
-  const sp={rows:[{year:2021,sp:10},{year:2022,sp:20}]},gold={rows:[{year:2022,gold:20},{year:2021,gold:10}]};
-  assert.equal(goldCalc.bestBenchmark(sp,gold),'sp500');assert.equal(goldCalc.bestBenchmark({rows:[]},gold),'gold');
-  assert.equal(goldCalc.bestBenchmark(sp,{rows:[]}),'sp500');assert.equal(goldCalc.bestBenchmark({rows:[]},{rows:[]}),'sp500');
-  assert.equal(goldCalc.bestBenchmark(null,gold),'gold');assert.equal(goldCalc.bestBenchmark(null,null),'sp500');
-  assert.equal(goldCalc.bestBenchmark({rows:[{year:2021,sp:1}]},{rows:[{year:2022,gold:20}]}),'sp500','양쪽 rows가 있지만 공통 연도 없음');
+test('대표지수: 올해 지수 월말 값이 엇갈리면 값이 더 많은 달까지 내 값도 줄여 맞추고, 달을 모르는 연 합계가 있는 해는 줄이지 않는다',()=>{
+  const today=new Date(2026,9,16),gold={...goldCollected(),monthEnd:goldCollected().monthEnd.slice(0,1)},nasdaq={...nasdaqCollected(),monthEnd:[{ym:'2026-08',date:'2026-08-31',close:1060}]};
+  const r=rep(fixture(),today,repSources({gold,nasdaq}));
+  assert.deepEqual([r.month,r.last,r.period],[8,9,5+8/12]);
+  near(r.rows.at(-1).mine,(1.01**8-1)*100,'올해 내 누적은 8월 말까지');near(r.mine,((fixtureGrowth*1.01**8)**(1/(5+8/12))-1)*100,'내 연복리');
+  near(r.nasdaq,((NASDAQ_FIX.reduce((g,x)=>g*(1+x/100),1)*1.06)**(1/(5+8/12))-1)*100,'NASDAQ 8월 말');
+  near(r.gold,((goldEnds[2025]/goldEnds[2020]*1.08)**(1/(5+8/12))-1)*100,'금 8월 말');
+  const withFutures=fixture();withFutures[5].futures=10000;
+  const kept=rep(withFutures,today,repSources({gold,nasdaq}));
+  assert.deepEqual([kept.month,kept.period,kept.pending.gold,kept.pending.nasdaq,kept.gold,kept.nasdaq,kept.key],[9,5.75,[2026],[2026],null,null,'sp500'],'반영 전 지수는 앞달 값으로 대체하지 않는다');
+  assert.equal(kept.diff.gold,null);assert.ok(Number.isFinite(kept.sp));
+});
+
+test('대표지수: 지수 값이 하나도 없는 해는 빼서 알리고, 올해만 있으면 연환산하지 않으며, 0 이하 인수는 그 값만 비운다',()=>{
+  const today=new Date(2026,9,16),sources=repSources();
+  const early=rep([yearOf(2020,[1]),...fixture()],today,sources);assert.deepEqual([early.skipped,early.from],[[2020],2021]);
+  const none=rep(fixture(),new Date(2026,9,16),[null,null,null]);
+  assert.deepEqual([none.to,none.month,none.pending.nasdaq,none.pending.gold,none.key],[2026,9,[2026],[2026],'sp500'],'S&P 500 올해 상수만 있어도 올해를 넣는다');
+  const nextYear=rep(fixture().map(y=>y.year===2026?yearOf(2026,Array(9).fill(1)):y).concat([yearOf(2027,[1])]),new Date(2027,1,5),[null,null,null]);
+  assert.deepEqual([nextYear.skipped,nextYear.to],[[2026,2027],2025],'지난해 연간 값과 올해 월말 값이 모두 없는 해');
+  const only=rep([yearOf(2026,Array(9).fill(1))],today,sources);
+  assert.equal(only.partial,true);near(only.mine,(1.01**9-1)*100,'올해 누적 그대로');near(only.gold,10,'금 9월 말 누적');near(only.sp,c.SP500_TR_YTD['2026-09'],'S&P 500 9월 말 누적');assert.equal(only.key,'sp500');
+  const empty=rep(null,today,sources);assert.deepEqual([empty.years,empty.mine,empty.key,empty.from],[0,null,null,null]);
+  for(const rate of [-100,-120]){
+    const boundary=vm.runInThisContext(`(function(){${['js/ma-ladder.js','js/assets-calc.js','js/ledger-benchmark.js'].map(read).join('\n;\n')}
+      yearSummary=()=>({rate:${rate},futuresYear:null});return representativeBenchmark;})()`);
+    const loss=boundary([yearOf(2024,[1]),yearOf(2025,[1])],today,[],flatKrw);
+    assert.deepEqual([loss.years,loss.mine,loss.diff.sp,loss.diff.gold],[2,null,null,null]);assert.ok(Number.isFinite(loss.sp),'내 값과 차이만 비운다');
+  }
+});
+
+test('대표지수 동점은 S&P 500 → NASDAQ → 금 순서이고 값이 하나뿐이면 그 지수를 고른다',()=>{
+  const raw=symbol=>({schemaVersion:1,symbol,currency:'USD',yearEnd:[{year:2026,date:'2026-12-31',close:100}],monthEnd:[{ym:'2027-02',date:'2027-02-26',close:105}]});
+  const years=[yearOf(2027,[1,1])],today=new Date(2027,2,10);
+  const all=repSources({sp:raw('^SP500TR'),nasdaq:raw('^XNDX'),gold:raw('GLDM')});
+  assert.equal(rep(years,today,all).key,'sp500');
+  assert.equal(rep(years,today,[null,all[1],all[2]]).key,'nasdaq');
+  assert.equal(rep(years,today,[null,null,all[2]]).key,'gold');
+  assert.equal(rep(years,today,[null,null,null]).key,null,'값이 없으면 대표도 없다');
 });
 
 test('금 그래프는 올해 해당 월말과 지난해 연간을 비교하며 기존 그래프 필드와 S&P 500 값은 유지한다',()=>{
@@ -1119,49 +1188,47 @@ test('금 비교·지수 선택·그래프 조회만으로 기록과 수집 자�
   const years=fixture().reverse(),raw=goldCollected(),data=goldCalc.cleanGoldData(raw),spData=c.cleanSp500Data(collected()),today=new Date(2026,9,16);
   years[0].months.reverse();years[0].months[0].futures=0;
   const before=structuredClone({years,raw,data,spData}),sp=c.sp500Comparison(years,today,spData),gold=goldCalc.goldComparison(years,today,data);
-  goldCalc.bestBenchmark(sp,gold);
+  goldCalc.representativeBenchmark(years,today,[spData,null,data]);
   for(const year of years){goldCalc.goldYearReturn(year.year,data);goldCalc.goldYtdAt(year.year,9,data);goldCalc.ledgerChartData(year,today,spData,data);}
   assert.deepEqual({years,raw,data,spData},before);
 });
 
-test('지수 비교 둘 다는 세 칸에 내·S&P 500·금 연복리와 각 차이를 표시하고 더 높은 금 칸에 표시한다',()=>{
-  const data={version:1,ledger:{savedAt:'',years:fixture()}},before=JSON.stringify(data),today=new Date(2026,9,16).getTime();
-  assert.equal(goldCalc.bestBenchmark(c.sp500Comparison(data.ledger.years,new Date(today)),goldCalc.goldComparison(data.ledger.years,new Date(today))),'gold','fixture의 최고 지수가 바뀌면 화면 기대를 임의 변경하지 않는다');
-  const html=ledgerHtml(data,today,{ledgerBench:'both'}),block=benchmarkHtml(html),cells=benchmarkCells(block);
+test('지수 비교 모두는 내 연복리와 세 지수 연복리·각 차이를 표시하고 대표지수 칸에만 대표 표시를 붙인다',()=>{
+  const data={version:1,ledger:{savedAt:'',years:fixture()}},before=JSON.stringify(data),at=new Date(2026,9,16).getTime();
+  const block=benchmarkHtml(loadIndexData(ledgerPage(data,at,{ledgerBench:'all'}))),cells=benchmarkCells(block);
+  const spRate=periodCompound(SP,c.SP500_TR_YTD['2026-09']),nasdaqRate=periodCompound(NASDAQ_FIX,8),goldRate=((goldEnds[2025]/goldEnds[2020]*1.1)**(1/5.75)-1)*100;
   assert.equal(cells.length,4);assert.match(block,/data-ledger-bench="all" aria-pressed="true"/);assert.match(block,/data-ledger-bench="best" aria-pressed="false"/);
-  includes(cells[0],'내 연복리');includes(cells[0],completedCompound.toFixed(2)+'%');
-  includes(cells[1],'S&amp;P 500 연복리');includes(cells[1],spCompound.toFixed(2)+'%');includes(cells[1],'차이 +'+(completedCompound-spCompound).toFixed(2)+'%p');
-  includes(cells[3],'금 연복리');includes(cells[3],goldCompound.toFixed(2)+'%');includes(cells[3],'차이 '+(completedCompound-goldCompound).toFixed(2)+'%p');
-  assert.doesNotMatch(cells[0]+cells[1],/연복리 높음/);includes(cells[3],'연복리 높음');
+  includes(cells[0],'내 연복리');includes(cells[0],fixtureMine.toFixed(2)+'%');
+  for(const [i,name,v] of [[1,'S&amp;P 500',spRate],[2,'NASDAQ',nasdaqRate],[3,'금',goldRate]]){
+    includes(cells[i],`${name} 연복리`);includes(cells[i],v.toFixed(2)+'%');includes(cells[i],`차이 ${fixtureMine>v?'+':''}${(fixtureMine-v).toFixed(2)}%p`);
+  }
+  assert.doesNotMatch(cells[0]+cells[1]+cells[2],/대표/);includes(cells[3],'<small class="benchmark-best">대표</small>');
+  assert.doesNotMatch(block,/시작부터 연복리가 가장 높은/,'모두 보기 안내에는 대표 기준 문구를 붙이지 않는다');
   const current=benchmarkCells(block,'benchmark-ytd-cells');assert.equal(current.length,4);
-  includes(current[0],'내 누적');includes(current[1],'S&amp;P 500 누적');includes(current[1],'12.75%');includes(current[1],'차이 '+((1.01**9-1)*100-12.75).toFixed(2)+'%p');
-  includes(current[3],'금 누적');includes(current[3],'반영 전');
-  assert.doesNotMatch(html,/LBMA/);assert.equal(JSON.stringify(data),before);
+  includes(current[0],'내 누적');includes(current[1],'S&amp;P 500 누적');includes(current[1],c.SP500_TR_YTD['2026-09'].toFixed(2)+'%');
+  includes(current[2],'NASDAQ 누적');includes(current[2],'8.00%');includes(current[3],'금 누적');includes(current[3],'10.00%');
+  includes(current[3],'차이 '+((1.01**9-1)*100-10).toFixed(2)+'%p');
+  assert.doesNotMatch(block,/LBMA|높은 쪽|연복리 높음/);assert.equal(JSON.stringify(data),before);
 });
 
-test('높은 쪽의 연복리 칸은 금을 유지하고 올해 누적 줄과 맨 위 카드는 마지막 달 말의 높은 지수를 따로 고른다',()=>{
+const h2=html=>html.match(/<h2[^>]*>([\s\S]*?)<\/h2>/)[1];
+
+test('대표 보기는 올해 누적 줄과 맨 위 카드도 같은 대표지수(금)를 쓰고 그달 누적이 더 높은 지수로 바꾸지 않는다',()=>{
   const data={version:1,ledger:{savedAt:'',years:fixture()}},before=JSON.stringify(data),at=new Date(2026,9,16).getTime(),page=ledgerPage(data,at);
-  const raw=goldCollected(),gold=(raw.monthEnd.find(p=>p.ym==='2026-09').close/goldEnds[2025]-1)*100,sp=c.SP500_TR_YTD['2026-09'],mine=(1.01**9-1)*100;
-  assert.ok(sp>gold,'가짜 9월 금 누적보다 S&P 500 누적이 높음');
-  page.ctx.fakeGold=raw;vm.runInContext('goldData=cleanGoldData(fakeGold);renderLedger();',page.ctx);
-  let block=benchmarkHtml(page.html),annual=benchmarkCells(block),current=benchmarkCells(block,'benchmark-ytd-cells');
-  includes(annual[1],'금 연복리');includes(annual[1],goldCompound.toFixed(2)+'%');includes(annual[2],(completedCompound-goldCompound).toFixed(2)+'%p');
-  includes(current[1],'S&amp;P 500 누적');includes(current[1],sp.toFixed(2)+'%');includes(current[2],(mine-sp).toFixed(2)+'%p');includes(block,'S&amp;P 500은 9월 말 기준');
-  includes(topCardHtml(page.html),`S&amp;P 500보다 <em class="down">${(sp-mine).toFixed(2)}%p 낮아요</em>`);
-  const high=fullGoldMonths();high.monthEnd.at(-1).close=goldEnds[2025]*1.2;page.ctx.fakeGold=high;
-  vm.runInContext('goldData=cleanGoldData(fakeGold);renderLedger();',page.ctx);
-  const highPct=(high.monthEnd.at(-1).close/goldEnds[2025]-1)*100;
-  block=benchmarkHtml(page.html);annual=benchmarkCells(block);current=benchmarkCells(block,'benchmark-ytd-cells');
-  includes(annual[1],'금 연복리');includes(current[1],'금 누적');includes(current[1],highPct.toFixed(2)+'%');includes(current[2],(mine-highPct).toFixed(2)+'%p');includes(block,'누적이 더 높은 금 표시');
-  const best=topCardHtml(page.html);assert.match(best,/<path[^>]*class="gold"/);assert.doesNotMatch(best,/class="sp"|class="sp-dot"/);includes(best,`금보다 <em class="down">${(highPct-mine).toFixed(2)}%p 낮아요</em>`);
+  const sp=c.SP500_TR_YTD['2026-09'],mine=(1.01**9-1)*100;
+  page.ctx.fakeGold=goldCollected();vm.runInContext('goldData=cleanGoldData(fakeGold);renderLedger();',page.ctx);
+  assert.ok(sp>10,'9월 말 누적만 보면 S&P 500이 금(10%)보다 높다');
+  const block=benchmarkHtml(page.html),annual=benchmarkCells(block),current=benchmarkCells(block,'benchmark-ytd-cells');
+  includes(annual[1],'금 연복리');includes(current[1],'금 누적');includes(current[1],'10.00%');includes(current[2],(mine-10).toFixed(2)+'%p');
+  includes(block,'금은 9월 말 기준 · 위 연복리에 포함');assert.doesNotMatch(block,/누적이 더 높은/);
+  const best=topCardHtml(page.html);includes(best,`금보다 <em class="down">${(10-mine).toFixed(2)}%p 낮아요</em>`);assert.doesNotMatch(best,/class="sp(?:-dot)?"|class="nasdaq/);
   page.buttons.find(b=>b.dataset.ledgerBench==='all').onclick();
-  const both=topCardHtml(page.html);assert.match(both,/<path[^>]*class="gold"/);assert.match(both,/class="sp-dot"/);
-  assert.equal(both.match(/<h2[^>]*>([\s\S]*?)<\/h2>/)[1],best.match(/<h2[^>]*>([\s\S]*?)<\/h2>/)[1]);
-  assert.doesNotMatch(benchmarkHtml(page.html),/누적이 더 높은/,'둘 다의 올해 누적 머리는 기존 안내를 유지');
+  const both=topCardHtml(page.html);assert.match(both,/class="gold(?:-dot)?"/);assert.match(both,/class="sp(?:-dot)?"/);
+  assert.equal(h2(both),h2(best),'모드를 바꿔도 제목의 비교 지수는 대표지수');
   assert.equal(JSON.stringify(data),before,'조회와 모드 변경만으로 기록이 바뀌지 않는다');
 });
 
-test('지수 비교 표시 선택은 setUi로 이 기기에만 기억하고 모르는 설정은 높은 쪽으로 본다',()=>{
+test('지수 비교 표시 선택은 setUi로 이 기기에만 기억하고 모르는 설정은 대표로 본다',()=>{
   const data={version:1,ledger:{savedAt:'',years:fixture()}},before=JSON.stringify(data),today=new Date(2026,9,16).getTime();
   const page=ledgerPage(data,today);
   page.buttons.find(b=>b.dataset.ledgerBench==='all').onclick();
@@ -1176,16 +1243,17 @@ test('지수 비교 표시 선택은 setUi로 이 기기에만 기억하고 모�
   for(const value of [undefined,null,'unknown','gold','BEST',0,true]){
     const block=benchmarkHtml(ledgerHtml(data,today,{ledgerBench:value}));
     assert.match(block,/data-ledger-bench="best" aria-pressed="true"/);assert.match(block,/data-ledger-bench="all" aria-pressed="false"/);
-    const cells=benchmarkCells(block);includes(cells[1],'금 연복리');includes(cells[2],'차이');
+    const cells=benchmarkCells(block);includes(cells[1],'S&amp;P 500 연복리');includes(cells[2],'차이');
   }
 });
 
-test('높은 쪽 선택은 완료 연도 기준으로 S&P 500이 높으면 S&P 500을 표시하고 다른 지수 값도 안내한다',()=>{
+test('지난해 한 해만 기록하면 그해 원화 수익률이 가장 높은 S&P 500을 대표로 쓰고 다른 지수 값도 안내한다',()=>{
   const years=[yearOf(2021,Array(12).fill(2))],today=new Date(2026,9,16),data={version:1,ledger:{savedAt:'',years}};
-  assert.equal(goldCalc.bestBenchmark(c.sp500Comparison(years,today),goldCalc.goldComparison(years,today)),'sp500');
-  const block=benchmarkHtml(ledgerHtml(data,today.getTime())),cells=benchmarkCells(block);
+  assert.equal(goldCalc.representativeBenchmark(years,today).key,'sp500');
+  const block=benchmarkHtml(ledgerHtml(data,today.getTime())),cells=benchmarkCells(block),gold=(goldEnds[2021]/goldEnds[2020]-1)*100;
   includes(cells[1],'S&amp;P 500 연복리');includes(cells[1],SP[0].toFixed(2)+'%');
-  includes(block,'연복리가 더 높은 S&amp;P 500 표시');includes(benchmarkHtml(ledgerHtml(data,today.getTime(),{ledgerBench:'all'})),((goldEnds[2021]/goldEnds[2020]-1)*100).toFixed(2)+'%');
+  includes(block,`2021년 · 1년 · 같은 기간 연복리 · 원화 환산 · 시작부터 연복리가 가장 높은 S&amp;P 500 기준 · NASDAQ ${NASDAQ_FIX[0].toFixed(2)}% · 금 ${gold.toFixed(2)}%`);
+  includes(benchmarkHtml(ledgerHtml(data,today.getTime(),{ledgerBench:'all'})),gold.toFixed(2)+'%');
 });
 
 test('금 월말은 페이지당 한 번 no-cache로 읽고 가짜 GLDM 자료가 오면 올해 값과 차이를 다시 그린다',async()=>{
@@ -1241,7 +1309,7 @@ test('배분의 진행 중 요청과 공유하면서 월별 손익 첫 조회는
   assert.equal(JSON.parse(page.storage.get('etf-planner-assets-ui')).ledgerBench,'both');
 });
 
-test('다른 탭에서 도착한 금 자료는 다시 그리지 않고 금 자료 실패·잘못된 형식은 상수로 조용히 비교한다',async()=>{
+test('다른 탭에서 도착한 금 자료는 다시 그리지 않고 금 자료 실패·잘못된 형식은 조용히 반영 전으로 두며 대표는 값이 있는 지수에서 고른다',async()=>{
   const data={version:1,ledger:{savedAt:'',years:fixture()}},before=JSON.stringify(data),today=new Date(2026,9,16).getTime();let deliver;
   const off=ledgerPage(data,today,null,url=>url==='data/gold-etf.json'?new Promise(resolve=>{deliver=()=>resolve({ok:true,json:async()=>goldCollected()});}):Promise.resolve({ok:false}));
   off.ctx.redrawCount=0;vm.runInContext('ui.tab="strategy";redrawIdle=()=>globalThis.redrawCount++;',off.ctx);
@@ -1252,135 +1320,129 @@ test('다른 탭에서 도착한 금 자료는 다시 그리지 않고 금 자�
       return mode==='reject'?Promise.reject(Error('가상 네트워크 실패')):Promise.resolve({ok:mode!=='http',json:async()=>({...goldCollected(),symbol:'GLD'})});
     });
     await new Promise(resolve=>setImmediate(resolve));vm.runInContext('loadGold();renderLedger();',page.ctx);
-    const cells=benchmarkCells(benchmarkHtml(page.html));includes(cells[1],goldCompound.toFixed(2)+'%');
-    includes(benchmarkCells(benchmarkHtml(page.html),'benchmark-ytd-cells')[1],'S&amp;P 500 누적');
+    const block=benchmarkHtml(page.html);includes(benchmarkCells(block)[1],'S&amp;P 500 연복리');
+    includes(block,'금: 2026년 값 반영 전','올해 금 월말이 없으면 앞달·상수로 채우지 않는다');
+    includes(benchmarkCells(block,'benchmark-ytd-cells')[1],'S&amp;P 500 누적');
     assert.equal(requests.filter(url=>url==='data/gold-etf.json').length,1,'실패해도 페이지에서 반복 요청하지 않는다');
     assert.doesNotMatch(page.html,/가상 네트워크 실패|LBMA/);
   }
   assert.equal(JSON.stringify(data),before);
 });
 
-test('지수마다 제외·반영 전 연도가 다르면 각각 지수 이름을 붙여 안내한다',()=>{
-  const years=fixture();years.at(-1).months[0].balances=[];
-  const data={version:1,ledger:{savedAt:'',years}},before=JSON.stringify(data),page=ledgerPage(data,new Date(2027,0,5).getTime(),{ledgerBench:'both'});
-  page.ctx.fakeGold=goldCollected();vm.runInContext('goldData=cleanGoldData(fakeGold);renderLedger();',page.ctx);
-  const block=benchmarkHtml(page.html);
-  assert.match(block,/S&amp;P 500: 2026년 값 반영 전/,'S&P 500은 연말 자료가 없는 상태');
-  assert.match(block,/금: 2026년은 내 연 수익률이 없어 제외/,'금은 연말 자료가 있어도 내 기록 분모가 없어 제외한 상태');
+test('지수마다 반영 전 연도가 다르면 각각 지수 이름을 붙여 안내하고 내 수익률이 없는 해는 기간에서 뺀다',()=>{
+  const data={version:1,ledger:{savedAt:'',years:fixture()}},before=JSON.stringify(data),at=new Date(2027,0,5).getTime();
+  const block=benchmarkHtml(loadIndexData(ledgerPage(data,at,{ledgerBench:'all'}),{nasdaq:null})),cells=benchmarkCells(block);
+  includes(block,'2021~2026년 · 6년');includes(block,'S&amp;P 500: 2026년 값 반영 전');includes(block,'NASDAQ: 2026년 값 반영 전');assert.doesNotMatch(block,/금: \d+년 값 반영 전/);
+  includes(cells[1],'반영 전');includes(cells[2],'반영 전');includes(cells[3],'대표');
+  includes(cells[3],(((goldEnds[2025]/goldEnds[2020]*1.12)**(1/6)-1)*100).toFixed(2)+'%');
+  const gap=fixture();gap.at(-1).months[0].balances=[];
+  const gapBlock=benchmarkHtml(loadIndexData(ledgerPage({version:1,ledger:{savedAt:'',years:gap}},at),{nasdaq:null}));
+  includes(gapBlock,'2021~2025년 · 5년');assert.doesNotMatch(gapBlock,/2026년/,'내 연 수익률이 없는 해는 지수 반영 전으로 안내하지 않는다');
   assert.equal(JSON.stringify(data),before);
 });
 
-test('수집 연도 범위가 다르면 공통 완료 연도로 내·두 지수·차이를 맞추고 올해 누적은 유지한다',()=>{
+test('수집 범위가 달라도 기록 시작부터 같은 기간으로만 계산하고 그 기간 값이 빠진 지수를 다른 기간으로 계산하지 않는다',()=>{
   const years=[...fixture(),yearOf(2027,[2,2,2])],today=new Date(2027,9,16),data={version:1,ledger:{savedAt:'',years}},before=JSON.stringify(data);
   const raw=goldCollected();raw.yearEnd.find(p=>p.year===2026).close=goldEnds[2025]*.01;
   raw.monthEnd.push({ym:'2027-03',date:'2027-03-31',close:goldEnds[2025]*.01*1.02});
-  const rawGold=goldCalc.goldComparison(years,today,goldCalc.cleanGoldData(raw)),rawSp=c.sp500Comparison(years,today);
-  assert.equal(rawGold.years,6);assert.equal(rawSp.years,5);
-  assert.ok(rawGold.gold<rawSp.sp,'개별 전체 기간의 순위는 공통 기간 순위와 다를 수 있다');
-  assert.equal(goldCalc.bestBenchmark(rawSp,rawGold),'gold','공통 2021~2025년의 순위');
-  const page=ledgerPage(data,today.getTime(),{ledgerBench:'both'});page.ctx.fakeGold=raw;
+  const page=ledgerPage(data,today.getTime(),{ledgerBench:'all'});page.ctx.fakeGold=raw;
   vm.runInContext('goldData=cleanGoldData(fakeGold);renderLedger();',page.ctx);
-  const block=benchmarkHtml(page.html),cells=benchmarkCells(block);
-  assert.equal(cells.length,4);
-  includes(cells[0],completedCompound.toFixed(2)+'%');includes(cells[1],spCompound.toFixed(2)+'%');includes(cells[3],goldCompound.toFixed(2)+'%');
-  includes(cells[1],'차이 +'+(completedCompound-spCompound).toFixed(2)+'%p');includes(cells[3],'차이 '+(completedCompound-goldCompound).toFixed(2)+'%p');
-  includes(cells[3],'연복리 높음');assert.doesNotMatch(cells[1],/연복리 높음/,'표시 수치와 높은 지수 표시가 같은 기간을 따른다');
-  assert.match(block,/2021~2025년 완료 5개 연도 · 같은 연도 연복리/);
-  assert.match(block,/S&amp;P 500 자료: 2021~2025년 완료 5개 연도/);assert.match(block,/금 자료: 2021~2026년 완료 6개 연도/);
-  assert.doesNotMatch(block,/내 연 수익률이 없어 제외/,'공통 기간 필터로 뺀 해를 개인 기록 누락으로 안내하지 않는다');
-  const current=benchmarkCells(block,'benchmark-ytd-cells');
-  includes(current[0],((1.02**3-1)*100).toFixed(2)+'%');includes(current[3],((1.02-1)*100).toFixed(2)+'%');
+  const block=benchmarkHtml(page.html),cells=benchmarkCells(block),period=6+3/12;
+  const mine=((fixtureGrowth*1.01**9*1.02**3)**(1/period)-1)*100,gold=((goldEnds[2025]/goldEnds[2020]*.01*1.02)**(1/period)-1)*100;
+  includes(block,'2021~2027년 3월 · 6.25년');assert.equal(cells.length,4);
+  includes(cells[0],mine.toFixed(2)+'%');includes(cells[1],'반영 전');includes(cells[2],'반영 전');includes(cells[3],gold.toFixed(2)+'%');includes(cells[3],'대표');
+  includes(block,'S&amp;P 500: 2026·2027년 값 반영 전');includes(block,'NASDAQ: 2026·2027년 값 반영 전');
+  const current=benchmarkCells(block,'benchmark-ytd-cells');includes(current[0],((1.02**3-1)*100).toFixed(2)+'%');includes(current[3],'2.00%');
   page.buttons.find(b=>b.dataset.ledgerBench==='best').onclick();
-  const best=benchmarkCells(benchmarkHtml(page.html));includes(best[1],'금 연복리');includes(best[1],goldCompound.toFixed(2)+'%');includes(best[2],(completedCompound-goldCompound).toFixed(2)+'%p');
+  const best=benchmarkHtml(page.html);includes(benchmarkCells(best)[1],'금 연복리');includes(best,'시작부터 연복리가 가장 높은 금 기준 · S&amp;P 500 반영 전 · NASDAQ 반영 전');
   assert.equal(JSON.stringify(data),before);
 });
 
-test('두 지수에 연간 자료가 있어도 공통 연도가 없으면 연복리 칸을 비우고 올해 누적은 표시한다',()=>{
-  const years=[yearOf(2027,[1]),yearOf(2029,[2]),yearOf(2030,[3,3])],data={version:1,ledger:{savedAt:'',years}},before=JSON.stringify(data),page=ledgerPage(data,new Date(2030,9,16).getTime(),{ledgerBench:'both'});
-  // 2027년은 S&P 500만, 2029년은 금만 연간 비율을 계산할 수 있는 가상 자료다.
+test('어느 지수도 기록 기간 전체 값이 없으면 대표를 고르지 않고 이유를 적으며 올해 누적과 맨 위 카드는 그달 높은 지수를 쓴다',()=>{
+  const years=[yearOf(2027,[1]),yearOf(2029,[2]),yearOf(2030,[3,3])],data={version:1,ledger:{savedAt:'',years}},before=JSON.stringify(data),page=ledgerPage(data,new Date(2030,9,16).getTime(),{ledgerBench:'all'});
+  // 2027년은 S&P 500만, 2029년과 올해는 금만 값을 계산할 수 있는 가상 자료다.
   page.ctx.fakeSp={schemaVersion:1,symbol:'^SP500TR',currency:'USD',yearEnd:[{year:2026,date:'2026-12-31',close:100},{year:2027,date:'2027-12-31',close:110}],monthEnd:[]};
   page.ctx.fakeGold={schemaVersion:1,symbol:'GLDM',currency:'USD',yearEnd:[{year:2028,date:'2028-12-31',close:100},{year:2029,date:'2029-12-31',close:120}],monthEnd:[{ym:'2030-02',date:'2030-02-28',close:126}]};
   vm.runInContext('sp500Data=cleanSp500Data(fakeSp);goldData=cleanGoldData(fakeGold);renderLedger();',page.ctx);
-  const block=benchmarkHtml(page.html);
-  assert.doesNotMatch(block,/class="benchmark-grid"/);includes(block,'비교할 완료 연도가 아직 없습니다');
+  let block=benchmarkHtml(page.html);const cells=benchmarkCells(block);
+  assert.equal(cells.length,4);for(const i of [1,2,3])includes(cells[i],'반영 전');assert.doesNotMatch(block,/benchmark-best/);
+  includes(block,'S&amp;P 500: 2029·2030년 값 반영 전');includes(block,'NASDAQ: 2027·2029·2030년 값 반영 전');includes(block,'금: 2027년 값 반영 전');
   includes(block,'올해 2030년 1~2월 누적');
-  const current=benchmarkCells(block,'benchmark-ytd-cells');assert.equal(current.length,4);
+  let current=benchmarkCells(block,'benchmark-ytd-cells');assert.equal(current.length,4);
   includes(current[0],((1.03**2-1)*100).toFixed(2)+'%');includes(current[3],((126/120-1)*100).toFixed(2)+'%');
+  page.buttons.find(b=>b.dataset.ledgerBench==='best').onclick();block=benchmarkHtml(page.html);
+  assert.doesNotMatch(block,/class="benchmark-grid/);includes(block,'기록 기간 전체 값이 있는 지수가 아직 없습니다.');
+  current=benchmarkCells(block,'benchmark-ytd-cells');includes(current[1],'금 누적');assert.doesNotMatch(block,/누적이 더 높은/,'값이 하나뿐이면 더 높다고 쓰지 않는다');
+  const card=topCardHtml(page.html);includes(card,'금보다');includes(card,'올해는 2월 말까지 수익률이 더 높은 지수 표시');
   assert.equal(JSON.stringify(data),before);
 });
 
 const topCardHtml=html=>html.slice(html.indexOf('<section class="card ledger-card">'),html.indexOf('</section>')+'</section>'.length);
 const fullGoldMonths=()=>({...goldCollected(),monthEnd:Array.from({length:9},(_,i)=>({ym:`2026-${String(i+1).padStart(2,'0')}`,date:`2026-${String(i+1).padStart(2,'0')}-28`,close:goldEnds[2025]*(1+(i+1)/100)}))});
 
-test('맨 위 높은 쪽은 선택한 완료 연도의 수익률로 2021년 S&P 500·2025년 금을 고르고 모르는 설정도 같은 기준이다',()=>{
+test('맨 위 카드는 지난해를 골라도 시작부터 연복리가 가장 높은 대표지수 하나와 비교하고 모르는 설정도 대표로 본다',()=>{
   const years=fixture(),data={version:1,ledger:{savedAt:'',years}},before=JSON.stringify(data),at=new Date(2026,9,16).getTime();
-  assert.equal(goldCalc.bestBenchmark(c.sp500Comparison(years,new Date(at)),goldCalc.goldComparison(years,new Date(at))),'gold','연복리 기준은 그대로 금');
+  assert.equal(goldCalc.representativeBenchmark(years,new Date(at)).key,'sp500','자료가 오기 전에는 올해 값이 있는 S&P 500');
   for(const setting of [undefined,'best','unknown'])for(const year of [2021,2025]){
-    const html=ledgerHtml(data,at,{year,ledgerBench:setting}),card=topCardHtml(html),mine=c.yearSummary(years.find(y=>y.year===year)).rate;
-    const gold=(goldEnds[year]/goldEnds[year-1]-1)*100,sp=c.SP500_TR_RETURNS[year],isGold=year===2025,key=isGold?'gold':'sp',label=isGold?'금':'S&amp;P 500',value=isGold?gold:sp,diff=mine-value;
-    assert.ok(isGold?gold>sp:sp>gold,'해당 연도에 높은 지수');
-    includes(card,`${label}보다 <em class="${diff>0?'up':'down'}">${Math.abs(diff).toFixed(2)}%p ${diff>0?'높아요':'낮아요'}</em>`);
-    includes(card,`<i class="${key}"></i>${label}<b>${value.toFixed(2)}%</b>`);assert.doesNotMatch(card,new RegExp(`class="${isGold?'sp':'gold'}(?:-dot)?"`));
-    includes(card,`내 누적 수익률과 ${label} 누적 수익률 그래프`);
-    if(isGold)includes(card,'금은 GLDM 종가');
-    assert.match(card,/그해.*수익률이 더 높은 지수 표시/);
-    assert.equal((card.match(new RegExp(`class="${key}-dot"`,'g'))||[]).length,1,'연간 값은 12월 점 하나');assert.doesNotMatch(card,new RegExp(`<path[^>]*class="${key}"`));
-    assert.equal((card.match(/<circle /g)||[]).length,2,'지수 연간 점과 내 누적 끝만 표시');
-    includes(benchmarkHtml(html),'연복리가 더 높은 금 표시');assert.doesNotMatch(html,/LBMA/);
-    const both=topCardHtml(ledgerHtml(data,at,{year,ledgerBench:'both'}));
+    const html=ledgerHtml(data,at,{year,ledgerBench:setting}),card=topCardHtml(html),mine=c.yearSummary(years.find(y=>y.year===year)).rate,sp=c.SP500_TR_RETURNS[year],diff=mine-sp;
+    if(year===2025)assert.ok((goldEnds[2025]/goldEnds[2024]-1)*100>sp,'그해만 보면 금이 높아도 대표는 바꾸지 않는다');
+    includes(card,`S&amp;P 500보다 <em class="${diff>0?'up':'down'}">${Math.abs(diff).toFixed(2)}%p ${diff>0?'높아요':'낮아요'}</em>`);
+    includes(card,`<i class="sp"></i>S&amp;P 500<b>${sp.toFixed(2)}%</b>`);assert.doesNotMatch(card,/class="(?:gold|nasdaq)(?:-dot)?"/);
+    includes(card,'시작부터 연복리가 가장 높은 대표지수 표시');assert.doesNotMatch(card,/수익률이 더 높은 지수 표시/);
+    assert.equal((card.match(/class="sp-dot"/g)||[]).length,1,'연간 값은 12월 점 하나');assert.equal((card.match(/<circle /g)||[]).length,2,'지수 연간 점과 내 누적 끝만 표시');
+    assert.doesNotMatch(html,/LBMA/);
+    const both=topCardHtml(ledgerHtml(data,at,{year,ledgerBench:'all'}));
     assert.equal((both.match(/class="sp-dot"/g)||[]).length,1);assert.equal((both.match(/class="gold-dot"/g)||[]).length,1);
     assert.equal((both.match(/<circle /g)||[]).length,4,'연간 값만 있는 모두는 지수 세 점과 내 누적 끝');
-    assert.doesNotMatch(both,/<path[^>]*class="(?:sp|gold)"/,'월말 경로가 없는 두 지수는 점만 표시');
-    assert.equal(both.match(/<h2[^>]*>([\s\S]*?)<\/h2>/)[1],card.match(/<h2[^>]*>([\s\S]*?)<\/h2>/)[1],'두 모드 모두 선택한 해의 높은 지수로 제목');
+    assert.equal(h2(both),h2(card),'두 모드 모두 대표지수로 제목');
   }
   assert.equal(JSON.stringify(data),before);
 });
 
-test('맨 위 둘 다는 두 지수 선·범례를 표시하고 제목은 그 기간의 높은 S&P 500 기준이며 금액에는 지수가 없다',()=>{
+test('맨 위 모두는 세 지수 선·범례를 표시하고 제목은 대표지수(금) 기준이며 금액에는 지수가 없다',()=>{
   const data={version:1,ledger:{savedAt:'',years:fixture()}},raw=fullGoldMonths(),sp=collected(),at=new Date(2026,9,16).getTime();
   // S&P 500도 1월부터 있어야 점선 경로를 그리는 기존 규칙을 확인할 수 있다.
   sp.monthEnd=raw.monthEnd.map((p,i)=>({...p,close:100*(1+(i+1)/200)}));sp.yearEnd=[{year:2025,date:'2025-12-31',close:100}];
+  assert.equal(goldCalc.representativeBenchmark(data.ledger.years,new Date(at),[goldCalc.cleanSp500Data(sp),null,goldCalc.cleanGoldData(raw)]).key,'gold');
   const snapshot=JSON.stringify({data,raw,sp}),page=ledgerPage(data,at);
   page.ctx.fakeGold=raw;page.ctx.fakeSp=sp;vm.runInContext('goldData=cleanGoldData(fakeGold);sp500Data=cleanSp500Data(fakeSp);renderLedger();',page.ctx);
-  const best=topCardHtml(page.html),gold=(raw.monthEnd.at(-1).close/goldEnds[2025]-1)*100,rate=(1.01**9-1)*100,spRate=c.SP500_TR_YTD['2026-09'];
-  assert.ok(spRate>gold);assert.match(best,/<path[^>]*class="sp"/);assert.match(best,/class="sp-dot"/);assert.doesNotMatch(best,/class="gold"|class="gold-dot"/);
-  includes(best,`S&amp;P 500보다 <em class="down">${(spRate-rate).toFixed(2)}%p 낮아요</em>`);includes(best,`<i class="sp"></i>S&amp;P 500<b>${spRate.toFixed(2)}%</b>`);
-  assert.match(best,/올해.*9월 말까지.*수익률이 더 높은 지수 표시/);
+  const best=topCardHtml(page.html),gold=(raw.monthEnd.at(-1).close/goldEnds[2025]-1)*100,rate=(1.01**9-1)*100;
+  assert.match(best,/<path[^>]*class="gold"/);assert.doesNotMatch(best,/class="sp(?:-dot)?"/);
+  includes(best,`금보다 <em class="up">${(rate-gold).toFixed(2)}%p 높아요</em>`);includes(best,`<i class="gold"></i>금<b>${gold.toFixed(2)}%</b>`);
+  includes(best,'시작부터 연복리가 가장 높은 대표지수 표시');
   page.buttons.find(b=>b.dataset.ledgerBench==='all').onclick();
   const both=topCardHtml(page.html);
   assert.match(both,/<path[^>]*class="sp"/);assert.match(both,/<path[^>]*class="gold"/);
-  assert.match(both,/<i class="sp"><\/i>S&amp;P 500/);assert.match(both,/<i class="gold"><\/i>금/);
-  assert.equal(both.match(/<h2[^>]*>([\s\S]*?)<\/h2>/)[1],best.match(/<h2[^>]*>([\s\S]*?)<\/h2>/)[1],'모드 전환으로 제목의 비교 지수는 바뀌지 않는다');
-  assert.match(both,/내 누적 수익률과.*S&amp;P 500.*금.*누적 수익률 그래프/);includes(both,'금은 GLDM 종가');
-  assert.equal((both.match(/<circle /g)||[]).length,3,'월별 경로 둘과 내 누적 끝 세 점');
+  assert.match(both,/<i class="sp"><\/i>S&amp;P 500/);assert.match(both,/<i class="nasdaq"><\/i>NASDAQ/);assert.match(both,/<i class="gold"><\/i>금/);
+  assert.equal(h2(both),h2(best),'모드 전환으로 제목의 비교 지수는 바뀌지 않는다');
+  includes(both,'금은 GLDM 종가');assert.doesNotMatch(both,/대표지수 표시/,'모두 보기에는 대표 안내를 붙이지 않는다');
   vm.runInContext('setUi({ledgerChart:"won"});renderLedger();',page.ctx);
-  const won=topCardHtml(page.html);assert.doesNotMatch(won,/class="(?:sp|gold)(?:-dot)?"|S&amp;P 500|GLDM|금 누적/);assert.equal((won.match(/<circle /g)||[]).length,1,'금액 그래프는 내 누적 끝만 표시');
+  const won=topCardHtml(page.html);assert.doesNotMatch(won,/class="(?:sp|gold|nasdaq)(?:-dot)?"|S&amp;P 500|GLDM|금 누적/);assert.equal((won.match(/<circle /g)||[]).length,1,'금액 그래프는 내 누적 끝만 표시');
   assert.match(won,/aria-label="월 손익 누적 그래프"/);assert.doesNotMatch(page.html,/LBMA/);
   assert.equal(JSON.stringify({data,raw,sp}),snapshot,'모드 변경·조회로 기록과 시세 자료를 바꾸지 않는다');
 });
 
-test('금의 해당 월말이 없으면 S&P 500을 고르고 앞달 금 값으로 대체하지 않으며 두 값 모두 없을 때만 연복리 기준을 쓴다',()=>{
+test('대표지수의 그달 월말 값이 없으면 맨 위 카드는 다른 지수로 바꾸지 않고 반영 전으로 둔다',()=>{
   const data={version:1,ledger:{savedAt:'',years:fixture()}},before=JSON.stringify(data),at=new Date(2026,9,16).getTime(),page=ledgerPage(data,at),spRate=c.SP500_TR_YTD['2026-09'],mine=(1.01**9-1)*100;
-  const title=`S&amp;P 500보다 <em class="down">${(spRate-mine).toFixed(2)}%p 낮아요</em>`;
   let card=topCardHtml(page.html);
-  includes(card,'<i class="sp"></i>S&amp;P 500<b>'+spRate.toFixed(2)+'%</b>');includes(card,title);assert.doesNotMatch(card,/class="gold"|class="gold-dot"/);
+  includes(card,'<i class="sp"></i>S&amp;P 500<b>'+spRate.toFixed(2)+'%</b>');includes(card,`S&amp;P 500보다 <em class="down">${(spRate-mine).toFixed(2)}%p 낮아요</em>`);assert.doesNotMatch(card,/class="gold(?:-dot)?"/);
   const sparse=goldCollected();sparse.monthEnd=sparse.monthEnd.filter(p=>p.ym!=='2026-09');page.ctx.fakeGold=sparse;
   vm.runInContext('goldData=cleanGoldData(fakeGold);renderLedger();',page.ctx);card=topCardHtml(page.html);
-  includes(card,title);assert.doesNotMatch(card,/class="gold-dot"|금보다/,'앞달 금 관측값이 있어도 그달 비교 대상은 S&P 500');
-  page.buttons.find(b=>b.dataset.ledgerBench==='all').onclick();card=topCardHtml(page.html);
-  includes(card,'<i class="sp"></i>S&amp;P 500<b>'+spRate.toFixed(2)+'%</b>');includes(card,'<i class="gold"></i>금<b>반영 전</b>');includes(card,title);
-  assert.equal((card.match(/class="gold-dot"/g)||[]).length,1,'둘 다는 앞달 금 관측점도 남기고 범례는 반영 전');
-  const noValues=ledgerHtml({...data,ledger:{...data.ledger,years:fixture().map(y=>y.year===2026?yearOf(2026,Array(10).fill(1)):y)}},new Date(2026,10,3).getTime());
-  const fallback=topCardHtml(noValues);includes(fallback,'<i class="gold"></i>금<b>반영 전</b>');includes(fallback,`내 누적 <em class="up">${((1.01**10-1)*100).toFixed(2)}%</em>`);assert.doesNotMatch(fallback,/보다/);
+  includes(benchmarkHtml(page.html),'올해는 지수 월말 값이 있는 8월까지','대표는 8월 말까지 같은 기간으로 금');
+  includes(card,'<i class="gold"></i>금<b>반영 전</b>');includes(card,`내 누적 <em class="up">${mine.toFixed(2)}%</em>`);
+  assert.doesNotMatch(card,/보다|class="sp(?:-dot)?"/,'9월 말 금이 없어도 S&P 500으로 바꾸거나 앞달 금으로 채우지 않는다');
+  page.buttons.find(b=>b.dataset.ledgerBench==='all').onclick();const all=topCardHtml(page.html);
+  includes(all,'<i class="sp"></i>S&amp;P 500<b>'+spRate.toFixed(2)+'%</b>');includes(all,'<i class="gold"></i>금<b>반영 전</b>');assert.equal(h2(all),h2(card));
+  const later=topCardHtml(ledgerHtml({...data,ledger:{...data.ledger,years:fixture().map(y=>y.year===2026?yearOf(2026,Array(10).fill(1)):y)}},new Date(2026,10,3).getTime()));
+  includes(later,'<i class="sp"></i>S&amp;P 500<b>반영 전</b>');includes(later,`내 누적 <em class="up">${((1.01**10-1)*100).toFixed(2)}%</em>`);assert.doesNotMatch(later,/보다/);
   assert.equal(JSON.stringify(data),before);
 });
 
-test('완료 연도 비교에서 S&P 500이 높은 경우 맨 위 높은 쪽도 S&P 500 하나만 표시한다',()=>{
+test('지난해 한 해만 있을 때 맨 위 카드도 대표지수 S&P 500 하나만 표시한다',()=>{
   const years=[yearOf(2021,Array(12).fill(2))],data={version:1,ledger:{savedAt:'',years}},before=JSON.stringify(data),at=new Date(2026,9,16).getTime();
-  assert.equal(goldCalc.bestBenchmark(c.sp500Comparison(years,new Date(at)),goldCalc.goldComparison(years,new Date(at))),'sp500');
   const html=ledgerHtml(data,at),card=topCardHtml(html),rate=(1.02**12-1)*100;
   includes(card,`S&amp;P 500보다 <em class="down">${(SP[0]-rate).toFixed(2)}%p 낮아요</em>`);includes(card,`<i class="sp"></i>S&amp;P 500<b>${SP[0].toFixed(2)}%</b>`);
-  assert.match(card,/class="sp-dot"/);assert.doesNotMatch(card,/class="gold"|class="gold-dot"|GLDM/);includes(benchmarkHtml(html),'연복리가 더 높은 S&amp;P 500 표시');
+  assert.match(card,/class="sp-dot"/);assert.doesNotMatch(card,/class="gold"|class="gold-dot"|GLDM/);includes(benchmarkHtml(html),'시작부터 연복리가 가장 높은 S&amp;P 500 기준');
   assert.equal(JSON.stringify(data),before);
 });
 
@@ -1822,6 +1884,19 @@ test('연초 누적 우선·동점 S&P 500·한쪽만·월간 결측 대체와 �
   assert.equal(daily.allocBenchmarkComparison(null,gold,null,"2027-12").diff,null);
   assert.equal(daily.allocBenchmarkComparison(null,null,0,"2027-12"),null);
 });
+test('자산 배분 비교에 대표지수를 넘기면 그 지수만 쓰고 이번 달 값이 없으면 다른 지수로 바꾸지 않는다',()=>{
+  const sp=daily.cleanSp500Data(dailyRaw('^SP500TR',{date:'2027-12-10',close:111.1}));
+  sp.monthEnd={'2027-11':{date:'2027-11-30',close:105}};
+  const gold={...sp,latest:{date:'2027-12-09',close:121.2},monthEnd:{'2027-11':{date:'2027-11-30',close:121}}};
+  const fixedTo=(id,g=gold)=>dailyRawApi.allocBenchmarkComparison(sp,g,3,'2027-12',null,flatKrw,id);
+  assert.equal(daily.allocBenchmarkComparison(sp,gold,3,'2027-12').key,'gold','대표가 없으면 올해 누적이 높은 지수');
+  const pinned=fixedTo('sp500');assert.equal(pinned.key,'sp500');closeTo(pinned.monthly,(111.1/105-1)*100);closeTo(pinned.diff,3-(111.1/105-1)*100);
+  assert.equal(fixedTo('gold').key,'gold');
+  assert.equal(fixedTo('gold',{...gold,monthEnd:{}}),null,'대표의 그달 값이 없으면 반영 전');
+  assert.equal(fixedTo('nasdaq'),null,'대표 자료가 없으면 다른 지수로 대체하지 않는다');
+  assert.equal(fixedTo('unknown').key,'gold','모르는 값은 대표가 없는 것으로 본다');
+});
+
 test('지수 막대는 같은 부호·서로 다른 부호·동일·결측을 구분한다',()=>{
   const {allocBenchmarkSegments:bar}=daily;
   assert.deepEqual(bar(3,5).segments.map(x=>x.kind),['gain','behind']);
@@ -1911,9 +1986,6 @@ test('세 지수 동점 순서: S&P 500, NASDAQ, 금',()=>{
   assert.equal(periodBenchmark(10,10,'gold',10),'sp500');
   assert.equal(periodBenchmark(null,10,'sp500',10),'nasdaq');
   assert.equal(periodBenchmark(9,10,'sp500',11),'nasdaq');
-  const sp={rows:[{year:2025,sp:10}]},gold={rows:[{year:2025,gold:10}]},nasdaq={rows:[{year:2025,nasdaq:10}]};
-  assert.equal(goldCalc.bestBenchmark(sp,gold,nasdaq),'sp500');
-  assert.equal(goldCalc.bestBenchmark(null,gold,nasdaq),'nasdaq');
 });
 
 test('NASDAQ은 Total Return·USD·정상 날짜만 받으며 환율 자료의 최신 점과 일별 종가는 일치해야 한다',()=>{

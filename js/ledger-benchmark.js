@@ -1,4 +1,4 @@
-// 월별 손익 맨 위 누적 그래프와 ‘연도별 요약’의 S&P 500·NASDAQ·금 원화 수익률 비교 계산. 내 연 수익률은 assets-calc.js yearSummary가 기준이다.
+// 월별 손익 맨 위 누적 그래프와 ‘연도별 요약’의 S&P 500·NASDAQ·금 원화 수익률 비교, 세 화면이 함께 쓰는 대표지수(representativeBenchmark) 계산. 내 연 수익률은 assets-calc.js yearSummary가 기준이다.
 // 화면 없이 계산한다(tests/ledger-benchmark.test.cjs). 공개 자료 수집 collect-sp500.cjs·collect-gold.cjs·collect-nasdaq.cjs는 검증에 해당 지수·금 상수만 읽는다.
 // 개인 기록은 읽기만 하며 저장·변경하지 않는다. 시세 수집(비공개 저장소)은 이 파일을 읽지 않는다.
 
@@ -189,18 +189,70 @@ function nasdaqComparison(years,today=new Date(),data=null,fx=null){
 function goldComparison(years,today=new Date(),data=null,fx=null){
   return ledgerBenchmarkComparison(years,today,data,BENCHMARKS[2],fx);
 }
-// 지수에 공통인 완료 연도만 비교한다. 동점은 S&P 500 → NASDAQ → 금 순서.
-// 공통 연도가 없으면 서로 다른 기간을 비교하지 않고 자료가 있는 첫 지수를 쓴다.
-function bestBenchmark(spCmp,goldCmp,nasdaqCmp){
-  const active=BENCHMARKS.map((b,i)=>({...b,rows:[spCmp,nasdaqCmp,goldCmp][i]?.rows??[]})).filter(b=>b.rows.length);
-  if(!active.length)return "sp500";
-  const common=active[0].rows.map(r=>Number(r.year)).filter(year=>active.every(b=>b.rows.some(r=>Number(r.year)===year)));
-  if(!common.length)return active[0].id;
-  const scores=active.map(b=>{
-    const rates=common.map(year=>b.rows.find(r=>Number(r.year)===year)[b.key]);
-    return rates.every(r=>Number.isFinite(r)&&1+r/100>0)?(rates.reduce((g,r)=>g*(1+r/100),1)**(1/rates.length)-1)*100:null;
+// 그해 1월부터 m월 말까지 내 누적 수익률(%): 실현손익·월별 선물옵션을 기록한 m월 이하 달의 (1+손익÷그달 총자산)을 곱한다(yearSummary와 같은 인수).
+// 기록한 달이 없으면 0, 총자산이 0 이하인 기록 달이나 0 이하 인수가 있으면 null. 달을 모르는 연 합계(year.futures)는 넣지 않는다.
+function ledgerRateThrough(year,month){
+  let g=1;
+  for(const [m,record] of ledgerMonths(year)){
+    if(m>month)continue;
+    const p=monthPnl(record), f=finite(record.futures);
+    if(p===null&&f===null)continue;
+    const total=monthTotals(year,record).total, factor=total>0?1+((p||0)+(f||0))/total:null;
+    if(!(factor>0))return null;
+    g*=factor;
+  }
+  return (g-1)*100;
+}
+
+// 대표지수 비교: 기록을 시작한 해부터 지금까지 같은 기간의 내 연복리와 세 지수(S&P 500·NASDAQ·금 GLDM, 원화 환산) 연복리를 구하고,
+// 그 기간 연복리가 가장 높은 지수 하나를 대표로 고른다. 세 화면(연도별 요약·맨 위 카드·자산 배분 칩)이 이 대표를 함께 쓴다. 기록은 읽기만 한다.
+// rows: compoundYearReturn과 같이 yearSummary.rate가 있는 해. 지난해까지는 그해 지수 연간 값(전년 말 → 그해 말), 해마다 1년.
+//   올해(today 연도 이상)는 실현손익·월별 선물옵션을 기록한 마지막 달까지 중 지수 월말 값이 가장 많이 있는 가장 늦은 달 month로 맞추고 month/12년으로 센다.
+//   그달이 마지막 기록 달보다 앞이면 내 값도 그달 말까지(ledgerRateThrough)로 줄인다. 단, 달을 모르는 연 합계가 있는 해는 줄이지 않고 마지막 기록 달로 둔다.
+//   세 지수 값이 모두 없는 해는 비교에서 빼고 skipped에 넣는다(예: 지수 자료가 없는 2020년 이전, 올해 월말 값이 하나도 없을 때).
+// 연복리 = ((∏(1+r/100))^(1/period) − 1) × 100. 올해 한 해만 있으면 partial=true, 연환산하지 않는다. 0 이하 인수가 있으면 그 값은 null.
+// 지수 값이 빠진 해가 하나라도 있으면 그 지수의 기간 연복리는 null이고 pending[key]에 그 해를 적는다(다른 지수로 대체하지 않는다).
+// key는 기간 연복리가 가장 높은 지수 id(동점은 S&P 500 → NASDAQ → 금), 모두 null이면 null. diff[key] = 내 연복리 − 지수 연복리(%p, 반올림 전).
+// sources는 BENCHMARKS 순서 [S&P 500, NASDAQ, 금] 수집 자료, fx는 원·달러 일별 자료다.
+function representativeBenchmark(years, today=new Date(), sources=[], fx=null){
+  const thisYear=today.getFullYear(), rows=[], skipped=[];
+  const list=(Array.isArray(years)?years:[]).filter(y=>y&&typeof y==="object").slice().sort((a,b)=>Number(a.year)-Number(b.year));
+  const valuesAt=(year,month)=>BENCHMARKS.map((b,i)=>benchmarkKrwPeriod(b,year,month,sources[i],fx));
+  for(const y of list){
+    const s=yearSummary(y), year=Number(y.year);
+    if(s.rate===null||!Number.isInteger(year))continue;
+    if(year<thisYear){
+      const values=valuesAt(year,null);
+      if(values.every(v=>v===null))skipped.push(year);
+      else rows.push({year,mine:s.rate,month:null,last:null,period:1,values});
+      continue;
+    }
+    const last=ledgerLastRecordedMonth(y);
+    if(!last)continue;
+    let pick=null;
+    for(let m=last;m>=1;m--){
+      const values=valuesAt(year,m), count=values.filter(v=>v!==null).length;
+      if(count&&(!pick||count>pick.count))pick={month:m,values,count};
+    }
+    if(pick&&pick.month<last&&s.futuresYear!==null)pick={month:last,values:valuesAt(year,last)};
+    const mine=pick&&pick.month<last?ledgerRateThrough(y,pick.month):s.rate;
+    if(!pick||!pick.values.some(v=>v!==null)||mine===null){skipped.push(year);continue;}
+    rows.push({year,mine,month:pick.month,last,period:pick.month/12,values:pick.values});
+  }
+  const period=rows.reduce((sum,r)=>sum+r.period,0), partial=rows.length===1&&rows[0].month!==null;
+  const compound=rates=>rows.length&&rates.every(r=>Number.isFinite(r)&&1+r/100>0)
+    ?(partial?rates[0]:(rates.reduce((g,r)=>g*(1+r/100),1)**(1/period)-1)*100):null;
+  const mine=compound(rows.map(r=>r.mine)), out={rows:rows.map(r=>({...r,values:[...r.values]})),years:rows.length,period,partial,
+    from:rows[0]?.year??null,to:rows[rows.length-1]?.year??null,month:rows[rows.length-1]?.month??null,last:rows[rows.length-1]?.last??null,
+    mine,skipped,pending:{},diff:{},key:null};
+  BENCHMARKS.forEach((b,i)=>{
+    out.pending[b.key]=rows.filter(r=>r.values[i]===null).map(r=>r.year);
+    const value=out.pending[b.key].length?null:compound(rows.map(r=>r.values[i]));
+    out[b.key]=value;out.diff[b.key]=mine!==null&&value!==null?mine-value:null;
   });
-  return periodBenchmark(scores[active.findIndex(b=>b.id==="sp500")],scores[active.findIndex(b=>b.id==="gold")],active[0].id,scores[active.findIndex(b=>b.id==="nasdaq")]);
+  const [sp,nasdaq,gold]=BENCHMARKS.map(b=>out[b.key]);
+  out.key=[sp,nasdaq,gold].some(Number.isFinite)?periodBenchmark(sp,gold,"sp500",nasdaq):null;
+  return out;
 }
 // 같은 기간의 유한 수익률 중 높은 쪽. 동점은 S&P 500 → NASDAQ → 금; 모두 없을 때만 fallback.
 function periodBenchmark(spValue,goldValue,fallback="sp500",nasdaqValue=null){
@@ -220,12 +272,15 @@ function benchmarkDailyReturns(data,key,fx=null){
   const rate=start=>benchmarkKrwReturn(start?.close>0?sp500Ratio(latest,start):null,start?.date,latest.date,fx,true);
   return {monthly:rate(monthStart),ytd:rate(yearStart),date:latest.date};
 }
-// 현재 월의 원화 수익률만 비교하고 연초 누적 높은 쪽을 우선한다. 월간 값이 없으면 비교 가능한 다른 지수를 쓴다.
-function allocBenchmarkComparison(spData,goldData,mine,month,nasdaqData=null,fx=null){
+// 현재 월의 원화 수익률만 비교한다. fixed(대표지수 id, representativeBenchmark의 key)가 있으면 그 지수만 쓰고,
+// 그 지수의 이번 달 값이 없으면 다른 지수로 바꾸지 않고 null이다. fixed가 없을 때(월별 손익 기록으로 대표지수를 정할 수 없을 때)만
+// 연초 누적 높은 쪽을 우선하고, 월간 값이 없으면 비교 가능한 다른 지수를 쓴다.
+function allocBenchmarkComparison(spData,goldData,mine,month,nasdaqData=null,fx=null,fixed=null){
   const sources=[spData,nasdaqData,goldData];
   const values=BENCHMARKS.map((b,i)=>({...b,...benchmarkDailyReturns(sources[i]?.latest?.date.slice(0,7)===month?sources[i]:null,b.id,fx)}));
   const [sp,nasdaq,gold]=values, leader=periodBenchmark(sp.ytd,gold.ytd,"sp500",nasdaq.ytd);
-  const possible=values.filter(b=>b.monthly!==null);
+  const fixedDef=BENCHMARKS.find(b=>b.id===fixed);
+  const possible=values.filter(b=>b.monthly!==null&&(!fixedDef||b.id===fixedDef.id));
   if(!possible.length)return null;
   const score=id=>possible.find(b=>b.id===id)?.ytd;
   const key=periodBenchmark(score("sp500"),score("gold"),possible[0].id,score("nasdaq"));
@@ -286,4 +341,4 @@ function ledgerChartData(year,today=new Date(),data=null,goldData=null,nasdaqDat
   });
   return out;
 }
-if(typeof module!=="undefined"&&module.exports)module.exports={SP500_TR_RETURNS,SP500_TR_YTD,SP500_COMPARE_FROM,cleanSp500Data,GOLD_LBMA_YEAR_END,GOLD_ETF_YEAR_END,cleanGoldData,NASDAQ_TR_RETURNS,cleanNasdaqData,cleanUsdKrwData,benchmarkKrwReturn,periodBenchmark,benchmarkDailyReturns,allocBenchmarkComparison,allocBenchmarkSegments};
+if(typeof module!=="undefined"&&module.exports)module.exports={SP500_TR_RETURNS,SP500_TR_YTD,SP500_COMPARE_FROM,cleanSp500Data,GOLD_LBMA_YEAR_END,GOLD_ETF_YEAR_END,cleanGoldData,NASDAQ_TR_RETURNS,cleanNasdaqData,cleanUsdKrwData,benchmarkKrwReturn,periodBenchmark,representativeBenchmark,benchmarkDailyReturns,allocBenchmarkComparison,allocBenchmarkSegments};
