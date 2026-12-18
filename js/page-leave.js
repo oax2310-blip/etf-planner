@@ -35,8 +35,8 @@ const pageLeave = (()=>{
   const dirty=()=>handlers.some(h=>(h.dirty||h.pending)?.());
   const remoteSyncing=()=>handlers.some(h=>h.syncing?.());
   const syncing=()=>localSaves>0||remoteSyncing();
-  const modalWaitKind=()=>localSaves>0||closeRequest&&handlers.some(h=>h.localPending?.())?"local":!offline&&
-    (remoteSyncing()||closeRequest&&handlers.some(h=>h.settling?.()))?"remote":null;
+  const remoteWait=()=>!offline&&(remoteSyncing()||closeRequest&&handlers.some(h=>h.settling?.()));
+  const modalWaitKind=()=>localSaves>0||closeRequest&&handlers.some(h=>h.localPending?.())?"local":remoteWait()?"remote":null;
   // Web Lock 취득을 기다리는 동안에는 성공·실패 어느 쪽도 확정되지 않았다.
   // 동기 반환의 계약을 그대로 두고, 실제 비동기 기기 쓰기만 대기 수에 포함한다.
   function trackLocalSave(result){
@@ -103,11 +103,11 @@ const pageLeave = (()=>{
     if(closeRequest||guard?.kind==="failed"||modalWaitKind()){
       const dialog=event.target.closest?.("dialog[open]");
       if(dialog){
-        const control=event.target.closest?.(closeControls);
+        const backdrop=event.target===dialog,control=event.target.closest?.(closeControls);
         const replay=control&&!control.disabled?()=>{
           if(control.closest("dialog[open]")===dialog&&!control.disabled)control.click();
-        }:event.target===dialog?backdropReplay(event,dialog):null;
-        if(replay&&blockClose(event,dialog,replay))return;
+        }:backdrop?backdropReplay(event,dialog):null;
+        if((replay||backdrop)&&blockClose(event,dialog,replay,backdrop))return;
         // 선택·불러오기 버튼은 값을 직접 바꾸어도 input/change를 내지 않는다.
         if(!replay&&event.target.closest?.("button, input, select, textarea, summary, a[href], [role=button]")&&
           !event.target.closest?.(".page-leave-modal-close"))cancelForEdit(event);
@@ -219,9 +219,9 @@ const pageLeave = (()=>{
     g.delay=setTimeout(()=>expire(g),8000);
     return g;
   }
-  // 초안은 잠금이 풀릴 때 비교한다. 대기 중인 기기 쓰기 자체를 실패로 기록하지 않는다.
-  function closeFailure(includeDraft=false){
-    if(handlers.some(h=>h.closeFailure?.()==="local"||includeDraft&&h.unpersisted?.()))return "local";
+  // 재시도 시작 시 남아 있는 옛 오류나 저장 중인 초안이 아니라, 대기가 끝난 뒤의 상태를 본다.
+  function closeFailure(){
+    if(handlers.some(h=>h.closeFailure?.()==="local"||h.unpersisted?.()))return "local";
     return handlers.some(h=>h.closeFailure?.()==="remote")?"remote":null;
   }
   function finishCloseRequest(){
@@ -230,7 +230,7 @@ const pageLeave = (()=>{
     if(!request||modalWaitKind())return;
     closeRequest=null;
     if(!request.dialog.open||topDialog()!==request.dialog)return;
-    const failure=request.failure||closeFailure(true);
+    const failure=request.failure||closeFailure();
     clearGuard();
     if(failure){
       const g=activate(request.dialog,"failed");
@@ -244,13 +244,10 @@ const pageLeave = (()=>{
   }
   function notifySyncState(){
     const top=topDialog();
-    if(closeRequest){
-      if(top!==closeRequest.dialog)closeRequest=null;
-      else closeRequest.failure ||= closeFailure();
-    }
+    if(closeRequest&&top!==closeRequest.dialog)closeRequest=null;
     const kind=modalWaitKind();
     if(kind!==waitKind){waitKind=kind;expiredDialogs=new WeakSet();}
-    if(closeRequest&&kind==="remote")closeRequest.remote=true;
+    if(closeRequest&&remoteWait())closeRequest.remote=true;
     // 저장 완료 콜백에서 예약을 잡고 화면을 갱신할 기회를 준 뒤 실제 창과 상태를 다시 읽는다.
     if(closeRequest&&!kind&&!closeCheckQueued){closeCheckQueued=true;queueMicrotask(finishCloseRequest);}
     if(guard?.kind==="failed"&&!kind&&guard.dialog===top)return;
@@ -266,20 +263,25 @@ const pageLeave = (()=>{
     const g=guard;
     g.notice.hidden=false;
     if(g.expired)return; // 늦었다는 안내와 명시적 닫기 버튼을 유지한다.
-    g.message.textContent=g.kind==="local"?"이 기기에 저장 중… 완료되면 자동으로 닫힙니다.":"동기화 중… 완료되면 자동으로 닫힙니다.";
+    const status=g.kind==="local"?"이 기기에 저장 중…":"동기화 중…";
+    g.message.textContent=status+(closeRequest?.dialog===g.dialog?" 완료되면 자동으로 닫힙니다.":" 완료되면 닫을 수 있습니다.");
     if(count)g.attempts++;
     if(g.attempts>1||g.forceReady)showForce(g);
   }
-  function blockClose(event,dialog,replay){
+  function blockClose(event,dialog,replay,backdrop=false){
     notifySyncState();
+    // 배경 터치는 앞선 버튼/취소 요청을 덮지 않는다. 닫지 않는 배경은 실패 안내도 지우지 않는다.
+    const remember=replay&&(!backdrop||!closeRequest||closeRequest.backdrop);
     if(!guard||guard.dialog!==dialog||guard.kind==="failed"||guard.kind==="remote"&&guard.expired){
-      if(closeRequest?.dialog===dialog)closeRequest=null;
-      if(guard?.dialog===dialog&&guard.kind==="failed")clearGuard();
+      if(remember&&closeRequest?.dialog===dialog)closeRequest=null;
+      if(replay&&guard?.dialog===dialog&&guard.kind==="failed")clearGuard();
       return false;
     }
     event.preventDefault();event.stopImmediatePropagation?.();
-    if(replay)closeRequest={dialog,replay,failure:closeRequest?.failure||closeFailure(),
-      remote:guard.kind==="remote"||closeRequest?.remote};
+    if(remember)closeRequest={dialog,replay,backdrop,failure:closeRequest?.failure||null,
+      remote:closeRequest?.remote};
+    // 로컬이 대표 안내인 동안에도 진행 중인 원격 작업은 따로 기억한다.
+    if(remember&&remoteWait())closeRequest.remote=true;
     closeAttempt();
     return true;
   }
@@ -289,7 +291,12 @@ const pageLeave = (()=>{
     if(dialog.dispatchEvent(new Event("cancel",{cancelable:true}))&&dialog.open)dialog.close();
   }
   function backdropReplay(event,dialog){
-    const {clientX,clientY}=event; // 안쪽 여백을 포함한 닫기 판정은 각 창의 원래 핸들러가 맡는다.
+    const {clientX,clientY}=event,mode=dialog.getAttribute("data-page-leave-backdrop");
+    // 시나리오는 창 자신의 클릭을, 할부는 테두리 밖 클릭만 닫기로 받는다. 나머지 창은 배경으로 닫히지 않는다.
+    if(mode==="outside"){
+      const r=dialog.getBoundingClientRect();
+      if(clientX>=r.left&&clientX<=r.right&&clientY>=r.top&&clientY<=r.bottom)return null;
+    }else if(mode!=="self")return null;
     return ()=>dialog.dispatchEvent(new MouseEvent("click",{bubbles:true,cancelable:true,clientX,clientY,button:0}));
   }
   addEventListener("offline",()=>{

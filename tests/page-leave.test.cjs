@@ -815,7 +815,11 @@ for(const path of ['control','escape','cancel','cancel fallback','cancel rejecte
   test('저장 뒤 원래 닫기 경로를 한 번 실행: '+path,async()=>{
     const h=page();let syncing=true,calls=0;
     h.leave.register({syncing:()=>syncing});
-    const {dlg,button,notice}=guarded(h);
+    const {dlg,button,notice}=guarded(h,['backdrop','dialog padding'].includes(path)?'savesDialog':'planDialog');
+    if(dlg.id==='savesDialog'){
+      const markup=fs.readFileSync(require('node:path').join(__dirname,'../valuation.html'),'utf8');
+      dlg.setAttribute('data-page-leave-backdrop',markup.match(/<dialog[^>]*data-page-leave-backdrop="(\w+)"[^>]*id="savesDialog"/)?.[1]);
+    }
     button.addEventListener('click',()=>{calls++;dlg.close();});
     dlg.addEventListener('cancel',e=>{calls++;if(path==='cancel rejected')e.preventDefault();});
     dlg.addEventListener('click',e=>{assert.equal(e.clientX,path==='dialog padding'?100:23);calls++;dlg.close();});
@@ -906,5 +910,75 @@ for(const ok of [true,false]){
     assert.equal(g.dlg.open,!ok);
     assert.equal(doc.installments.price,12);
     if(!ok)assert.match(g.notice().children[0].textContent,/저장을 완료하지 못했습니다/);
+  });
+}
+
+for(const trigger of ['button','Escape']){
+  test('배경 클릭은 먼저 들어온 '+trigger+' 닫기 요청을 덮지 않는다',async()=>{
+    for(const marked of [false,true]){
+      const h=page();let busy=true,explicit=0,background=0;
+      h.leave.register({syncing:()=>busy});
+      const {dlg,button}=guarded(h,marked?'savesDialog':'alertsDialog');
+      if(marked)dlg.setAttribute('data-page-leave-backdrop','self');
+      dlg.addEventListener('click',e=>{if(e.target===dlg){background++;if(marked)dlg.close();}});
+      if(trigger==='button'){
+        button.addEventListener('click',()=>{explicit++;dlg.close();});button.click();
+      }else{
+        dlg.addEventListener('cancel',()=>{explicit++;});
+        h.dispatch('keydown',{key:'Escape'});
+      }
+      dlg.dispatchEvent(new FakeEvent('click',{button:0,clientX:5,clientY:5}));
+      busy=false;h.leave.notifySyncState();await turn();
+      assert.equal(explicit,1);assert.equal(background,0);assert.equal(dlg.open,false);
+    }
+  });
+}
+
+for(const mode of ['unmarked','installment padding']){
+  test('닫지 않는 배경 클릭은 거짓 안내나 재실행을 남기지 않는다: '+mode,async()=>{
+    const h=page();let busy=true,clicks=0;
+    h.leave.register({syncing:()=>busy});
+    const {dlg,notice}=guarded(h,mode==='unmarked'?'alertsDialog':'installment-settings-panel');
+    if(mode!=='unmarked')dlg.setAttribute('data-page-leave-backdrop','outside');
+    dlg.getBoundingClientRect=()=>({left:30,right:360,top:30,bottom:800});
+    dlg.addEventListener('click',()=>{clicks++;});
+    assert.equal(dlg.dispatchEvent(new FakeEvent('click',{button:0,clientX:40,clientY:50})),false);
+    assert.doesNotMatch(notice().children[0].textContent,/자동으로 닫힙니다/);
+    busy=false;h.leave.notifySyncState();await turn();
+    assert.equal(clicks,0);assert.equal(dlg.open,true);
+  });
+}
+
+for(const kind of ['local','remote']){
+  test('재시도 성공은 요청 전의 '+kind+' 오류를 물려받지 않는다',async()=>{
+    const h=page(),write=deferred();
+    let failure=kind,busy=kind==='remote',calls=0;
+    h.leave.register({syncing:()=>busy,closeFailure:()=>failure,unpersisted:()=>false});
+    const pending=kind==='local'?h.leave.trackLocalSave(write.promise):null;
+    const {dlg,button}=guarded(h);
+    button.addEventListener('click',()=>{calls++;dlg.close();});button.click();
+    h.leave.notifySyncState(); // 잠금 대기 중에도 옛 실패 상태는 남아 있을 수 있다.
+    failure=null;busy=false;if(pending){write.resolve(true);await pending;}
+    h.leave.notifySyncState();await turn();
+    assert.equal(calls,1);assert.equal(dlg.open,false);
+  });
+}
+
+for(const start of ['remote','local to remote','local and remote']){
+  test('원격 대기 도중 오프라인이면 닫지 않고 실패를 안내한다: '+start,async()=>{
+    const h=page(),write=deferred();let busy=start!=='local to remote',calls=0;
+    h.leave.register({syncing:()=>busy});
+    const pending=start==='remote'?null:h.leave.trackLocalSave(write.promise);
+    const {dlg,button,notice}=guarded(h);
+    button.addEventListener('click',()=>{calls++;dlg.close();});button.click();
+    if(start==='local to remote'){busy=true;write.resolve(true);await pending;}
+    if(start==='local and remote')assert.match(notice().children[0].textContent,/이 기기에 저장 중/);
+    else assert.match(notice().children[0].textContent,/동기화 중/);
+    h.dispatch('offline');
+    if(start==='local and remote'){write.resolve(true);await pending;}
+    await turn();
+    assert.equal(calls,0);assert.equal(dlg.open,true);
+    assert.match(notice().children[0].textContent,/동기화를 완료하지 못했습니다/);
+    button.click();assert.equal(calls,1);
   });
 }
