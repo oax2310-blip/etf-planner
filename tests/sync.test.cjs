@@ -112,7 +112,7 @@ function harness({local = empty(), remote = null, base = '', hadStoredState = tr
     }
   });
   if(allocation)context.assetStore={doc:{allocation},prices:JSON.parse(items.get('test-asset-etag')||'null'),acceptPrices(cfg,doc,etag){
-    this.prices=doc?{repo:cfg.repo,etag,usdCalendarDisputedDays:doc.usdCalendarDisputedDays??[],usdCalendarEvidenceAt:{}}:null;items.set('test-asset-etag',JSON.stringify(this.prices));
+    this.prices=doc?{repo:cfg.repo,etag,scheduledCollectionAt:context.priceScheduleStamp(doc.scheduledCollectionAt),usdCalendarDisputedDays:doc.usdCalendarDisputedDays??[],usdCalendarEvidenceAt:{}}:null;items.set('test-asset-etag',JSON.stringify(this.prices));
   }};
   if(fetcher){const request=context.fetch;context.fetch=(url,options)=>fetcher(url,options,request);}
   if(includeHistory)for(const name of ['alert-history-store.js','alert-history.js'])vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../js',name),'utf8'),context);
@@ -4553,4 +4553,59 @@ test('옛 기기가 달러선물 자동 시세를 올려도 현물 기기는 같
   assert.equal(h.server.writes,1);
   assert.equal(h.remoteData().futures.levels[0].price,1390);
   assert.equal(h.remoteData().futures.positions[0].settlementPrice,1300);
+});
+
+test('플래너 원본 시세를 받아 휴장 예약을 캐시하고 시세 시각·가격은 갱신하지 않는다',()=>{
+  const updatedAt='2026-12-24T21:40:40+00:00',scheduledCollectionAt='2026-12-25T21:40:40+00:00';
+  const at=Date.parse('2026-12-27T20:00:00+09:00');
+  const h=harness({connect:false});
+  h.context.Date=class extends Date{constructor(...a){super(...(a.length?a:[at]));}static now(){return at;}};
+  h.context.raw={updatedAt,stocks:{'360750':{kind:'국내',close:1},SPY:{kind:'해외',close:1}},futures:{}};
+  vm.runInContext(`sync.repo='me/fake-data';sync.token='fake-token';acceptPlannerPrices({repo:sync.repo},raw,"old")`,h.context);
+  const time=h.elements.get('priceRefreshTime').textContent,status=h.elements.get('priceRefreshStatus');
+  assert.equal(status.className,'late','옛 원본에는 완료 확인이 없음');
+  h.context.raw.scheduledCollectionAt=scheduledCollectionAt;
+  vm.runInContext(`acceptPlannerPrices({repo:sync.repo},raw,"normal")`,h.context);
+  assert.equal(status.className,'');
+  assert.equal(h.elements.get('priceRefreshTime').textContent,time);
+  assert.equal(vm.runInContext('JSON.parse(localStorage.getItem(PRICE_KEY)).scheduledCollectionAt',h.context),scheduledCollectionAt);
+  delete h.context.raw.scheduledCollectionAt;
+  vm.runInContext(`acceptPlannerPrices({repo:sync.repo},raw,"older-manual",plannerChartDisk,0,true)`,h.context);
+  assert.equal(status.className,'','늦게 적용된 수동 응답은 동시간 시세의 정기 완료 근거를 지우지 않음');
+  h.context.raw.stocks['BTC-USD']={error:true};
+  vm.runInContext(`acceptPlannerPrices({repo:sync.repo},raw,"btc")`,h.context);
+  assert.equal(status.className,'late');
+  assert.match(h.elements.get('priceStatus').textContent,/주말 비트코인 수집 예약/);
+});
+
+test('같은 ETag에서도 정기 완료 필드가 없는 옛 기기 캐시는 원본을 한 번 다시 읽는다',async()=>{
+  for(const [route,cache] of [['planner','planner'],['planner','assets'],['assets','assets']]){
+    const {h,run,raw}=await sharedChartPrices();
+    const stamp='2026-12-18T21:40:40Z';
+    h.server.prices={etag:'"p1"',text:JSON.stringify({...raw,scheduledCollectionAt:stamp})};
+    const code=route==='planner'?'readPrices()':'assetStore.sync()';
+    const key=cache==='planner'?plannerPricesKey:sharedPricesKey;
+    const previous=JSON.parse(h.items.get(key));delete previous.scheduledCollectionAt;
+    h.items.set(key,JSON.stringify(previous));
+    if(cache==='planner')run('delete priceData.scheduledCollectionAt');
+    else h.fire('storage',{key:sharedPricesKey});
+    await run(code);
+    assert.equal(h.server.priceAsks.at(-1),null,route+' reads old '+cache);
+    assert.equal(JSON.parse(h.items.get(key)).scheduledCollectionAt,stamp);
+    await run(code);
+    assert.equal(h.server.priceAsks.at(-1),'"p1"','다음 조회는 다시 조건부');
+  }
+});
+
+test('플래너 즉시 수집이 늦게 응답해도 다른 자산 탭이 먼저 확인한 정기 완료 시각을 유지한다',async()=>{
+  const {h,run,raw}=await sharedChartPrices(),stamp='2026-12-25T21:40:40Z';
+  const at=Date.parse('2026-12-27T20:00:00+09:00');
+  h.context.Date=class extends Date{constructor(...a){super(...(a.length?a:[at]));}static now(){return at;}};
+  h.context.response={...raw,updatedAt:'2026-12-24T21:40:40Z'};
+  h.context.assetLatest={...h.context.response,scheduledCollectionAt:stamp};
+  run('assetStore.acceptPrices(assetStore.config(),assetLatest,"asset-latest")');
+  assert.equal(run('priceData.scheduledCollectionAt'),null,'플래너 메모리에서는 아직 못 읽음');
+  run('acceptPlannerPrices(assetStore.config(),response,"manual",plannerChartDisk,0,true)');
+  assert.equal(run('priceData.scheduledCollectionAt'),stamp);
+  assert.equal(h.elements.get('priceRefreshStatus').className,'');
 });

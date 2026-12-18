@@ -659,8 +659,8 @@ async function fetchPlannerPrices(cfg,force,same,expected,allowed){
       read=cfg.read=futuresPriceReadStamp(futuresPriceReadOf(priceData));return start();
     };
     const assetCovered=!assets||assets.prices?.repo===cfg.repo&&assets.prices.etag===etag&&
-      Array.isArray(assets.prices.usdCalendarDisputedDays)&&Object.hasOwn(assets.prices,"usdCalendarEvidenceAt");
-    const conditional=!force&&etag&&plannerPricesForRecords(cfg.repo)&&priceData.format===PRICE_FORMAT&&Object.hasOwn(priceData,"usdFuturesCalendar")&&Object.hasOwn(priceData,"usdFuturesSettlements")&&Object.hasOwn(priceData,"futuresPnlCollectedAt")&&Array.isArray(priceData.usdCalendarDisputedDays)&&Object.hasOwn(priceData,"usdCalendarEvidenceAt")&&chartCovered()&&assetCovered&&(typeof splitAuto!=="object"||splitAuto.cached(plannerActionsCache,cfg.repo,etag)!==null);
+      Object.hasOwn(assets.prices,"scheduledCollectionAt")&&Array.isArray(assets.prices.usdCalendarDisputedDays)&&Object.hasOwn(assets.prices,"usdCalendarEvidenceAt");
+    const conditional=!force&&etag&&plannerPricesForRecords(cfg.repo)&&priceData.format===PRICE_FORMAT&&Object.hasOwn(priceData,"scheduledCollectionAt")&&Object.hasOwn(priceData,"usdFuturesCalendar")&&Object.hasOwn(priceData,"usdFuturesSettlements")&&Object.hasOwn(priceData,"futuresPnlCollectedAt")&&Array.isArray(priceData.usdCalendarDisputedDays)&&Object.hasOwn(priceData,"usdCalendarEvidenceAt")&&chartCovered()&&assetCovered&&(typeof splitAuto!=="object"||splitAuto.cached(plannerActionsCache,cfg.repo,etag)!==null);
     const path=`/repos/${cfg.repo}/contents/${PRICE_FILE}`,headers={Accept:"application/vnd.github.raw+json"};
     let requestTag=conditional?etag:"";
     let response=await gh(path,{headers:requestTag?{...headers,"If-None-Match":requestTag}:headers},expected,dispatch);
@@ -723,9 +723,9 @@ function acceptPlannerPrices(cfg,doc,etag,chartDiskAtRequest=plannerChartDisk,re
   const sameCalendar=priceData?.marginCalendarRepo===cfg.repo?priceData:null,slim=keepNewerFx(slimPrices(doc),sameCalendar),
     calendar=futuresCalendarSnapshot(doc.usdFuturesCalendar,sameCalendar?.usdFuturesCalendar,doc.updatedAt,doc.usdCalendarDisputedDays,
       assets?.latestPriceFile?.(cfg),sameCalendar),
-    next={...(typeof goldEstimate==="object"?goldEstimate.attach(slim,doc):slim),...calendar,
+    next={...(typeof goldEstimate==="object"?goldEstimate.attach(slim,doc):slim),...calendar,scheduledCollectionAt:priceScheduleForCache(doc,manual?sameCalendar:null,manual?assets?.latestPriceFile?.(cfg):null),
       futuresPnlCollectedAt:typeof futuresPnlProofStamp==="function"?futuresPnlProofStamp(doc.updatedAt):null,
-      usdFuturesSettlements:typeof futuresPnlSettlements==="function"?futuresPnlSettlements(doc.usdFuturesSettlements):{},marginCalendarRepo:cfg.repo,futuresRead:applied,futuresPoll:observed,etag},plain=d=>JSON.stringify({...d,etag:"",futuresRead:undefined,futuresPoll:undefined}),changed=!priceData||plain(priceData)!==plain(next);
+      usdFuturesSettlements:typeof futuresPnlSettlements==="function"?futuresPnlSettlements(doc.usdFuturesSettlements):{},marginCalendarRepo:cfg.repo,futuresRead:applied,futuresPoll:observed,etag},plain=d=>JSON.stringify({...d,etag:"",futuresRead:undefined,futuresPoll:undefined,scheduledCollectionAt:undefined}),changed=!priceData||plain(priceData)!==plain(next);
   const before=JSON.stringify(plannerCorporateActions());
   const tickers=plannerChartTickers(),charts=tickers.length?purchaseChartData.extract(doc,cfg.repo,etag,tickers):null;
   const previous=plannerCharts?.repo===cfg.repo?plannerCharts?.entries:null;
@@ -818,17 +818,18 @@ async function refreshPrices(){
 function priceStatus(message,completed=false,refreshResult=false){const d=priceData,at=Date.parse(d?.updatedAt),fx=fxEntry(d),btc=btcEntry(d),stocks=Object.values(d?.stocks||{}).filter(e=>e?.kind!=="코인").length;
   const now=new Date(),updated=Number.isFinite(at)?new Date(at):null;
   const late=!message&&connected()&&priceCollectionLate(d?.updatedAt,now,d); // 정기 수집이 늦어짐(예약 실행 누락·지연) — price-collection.js
+  const weekendHint=late?priceCollectionWeekendHint(d,now):"";
   const day=updated&&updated.toDateString()!==now.toDateString()?`${updated.toLocaleDateString("ko-KR",{month:"numeric",day:"numeric"})} `:"";
   const time=updated?.toLocaleTimeString("ko-KR",{hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
   $("priceRefreshTime").textContent=updated?`${day}${time} 시세 기준`:"시세 기준 대기";
-  $("refreshPricesBtn").title=message||(late?"시세 즉시 불러오기 · 수집 지연":"시세 즉시 불러오기");
+  $("refreshPricesBtn").title=message||(late?`시세 즉시 불러오기 · 수집 지연${weekendHint?` · ${weekendHint}`:""}`:"시세 즉시 불러오기");
   priceReadMessage=message||"";
   const recent=updated?` · 최근 수집 ${updated.toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}`:"";
   const success=completed?`시세 불러오기 완료${recent}`:"";
   const notice=message||(late?`${success?`${success} · `:""}수집 지연`:success);
   // 자동 조회는 시세 상세·오류만 갱신한다. 버튼 옆 안내는 수동 요청의 진행·최종 결과가 맡는다.
   if(!priceRefreshBusy||refreshResult)showPriceRefreshStatus(notice,message?"warning":late?"late":"");
-  $("priceStatus").textContent=message||(d?`시세 파일${at?` ${new Date(at).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})} 갱신`:""} · 종목 ${stocks}개 · 달러선물 ${Object.keys(d.futures).length}개 월물 · ${fx?`현물 환율 ${priceRound(fx.close,2)}원 (${fx.asOf}${fx.stale?" · 조회 실패":""}${priceOld(fx)?" · 지난 시세":""})`:"현물 환율 없음(기존 값 유지)"}${btc?` · 비트코인 $${priceRound(btc.close,2).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2})} (${btc.asOf} UTC${btc.stale?" · 조회 실패":""}${priceOld(btc)?" · 지난 시세":""})`:""}. 현재가·이동평균선 기준가·달러 계획 환율을 자동으로 채웁니다.${late?" 정기 수집이 예정보다 늦어지고 있습니다(NAS 예약 요청 지연·누락). 그동안 시세와 알림도 늦을 수 있으며, 시세 즉시 불러오기로 바로 받을 수 있습니다.":""}`:"");}
+  $("priceStatus").textContent=message||(d?`시세 파일${at?` ${new Date(at).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})} 갱신`:""} · 종목 ${stocks}개 · 달러선물 ${Object.keys(d.futures).length}개 월물 · ${fx?`현물 환율 ${priceRound(fx.close,2)}원 (${fx.asOf}${fx.stale?" · 조회 실패":""}${priceOld(fx)?" · 지난 시세":""})`:"현물 환율 없음(기존 값 유지)"}${btc?` · 비트코인 $${priceRound(btc.close,2).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2})} (${btc.asOf} UTC${btc.stale?" · 조회 실패":""}${priceOld(btc)?" · 지난 시세":""})`:""}. 현재가·이동평균선 기준가·달러 계획 환율을 자동으로 채웁니다.${late?" 정기 수집이 예정보다 늦어지고 있습니다(NAS 예약 요청 지연·누락). 그동안 시세와 알림도 늦을 수 있으며, 시세 즉시 불러오기로 바로 받을 수 있습니다.":""}${weekendHint?` ${weekendHint}`:""}`:"");}
 // 입력 중인 칸(글자·숫자·선택, 동기화 창의 연결 칸은 제외). 다른 기기 기록을 적용하면 화면을 다시 그리며 저장하지 않은 입력이 지워지고
 // 그 칸의 저장 버튼도 바뀌기 전 기록에 묶이므로, 적용(자동 병합·충돌 창 포함)은 칸에서 나올 때까지 미루고 focusout에서 다시 동기화한다.
 function typingIn(el){return !!el&&(el.tagName==="TEXTAREA"||el.tagName==="SELECT"||el.tagName==="INPUT"&&!["checkbox","radio","button","submit","file"].includes(el.type))&&!el.closest?.("#syncDialog");}

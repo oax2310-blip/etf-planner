@@ -762,7 +762,7 @@ function assetDialogHarness({blocked=true,failWrite=false}={}){
   const close=g.dlg.close;
   g.dlg.close=()=>{g.dlg.emit('beforetoggle',{newState:'closed'});close.call(g.dlg);g.dlg.emit('close');};
   Object.assign(h.context,{form,after:()=>{},alert:message=>alerts.push(message),URLSearchParams});
-  for(const file of ['ma-ladder.js','prices.js','assets-calc.js','money-input.js','trade-storage.js','assets-store.js','assets.js'])
+  for(const file of ['ma-ladder.js','prices.js','assets-calc.js','money-input.js','trade-storage.js','price-collection.js','assets-store.js','assets.js'])
     vm.runInContext(fs.readFileSync(path.join(__dirname,'../js',file),'utf8'),h.context,{filename:file});
   if(failWrite){
     const set=h.context.localStorage.setItem;

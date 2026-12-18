@@ -321,7 +321,7 @@ function makePlanHarness({plans = [], alloc = null, prices = null, rebuy = null,
   }
 
   for (const file of [
-    'repo-security.js', 'money-input.js', 'ma-ladder.js', 'split-auto.js', 'data-validation.js',
+    'repo-security.js', 'money-input.js', 'ma-ladder.js', 'split-auto.js', 'data-validation.js', 'price-collection.js',
     ...(realStorage ? ['trade-storage.js'] : []), ...(realLeave ? ['page-leave.js'] : []), 'futures-holdings.js', 'core.js', 'prices.js', 'price-chart.js', 'assets-calc.js', 'sync.js', 'alloc-link.js',
     'rebuy.js', 'trade-alerts.js', 'plans.js', ...(realStorage ? ['assets-store.js','futures.js','futures-rebuy.js'] : []),
   ]) {
@@ -532,7 +532,7 @@ function makePurchaseHarness({items, trades = null, prices = null, realStorage =
 
   for (const file of [
     'money-input.js', 'ma-ladder.js', 'split-auto.js', 'data-validation.js',
-    'prices.js', 'assets-calc.js', ...(realStorage ? ['trade-storage.js','assets-store.js'] : []), 'alloc-link.js', 'price-chart.js', 'price-chart-view.js', 'purchases.js',
+    'prices.js', 'assets-calc.js', ...(realStorage ? ['trade-storage.js','price-collection.js','assets-store.js'] : []), 'alloc-link.js', 'price-chart.js', 'price-chart-view.js', 'purchases.js',
   ]) {
     vm.runInContext(loadFile(file), ctx, {filename: file});
   }
@@ -2009,7 +2009,7 @@ async function syncAssetOnly(localPair,remotePair,basePair,setup,skipPrices=true
     localStorage:storage,navigator:{locks:storage.locks},fetch:server.fetch,
     addEventListener:(type,fn)=>listeners.set(type,fn),removeEventListener(){},document:{hidden:false,addEventListener(){}},
   });
-  for(const file of ['ma-ladder.js','prices.js','futures-holdings.js','assets-calc.js','data-validation.js','repo-security.js','trade-storage.js',...(realLeave?['page-leave.js']:[]),'records-sync.js','linked-records.js','assets-store.js']){
+  for(const file of ['ma-ladder.js','prices.js','futures-holdings.js','assets-calc.js','data-validation.js','repo-security.js','trade-storage.js',...(realLeave?['page-leave.js']:[]),'records-sync.js','linked-records.js','price-collection.js','assets-store.js']){
     vm.runInContext(loadFile(file),ctx,{filename:file});
   }
   setup?.(ctx,storage,server,(type,event)=>listeners.get(type)?.(event));
@@ -2197,7 +2197,7 @@ test('16차 금액 행 통합 매도의 누적·순차·역분할·부분 선택
       localStorage:storage,navigator:{locks:storage.locks},fetch:server.fetch,
       addEventListener(){},removeEventListener(){},document:{hidden:false},
     });
-    for(const file of ['ma-ladder.js','prices.js','assets-calc.js','data-validation.js','repo-security.js','trade-storage.js','records-sync.js','linked-records.js','assets-store.js']){
+    for(const file of ['ma-ladder.js','prices.js','assets-calc.js','data-validation.js','repo-security.js','trade-storage.js','records-sync.js','linked-records.js','price-collection.js','assets-store.js']){
       vm.runInContext(loadFile(file),ctx,{filename:file});
     }
     await vm.runInContext('assetStore.sync(false,{skipPrices:true})',ctx);
@@ -10013,7 +10013,7 @@ function subsectionEditPage({connected=true,online=true,occupied,fail,beforeRepl
     }
   });
   if(realLeave)vm.runInContext(loadFile('page-leave.js'),ctx);
-  for(const file of ['ma-ladder.js','prices.js','futures-holdings.js','assets-calc.js','member-link.js','money-input.js','data-validation.js','repo-security.js','trade-storage.js','records-sync.js','linked-records.js','assets-store.js','ui-folds.js','assets.js']){
+  for(const file of ['ma-ladder.js','prices.js','futures-holdings.js','assets-calc.js','member-link.js','money-input.js','data-validation.js','repo-security.js','trade-storage.js','records-sync.js','linked-records.js','price-collection.js','assets-store.js','ui-folds.js','assets.js']){
     vm.runInContext(loadFile(file),ctx,{filename:file});
   }
   ctx.groupId=group.id;

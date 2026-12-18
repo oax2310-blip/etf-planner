@@ -477,7 +477,7 @@ function ledgerDialog(year,{popover=true,real=false,fail=false,locks={request:(_
     requestAnimationFrame:fn=>{rafs.push(fn);return rafs.length;},
     location:{hash:'#ledger'},history:{replaceState(){}},scrollTo(){},innerWidth:393,innerHeight:852,confirm:()=>true,alert:message=>{throw Error(message);}});
   vm.runInContext(['js/ma-ladder.js','js/data-validation.js','js/assets-calc.js',
-    ...(real?['js/trade-storage.js','js/assets-store.js']:[]),
+    ...(real?['js/trade-storage.js','js/price-collection.js','js/assets-store.js']:[]),
     'js/ledger-benchmark.js','js/money-input.js','js/ui-folds.js','js/assets.js','js/assets-ledger.js'].map(read).join('\n;\n'),ctx);
   const store=vm.runInContext('render=()=>{};assetStore',ctx);
   ctx.year=real?store.doc.ledger.years[0]:year;

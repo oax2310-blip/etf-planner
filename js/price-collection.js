@@ -50,26 +50,50 @@ async function collectPricesNow(cfg, progress=()=>{}, same=()=>true, dispatch=se
     throw Error(waitingMessage);
   }finally{clearTimeout(timer);}
 }
-// 정기 수집이 늦어졌는지: NAS 예약 요청이 빠지거나 크게 늦으면 그동안 시세·알림도 멈춘다. 마지막 수집(시세 파일 updatedAt)에서
-// 지난 시간이 한국 시간 평일 10:20~15:20(국내 장중 30분마다)에는 70분, 그 밖에는 7시간 30분을 넘으면 true.
-// 장중 한 번 빠짐은 보통 1시간 안팎이라 두 번 이상 빠지거나 크게 늦을 때 표시한다. 그 밖의 시간(16:40 국내 마감 후·18:30~22:00 저녁·
-// 22:50~06:40 미국·주말 비트코인 3시간마다)은 가장 긴 예약 간격(06:40→09:30)도 두 번 이상 빠질 때 표시한다.
-// 시세 파일에 비트코인 항목(BTC-USD 키·kind '코인', 오류만 남은 항목 포함)이 없으면 수집기가 비트코인을 받지 않는 동안이라(데이터 저장소 kis_prices.crypto_targets)
-// NAS 주말 비트코인 예약을 꺼 둔다. 그때는 토요일 06:40(미국 마감 후 수집)~월요일 09:30(국내 장중 첫 수집)을 지난 시간에서 뺀다.
-// 비트코인이 있는데 주말 예약을 꺼 두었으면 주말에 지연으로 표시해 알린다. 수집 시각을 모르면 false. 화면 표시용이며 기록은 바꾸지 않는다.
-const PRICE_WEEKEND_QUIET=[(6*60+40)*60e3,((2*24+9)*60+30)*60e3]; // 토요일 0시(한국 시간)부터 잰 예약 없는 구간
-function priceCollectionLate(updatedAt, now=new Date(), prices=null){
-  const at=Date.parse(updatedAt);if(!Number.isFinite(at))return false;
-  const kst=new Date(now.getTime()+9*3600e3),day=kst.getUTCDay(),minute=kst.getUTCHours()*60+kst.getUTCMinutes();
-  const intraday=day>=1&&day<=5&&minute>=10*60+20&&minute<15*60+20, limit=(intraday?70:450)*60e3, end=now.getTime();
-  let elapsed=end-at;
-  // 비트코인 항목이 있으면(첫 조회 실패로 오류만 남은 BTC-USD 포함) 수집기가 주말에도 받으려는 것이므로 주말을 빼지 않는다.
+// 시세 시각과 NAS 예약 완료 시각은 별개다. 예전 파일·손상된 시각은 시세 시각으로 대체한다.
+function priceScheduleStamp(value){
+  if(typeof value!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00:00)$/.test(value))return null;
+  const at=Date.parse(value);
+  return Number.isFinite(at)&&new Date(at).toISOString().slice(0,19)===value.slice(0,19)?value:null;
+}
+// 수동 수집 영수증이 같은 시세 시각의 더 새 정기 확인과 경합하면 정기 확인을 되돌리지 않는다.
+function priceScheduleForCache(doc,...previous){
+  let stamp=priceScheduleStamp(doc?.scheduledCollectionAt),newest=Date.parse(stamp);
+  for(const source of previous){
+    const prior=priceScheduleStamp(source?.scheduledCollectionAt),at=Date.parse(prior);
+    if(at<=Date.now()&&(!(newest<=Date.now())||at>newest)){stamp=prior;newest=at;}
+  }
+  return stamp;
+}
+const PRICE_COLLECTION_KST=9*3600e3, PRICE_DAY=864e5;
+const PRICE_WEEKEND_QUIET=[400*60e3,(2*1440+570)*60e3]; // 토 06:40~월 09:30 KST
+function priceCollectionWantsBitcoin(prices){
   const stocks=prices?.stocks&&typeof prices.stocks==="object"?prices.stocks:{};
-  const crypto=Object.hasOwn(stocks,"BTC-USD")||Object.values(stocks).some(e=>e?.kind==="코인");
-  if(!crypto&&elapsed>limit&&elapsed<35*864e5){ // 5주가 넘으면 주말을 빼도 늦다
-    const dayMs=864e5,local=at+9*3600e3,sinceSaturday=(new Date(local).getUTCDay()+1)%7;
-    for(let saturday=Math.floor(local/dayMs)*dayMs-sinceSaturday*dayMs-9*3600e3;saturday<end;saturday+=7*dayMs)
-      elapsed-=Math.max(0,Math.min(saturday+PRICE_WEEKEND_QUIET[1],end)-Math.max(saturday+PRICE_WEEKEND_QUIET[0],at));
+  return Object.hasOwn(stocks,"BTC-USD")||Object.values(stocks).some(e=>e?.kind==="코인");
+}
+function priceCollectionWeekendHint(prices,now){
+  const day=new Date(now.getTime()+PRICE_COLLECTION_KST).getUTCDay();
+  return (day===0||day===6)&&priceCollectionWantsBitcoin(prices)?"NAS의 주말 비트코인 수집 예약이 켜져 있는지 확인해 주세요.":"";
+}
+// 시세가 같아 파일의 updatedAt이 그대로여도 정상 NAS 실행(휴장으로 조회가 불필요한 경우 포함)은 별도로 기록한다.
+// 비트코인 전용 예약은 이 새 시각을 올리지 않으므로, 비트코인 수집 중에는 종전 updatedAt과 시간 기준을 유지한다.
+function priceCollectionLate(updatedAt, now=new Date(), prices=null){
+  const end=now.getTime(),crypto=priceCollectionWantsBitcoin(prices);
+  const stamp=Date.parse(priceScheduleStamp(prices?.scheduledCollectionAt));
+  const at=!crypto&&Number.isFinite(stamp)&&stamp<=end?stamp:Date.parse(updatedAt);
+  if(!Number.isFinite(at))return false;
+  const kst=new Date(end+PRICE_COLLECTION_KST),day=kst.getUTCDay(),minute=kst.getUTCHours()*60+kst.getUTCMinutes();
+  const intraday=day>=1&&day<=5&&minute>=10*60+20&&minute<15*60+20,limit=(intraday?70:450)*60e3;
+  let elapsed=end-at;
+  if(!crypto&&elapsed>0&&elapsed<35*PRICE_DAY){ // 5주가 넘으면 주말을 빼도 늦다.
+    const local=at+PRICE_COLLECTION_KST,sinceSaturday=(new Date(local).getUTCDay()+1)%7;
+    for(let saturday=Math.floor(local/PRICE_DAY)*PRICE_DAY-sinceSaturday*PRICE_DAY-PRICE_COLLECTION_KST;saturday<end;saturday+=7*PRICE_DAY){
+      const quietStart=saturday+PRICE_WEEKEND_QUIET[0],quietEnd=saturday+PRICE_WEEKEND_QUIET[1];
+      // 쉬는 구간에 들어가기 전 마지막 두 예약(토 05:40·06:40)이 모두 빠졌으면 주말 제외로 숨기지 않는다.
+      // 마지막 예약이 늦게 완료될 수 있으므로 30분 기다린다. 다음 정상 실행이 확인되면 즉시 해제된다.
+      if(at<saturday+340*60e3&&end>quietStart+30*60e3)return true;
+      elapsed-=Math.max(0,Math.min(quietEnd,end)-Math.max(quietStart,at));
+    }
   }
   return elapsed>limit;
 }
