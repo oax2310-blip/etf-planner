@@ -223,3 +223,13 @@ for(const event of ['pageshow','visibilitychange'])test(`${event}: 이미 복원
   ls.raw.clear();storageEvent(null,null,null);resume();
   assert.deepEqual(seen,[true,false,false],'storage.clear()로 문서가 사라지면 기본값으로 복원');
 });
+
+test('옛 분할매도 접기 키에는 정해진 화면용 ID와 불리언만 허용한다',()=>{
+  const good='sale.legacy-completed.abc-123', name='sale.legacy-completed.raw-name-extra',badValue='sale.legacy-completed.abc-456';
+  const ls=storage(JSON.stringify({[good]:true,[name]:true,[badValue]:'true'})),f=open(ls);
+  assert.equal(f.get(good,false),true);
+  assert.equal(f.get(name,false),false);
+  assert.equal(f.get(badValue,false),false);
+  f.set('future.positions',true);
+  assert.deepEqual(JSON.parse(ls.raw.get(key)),{[good]:true,'future.positions':true});
+});

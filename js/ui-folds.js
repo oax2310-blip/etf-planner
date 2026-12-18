@@ -1,11 +1,11 @@
 // 세 화면 공용 기기별 접기 상태. 투자 기록·백업·동기화에서는 읽거나 쓰지 않는다.
-// 값은 화면 플래그와 비금액 매매 시점 토큰만 허용한다. 동적 키는 화면의 기존 ID를 쓴다.
+// 값은 화면 플래그와 비금액 매매 시점 토큰만 허용한다. 동적 키는 기존 ID 또는 ID가 없는 분할매도에만 화면용 ID를 쓴다.
 const uiFolds=(()=>{
   // JSON의 ID에 짝 없는 UTF-16 문자가 있어도 접기 때문에 화면을 막지 않는다.
   const encodeId=value=>String(value).split(/([\uD800-\uDFFF])/u).map(part=>/^[\uD800-\uDFFF]$/u.test(part)?("%u"+part.charCodeAt(0).toString(16)):encodeURIComponent(part)).join("");
   const storageKey="etf-planner-ui-folds-v1",pending=new Map(),observed=new Map(),deleted=Symbol("deleted");
   const id="[A-Za-z0-9_.%~!*\x27()-]{1,1200}";
-  const flag=new RegExp(String.raw`^(?:sale\.completed\.ID|purchase\.(?:completed|accounts)\.ID|asset\.(?:member|card\.(?:cash|memo|group\.ID)|class\.ID|savings\.(?:year\.\d{4}|past|all|method)|installment\.(?:future|amounts|longterm|schedule|assumptions))|rebuy\.ID\.(?:cuts|buys|complete|rest|others))$`.replaceAll("ID",id));
+  const flag=new RegExp(String.raw`^(?:sale\.completed\.ID|sale\.legacy-completed\.[a-z0-9]{1,7}-[a-z0-9]{1,7}|purchase\.(?:completed|accounts)\.ID|asset\.(?:member|card\.(?:cash|memo|group\.ID)|class\.ID|savings\.(?:year\.\d{4}|past|all|method)|installment\.(?:future|amounts|longterm|schedule|assumptions))|rebuy\.ID\.(?:cuts|buys|complete|rest|others))$`.replaceAll("ID",id));
   const future=new Set(["future.completed","future.archive","future.positions","future.roll","future.rebuy.expanded","future.rebuy.cuts","future.rebuy.buys","future.rebuy.stages"]);
   const scenario=new Set(["robot","market","battery-ess","battery-cost","battery-shares","battery-other","battery-etfs","battery-sources","inspection-eps","teradyne","market-sources","ai-fees","ai-value","ai-sources","fx-history","fx-sources","fx-method","sdiHurdleBody","batteryBreakdownBody","humnFactsBody","terGuideBody","humnMethodBody","humnLimitBody"].map(x=>"scenario."+x));
   const table=new RegExp(`^(?:future\\.rebuy|rebuy\\.${id})\\.(cuts|buys)\\.(open|due)$`);
