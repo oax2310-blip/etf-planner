@@ -713,7 +713,7 @@ const assetDisconnected=()=>{try{return !localStorage.getItem(A_TOKEN_KEY);}catc
 const assetOnline=()=>typeof navigator==="undefined"||navigator.onLine!==false;
 const assetHasPending=cfg=>!!cfg&&(typeof pageLeave==="object"&&typeof pageLeave.hasPending==="function"?
   pageLeave.hasPending("assets",cfg.repo):assetPendingFallback.has(cfg.repo));
-const assetLeaveReady=()=>!!assetConfig()&&assetOnline()&&!linkedStorage?.pending()&&!localSaveFailed&&!aSync.choice&&aSync.state!=="error";
+const assetLeaveReady=(retry=false)=>!!assetConfig()&&assetOnline()&&!linkedStorage?.pending()&&!localSaveFailed&&!aSync.choice&&(retry||aSync.state!=="error");
 const assetLeavePending=()=>assetLeaveReady()&&(assetHasPending(assetConfig())||!!(aSync.busy||aSync.timer||aSync.state==="pending"));
 const assetLeaveSyncing=()=>assetLeaveReady()&&!!(aSync.busy||assetSyncRunning);
 const assetUsesPlanner=()=>typeof syncPlannerRecords==="function"&&typeof recordsSync==="object";
@@ -829,7 +829,9 @@ function assetMemoryOnly(){
 }
 const assetUnpersisted=()=>assetInputDraft()||installmentInputDraft()||assetMemoryOnly();
 if(typeof pageLeave==="object")pageLeave.register({pending:assetLeavePending,dirty:()=>assetUnpersisted()||assetLeavePending(),
-  unpersisted:assetUnpersisted,syncing:assetLeaveSyncing,flush:flushAssets});
+  unpersisted:assetUnpersisted,syncing:assetLeaveSyncing,flush:flushAssets,
+  closeFailure:()=>localSaveFailed?"local":aSync.state==="error"||aSync.choice?"remote":null,
+  settling:()=>assetLeaveReady(true)&&!!aSync.timer});
 function scheduleAssetSync(delay,mark=true){
   const cfg=assetConfig();if(!cfg)return;
   if(mark&&!localSaveFailed)assetMarkPending(cfg.repo);

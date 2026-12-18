@@ -785,6 +785,9 @@ async function flushScenarios({keepalive=false}={}){
 }
 scenarioLeave()?.register({pending:scenarioLeavePending,flush:flushScenarios,
   dirty:()=>scenarioMemoryOnly||!!assumptionSaveTimer||scenarioLeavePending(),unpersisted:()=>scenarioMemoryOnly,
+  closeFailure:()=>!assumptionStorageOk||scenarioSync.state==="doneLocalError"?"local":scenarioSync.state==="error"||scenarioSync.waitTyping?"remote":null,
+  localPending:()=>!!assumptionSaveTimer,
+  settling:()=>!!readSyncConfig()&&!scenarioSync.waitTyping&&!!scenarioSync.timer,
   syncing:()=>!!readSyncConfig()&&scenarioOnline()&&scenarioSync.busy&&scenarioSync.state!=="error"});
 document.addEventListener("focusout",event=>{ if(scenarioSync.waitTyping&&!typingAssumption(event.relatedTarget)){ scenarioSync.waitTyping=false; scheduleScenarioSync(300); } }); // 입력 칸에서 나오면 미룬 동기화를 이어 간다
 function scheduleScenarioSync(delay,keepalive=false){

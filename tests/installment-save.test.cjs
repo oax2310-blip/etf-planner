@@ -6,7 +6,7 @@ const code=fs.readFileSync(require('node:path').join(__dirname,'../js/assets-ins
 
 function fixture(){
   let durable=10,opened,draft=false,anotherWriting=false;
-  const idle=new Set();
+  let resume=null;
   const doc={installments:{price:10}},writes=[];
   const assetStore={installmentUnpersisted:()=>doc.installments.price!==durable,installmentInputDraft:()=>draft};
   function editor(){
@@ -19,8 +19,7 @@ function fixture(){
     return dialog;
   }
   opened=editor();
-  const context=vm.createContext({doc,assetStore,el:()=>opened,pageLeave:{blockLocalClose:()=>anotherWriting,
-      onLocalSavesIdle(fn){idle.add(fn);return ()=>idle.delete(fn);}},
+  const context=vm.createContext({doc,assetStore,el:()=>opened,pageLeave:{blockLocalClose(_event,_editor,fn){if(!anotherWriting)return false;resume=fn;return true;}},
     saveSection(section){
       assert.equal(section,'installments');
       const intended=doc.installments.price;
@@ -29,8 +28,8 @@ function fixture(){
   const f=vm.runInContext(code+'\n({saveInstallmentLocal,finishInstallmentEditor,installmentSaveLabel})',context);
   return {...f,opened,writes,doc,openAnother:()=>opened=editor(),replaceDraft:value=>{doc.installments.price=value;},
     done:(node=opened)=>f.finishInstallmentEditor(node,{}),durable:()=>durable,
-    draft:value=>{draft=value;},anotherWriting:value=>{anotherWriting=value;if(!value){const waiting=[...idle];idle.clear();waiting.forEach(fn=>fn());}},
-    idleCount:()=>idle.size};
+    draft:value=>{draft=value;},anotherWriting:value=>{anotherWriting=value;if(!value){const run=resume;resume=null;return run?.();}},
+    idleCount:()=>resume?1:0};
 }
 test('할부 저장과 완료: 저장 성공 뒤 처음 요청으로 닫고 성공 전에는 저장됐다고 표시하지 않는다',async()=>{
   const h=fixture();h.replaceDraft(12);
@@ -99,10 +98,10 @@ for(const variant of ['완료','새 초안','다시 연 창','기기 기록과 �
     assert.equal(h.opened.open,true);
     assert.equal(h.idleCount(),1);
     const editor=h.opened;
-    if(variant==='새 초안'){h.draft(true);editor.emit('input');assert.equal(h.idleCount(),0);}
-    else if(variant==='다시 연 창'){editor.close();editor.open=true;assert.equal(h.idleCount(),0);}
+    if(variant==='새 초안'){h.draft(true);editor.emit('input');}
+    else if(variant==='다시 연 창'){editor.close();editor.open=true;}
     else if(variant==='기기 기록과 달라짐')h.replaceDraft(13);
-    h.anotherWriting(false);
+    await h.anotherWriting(false);
     assert.equal(h.durable(),12);
     assert.equal(editor.open,variant!=='완료');
     assert.equal(h.idleCount(),0);

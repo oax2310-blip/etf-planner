@@ -3,13 +3,6 @@ const pageLeave = (()=>{
   const handlers=[];
   let leaving=false,waiting=null,waitId=0,waitingDialog=null,stopDialogWatch=null;
   let internalAssign=false,assignEpoch=0,localSaves=0;
-  const localIdleCallbacks=new Set();
-  function onLocalSavesIdle(callback){
-    let active=true;
-    const run=()=>{if(active){active=false;callback();}};
-    if(localSaves)localIdleCallbacks.add(run);else queueMicrotask(run);
-    return ()=>{active=false;localIdleCallbacks.delete(run);};
-  }
   const queueKey="etf-planner-sync-queue-v1",memoryQueue=new Map();
   const scopes=new Set(["planner","assets","scenarios"]);
   function queueId(scope,repo){
@@ -42,22 +35,19 @@ const pageLeave = (()=>{
   const dirty=()=>handlers.some(h=>(h.dirty||h.pending)?.());
   const remoteSyncing=()=>handlers.some(h=>h.syncing?.());
   const syncing=()=>localSaves>0||remoteSyncing();
-  const modalWaitKind=()=>localSaves>0?"local":!offline&&remoteSyncing()?"remote":null;
+  const remoteWait=()=>!offline&&(remoteSyncing()||closeRequest&&handlers.some(h=>h.settling?.()));
+  const modalWaitKind=()=>localSaves>0||closeRequest&&handlers.some(h=>h.localPending?.())?"local":remoteWait()?"remote":null;
   // Web Lock 취득을 기다리는 동안에는 성공·실패 어느 쪽도 확정되지 않았다.
   // 동기 반환의 계약을 그대로 두고, 실제 비동기 기기 쓰기만 대기 수에 포함한다.
   function trackLocalSave(result){
     if(typeof result?.then!=="function")return result;
     localSaves++;
     notifySyncState();
-    return Promise.resolve(result).finally(()=>{
-      localSaves--;
-      notifySyncState();
-      if(!localSaves){
-        const callbacks=[...localIdleCallbacks];
-        localIdleCallbacks.clear();
-        for(const callback of callbacks)queueMicrotask(callback);
-      }
-    });
+    const settled=failed=>{
+      if(failed&&closeRequest)closeRequest.failure="local";
+      localSaves--;notifySyncState();
+    };
+    return Promise.resolve(result).then(value=>{settled(value===false);return value;},error=>{settled(true);throw error;});
   }
   function assign(url){
     const epoch=++assignEpoch;internalAssign=!localSaves&&!handlers.some(h=>h.unpersisted?.());
@@ -110,11 +100,17 @@ const pageLeave = (()=>{
   }
   document.addEventListener("click",event=>{
     if(event.defaultPrevented||event.button!==0)return;
-    if(modalWaitKind()){
+    if(closeRequest||guard?.kind==="failed"||modalWaitKind()){
       const dialog=event.target.closest?.("dialog[open]");
       if(dialog){
-        const control=event.target.closest?.(closeControls);
-        if((event.target===dialog||control&&!control.disabled)&&blockClose(event,dialog))return;
+        const backdrop=event.target===dialog,control=event.target.closest?.(closeControls);
+        const replay=control&&!control.disabled?()=>{
+          if(control.closest("dialog[open]")===dialog&&!control.disabled)control.click();
+        }:backdrop?backdropReplay(event,dialog):null;
+        if((replay||backdrop)&&blockClose(event,dialog,replay,backdrop))return;
+        // 선택·불러오기 버튼은 값을 직접 바꾸어도 input/change를 내지 않는다.
+        if(!replay&&event.target.closest?.("button, input, select, textarea, summary, a[href], [role=button]")&&
+          !event.target.closest?.(".page-leave-modal-close"))cancelForEdit(event);
       }
     }
     if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
@@ -154,6 +150,7 @@ const pageLeave = (()=>{
   const cancellableDrafts=new WeakMap();
   function allowDraftClose(dialog){
     const token={};
+    if(closeRequest?.dialog===dialog)closeRequest=null;
     cancellableDrafts.set(dialog,token);notifySyncState();
     return ()=>{
       if(cancellableDrafts.get(dialog)!==token)return;
@@ -161,7 +158,8 @@ const pageLeave = (()=>{
     };
   }
   const openOrder=[];
-  let guard=null,waitKind=null;
+  // 닫기 의도는 현재 안내와 별개다. 로컬 쓰기가 끝나 예약된 동기화로 넘어가도 같은 의도를 유지한다.
+  let guard=null,waitKind=null,closeRequest=null,closeCheckQueued=false;
   let offline=typeof navigator==="object"&&navigator.onLine===false;
   let expiredDialogs=new WeakSet();
   const modal=node=>node?.matches?.("dialog");
@@ -185,7 +183,7 @@ const pageLeave = (()=>{
     button.addEventListener("click",()=>{
       if(guard!==g)return;
       if(!force&&!g.expired)return;
-      clearGuard();g.dialog.close();
+      closeRequest=null;clearGuard();g.dialog.close();
     });
     g.notice.append(button);
     return button;
@@ -215,49 +213,132 @@ const pageLeave = (()=>{
     notice.append(message);(dialog.querySelector?.("[data-page-leave-notice]")||dialog).append(notice);
     const g={dialog,kind,notice,message,attempts:0,expired:false,force:null,forceReady:false,forceTimer:null,delay:null};
     guard=g;
+    if(kind==="failed")return g;
     if(expiredDialogs.has(dialog)){expire(g);return;}
     g.forceTimer=setTimeout(()=>{g.forceReady=true;if(!g.notice.hidden)showForce(g);},3000);
     g.delay=setTimeout(()=>expire(g),8000);
+    return g;
+  }
+  // 재시도 시작 시 남아 있는 옛 오류나 저장 중인 초안이 아니라, 대기가 끝난 뒤의 상태를 본다.
+  function closeFailure(){
+    if(handlers.some(h=>h.closeFailure?.()==="local"||h.unpersisted?.()))return "local";
+    return handlers.some(h=>h.closeFailure?.()==="remote")?"remote":null;
+  }
+  function finishCloseRequest(){
+    closeCheckQueued=false;
+    const request=closeRequest;
+    if(!request||modalWaitKind())return;
+    closeRequest=null;
+    if(!request.dialog.open||topDialog()!==request.dialog)return;
+    const failure=request.failure||closeFailure();
+    clearGuard();
+    if(failure){
+      const g=activate(request.dialog,"failed");
+      g.message.textContent=failure==="local"
+        ?"이 기기에 저장을 완료하지 못했습니다. 입력을 확인한 뒤 다시 닫아 주세요."
+        :"동기화를 완료하지 못했습니다. 상태를 확인한 뒤 다시 닫아 주세요.";
+      g.notice.hidden=false;
+      return;
+    }
+    request.replay();
   }
   function notifySyncState(){
+    const top=topDialog();
+    if(closeRequest&&top!==closeRequest.dialog)closeRequest=null;
     const kind=modalWaitKind();
     if(kind!==waitKind){waitKind=kind;expiredDialogs=new WeakSet();}
-    const top=topDialog(),dialog=top&&!excluded.has(top.id)&&!cancellableDrafts.has(top)&&kind?top:null;
+    if(closeRequest&&remoteWait())closeRequest.remote=true;
+    // 저장 완료 콜백에서 예약을 잡고 화면을 갱신할 기회를 준 뒤 실제 창과 상태를 다시 읽는다.
+    if(closeRequest&&!kind&&!closeCheckQueued){closeCheckQueued=true;queueMicrotask(finishCloseRequest);}
+    if(guard?.kind==="failed"&&!kind&&guard.dialog===top)return;
+    const dialog=top&&!excluded.has(top.id)&&!cancellableDrafts.has(top)&&kind?top:null;
     if(guard?.dialog===dialog&&guard.kind===kind)return;
     clearGuard();
-    if(dialog)activate(dialog,kind);
+    if(dialog){
+      activate(dialog,kind);
+      if(closeRequest?.dialog===dialog)closeAttempt(false);
+    }
   }
-  function closeAttempt(){
+  function closeAttempt(count=true){
     const g=guard;
     g.notice.hidden=false;
     if(g.expired)return; // 늦었다는 안내와 명시적 닫기 버튼을 유지한다.
-    if(!g.attempts)g.message.textContent=g.kind==="local"?"이 기기에 저장 중… 완료되면 닫을 수 있습니다.":"동기화 중… 완료되면 닫을 수 있습니다.";
-    if(++g.attempts>1||g.forceReady)showForce(g);
+    const status=g.kind==="local"?"이 기기에 저장 중…":"동기화 중…";
+    g.message.textContent=status+(closeRequest?.dialog===g.dialog?" 완료되면 자동으로 닫힙니다.":" 완료되면 닫을 수 있습니다.");
+    if(count)g.attempts++;
+    if(g.attempts>1||g.forceReady)showForce(g);
   }
-  function blockClose(event,dialog){
+  function blockClose(event,dialog,replay,backdrop=false){
     notifySyncState();
-    if(!guard||guard.dialog!==dialog||guard.kind==="remote"&&guard.expired)return false;
+    // 배경 터치는 앞선 버튼/취소 요청을 덮지 않는다. 닫지 않는 배경은 실패 안내도 지우지 않는다.
+    const remember=replay&&(!backdrop||!closeRequest||closeRequest.backdrop);
+    if(!guard||guard.dialog!==dialog||guard.kind==="failed"||guard.kind==="remote"&&guard.expired){
+      if(remember&&closeRequest?.dialog===dialog)closeRequest=null;
+      if(replay&&guard?.dialog===dialog&&guard.kind==="failed")clearGuard();
+      return false;
+    }
     event.preventDefault();event.stopImmediatePropagation?.();
+    if(remember)closeRequest={dialog,replay,backdrop,failure:closeRequest?.failure||null,
+      remote:closeRequest?.remote};
+    // 로컬이 대표 안내인 동안에도 진행 중인 원격 작업은 따로 기억한다.
+    if(remember&&remoteWait())closeRequest.remote=true;
     closeAttempt();
     return true;
   }
-  addEventListener("offline",()=>{offline=true;notifySyncState();});
+  function replayCancel(dialog){
+    if(typeof dialog.requestClose==="function"){dialog.requestClose();return;}
+    // requestClose 미지원 브라우저도 창의 cancel 처리기(저장·초안 확인)를 먼저 거친다.
+    if(dialog.dispatchEvent(new Event("cancel",{cancelable:true}))&&dialog.open)dialog.close();
+  }
+  function backdropReplay(event,dialog){
+    const {clientX,clientY}=event,mode=dialog.getAttribute("data-page-leave-backdrop");
+    // 시나리오는 창 자신의 클릭을, 할부는 테두리 밖 클릭만 닫기로 받는다. 나머지 창은 배경으로 닫히지 않는다.
+    if(mode==="outside"){
+      const r=dialog.getBoundingClientRect();
+      if(clientX>=r.left&&clientX<=r.right&&clientY>=r.top&&clientY<=r.bottom)return null;
+    }else if(mode!=="self")return null;
+    return ()=>dialog.dispatchEvent(new MouseEvent("click",{bubbles:true,cancelable:true,clientX,clientY,button:0}));
+  }
+  addEventListener("offline",()=>{
+    offline=true;
+    if(closeRequest?.remote)closeRequest.failure||="remote";
+    notifySyncState();
+  });
   addEventListener("online",()=>{offline=false;notifySyncState();});
+  const cancelForEdit=event=>{
+    if(closeRequest&&event.target?.closest?.("dialog[open]")===closeRequest.dialog){
+      closeRequest=null;
+      if(guard&&!guard.expired){guard.notice.hidden=true;guard.attempts=0;guard.force?.remove();guard.force=null;}
+    }
+  };
+  document.addEventListener("input",cancelForEdit,true);
+  document.addEventListener("change",cancelForEdit,true);
+  document.addEventListener("submit",cancelForEdit,true);
   document.addEventListener("keydown",event=>{
-    if(!event.defaultPrevented&&!event.isComposing&&event.key==="Escape")blockClose(event,topDialog());
+    if(!event.defaultPrevented&&!event.isComposing&&event.key==="Escape"){
+      const dialog=topDialog();if(dialog)blockClose(event,dialog,()=>replayCancel(dialog));
+    }
   },true);
   document.addEventListener("cancel",event=>{
-    if(event.defaultPrevented||!modal(event.target))return;
+    const dialog=event.target;
+    if(event.defaultPrevented||!modal(dialog))return;
     if(event.cancelable===false){
-      if(guard?.dialog===event.target)clearGuard();
+      if(closeRequest?.dialog===dialog)closeRequest=null;
+      if(guard?.dialog===dialog)clearGuard();
       return;
     }
-    blockClose(event,event.target);
+    blockClose(event,dialog,()=>replayCancel(dialog));
   },true);
   document.addEventListener("beforetoggle",event=>{
     if(!modal(event.target))return;
-    if(event.newState==="open")track(event.target,true);
-    else if(event.newState==="closed")track(event.target,false);
+    if(event.newState==="open"){
+      if(closeRequest)closeRequest=null;
+      track(event.target,true);
+    }else if(event.newState==="closed"){
+      if(closeRequest?.dialog===event.target)closeRequest=null;
+      if(guard?.dialog===event.target)clearGuard();
+      track(event.target,false);
+    }
     if(typeof queueMicrotask==="function")queueMicrotask(notifySyncState);
   },true);
   document.addEventListener("close",event=>{
@@ -274,9 +355,9 @@ const pageLeave = (()=>{
   // 다른 문서로 실제 이동하면 beforeunload가 보호한다. 보이지 않는 타 출처 이력을 자르는 pushState는 하지 않는다.
   addEventListener("popstate",notifySyncState);
   // 복원 시 이전 대기·닫기 보호를 무효로 한다. 취소된 이동의 예외도 복원 뒤 남기지 않는다.
-  addEventListener("pageshow",event=>{if(event.persisted){waitId++;clearWaiting();assignEpoch++;internalAssign=false;clearGuard();expiredDialogs=new WeakSet();}});
+  addEventListener("pageshow",event=>{if(event.persisted){closeRequest=null;waitId++;clearWaiting();assignEpoch++;internalAssign=false;clearGuard();expiredDialogs=new WeakSet();}});
   return {register:handler=>{handlers.push(handler);notifySyncState();},wait:runWaiting,
     markPending:(scope,repo)=>writePending(scope,repo,true),
-    clearPending:(scope,repo)=>writePending(scope,repo,false),hasPending,notifySyncState,trackLocalSave,onLocalSavesIdle,allowDraftClose,
-    blockLocalClose:(event,dialog)=>localSaves>0&&blockClose(event,dialog)};
+    clearPending:(scope,repo)=>writePending(scope,repo,false),hasPending,notifySyncState,trackLocalSave,allowDraftClose,
+    blockLocalClose:(event,dialog,replay)=>localSaves>0&&blockClose(event,dialog,replay)};
 })();
