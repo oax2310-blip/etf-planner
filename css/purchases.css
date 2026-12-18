@@ -566,6 +566,14 @@
 #purchaseTable:not(.btc) .stage-price .price.xlong{font-size:12px;white-space:nowrap}
 #purchaseTable:not(.btc) .stage-price .purchase-exec-price .price.xlong{font-size:12px}
 #purchaseTable:not(.btc) .purchase-row>:is(.purchase-qty,.purchase-fill){grid-column:3;grid-row:1}
+/* PC(701px 이상)는 회차 줄 아래로 내려가던 보조 줄(보유 포함 평단·계좌·안내, js/purchases.js renderPurchases의 sub)을 가격 바로 옆 열로 올려 한 회차를 한 줄로 보인다.
+   회차·수량·상태 칸의 비율은 그대로 두고, 가격 열은 내용 폭만 쓰되 최소 80px로 둬 보통 길이의 원화 가격은 회차마다 보조 줄이 같은 자리에서 시작하게 하며(이보다 긴 가격·달러의 원화 환산은 그 회차만 넓어진다), 남는 폭은 보조 열이 가진다(긴 안내는 이 열 안에서 줄을 바꾼다).
+   순서 안내(.purchase-order-note)는 경고라 지금처럼 아래 줄에 둔다. 폰(700px 이하)과 비트코인 표는 그대로다. */
+@media(min-width:701px){
+  #purchaseTable.no-alert:not(.btc) .purchase-row{grid-template-columns:minmax(var(--check-round),1fr) minmax(80px,auto) minmax(0,1.3fr) minmax(58px,.7fr) minmax(84px,.6fr)}
+  #purchaseTable.no-alert:not(.btc) .purchase-row>:is(.purchase-qty,.purchase-fill){grid-column:4}
+  #purchaseTable.no-alert:not(.btc) .purchase-row>.purchase-sub:not(.purchase-order-note){grid-column:3;grid-row:1;align-self:baseline;padding-left:6px}
+}
 #purchaseTable:not(.btc) .purchase-qty{justify-self:end;border-bottom:1.5px solid transparent;font-size:13px;font-weight:700;color:var(--text);white-space:nowrap}
 /* 고칠 수 있는 대기·도달 수량만 점선을 보이고, 체결 회차도 같은 두께의 투명한 밑줄을 둬 줄 높이를 맞춘다(알약은 밑줄 없이 18px). */
 #purchaseTable:not(.btc) .purchase-row:has(.purchase-fill input:not(:disabled)):not(.done,.partial) .purchase-qty{border-bottom-style:dashed;border-bottom-color:var(--line-strong)}
