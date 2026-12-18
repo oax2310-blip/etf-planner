@@ -108,6 +108,8 @@
 .alloc-futures-card .title-row h3{display:flex;align-items:center;min-height:44px}
 .alloc-futures-card .group-target{min-width:0;word-break:keep-all;overflow-wrap:normal}
 .alloc-futures-card .icon-btn{text-decoration:none}
+/* 달러 노출·증거금은 위탁증거금 줄 끝에 붙인다. 줄이 모자라면 이 묶음만 통째로 다음 줄로 내려가고, 그보다 길 때만 묶음 안에서 단어 단위로 줄바꿈한다(PC·폰 공통). */
+.alloc-futures-card .alloc-futures-weights{display:inline-block;max-width:100%;margin-top:0}
 .alloc-profit{margin:0 0 20px;padding:16px 20px}.alloc-profit-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px}.alloc-profit-head h2{margin:0;font-size:14px}.alloc-profit-head>span{font-size:11px;color:var(--text-3)}
 .alloc-profit-totals{display:flex;flex-direction:column;gap:2px;margin-top:12px;font-variant-numeric:tabular-nums}
 .alloc-profit-values{display:flex;align-items:baseline;gap:12px;min-width:0}

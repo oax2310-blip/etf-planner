@@ -565,6 +565,31 @@ test('달러선물 제목 높이·가운데 맞춤과 월물 단어 단위 줄�
   assert.doesNotMatch(groupTitle,/(?:^|;)\s*(?:display|align-items|min-height)\s*:/,'일반 그룹 제목은 접기 버튼의 배치를 유지한다');
 });
 
+test('달러선물 카드는 달러 노출·증거금을 위탁증거금 줄 끝에 붙여 두 줄로 보인다',()=>{
+  const data=stockAsset({total:1000}),show=(futures,prices)=>futuresCard(page(data,stockQuotes,'#alloc',{futures,prices}));
+  const weights=/<small class="group-target alloc-futures-weights">([^<]*)<\/small>/;
+  // 제목 줄 다음은 위탁증거금 줄(p)과 월물·손익 줄(group-sub) 두 개뿐이다.
+  const lines=card=>card.split('</a></div>')[1].replace(/<p>[\s\S]*?<\/p>/,'P').replace(/<div class="group-sub">[\s\S]*?<\/span><\/div>/,'SUB').replace(/<\/div><\/section>$/,'').trim().split(/\s+/);
+  for(const [name,card,text] of [
+    ['시세·증거금 모두 있음',show(futureHoldings,foreignPrices()),'· 달러 노출 564% · 증거금 27.7%'],
+    ['시세 대기',show(futureHoldings,null),'· 시세 대기 · 증거금 27.7%'],
+    ['증거금률 없음',show({...futureHoldings,marginRateRecord:undefined},foreignPrices()),'· 달러 노출 564%'],
+  ]){
+    assert.match(card,/<p><b>[^<]*<\/b> · 위탁증거금 <small class="group-target alloc-futures-weights">[^<]*<\/small><\/p>\s*<div class="group-sub"><small class="group-target">/,`${name}: 비율 묶음은 위탁증거금 줄 안, 다음은 바로 월물 줄`);
+    assert.equal(card.match(weights)[1],text,name);
+    assert.deepEqual(lines(card),['P','SUB'],`${name}: 제목 아래 두 줄`);
+  }
+  const css=read('css/assets.css').replace(/\/\*[\s\S]*?\*\//g,'');
+  const block=[...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([,sel])=>sel.split(',').some(v=>v.trim()==='.alloc-futures-card .alloc-futures-weights'));
+  assert.equal(block.length,1,'비율 묶음 규칙');
+  const rule=block[0][2];
+  assert.match(rule,/(?:^|;)\s*display\s*:\s*inline-block\s*(?:;|$)/,'모자라면 묶음째 다음 줄로');
+  assert.match(rule,/(?:^|;)\s*max-width\s*:\s*100%\s*(?:;|$)/,'카드보다 길면 묶음 안에서 줄바꿈');
+  assert.match(rule,/(?:^|;)\s*margin-top\s*:\s*0\s*(?:;|$)/,'group-target의 블록 여백을 지운다');
+  assert.doesNotMatch(rule,/white-space\s*:\s*nowrap/,'카드 밖으로 넘치지 않게');
+  assert.doesNotMatch(css.match(/@media\(max-width:700px\)\{[\s\S]*$/)[0],/alloc-futures-weights/,'폰도 같은 규칙');
+});
+
 test('자산 화면에서 1% 미만 증거금률은 합산을 유지하며 같은 경로로 스프레드 경고를 갱신한다',()=>{
   const spread=/스프레드 증거금률일 수 있습니다\. KRX 위탁증거금률을 확인하세요/;
   for(const [rate,shown] of [[0.3,true],[0.99,true],[1,false],[4.89,false]]){
