@@ -351,7 +351,7 @@ const priceCacheOrder=(a,b)=>futuresPriceReadOf(a)-futuresPriceReadOf(b)||
 function latestPriceFile(cfg){
   return connectedPriceCaches(cfg).reduce((latest,cache)=>!latest||priceCacheOrder(cache,latest)>0?cache:latest,null);
 }
-const assetPriceContent=p=>JSON.stringify(p?.futuresFileMissing?null:p&&{...p,etag:"",futuresRead:undefined,futuresPoll:undefined,scheduledCollectionAt:undefined,collectionSkips:undefined,collectionSkipsAt:undefined,collectionSkipsUnconfirmed:undefined,priceDeletedThrough:undefined});
+const assetPriceContent=p=>JSON.stringify(p?.futuresFileMissing?null:p&&{...p,etag:"",futuresRead:undefined,futuresPoll:undefined,scheduledCollectionAt:undefined,collectionSkips:undefined,collectionSkipsAt:undefined,collectionSkipsUnconfirmed:undefined,collectionSkipsRead:undefined,collectionSkipsReset:undefined,priceDeletedThrough:undefined});
 function assetFuturesPriceView(cache,repo,planner=readJson(P_PRICE_KEY,null)){
   const selected=futuresMarginPriceSource(planner,cache,repo);
   return JSON.stringify([selected?.futures,selected?.usdFuturesCalendar,selected?.usdFuturesSettlements]);
@@ -360,7 +360,7 @@ function usePriceCache(cache){
   if(JSON.stringify(cache)===JSON.stringify(prices))return;
   const sameFile=p=>JSON.stringify(p&&{...p,futuresPoll:undefined});
   const changed=sameFile(cache)!==sameFile(prices);
-  const meta=p=>JSON.stringify([p?.scheduledCollectionAt,p?.collectionSkips,p?.collectionSkipsAt,p?.collectionSkipsUnconfirmed,p?.priceDeletedThrough]);
+  const meta=p=>JSON.stringify([p?.scheduledCollectionAt,p?.collectionSkips,p?.collectionSkipsAt,p?.collectionSkipsUnconfirmed,p?.collectionSkipsRead,p?.collectionSkipsReset,p?.priceDeletedThrough]);
   const scheduleOnly=changed&&meta(cache)!==meta(prices)&&assetPriceContent(cache)===assetPriceContent(prices)&&
     assetFuturesPriceView(cache,cache?.repo)===assetFuturesPriceView(prices,prices?.repo);
   const before=scheduleOnly?JSON.stringify(corporateActions()):null;
@@ -378,14 +378,28 @@ function reloadPriceCache(){
 }
 // 성공한 조건부 조회는 시세 파일을 바꾸지 않고, 현재도 같은 ETag일 때만 순서를 확인한다.
 // 플래너·자산이 공유하는 기존 캐시에 남겨 먼저 보낸 200/404의 역순 반영을 막는다.
-function confirmPriceRead(cfg,etag,read,responseTag){
+function confirmPriceRead(cfg,etag,read,responseTag,plannerMemory,applyPlannerHoliday){
   if(!etag||responseTag&&etag!==responseTag||!sameConfig(cfg)||!priceReadCurrent(cfg,read))return false;
   const disk=readPriceCache(),planner=readJson(P_PRICE_KEY,null);
   const current=disk?.repo===cfg.repo&&(!prices||prices.repo!==cfg.repo||priceCacheOrder(disk,prices)>=0)?disk:prices;
   if(current?.repo!==cfg.repo||current.format!==A_PRICE_FORMAT||current.futuresFileMissing||current.collectionSkipsUnconfirmed||
     !Object.hasOwn(current,"futures")||!Object.hasOwn(current,"collectionSkipsAt")||current.etag!==etag)return false;
   if(planner?.marginCalendarRepo===cfg.repo&&planner.etag!==etag&&futuresPriceReadOf(planner)>=futuresPriceReadOf(current))return false;
-  const next={...current,futuresPoll:read};
+  const sources=connectedPriceCaches(cfg);
+  if(plannerMemory?.marginCalendarRepo===cfg.repo)sources.push(plannerMemory);
+  const deletion=priceScheduleDeletedThrough(sources);
+  if(deletion&&futuresPriceReadOf(current,true)<=deletion)return false;
+  const holiday=priceHolidayReconcile(sources);
+  const withHoliday=p=>holiday&&(JSON.stringify(p?.collectionSkips)!==JSON.stringify(holiday.collectionSkips)||
+    p?.collectionSkipsAt!==holiday.collectionSkipsAt||p?.collectionSkipsRead!==holiday.collectionSkipsRead||
+    (p?.collectionSkipsReset??-1)<(holiday.collectionSkipsReset??-1))?{...p,...holiday}:p;
+  if(planner?.marginCalendarRepo===cfg.repo&&(!deletion||futuresPriceReadOf(planner,true)>deletion)){
+    const updated=withHoliday(planner);
+    if(updated!==planner)writeJson(P_PRICE_KEY,updated);
+  }
+  if(plannerMemory?.marginCalendarRepo===cfg.repo&&(!deletion||futuresPriceReadOf(plannerMemory,true)>deletion))
+    applyPlannerHoliday?.(withHoliday(plannerMemory));
+  const next={...withHoliday(current),futuresPoll:read};
   // 드문 로컬 저장 실패도 현재 탭의 응답 순서까지 되돌리지 않는다.
   if(writePriceCache(next))reloadPriceCache();else usePriceCache(next);
   return true;

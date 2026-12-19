@@ -216,10 +216,23 @@ test('휴장 날짜·UTC 판단 시각은 수집기 계약과 일치하고 잘�
 test('같은 휴장 판단 시각이 충돌하면 철회를 우선하고 확인 순서도 같으면 수집 지연을 가리지 않는다',()=>{
   const context=vm.createContext({});
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../js/futures-holdings.js'),'utf8')+'\n'+source,context);
-  const holiday=(skips,poll)=>({collectionSkips:skips,collectionSkipsAt:'2020-01-01T09:30:00.000+00:00',futuresPoll:poll});
+  const holiday=(skips,poll)=>({collectionSkips:skips,collectionSkipsAt:'2020-01-01T09:30:00.000+00:00',futuresRead:poll,futuresPoll:poll});
   const a={KR:['2020-01-01'],US:[]},b={KR:[],US:['2020-01-01']},empty={KR:[],US:[]};
   const select=(p,read,previous)=>JSON.parse(JSON.stringify(context.priceCollectionForCache(p,read,true,previous))).collectionSkips;
   assert.deepEqual(select(holiday(a,5),5,[holiday(empty,4)]),empty,'순서가 늦어도 같은 시각의 철회 우선');
   assert.deepEqual(select(holiday(a,5),5,[holiday(b,6)]),b,'확인한 최신 파일의 구체적인 순서');
   assert.equal(select(holiday(a,5),5,[holiday(b,5)]),null,'같은 확인 순서도 모순될 때 추정 안 함');
+});
+
+test('휴장 2차: 304 순서는 원래 판단의 순서가 아니며 수동 투영은 폐기 경계가 아니다',()=>{
+  const context=vm.createContext({});
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../js/futures-holdings.js'),'utf8')+'\n'+source,context);
+  const dated='2020-01-01T09:30:00.000Z';
+  const a={KR:['2020-01-01'],US:[]},b={KR:[],US:['2020-01-01']};
+  const one={collectionSkips:a,collectionSkipsAt:dated,futuresRead:5,futuresPoll:90},two={collectionSkips:b,collectionSkipsAt:dated,futuresRead:6,futuresPoll:6};
+  const pick=(...sources)=>JSON.parse(JSON.stringify(context.priceHolidayReconcile(sources)));
+  assert.deepEqual(pick(one,two).collectionSkips,b);
+  const projected={collectionSkips:a,collectionSkipsAt:null,collectionSkipsRead:7,collectionSkipsUnconfirmed:true,futuresRead:8,futuresPoll:8};
+  assert.deepEqual(pick(two,projected).collectionSkips,b);
+  assert.deepEqual(pick(two,{...projected,collectionSkipsUnconfirmed:false,collectionSkipsReset:7}).collectionSkips,a);
 });

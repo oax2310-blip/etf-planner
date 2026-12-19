@@ -44,13 +44,15 @@ function writePlannerChartDisk(serialized,previous=plannerChartDisk){
   }
   return false;
 }
+const plannerChartContent=cache=>JSON.stringify([cache?.repo??null,cache?.entries??{}]);
 function retryPlannerChartWrite(repo,etag){
   if(!plannerChartWritePending||plannerCharts?.repo!==repo||plannerCharts.etag!==etag)return false;
   const disk=readPlannerChartDisk();
   if(disk===undefined)return false;
   // storage 이벤트가 아직 도착하지 않았어도 다른 탭에서 바꾼 캐시를 우선한다.
-  if(reloadPlannerChartCache(disk))return true;
-  return writePlannerChartDisk(JSON.stringify(plannerCharts));
+  const before=plannerChartContent(plannerCharts);
+  if(!reloadPlannerChartCache(disk))writePlannerChartDisk(JSON.stringify(plannerCharts));
+  return before!==plannerChartContent(plannerCharts);
 }
 const plannerChartTickers=()=>purchaseChartData.plannedTickers(typeof assetStore==="undefined"?null:assetStore.doc?.allocation);
 const plannerPurchaseHistory=ticker=>purchaseChartData.forTicker(plannerCharts,sync.repo,ticker);
@@ -680,7 +682,7 @@ async function fetchPlannerPrices(cfg,force,same,expected,allowed){
       if(!same())return false;
       if(response.status===304){
         if(requestTag&&(!plannerPriceReadCurrent(cfg,read)||assets?.confirmPriceRead&&
-          !assets.confirmPriceRead(cfg,requestTag,read,response.headers?.get?.("ETag")))){priceStatus();return false;}
+          !assets.confirmPriceRead(cfg,requestTag,read,response.headers?.get?.("ETag"),priceData,next=>{priceData=next;}))){priceStatus();return false;}
         outcome.confirmed=!!requestTag;
         const chartsChanged=requestTag&&chartCovered()&&retryPlannerChartWrite(cfg.repo,requestTag);
         priceStatus();return !!chartsChanged;
@@ -727,12 +729,13 @@ function acceptPlannerPrices(cfg,doc,etag,chartDiskAtRequest=plannerChartDisk,re
     priceSchedule=priceScheduleSnapshot(doc,read,manual,[sameCalendar,...(assets?.connectedPriceCaches?.(cfg)??[assets?.latestPriceFile?.(cfg)])],etag),
     next={...(typeof goldEstimate==="object"?goldEstimate.attach(slim,doc):slim),...calendar,...priceSchedule,
       futuresPnlCollectedAt:typeof futuresPnlProofStamp==="function"?futuresPnlProofStamp(doc.updatedAt):null,
-      usdFuturesSettlements:typeof futuresPnlSettlements==="function"?futuresPnlSettlements(doc.usdFuturesSettlements):{},marginCalendarRepo:cfg.repo,futuresRead:applied,futuresPoll:observed,etag},plain=d=>JSON.stringify({...d,etag:"",futuresRead:undefined,futuresPoll:undefined,scheduledCollectionAt:undefined,collectionSkips:undefined,collectionSkipsAt:undefined,collectionSkipsUnconfirmed:undefined,priceDeletedThrough:undefined}),changed=!priceData||plain(priceData)!==plain(next);
+      usdFuturesSettlements:typeof futuresPnlSettlements==="function"?futuresPnlSettlements(doc.usdFuturesSettlements):{},marginCalendarRepo:cfg.repo,futuresRead:applied,futuresPoll:observed,etag},plain=d=>JSON.stringify({...d,etag:"",futuresRead:undefined,futuresPoll:undefined,scheduledCollectionAt:undefined,collectionSkips:undefined,collectionSkipsAt:undefined,collectionSkipsUnconfirmed:undefined,collectionSkipsRead:undefined,collectionSkipsReset:undefined,priceDeletedThrough:undefined}),changed=!priceData||plain(priceData)!==plain(next);
   const before=JSON.stringify(plannerCorporateActions());
   const tickers=plannerChartTickers(),charts=tickers.length?purchaseChartData.extract(doc,cfg.repo,etag,tickers):null;
   const previous=plannerCharts?.repo===cfg.repo?plannerCharts?.entries:null;
   const chartsChanged=JSON.stringify(previous||{})!==JSON.stringify(charts?.entries||{});
-  const saveCharts=chartsChanged||plannerCharts?.repo!==charts?.repo||plannerCharts?.etag!==charts?.etag;
+  const chartSourceChanged=plannerCharts?.repo!==charts?.repo;
+  const saveCharts=chartsChanged||chartSourceChanged||plannerCharts?.etag!==charts?.etag;
   // 주 시세 캐시 쓰기가 실패하면 시세·봉을 섞거나 이 응답의 기준가를 채우지 않는다.
   localStorage.setItem(PRICE_KEY,JSON.stringify(next));
   plannerCharts=charts;
@@ -740,9 +743,11 @@ function acceptPlannerPrices(cfg,doc,etag,chartDiskAtRequest=plannerChartDisk,re
   priceData=next;
   const assetsChanged=typeof assetStore!=="undefined"&&assetStore.acceptPrices(cfg,doc,etag,true,read,{manual,applied,priceSchedule});
   const serialized=charts?JSON.stringify(charts):null;
-  const diskChanged=(saveCharts||serialized!==plannerChartDisk.value)&&writePlannerChartDisk(serialized,chartDiskAtRequest);
+  const priorToWrite=plannerChartContent(plannerCharts);
+  if(saveCharts||serialized!==plannerChartDisk.value)writePlannerChartDisk(serialized,chartDiskAtRequest);
+  const diskChanged=priorToWrite!==plannerChartContent(plannerCharts);
   if(typeof refreshOpenPlanQuotes==="function")refreshOpenPlanQuotes();
-  priceStatus();if(typeof splitNotices==="object")splitNotices.render();return changed||assetsChanged||saveCharts||diskChanged||before!==JSON.stringify(plannerCorporateActions());
+  priceStatus();if(typeof splitNotices==="object")splitNotices.render();return changed||assetsChanged||chartsChanged||chartSourceChanged||diskChanged||before!==JSON.stringify(plannerCorporateActions());
 }
 // 저장 대기 중인 종목을 먼저 동기화한 뒤 실제 수집을 요청한다. 수집 결과가 확인되기 전에는 마지막 시세를 유지한다.
 async function refreshPrices(){
@@ -1164,11 +1169,12 @@ function loadConfig(connectionChanged=false){
   sync.repo=repo;sync.token=token;sync.base=repo?localStorage.getItem(SYNC_BASE_KEY+repo)||"":"";
   sync.sha="";sync.baseSha="";sync.checked=false;sync.blocked=false;plannerLeaveState();
 }
-function reloadPlannerPriceContext(connectionChanged=false){
+function reloadPlannerPriceContext(connectionChanged=false,chartStorageEvent=false){
+  const prior=plannerChartContent(plannerCharts);
   const configChanged=sync.repo!==(localStorage.getItem(REPO_KEY)||"")||sync.token!==(localStorage.getItem(TOKEN_KEY)||"");
   if(connectionChanged||configChanged){loadConfig(connectionChanged);scheduleSync(300);}
   reloadPlannerChartCache();
-  if(state.tab==="buys"){sync.redraw=true;redrawIdle();}
+  if(state.tab==="buys"&&(!chartStorageEvent||configChanged||prior!==plannerChartContent(plannerCharts))){sync.redraw=true;redrawIdle();}
 }
 function refreshTokenField(){$("githubToken").placeholder=localStorage.getItem(TOKEN_KEY)?"저장됨 · 바꿀 때만 붙여넣기":"github_pat_로 시작하는 값";}
 function refreshCollectionTokenField(){$("collectionToken").placeholder=localStorage.getItem(repoSecurity.tokenKey)?"저장됨 · 바꿀 때만 붙여넣기":"github_pat_로 시작하는 Issues 전용 토큰";}
@@ -1242,7 +1248,13 @@ addEventListener("storage",e=>{if((e.key===STORAGE_KEY||e.key===plannerTradeStor
 addEventListener("storage",e=>{if(typeof splitAuto==="object"&&(e.key===splitAuto.key||e.key===null)){plannerActionsCache=splitAuto.load(localStorage);if(typeof splitNotices==="object")splitNotices.render();}});
 addEventListener("storage",e=>{
   if(e.storageArea&&e.storageArea!==localStorage)return;
-  if(e.key===purchaseChartData.key)reloadPlannerPriceContext();
+  if(e.key===PRICE_KEY&&plannerPricesForRecords(sync.repo)){
+    let cache;try{cache=JSON.parse(localStorage.getItem(PRICE_KEY));}catch{return;}
+    if(cache?.marginCalendarRepo!==sync.repo||cache.etag!==priceData.etag||futuresPriceReadOf(cache)!==futuresPriceReadOf(priceData))return;
+    const holiday=priceHolidayReconcile([priceData,cache,...(typeof assetStore==="undefined"?[]:assetStore.connectedPriceCaches?.({repo:sync.repo})??[])]);
+    if(holiday){priceData={...priceData,...holiday};priceStatus();}
+  }
+  if(e.key===purchaseChartData.key)reloadPlannerPriceContext(false,true);
   // 두 설정 변경이 연달아 도착하면 읽은 값이 이미 처음과 같을 수 있다.
   else if(e.key===REPO_KEY||e.key===TOKEN_KEY||e.key===null)reloadPlannerPriceContext(true);
 });
