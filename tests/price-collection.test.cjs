@@ -73,6 +73,14 @@ test('정기 수집 지연: 평일 10:20~15:20은 70분, 그 밖(저녁·밤·�
   assert.equal(late(kst('2026-10-26T15:00:00'),kst('2026-10-26T23:00:00')),true,'저녁 8시간 → 16:40 수집도 빠짐');
   assert.equal(late(kst('2026-10-25T09:00:00'),kst('2026-10-25T15:00:00')),false,'일요일 6시간(3시간 예약 한 번 빠짐)');
   assert.equal(late(kst('2026-10-25T07:00:00'),kst('2026-10-25T15:00:00')),true,'비트코인을 받는 일요일 8시간 → 두 번 빠짐');
+  // 경계: 평일 장중은 10:20 이상 15:20 미만(분 단위), 지연은 기준 시간을 넘을 때만
+  assert.equal(late(kst('2026-12-22T09:00:30'),kst('2026-12-22T10:20:30')),true,'10:20 장중 시작 → 80분이면 지연');
+  assert.equal(late(kst('2026-12-22T09:00:30'),kst('2026-12-22T10:19:30')),false,'10:19는 밤 기준');
+  assert.equal(late(kst('2026-12-22T14:00:30'),kst('2026-12-22T15:20:30')),false,'15:20부터는 밤 기준');
+  assert.equal(late(kst('2026-12-22T14:00:30'),kst('2026-12-22T15:19:30')),true,'15:19는 장중 기준 → 79분이면 지연');
+  assert.equal(late(kst('2026-12-19T09:00:00'),kst('2026-12-19T12:00:00')),false,'토요일 낮은 장중(70분) 기준이 아님');
+  assert.equal(late(kst('2026-12-22T12:30:00'),kst('2026-12-22T20:00:00')),false,'정확히 450분은 아직 지연 아님');
+  assert.equal(late(kst('2026-12-22T12:30:00'),'2026-12-22T11:00:00.001Z'),true,'450분을 1밀리초 넘으면 지연');
   for(const bad of ['', null, undefined, 'not-a-date'])assert.equal(late(bad,kst('2026-10-26T11:00:00')),false,`수집 시각 모름: ${bad}`);
 });
 
@@ -92,9 +100,14 @@ test('정기 수집 지연: 비트코인을 받지 않으면 토요일 06:40~월
     assert.equal(late(kst('2026-10-17T06:41:00'),kst('2026-10-25T12:00:00')),true,`${label}: 한 주 넘게 수집 없음`);
     assert.equal(late(kst('2026-09-01T06:41:00'),kst('2026-10-25T12:00:00')),true,`${label}: 5주 넘게 수집 없음`);
     assert.equal(late(kst('2026-10-26T16:53:00'),kst('2026-10-27T02:00:00')),true,`${label}: 평일 밤은 그대로`);
+    assert.equal(late(kst('2026-12-17T22:40:40'),kst('2026-12-19T03:20:00')),true,`${label}: 목요일 밤~토요일 03:20, 아직 오지 않은 주말 쉬는 시간은 빼지 않음`);
   }
   const btc={stocks:{...stocks.stocks,'BTC-USD':{kind:'코인',close:1,stale:true}}};
   assert.equal(context.priceCollectionLate(kst('2026-10-24T06:41:00'),new Date(kst('2026-10-25T20:00:00')),btc),true,'비트코인을 받는데 주말 예약이 없으면 알린다');
+  for(const [day,hint] of [['2026-12-18T12:00',false],['2026-12-19T12:00',true],['2026-12-20T12:00',true],['2026-12-21T12:00',false]]){ // 금·토·일·월
+    assert.equal(context.priceCollectionWeekendHint(btc,new Date(kst(day))).includes('주말 비트코인 수집 예약'),hint,`비트코인 ${day}`);
+    assert.equal(context.priceCollectionWeekendHint(stocks,new Date(kst(day))),'',`비트코인 없음 ${day}`);
+  }
   for(const entry of [{error:'조회 실패'},{error:true},{}]) // 다시 추가한 비트코인의 첫 조회 실패: 종류 없이 키만 남은 항목도 비트코인 수집 중
     assert.equal(context.priceCollectionLate(kst('2026-10-24T06:41:00'),new Date(kst('2026-10-25T20:00:00')),{stocks:{...stocks.stocks,'BTC-USD':entry}}),true,JSON.stringify(entry));
 });
@@ -115,6 +128,10 @@ test('정기 수집 완료 시각: 휴장에 시세 파일이 그대로여도 �
     assert.equal(late('2026-12-18T23:50:26','2026-12-18T23:50:26',now),true,'정상 금요일 새벽 예약 누락');
     assert.equal(late('2026-12-18T23:50:26','2026-12-19T05:40:40',now),false,'06:40 하나만 누락');
   }
+  assert.equal(late('2026-12-19T05:40:00','2026-12-19T05:40:00','2026-12-19T08:00'),false,'토요일 05:40 예약을 마쳤으면 06:40 하나만 누락');
+  assert.equal(late('2026-12-19T05:39:59.999','2026-12-19T05:39:59.999','2026-12-19T08:00'),true,'05:40 직전 완료는 05:40·06:40 둘 다 누락');
+  assert.equal(late('2026-12-22T06:40:40','2026-12-22T20:00:00','2026-12-22T20:00'),false,'완료 시각이 지금과 같으면 완료 시각 기준');
+  assert.equal(context.priceCollectionLate(kst('2026-12-22T06:40:40').toISOString(),new Date('2026-12-22T11:00:00.000Z'),{stocks,scheduledCollectionAt:'2026-12-22T11:00:00.001Z'}),true,'1밀리초라도 미래인 완료 시각은 시세 시각 기준');
   assert.equal(late('2026-12-18T23:50:26','2026-12-18T23:50:26','2026-12-19T07:10:00'),false,'마감 예약 유예 30분');
   assert.equal(late('2026-12-18T23:50:26','2026-12-18T23:50:26','2026-12-19T07:11:00'),true,'유예 종료');
   assert.equal(late('2026-12-25T06:40:40','2026-12-26T06:40:40','2026-12-28T10:41'),true,'월요일 09:30·10:00 둘 다 누락');
@@ -123,6 +140,11 @@ test('정기 수집 완료 시각: 휴장에 시세 파일이 그대로여도 �
   for(const bad of [null,42,'2026-02-30T06:00:00Z','2026-12-31T06:00:00Z','2026-12-26']){
     assert.equal(late('2026-12-18T23:50:26','2026-12-19T06:40:40','2026-12-20T20:00',{scheduledCollectionAt:bad}),true,'잘못된/미래 시각은 이전 방식');
   }
+  assert.equal(context.priceCollectionLate(kst('2026-12-18T23:50:26').toISOString(),kst('2026-12-20T20:00'),{stocks,scheduledCollectionAt:'2026-12-19T24:00:00Z'}),true,'24:00처럼 다른 날로 넘어가는 표기는 완료 시각으로 쓰지 않음');
+  for(const bad of ['2026-02-30T10:00:00Z','2027-02-29T10:00:00+00:00','2026-12-19T24:00:00Z','2026-12-19T23:60:00Z','2026-12-19T06:40:40+09:00','2026-12-19 06:40:40Z'])
+    assert.equal(context.priceScheduleStamp(bad),null,`없는 날짜·형식 오류: ${bad}`);
+  for(const ok of ['2026-12-19T06:40:40Z','2026-12-19T06:40:40+00:00','2026-12-19T06:40:40.123Z','2024-02-29T06:40:40Z'])
+    assert.equal(context.priceScheduleStamp(ok),ok,`정상 UTC 시각: ${ok}`);
   for(const btc of [{kind:'코인',close:1},{error:true}]){
     assert.equal(late('2026-12-19T06:40:40','2026-12-20T19:40:40','2026-12-20T20:00',{stocks:{...stocks,'BTC-USD':btc}}),true,'비트코인 전용 예약은 기존 시세 파일 기준');
   }

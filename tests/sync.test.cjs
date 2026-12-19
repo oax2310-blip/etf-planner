@@ -4583,6 +4583,20 @@ test('플래너 원본 시세를 받아 휴장 예약을 캐시하고 시세 시
   assert.match(h.elements.get('priceStatus').textContent,/주말 비트코인 수집 예약/);
 });
 
+test('플래너 수동 응답의 완료 시각이 기기 시계보다 미래면 기기 캐시의 지난 완료 시각을 쓴다',()=>{
+  const at=Date.parse('2026-12-22T20:00:00+09:00'),past='2026-12-22T10:40:40+00:00',future='2026-12-22T11:10:40+00:00';
+  const h=harness({connect:false});
+  h.context.Date=class extends Date{constructor(...a){super(...(a.length?a:[at]));}static now(){return at;}};
+  h.context.raw={updatedAt:'2026-12-22T06:40:40+09:00',scheduledCollectionAt:past,stocks:{'360750':{kind:'국내',close:1},SPY:{kind:'해외',close:1}},futures:{}};
+  vm.runInContext(`sync.repo='me/fake-data';sync.token='fake-token';acceptPlannerPrices({repo:sync.repo},raw,"normal")`,h.context);
+  const stored=()=>vm.runInContext('JSON.parse(localStorage.getItem(PRICE_KEY)).scheduledCollectionAt',h.context);
+  assert.equal(stored(),past);
+  h.context.raw={...h.context.raw,scheduledCollectionAt:future};
+  vm.runInContext(`acceptPlannerPrices({repo:sync.repo},raw,"manual",plannerChartDisk,0,true)`,h.context);
+  assert.equal(stored(),past,'기기 시계보다 미래인 응답 완료 시각 대신 지난 정기 완료 시각');
+  assert.equal(h.elements.get('priceRefreshStatus').className,'','지연 표시 없음');
+});
+
 test('같은 ETag에서도 정기 완료 필드가 없는 옛 기기 캐시는 원본을 한 번 다시 읽는다',async()=>{
   for(const [route,cache] of [['planner','planner'],['planner','assets'],['assets','assets']]){
     const {h,run,raw}=await sharedChartPrices();

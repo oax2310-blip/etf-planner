@@ -1642,6 +1642,24 @@ test('자산 원본 acceptPrices에서 화면 priceLine까지 휴장 완료 확�
   assert.equal(status.className,'late');assert.match(detail.textContent,/주말 비트코인 수집 예약/);
 });
 
+test('자산 수동 응답의 완료 시각이 기기 시계보다 미래면 기기 캐시의 지난 완료 시각을 쓴다',()=>{
+  const h=setup(),cfg={repo:'example/private-data',token:'fake-token'},at=Date.parse('2026-12-22T20:00:00+09:00');
+  const past='2026-12-22T10:40:40+00:00',future='2026-12-22T11:10:40+00:00';
+  h.storage.set('etf-planner-data-repo',cfg.repo);h.storage.set('etf-planner-github-token',cfg.token);
+  h.context.Date=class extends Date{constructor(...a){super(...(a.length?a:[at]));}static now(){return at;}};
+  const nodes=new Map(),node=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',className:''});return nodes.get(id);};
+  h.context.node=node;h.context.nf2=new Intl.NumberFormat('ko-KR');
+  const head=fs.readFileSync(path.join(root,'js/assets-start.js'),'utf8').split('function setAssetSync()')[0];
+  vm.runInNewContext('const el=node;let prices;'+head+'\nfunction paint(){prices=assetStore.prices;priceLine();}',h.context);
+  const raw={updatedAt:'2026-12-22T06:40:40+09:00',scheduledCollectionAt:past,stocks:{'360750':{kind:'국내',close:1},SPY:{kind:'해외',close:1}}};
+  const stored=()=>JSON.parse(h.storage.get('etf-planner-assets-prices')).scheduledCollectionAt;
+  h.store.acceptPrices(cfg,raw,'normal');h.context.paint();
+  assert.equal(stored(),past);
+  h.store.acceptPrices(cfg,{...raw,scheduledCollectionAt:future},'manual',true,0,{manual:true});h.context.paint();
+  assert.equal(stored(),past,'기기 시계보다 미래인 응답 완료 시각 대신 지난 정기 완료 시각');
+  assert.equal(node('priceRefreshStatus').className,'','지연 표시 없음');
+});
+
 test('자산 원본 시세 → 지연 상세와 제목은 일부 실패·즉시수집·주말 BTC를 구분한다',()=>{
   const prior='2026-12-18T19:00:30+00:00',weekend='2026-12-20T20:00+09:00';
   const raw={updatedAt:'2026-12-19T06:40:40+09:00',scheduledCollectionAt:prior,stocks:{TEST:{kind:'해외',close:1}}};
