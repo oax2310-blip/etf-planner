@@ -993,21 +993,27 @@ return {get doc(){return doc;},get localSaveFailed(){return localSaveFailed;},ge
 function purchaseAvgDropButton(allocation,rowId,prices){
   const control=purchaseAvgDropControl(allocation,rowId,prices);
   if(!control)return "";
-  const {setting,observation}=control,on=setting?.enabled===true;
-  const money=observation.state==="ready"?new Intl.NumberFormat("ko-KR",{style:"currency",currency:observation.currency,maximumFractionDigits:2}).format(observation.average):"";
-  const label=observation.mixed?"합산 평단 알림":"평단 도달 알림";
-  const status=on?purchaseAvgDropStatusLabel(assetStore.purchaseAvgDropServerStatus?.(control.owner.id,setting.generation)):"";
-  return `<div class="purchase-avg-drop"><button class="btn mini" type="button" role="switch" aria-checked="${on}" data-purchase-avg-drop="${encodeURIComponent(rowId)}">${label}</button>${money?` <small>${money}</small>`:""}${on?` <small data-avg-drop-status="${encodeURIComponent(rowId)}">${status}</small>`:""}</div>`;
+  const on=control.setting?.enabled===true;
+  const hint=purchaseAvgDropHint(control);
+  return `<button class="purchase-avg-drop-switch" type="button" role="switch" aria-checked="${on}" title="${hint}" aria-description="${hint}" data-purchase-avg-drop="${encodeURIComponent(rowId)}">평단알림</button>`;
 }
 function purchaseAvgDropStatusLabel(state){
   return {armed:"하향 도달 감시 중",below:"수익 구간 대기",waiting:"시세·보유 확인 대기",triggered:"도달 · 발송 확인 중",sent:"발송됨 · 다시 켜야 재설정"}[state]||"서버 확인 전";
 }
+function purchaseAvgDropHint(control){
+  if(!control)return "";
+  const {owner,setting,observation}=control;
+  const basis=observation.mixed?"연결 계좌 합산 평단":"평균매수가";
+  const money=observation.state==="ready"?new Intl.NumberFormat("ko-KR",{style:"currency",currency:observation.currency,maximumFractionDigits:2}).format(observation.average):"";
+  const status=setting?.enabled?purchaseAvgDropStatusLabel(assetStore.purchaseAvgDropServerStatus?.(owner.id,setting.generation)):"꺼짐";
+  return [basis,money,status].filter(Boolean).join(" · ");
+}
 function updatePurchaseAvgDropLabels(){
-  document.querySelectorAll("[data-avg-drop-status]").forEach(label=>{
-    const rowId=decodeURIComponent(label.dataset.avgDropStatus);
-    const control=purchaseAvgDropControl(assetStore.doc.allocation,rowId,assetStore.prices);
-    label.textContent=purchaseAvgDropStatusLabel(control?.setting?.enabled?
-      assetStore.purchaseAvgDropServerStatus(control.owner.id,control.setting.generation):null);
+  document.querySelectorAll("[data-purchase-avg-drop]").forEach(button=>{
+    const rowId=decodeURIComponent(button.dataset.purchaseAvgDrop),control=purchaseAvgDropControl(assetStore.doc.allocation,rowId,assetStore.prices);
+    const hint=purchaseAvgDropHint(control);
+    button.title=hint;
+    button.setAttribute("aria-description",hint);
   });
 }
 function bindPurchaseAvgDropButtons(view,redraw){
