@@ -1638,3 +1638,33 @@ test('자산 원본 acceptPrices에서 화면 priceLine까지 휴장 완료 확�
   h.store.acceptPrices(cfg,{...raw,scheduledCollectionAt:stamp,stocks:{...raw.stocks,'BTC-USD':{error:true}}},'btc');h.context.paint();
   assert.equal(status.className,'late');assert.match(detail.textContent,/주말 비트코인 수집 예약/);
 });
+
+test('자산 원본 시세 → 지연 상세와 제목은 일부 실패·즉시수집·주말 BTC를 구분한다',()=>{
+  const prior='2026-12-18T19:00:30+00:00',weekend='2026-12-20T20:00+09:00';
+  const raw={updatedAt:'2026-12-19T06:40:40+09:00',scheduledCollectionAt:prior,stocks:{TEST:{kind:'해외',close:1}}};
+  for(const [label,doc,now,uncertain,weekendHint] of [
+    ['정기 일부 조회 실패',{...raw,fx:{USDKRW:{close:1300,asOf:'2026-12-18',stale:true}}},weekend,true,false],
+    ['즉시수집 성공',{...raw,collectionRequests:[{id:'synthetic-request',failed:false}]},weekend,true,false],
+    ['같은 완료 시각은 NAS 지연',{...raw,updatedAt:prior},weekend,false,false],
+    ['주말 BTC',{...raw,stocks:{'BTC-USD':{error:true}}},weekend,false,true],
+    ['평일 BTC',{updatedAt:'2026-12-22T06:40:40+09:00',stocks:{'BTC-USD':{kind:'코인',close:1}}},'2026-12-22T12:00+09:00',false,false],
+  ]){
+    const h=setup(),cfg={repo:'example/private-data',token:'fake-token'},at=Date.parse(now);
+    h.storage.set('etf-planner-data-repo',cfg.repo);h.storage.set('etf-planner-github-token',cfg.token);
+    h.context.Date=class extends Date{constructor(...a){super(...(a.length?a:[at]));}static now(){return at;}};
+    const nodes=new Map();
+    h.context.node=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',className:''});return nodes.get(id);};
+    h.context.nf2=new Intl.NumberFormat('ko-KR');
+    const head=fs.readFileSync(path.join(root,'js/assets-start.js'),'utf8').split('function setAssetSync()')[0];
+    vm.runInNewContext('const el=node;let prices;'+head+'\nfunction paint(){prices=assetStore.prices;priceLine();}',h.context);
+    h.store.acceptPrices(cfg,doc,'fixture',true,0,{manual:label==='즉시수집 성공'});
+    h.context.paint();
+    const status=nodes.get('priceRefreshStatus');
+    assert.equal(status.className,'late',label);
+    for(const text of [nodes.get('assetPriceStatus').textContent,status.title]){
+      assert.equal(text.includes('일부 시세 조회 실패 또는 즉시수집'),uncertain,label);
+      assert.equal(text.includes('NAS 예약 요청 지연·누락'),!uncertain,label);
+      assert.equal(text.includes('주말 비트코인 수집 예약'),weekendHint,label);
+    }
+  }
+});

@@ -75,6 +75,13 @@ function priceCollectionWeekendHint(prices,now){
   const day=new Date(now.getTime()+PRICE_COLLECTION_KST).getUTCDay();
   return (day===0||day===6)&&priceCollectionWantsBitcoin(prices)?"NAS의 주말 비트코인 수집 예약이 켜져 있는지 확인해 주세요.":"";
 }
+// 더 최근에 시세 파일이 쓰였어도 이 두 시각만으로 부분 실패와 즉시수집은 구분할 수 없다.
+function priceCollectionLateReason(prices,now){
+  const collected=Date.parse(priceScheduleStamp(prices?.scheduledCollectionAt)),updated=Date.parse(prices?.updatedAt);
+  if(!priceCollectionWantsBitcoin(prices)&&updated>collected&&updated<=now.getTime())
+    return "정기 수집 완료가 확인되지 않았습니다. 일부 시세 조회 실패 또는 즉시수집으로 시세 파일만 갱신됐을 수 있습니다.";
+  return "정기 수집이 예정보다 늦어지고 있습니다(NAS 예약 요청 지연·누락).";
+}
 // 시세가 같아 파일의 updatedAt이 그대로여도 정상 NAS 실행(휴장으로 조회가 불필요한 경우 포함)은 별도로 기록한다.
 // 비트코인 전용 예약은 이 새 시각을 올리지 않으므로, 비트코인 수집 중에는 종전 updatedAt과 시간 기준을 유지한다.
 function priceCollectionLate(updatedAt, now=new Date(), prices=null){

@@ -15,7 +15,7 @@ function assetsPage(failed=false,extra={}){
   const store={doc:{version:1},prices:null,status:{state:'off'},localSaveFailed:failed,localBackupNeeded:failed,priceRefreshing:false,
     config:()=>null,recovery:()=>[],subscribe:fn=>listeners.push(fn),start(){}};
   const context=vm.createContext({assetStore:store,splitNotices:{initialize(){}},el:node,all:()=>[],doc:store.doc,prices:null,nf2:new Intl.NumberFormat('ko-KR'),
-    location:{hash:'#alloc'},history:{replaceState(){}},openTab(){},updateLedgerDividendFx(){},redrawIdle(){},addEventListener(){},setInterval(){},refreshAssetMarginHint(){},scrollTo(){},priceCollectionLate:()=>false,priceCollectionWeekendHint:()=>"",...extra});
+    location:{hash:'#alloc'},history:{replaceState(){}},openTab(){},updateLedgerDividendFx(){},redrawIdle(){},addEventListener(){},setInterval(){},refreshAssetMarginHint(){},scrollTo(){},priceCollectionLate:()=>false,priceCollectionLateReason:()=>"",priceCollectionWeekendHint:()=>"",...extra});
   for(const file of ['js/data-validation.js','js/assets-start.js'])vm.runInContext(read(file),context);
   return {store,node,context,emit:type=>listeners.forEach(fn=>fn(type))};
 }
@@ -79,7 +79,7 @@ test('자산 화면: 비트코인 첫 조회가 실패해 오류만 남은 시�
   // 자산 시세 캐시 모양: assets-store.js acceptPrices는 종가가 없는 항목을 {error:true}로 키와 함께 남긴다(assets-store.test.cjs).
   for(const [stocks,late] of [[{'360750':{kind:'국내',asOf:'2026-10-23',close:1},'BTC-USD':{error:true}},true],[{'360750':{kind:'국내',asOf:'2026-10-23',close:1}},false]]){
     const prices={updatedAt:'2026-10-24T06:41:00+09:00',stocks};
-    const h=assetsPage(false,{prices,Date:FixedDate,priceCollectionLate:lateContext.priceCollectionLate,priceCollectionWeekendHint:lateContext.priceCollectionWeekendHint});
+    const h=assetsPage(false,{prices,Date:FixedDate,priceCollectionLate:lateContext.priceCollectionLate,priceCollectionLateReason:lateContext.priceCollectionLateReason,priceCollectionWeekendHint:lateContext.priceCollectionWeekendHint});
     h.store.config=()=>({repo:'me/fake-data'});
     h.context.priceLine('');
     assert.equal(h.node('priceRefreshStatus').className,late?'late':'',JSON.stringify(stocks));
