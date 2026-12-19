@@ -4572,6 +4572,11 @@ test('플래너 원본 시세를 받아 휴장 예약을 캐시하고 시세 시
   delete h.context.raw.scheduledCollectionAt;
   vm.runInContext(`acceptPlannerPrices({repo:sync.repo},raw,"older-manual",plannerChartDisk,0,true)`,h.context);
   assert.equal(status.className,'','늦게 적용된 수동 응답은 동시간 시세의 정기 완료 근거를 지우지 않음');
+  vm.runInContext(`priceData.scheduledCollectionAt='2027-01-01T00:00:00+00:00'`,h.context);
+  h.context.raw.scheduledCollectionAt=scheduledCollectionAt;
+  vm.runInContext(`acceptPlannerPrices({repo:sync.repo},raw,"future-cache-manual",plannerChartDisk,0,true)`,h.context);
+  assert.equal(vm.runInContext('JSON.parse(localStorage.getItem(PRICE_KEY)).scheduledCollectionAt',h.context),scheduledCollectionAt,'수동 응답이 기기 캐시의 미래 완료 시각을 이어받지 않음');
+  delete h.context.raw.scheduledCollectionAt;
   h.context.raw.stocks['BTC-USD']={error:true};
   vm.runInContext(`acceptPlannerPrices({repo:sync.repo},raw,"btc")`,h.context);
   assert.equal(status.className,'late');
@@ -4617,6 +4622,8 @@ test('플래너 원본 시세 → 지연 상세와 버튼 제목은 일부 실�
     ['정기 일부 조회 실패',{...raw,fx:{USDKRW:{close:1300,asOf:'2026-12-18',stale:true}}},weekend,true,false],
     ['즉시수집 성공',{...raw,collectionRequests:[{id:'synthetic-request',failed:false}]},weekend,true,false],
     ['같은 완료 시각은 NAS 지연',{...raw,updatedAt:prior},weekend,false,false],
+    ['미래 시세 시각은 NAS 지연',{...raw,updatedAt:'2026-12-20T20:05:00+09:00'},weekend,false,false], // 파일 시각이 지금보다 뒤면 일부 실패·즉시수집 근거로 보지 않음
+    ['지금과 같은 시세 시각은 일부 실패·즉시수집',{...raw,updatedAt:'2026-12-20T20:00:00+09:00'},weekend,true,false],
     ['주말 BTC',{...raw,stocks:{'BTC-USD':{error:true}}},weekend,false,true],
     ['평일 BTC',{updatedAt:'2026-12-22T06:40:40+09:00',stocks:{'BTC-USD':{kind:'코인',close:1}},futures:{}},'2026-12-22T12:00+09:00',false,false],
   ]){
