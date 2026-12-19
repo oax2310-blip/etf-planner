@@ -78,12 +78,68 @@ function priceCollectionSkips(value){
     const days=value[market];
     if(!Array.isArray(days)||days.length>48)return null;
     for(const day of days){
-      const at=typeof day==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(day)?Date.parse(day+"T00:00:00Z"):NaN;
+      const at=typeof day==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(day)&&!day.startsWith("0000-")?Date.parse(day+"T00:00:00Z"):NaN;
       if(!Number.isFinite(at)||new Date(at).toISOString().slice(0,10)!==day)return null; // 2026-02-30 같은 날짜도 거부
     }
     out[market]=[...days];
   }
   return out;
+}
+// collectionSkipsAt은 UTC 밀리초 단위의 휴장 판단 순서다. PC의 반영 시각과 시세·정기 완료 시각은 대신 쓰지 않는다.
+function priceCollectionDecisionStamp(value,now){
+  return typeof value==="string"&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}(?:Z|\+00:00)$/.test(value)&&!value.startsWith("0000-")&&
+    priceScheduleStamp(value)&&Date.parse(value)<=now?value:null;
+}
+// 자산 단독 화면에서 삭제 뒤 다시 읽으면 404 표시는 사라져도 다른 플래너 탭에 삭제 전 파일이 남을 수 있다.
+// 삭제 확인 순서는 기기 시세 캐시에서만 이어받는다. 후보는 호출부에서 같은 저장소로 한정한다.
+function priceScheduleDeletedThrough(sources){
+  return Math.max(0,...sources.map(p=>{
+    const read=futuresPriceReadOf(p,true),barrier=p?.priceDeletedThrough;
+    return p?.futuresFileMissing?read:Number.isFinite(barrier)&&barrier<=read?barrier:0;
+  }));
+}
+function priceScheduleSnapshot(doc,read,manual,sources,etag){
+  const deletion=priceScheduleDeletedThrough(sources);
+  const candidates=sources.filter(p=>p&&!p.futuresFileMissing&&(!deletion||futuresPriceReadOf(p,true)>deletion));
+  // 원래 304였을 같은 ETag를 혼합 판단 때문에 다시 받아도 이미 확인한 정기 완료 시각은 유지한다.
+  const sameFileRecheck=etag&&candidates.some(p=>p.etag===etag&&p.collectionSkipsUnconfirmed);
+  return {scheduledCollectionAt:priceScheduleForCache(doc,...(manual||sameFileRecheck?candidates:[])),...priceCollectionForCache(doc,read,manual,candidates),
+    ...(deletion?{priceDeletedThrough:deletion}:{})};
+}
+function priceCollectionForCache(doc,read,manual,sources){
+  const now=Date.now(),pair=p=>{
+    const collectionSkips=priceCollectionSkips(p?.collectionSkips);
+    return {collectionSkips,collectionSkipsAt:collectionSkips?priceCollectionDecisionStamp(p?.collectionSkipsAt,now):null};
+  };
+  const incoming=pair(doc);
+  // 수동 응답에 다른 파일의 판단을 붙였으면 원본 ETag는 보존하되 다음 정상 조회의 304는 생략한다.
+  // 정상 200은 새 본문과 저장된 판단을 다시 비교하되, 결과가 달라도 다시 이 표식을 남기지 않는다.
+  const adopt=value=>manual&&JSON.stringify(value)!==JSON.stringify(incoming)?{...value,collectionSkipsUnconfirmed:true}:value;
+  // 정상 파일 조회가 최신 구파일/무효 목록을 확인했다면 옛 판단을 계속 붙이지 않는다.
+  if(!manual&&!incoming.collectionSkipsAt)return incoming;
+  const checked=sources.filter(p=>futuresPriceReadOf(p,true)>read);
+  const latest=checked.reduce((best,p)=>!best||futuresPriceReadOf(p)>futuresPriceReadOf(best)||
+    futuresPriceReadOf(p)===futuresPriceReadOf(best)&&futuresPriceReadOf(p,true)>futuresPriceReadOf(best,true)?p:best,null);
+  const verified=latest?pair(latest):null;
+  // 뒤에 발행된 정상 조회가 이미 무효 목록이나 명시적인 구파일 교체를 확인했다면 늦은 수동 응답으로 되돌리지 않는다.
+  if(manual&&verified&&(!verified.collectionSkips||latest.collectionSkipsAt===null))return adopt(verified);
+  // 정상 조회가 구파일/무효 목록으로 교체된 뒤에도 다른 탭의 메모리에 이전 쌍이 남을 수 있다.
+  // null을 명시한 최신 반영을 경계로 삼되, 이 필드 자체가 없던 이전 코드의 캐시는 경계가 아니다.
+  const reset=Math.max(-1,...sources.filter(p=>p.collectionSkipsAt===null).map(p=>futuresPriceReadOf(p)));
+  const known=[{value:incoming,read},...sources.filter(p=>futuresPriceReadOf(p)>=reset)
+    .map(p=>({value:pair(p),read:futuresPriceReadOf(p,true)}))]
+    .filter(p=>p.value.collectionSkipsAt);
+  if(known.length){
+    const newest=Math.max(...known.map(p=>Date.parse(p.value.collectionSkipsAt)));
+    const tied=known.filter(p=>Date.parse(p.value.collectionSkipsAt)===newest);
+    const withdrawn=tied.filter(p=>!p.value.collectionSkips.KR.length&&!p.value.collectionSkips.US.length);
+    const ranked=(withdrawn.length?withdrawn:tied).sort((a,b)=>b.read-a.read);
+    const first=ranked[0],days=p=>JSON.stringify(["KR","US"].map(k=>[...p.value.collectionSkips[k]].sort()));
+    if(ranked.some(p=>p.read===first.read&&days(p)!==days(first)))return adopt(pair(null));
+    return adopt(first.value);
+  }
+  // 구파일끼리는 서버 판단 시각을 복원할 수 없다. 더 뒤에 발행해 이미 확인한 파일만 우선한다.
+  return manual&&verified?adopt(verified):incoming;
 }
 // 휴장으로 NAS 예약 실행이 없는 한국 시간 구간(수집기의 건너뛰는 시간과 같은 규칙).
 // 국내 휴장일 D: D 06:40(미국 마감 후 예약)~D 22:50(미국 장중 첫 예약). 국내 장중·마감·저녁 요청이 없다.

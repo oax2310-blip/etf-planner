@@ -195,3 +195,31 @@ test('정기 수집 완료 시각: 휴장에 시세 파일이 그대로여도 �
     assert.equal(late('2026-12-19T06:40:40','2026-12-20T19:40:40','2026-12-20T20:00',{stocks:{...stocks,'BTC-USD':btc}}),true,'비트코인 전용 예약은 기존 시세 파일 기준');
   }
 });
+
+test('휴장 날짜·UTC 판단 시각은 수집기 계약과 일치하고 잘못된 구간을 부분 채택하지 않는다',()=>{
+  const now=Date.parse('2027-01-02T00:00:00Z'),context=vm.createContext({});
+  vm.runInContext(source,context);
+  const validate=context.priceCollectionSkips;
+  for(const good of [{KR:[],US:[]},{KR:['0001-01-01','2024-02-29','9999-12-31'],US:Array(48).fill('2026-12-25')}])
+    assert.deepEqual(JSON.parse(JSON.stringify(validate(good))),good);
+  for(const bad of [{KR:['2026-12-25','2026-02-30'],US:[]},{KR:['0000-01-01'],US:[]},
+    {KR:['２０２６-12-25'],US:[]},{KR:['2025-02-29'],US:[]},{KR:[20261225],US:[]},{KR:[],US:[],XX:[]},{KR:[],US:Array(49).fill('2026-12-25')}])
+    assert.equal(validate(bad),null,JSON.stringify(bad));
+  const stamp=v=>context.priceCollectionDecisionStamp(v,now);
+  for(const good of ['2026-12-25T06:40:00.001Z','2027-01-02T00:00:00.000+00:00','0001-01-01T00:00:00.000Z'])
+    assert.equal(stamp(good),good);
+  for(const bad of [null,undefined,'',20261225,'0000-01-01T00:00:00.000Z','2026-02-30T00:00:00.000Z','2026-12-25T24:00:00.000Z',
+    '2027-01-02T00:00:00.001Z','2027-01-02T09:00:00.000+09:00','2027-01-02T00:00:00Z','2027-01-02T00:00:00.000Z\n'])
+    assert.equal(stamp(bad),null,String(bad));
+});
+
+test('같은 휴장 판단 시각이 충돌하면 철회를 우선하고 확인 순서도 같으면 수집 지연을 가리지 않는다',()=>{
+  const context=vm.createContext({});
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../js/futures-holdings.js'),'utf8')+'\n'+source,context);
+  const holiday=(skips,poll)=>({collectionSkips:skips,collectionSkipsAt:'2020-01-01T09:30:00.000+00:00',futuresPoll:poll});
+  const a={KR:['2020-01-01'],US:[]},b={KR:[],US:['2020-01-01']},empty={KR:[],US:[]};
+  const select=(p,read,previous)=>JSON.parse(JSON.stringify(context.priceCollectionForCache(p,read,true,previous))).collectionSkips;
+  assert.deepEqual(select(holiday(a,5),5,[holiday(empty,4)]),empty,'순서가 늦어도 같은 시각의 철회 우선');
+  assert.deepEqual(select(holiday(a,5),5,[holiday(b,6)]),b,'확인한 최신 파일의 구체적인 순서');
+  assert.equal(select(holiday(a,5),5,[holiday(b,5)]),null,'같은 확인 순서도 모순될 때 추정 안 함');
+});

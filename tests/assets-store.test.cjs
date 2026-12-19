@@ -680,7 +680,7 @@ test('월초 수집 시각만 없는 옛 자산 시세는 ETag 없이 다시 받
 });
 
 test('자산 단독 화면은 달력·정기 완료 증거가 빠진 옛 캐시를 첫 요청부터 무조건부로 갱신한다',async t=>{
-  for(const field of ['usdCalendarDisputedDays','usdCalendarEvidenceAt','scheduledCollectionAt','collectionSkips'])await t.test(field,async()=>{
+  for(const field of ['usdCalendarDisputedDays','usdCalendarEvidenceAt','scheduledCollectionAt','collectionSkips','collectionSkipsAt'])await t.test(field,async()=>{
     const original=fake(),cacheKey='etf-planner-assets-prices',etag='"asset-migration"',day='2026-12-31';
     const asks=[],quote={updatedAt:'2026-12-30T14:50:00+09:00',scheduledCollectionAt:'2026-12-30T06:00:00Z',collectionSkips:{KR:['2026-12-31'],US:['2027-01-01']},stocks:{},
       usdFuturesCalendar:{days:{'2026-12-30':true,'2027-01-01':false,'2027-01-04':true}},usdCalendarDisputedDays:[day]};
@@ -1711,4 +1711,35 @@ test('자산 원본 시세 → 지연 상세와 제목은 일부 실패·즉시�
       assert.equal(text.includes('주말 비트코인 수집 예약'),weekendHint,label);
     }
   }
+});
+
+test('다른 탭 휴장 판단 시각·목록만 바뀌면 자산 상단만 갱신하고 시세·계산 변경으로 알리지 않는다',()=>{
+  const now=Date.parse('2027-01-19T06:00:00+09:00'),cacheKey='etf-planner-assets-prices';
+  const h=setup(),date=class extends Date{constructor(...a){super(...(a.length?a:[now]));}static now(){return now;}};
+  h.context.Date=date;h.store.start();connect(h.storage);
+  const nodes=new Map(),node=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',className:''});return nodes.get(id);};
+  h.context.node=node;h.context.nf2=new Intl.NumberFormat('ko-KR');
+  const head=fs.readFileSync(path.join(root,'js/assets-start.js'),'utf8').split('function setAssetSync()')[0];
+  vm.runInNewContext('const el=node;let prices;'+head+'\nfunction paint(){prices=assetStore.prices;priceLine();}',h.context);
+  const stamp='2027-01-18T07:40:40Z',t1='2027-01-18T07:40:41.000Z',t2='2027-01-18T07:40:42.000Z',t3='2027-01-18T07:40:43.000+00:00';
+  const raw={updatedAt:stamp,scheduledCollectionAt:stamp,stocks:{TEST:{kind:'해외',close:10}},collectionSkips:{KR:[],US:['2027-01-18']}};
+  h.store.acceptPrices(h.store.config(),{...raw,collectionSkipsAt:t1},'"old"');
+  h.context.paint();
+  const status=node('priceRefreshStatus'),events=[];
+  assert.equal(status.className,'');
+  h.store.subscribe(kind=>{events.push(kind);if(kind==='prices')h.context.paint();});
+  const peer=setup(null,null,h.storage);peer.context.Date=date;
+  peer.store.acceptPrices(peer.store.config(),{...raw,collectionSkipsAt:t2},'"stamp-only"');
+  h.event(cacheKey);
+  assert.deepEqual(events.splice(0),['prices']);
+  assert.equal(status.className,'');
+  peer.store.acceptPrices(peer.store.config(),{...raw,collectionSkips:{KR:[],US:[]},collectionSkipsAt:t3},'"withdrawal"');
+  h.event(cacheKey);
+  assert.deepEqual(events.splice(0),['prices']);
+  assert.equal(status.className,'late');
+  assert.equal(h.store.prices.collectionSkipsAt,t3);
+  peer.store.acceptPrices(peer.store.config(),{...raw,collectionSkips:{KR:[],US:[]},collectionSkipsAt:t3,stocks:{TEST:{kind:'해외',close:11}}},'"quotes-changed"');
+  h.event(cacheKey);
+  assert.deepEqual(events,['prices','change']);
+  assert.equal(h.store.prices.stocks.TEST.close,11);
 });
