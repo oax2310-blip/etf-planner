@@ -244,6 +244,12 @@ const purchaseHistory=(()=>{
       if(rejected!==loss?.data)result.lost.push({section:"allocation",data:rejected});
     }
     if(!local?.allocation||!remote?.allocation||!merged.allocation)return result;
+    // ON 쪽이 본 완료·보유와 실제 채택된 결과를 비교한다. 병합이 공유하는 입력 객체는 바꾸지 않는다.
+    if(items(merged.allocation).some(it=>it.buyPlan?.avgDrop?.enabled)){
+      const allocation=JSON.parse(JSON.stringify(merged.allocation));
+      for(const side of [local,remote])purchaseAvgDropRetire(side.allocation,allocation,null);
+      merged.allocation=allocation;
+    }
     const M=fills(merged.allocation),L=fills(local.allocation),R=fills(remote.allocation),B=fills(base?.allocation);
     if(![M,L,R].some(map=>[...map.values()].some(f=>valid(f?.b.completionSnapshot))))return result;
     const from=[local.allocation,remote.allocation],maps=[L,R];

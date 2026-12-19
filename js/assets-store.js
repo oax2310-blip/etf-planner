@@ -92,6 +92,25 @@ function saveAllocationTrade(change,{onWait=()=>{},onDeferred=()=>{},signal}={})
     return saved?.then?saved.catch(rejected):saved;
   }catch(error){return rejected(error);}
 }
+function writePurchaseAvgDrop(control,enabled){
+  if(!control||(enabled&&!control.canEnable)||typeof globalThis.crypto?.randomUUID!=="function")return false;
+  control.owner.buyPlan.avgDrop={v:1,enabled,generation:globalThis.crypto.randomUUID()};
+  return saveSection("allocation");
+}
+function setPurchaseAvgDrop(rowId,ownerId,prior,enabled){
+  return saveAllocationTrade(()=>{
+    const control=purchaseAvgDropControl(doc.allocation,rowId,visiblePrices());
+    if(!control||control.owner.id!==ownerId||control.setting?.generation!==prior)return false;
+    return writePurchaseAvgDrop(control,enabled);
+  });
+}
+function setSectionPurchaseAvgDrop(groupId,section,expected){
+  return saveAllocationTrade(()=>{
+    const selection=purchaseAvgDropSection(doc.allocation,groupId,section,visiblePrices());
+    if(!selection||selection.stamp!==expected)return false;
+    return writePurchaseAvgDrop(selection.control,!selection.on);
+  });
+}
 // 편집 창을 닫기 전에는 입력을 격리된 초안에만 적용한다. 잠금 대기나 쓰기 실패는
 // 조회 중인 구역과 저장본을 모두 보존하고, 저장 성공 때만 목표·원장 보정을 함께 확정한다.
 function saveSectionEdit(section,edit,isCurrent,signal,onWait){
@@ -172,6 +191,7 @@ function saveSectionNow(section,replacement,split){
   // 자산 배분 목표가 바뀐 분할매수 계획은 같은 저장에서 옛 계획 목표·총 매수 금액을 맞춘다(assets-calc.js syncPurchaseTargets). 동기화·복원으로 받은 기록은 다시 계산하지 않는다.
   if(!replacing&&section==="allocation"&&next.allocation)syncPurchaseTargets(lastLocal.allocation,next.allocation,visiblePrices());
   if(!replacing&&section==="allocation"&&typeof purchaseHistory==="object")purchaseHistory.invalidate(lastLocal.allocation,next.allocation);
+  if(section==="allocation")purchaseAvgDropRetire(lastLocal.allocation,next.allocation,visiblePrices());
   if(next[section])next[section].savedAt=new Date().toISOString();
   const checkCompletion=section==="allocation"&&typeof purchaseHistory==="object";
   const changedCompletion=value=>checkCompletion&&purchaseHistory.snapshotChanged(lastLocal.allocation,value.allocation);
@@ -416,6 +436,35 @@ async function aGh(cfg,path,options={},expected,dispatch){
   return linkedStorage?linkedStorage.request(send,{expected,write:options.method==="PUT",dispatch}):
     dispatch?(await dispatch(()=>({response:send()}))).response:send();
 }
+let avgDropStatus=null, avgDropStatusRead=null;
+function purchaseAvgDropServerStatus(owner,generation){
+  const at=Date.parse(avgDropStatus?.updatedAt);
+  if(avgDropStatus?.repo!==priceRepo()||!Number.isFinite(at)||at>Date.now()||Date.now()-at>24*60*60*1000)return null;
+  return avgDropStatus.rows.find(row=>row.owner===owner&&row.generation===generation)?.state??null;
+}
+function refreshPurchaseAvgDropStatus(){
+  const cfg=assetConfig();
+  if(!cfg||typeof document!=="object"||document.hidden||avgDropStatusRead||
+    !(doc.allocation?.groups||[]).some(g=>g.items.some(it=>purchaseAvgDropSetting(it.buyPlan?.avgDrop)?.enabled)))return;
+  const prior=avgDropStatus?.repo===cfg.repo?avgDropStatus:null;
+  const current=currentAssetPriceConnection(cfg);
+  avgDropStatusRead=(async()=>{
+    try{
+      const r=await aGh(cfg,`/repos/${cfg.repo}/contents/etf-planner-push.json`,{headers:{
+        Accept:"application/vnd.github.raw+json",...(prior?.etag?{"If-None-Match":prior.etag}:{})}});
+      if(!current()||r.status===304)return;
+      if(!r.ok)throw Error();
+      const text=await r.text();
+      if(text.length>100000)throw Error();
+      const incoming=JSON.parse(text);
+      const rows=incoming.version===1&&incoming.ready===true&&Array.isArray(incoming.averageDrop)?incoming.averageDrop.slice(0,200).filter(row=>
+        row&&typeof row.owner==="string"&&row.owner.length<=128&&typeof row.generation==="string"&&
+        ["armed","below","waiting","triggered","sent"].includes(row.state)):[];
+      if(current())avgDropStatus={repo:cfg.repo,etag:r.headers.get("ETag")||"",updatedAt:incoming.updatedAt,rows};
+    }catch{if(current())avgDropStatus=null;}
+    finally{avgDropStatusRead=null;if(current())updatePurchaseAvgDropLabels();}
+  })();
+}
 async function readAssetRemote(cfg,expected){
   const path=`/repos/${cfg.repo}/contents/${A_FILE}`, last=aSync.remote?.repo===cfg.repo?aSync.remote:null;
   const r=await aGh(cfg,path,{headers:last?.etag?{"If-None-Match":last.etag}:{}},expected); // 바뀌지 않았으면 304(요청 한도에 세지 않음)
@@ -488,8 +537,8 @@ function acceptPrices(cfg,d,etag="",notify=true,read=priceReadStamp(cfg),confirm
     if(proof.usdCalendarDisputedDays.length||proof.usdCalendarResolvedDays)next={...next,updatedAt:checked,...proof};
   }
   if(d){const priceSchedule=confirmed.priceSchedule??priceScheduleSnapshot(d,read,confirmed.manual,connectedPriceCaches(cfg),etag);
-    const stocks={};for(const [k,e] of Object.entries(d.stocks||{})){if(!e||typeof e!=="object")continue;stocks[k]=Number(e.close)>0?{kind:e.kind,asOf:e.asOf,close:Number(e.close),...(e.stale?{stale:true}:{})}:{error:true};}
-    const fx=d.fx?.USDKRW;next={format:A_PRICE_FORMAT,repo:cfg.repo,...receipt,etag,updatedAt:String(d.updatedAt||""),...priceSchedule,stocks,fx:fx&&Number(fx.close)>0?{close:Number(fx.close),asOf:fx.asOf,ma:{"125개월선":plus(fx.ma?.["125개월선"])},...(fx.maAsOf?{maAsOf:fx.maAsOf}:{}),...(fx.maStale?{maStale:true}:{})}:null};}
+    const stocks={};for(const [k,e] of Object.entries(d.stocks||{})){if(!e||typeof e!=="object")continue;stocks[k]=Number(e.close)>0?{kind:e.kind,asOf:e.asOf,close:Number(e.close),...(e.stale?{stale:true}:{}),...(e.ma&&typeof e.ma==="object"&&!Array.isArray(e.ma)&&Object.keys(e.ma).length?{ma:e.ma}:{})}:{error:true};}
+    const fx=d.fx?.USDKRW;next={format:A_PRICE_FORMAT,repo:cfg.repo,...receipt,etag,updatedAt:String(d.updatedAt||""),...priceSchedule,stocks,fx:fx&&Number(fx.close)>0?{close:Number(fx.close),asOf:fx.asOf,ma:{"125개월선":plus(fx.ma?.["125개월선"])},...(fx.maAsOf?{maAsOf:fx.maAsOf}:{}),...(fx.maStale?{maStale:true}:{}),...(fx.stale?{stale:true}:{})}:null};}
   if(d){
     next.futures=futuresMarginPriceEntries(d);
     next.futuresPnlCollectedAt=typeof futuresPnlProofStamp==="function"?futuresPnlProofStamp(d.updatedAt):null;
@@ -557,7 +606,7 @@ async function refreshPrices(){
 }
 function setAssetSync(state, message=""){
   aSync.state=state; aSync.message=message;
-  if(state==="done") aSync.at=new Date().toLocaleTimeString("ko-KR",{hour:"2-digit",minute:"2-digit"});
+  if(state==="done"){aSync.at=new Date().toLocaleTimeString("ko-KR",{hour:"2-digit",minute:"2-digit"});refreshPurchaseAvgDropStatus();}
   emit("status");assetNotifyLeave();
 }
 function keepLost(lost){
@@ -871,7 +920,13 @@ function restore(incoming){
 }
 function restoreNow(incoming){
   if(linkedStorage&&!linkedStorage.recover())throw Error(linkedStorage.message);
-  const next=cleanAssets(externalData.assets(incoming));if(!next||assetsBlank(next))return false;
+  const next=cleanAssets(externalData.assets(JSON.parse(JSON.stringify(incoming))));if(!next||assetsBlank(next))return false;
+  // 백업은 과거의 발송 세대를 되살리지 않는다. 복원을 마친 뒤 다시 켤 수 있다.
+  for(const row of (next.allocation?.groups||[]).flatMap(g=>g.items||[])){
+    const saved=purchaseAvgDropSetting(row.buyPlan?.avgDrop);
+    if(saved?.enabled)row.buyPlan.avgDrop={...saved,enabled:false};
+  }
+  purchaseAvgDropRetire(doc.allocation,next.allocation,visiblePrices(),true);
   keepLost(ASSET_SECTIONS.filter(s=>next[s]&&doc[s]).map(s=>({section:s,data:doc[s]})));
   const latest=cleanAssets(readJson(A_KEY,null)), now=new Date().toISOString(), candidate={...doc};
   for(const s of ASSET_SECTIONS)if(next[s]){const record=s==="savings"?earlierSavingsRecord(doc[s]?.milestoneRecord,latest?.[s]?.milestoneRecord,next[s].milestoneRecord):null;candidate[s]={...next[s],...(record?{milestoneRecord:record}:{}),savedAt:now};}
@@ -892,7 +947,9 @@ function absorbLocal(){
   if(!incoming||peerPlanner===lastPlannerRaw&&JSON.stringify(incoming)===JSON.stringify(lastLocal)){lastRaw=raw;return false;}
   const merged=mergeLocalAssets(doc,incoming,null,peerPlanner);
   if(!merged)return false;
-  keepMerged(merged);doc=JSON.parse(JSON.stringify(merged.doc));
+  keepMerged(merged);
+  // 플래너만 저장된 경우에도 병합 검사는 거치되, 값이 같은 자산 행의 입력 참조는 유지한다.
+  if(raw!==lastRaw||peerPlanner===lastPlannerRaw||JSON.stringify(doc)!==JSON.stringify(merged.doc))doc=JSON.parse(JSON.stringify(merged.doc));
   if(JSON.stringify(doc)!==JSON.stringify(incoming)){
     if(!linkedStorage)writeLocal();
     else{
@@ -938,7 +995,108 @@ function start(readPlannerPrices=null){
 }
 return {get doc(){return doc;},get localSaveFailed(){return localSaveFailed;},get localBackupNeeded(){return assetMemoryOnly();},get prices(){return visiblePrices();},get futuresPriceCache(){return prices;},get priceRepo(){return priceRepo();},get corporateActions(){return corporateActions();},get priceMessage(){return priceMessage;},get missingPriceMessage(){return missingPriceMessage();},get priceRefreshing(){return priceRefreshBusy;},get status(){return {...aSync};},
   get notice(){return notice();},leavePending:assetLeavePending,resumePending:assetResumePending,config:assetConfig,trackInputDraft,installmentInputDraft,installmentUnpersisted,saveSection,saveGroupSectionEdit,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,dispatchPriceRead,finishPriceRead,discardPriceRead,priceReadUnclear,priceReadStamp,withPriceCache,latestPriceRequest,latestPriceFile,connectedPriceCaches,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
-  stageTrade,acceptTrade,tradeStamp:()=>JSON.stringify([lastRaw,doc]),leaveSnapshot:assetRaw,saveAllocationTrade,saveSectionEdit,afterAllocationSave,tradeCurrent:()=>lastRaw===assetRaw(),tradeSaveFailed:()=>setLocalSaveFailed(true),
+  purchaseAvgDropServerStatus,setPurchaseAvgDrop,setSectionPurchaseAvgDrop,stageTrade,acceptTrade,tradeStamp:()=>JSON.stringify([lastRaw,doc]),leaveSnapshot:assetRaw,saveAllocationTrade,saveSectionEdit,afterAllocationSave,tradeCurrent:()=>lastRaw===assetRaw(),tradeSaveFailed:()=>setLocalSaveFailed(true),
   recordsStatus:setAssetSync,acceptRecords,keepMerged,
   recovery:()=>readJson(A_RECOVERY_KEY,[]),subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);}};
 })();
+
+
+// 양쪽 화면은 같은 설정·계산을 읽고 같은 기기 저장 경로로만 바꾼다.
+const escapeAvgDrop=v=>String(v??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
+function purchaseAvgDropButton(allocation,rowId,prices,averageLabel=false){
+  const control=purchaseAvgDropControl(allocation,rowId,prices);
+  if(!control)return "";
+  const on=control.setting?.enabled===true;
+  const hint=purchaseAvgDropHint(control);
+  return `<button class="${averageLabel?"asset-avg-alert-label":"purchase-avg-drop-switch"}" type="button" role="switch" aria-label="${averageLabel?"평균매수가 평단알림":"평단알림"}" aria-checked="${on}" title="${escapeAvgDrop(hint)}" aria-description="${escapeAvgDrop(hint)}" data-purchase-avg-drop="${encodeURIComponent(rowId)}">${averageLabel?"평균매수가":"평단알림"}</button>`;
+}
+// 소분류 토글은 일괄 변경이 아니라, 그 소분류의 보유 전체와 정확히 일치하는 한 계획의 별칭이다.
+function purchaseAvgDropSection(allocation,groupId,section,prices){
+  const groups=(allocation?.groups||[]).filter(group=>group.id===groupId);
+  if(groups.length!==1||!section)return null;
+  const held=item=>plus(item.shares)||finite(item.shares)===null&&plus(item.amount);
+  const rows=groups[0].items.filter(item=>item.section===section&&held(item));
+  if(rows.length<2)return null;
+  const control=purchaseAvgDropControl(allocation,rows[0].id,prices);
+  if(!control)return null;
+  const linked=purchaseAvgDropIdentity(allocation,control.owner,prices)?.filter(held);
+  // 다른 계획의 보유를 빼거나 다른 소분류의 보유까지 섞은 값을 소분류 평단으로 표시하지 않는다.
+  if(!linked||linked.length!==rows.length||!rows.every(item=>linked.includes(item)))return null;
+  const on=control.setting?.enabled===true;
+  const stamp=JSON.stringify([control.owner.id,control.setting?.generation??null,on,rows.map(r=>r.id).sort()]);
+  return {control,stamp,on};
+}
+function purchaseAvgDropSectionButton(allocation,groupId,section,prices){
+  const selection=purchaseAvgDropSection(allocation,groupId,section,prices);
+  if(!selection)return "";
+  const label=escapeAvgDrop(`${section} 연결 계좌 합산 평단알림`);
+  const hint=escapeAvgDrop(purchaseAvgDropHint(selection.control));
+  return `<button class="purchase-avg-drop-switch section-avg-alert" type="button" role="switch" aria-checked="${selection.on}" aria-label="${label}" title="${hint}" aria-description="${hint}"
+    data-avg-alert-group="${escapeAvgDrop(groupId)}" data-avg-alert-section="${escapeAvgDrop(section)}" data-avg-alert-stamp="${escapeAvgDrop(selection.stamp)}"></button>`;
+}
+function purchaseAvgDropStatusLabel(state){
+  return {armed:"하향 도달 감시 중",below:"수익 구간 대기",waiting:"시세·보유 확인 대기",triggered:"도달 · 발송 확인 중",sent:"발송됨 · 다시 켜야 재설정"}[state]||"서버 확인 전";
+}
+function purchaseAvgDropHint(control){
+  if(!control)return "";
+  const {owner,setting,observation}=control;
+  const basis=observation.mixed?"연결 계좌 합산 평단":"평균매수가";
+  const money=observation.state==="ready"?new Intl.NumberFormat("ko-KR",{style:"currency",currency:observation.currency,maximumFractionDigits:2}).format(observation.average):"";
+  const status=setting?.enabled?purchaseAvgDropStatusLabel(assetStore.purchaseAvgDropServerStatus?.(owner.id,setting.generation)):"꺼짐";
+  return [basis,money,status].filter(Boolean).join(" · ");
+}
+// 다른 탭이 저장해도 입력 중인 칸은 다시 그리지 않는다. 스위치 표시만 최신 기록에 맞춘다.
+assetStore.subscribe(type=>{
+  if(type==="change"&&typeof document==="object"&&/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName))
+    updatePurchaseAvgDropLabels();
+});
+function updatePurchaseAvgDropLabels(){
+  document.querySelectorAll("[data-avg-alert-group]").forEach(button=>{
+    const {avgAlertGroup,avgAlertSection}=button.dataset;
+    const group=purchaseAvgDropSection(assetStore.doc.allocation,avgAlertGroup,avgAlertSection,assetStore.prices);
+    const hint=purchaseAvgDropHint(group?.control);
+    button.setAttribute("aria-checked",String(group?.on===true));
+    button.title=hint;
+    button.setAttribute("aria-description",hint);
+  });
+  document.querySelectorAll("[data-purchase-avg-drop]").forEach(button=>{
+    const rowId=decodeURIComponent(button.dataset.purchaseAvgDrop),control=purchaseAvgDropControl(assetStore.doc.allocation,rowId,assetStore.prices);
+    const hint=purchaseAvgDropHint(control);
+    button.setAttribute("aria-checked",String(control?.setting?.enabled===true));
+    button.title=hint;
+    button.setAttribute("aria-description",hint);
+  });
+}
+function bindPurchaseAvgDropButtons(view,redraw,bindAction){
+  view?.querySelectorAll?.("[data-avg-alert-group]").forEach(button=>button.onclick=async()=>{
+    if(button.disabled)return;
+    const {avgAlertGroup,avgAlertSection,avgAlertStamp}=button.dataset;
+    button.disabled=true;
+    try{
+      const ok=await assetStore.setSectionPurchaseAvgDrop(avgAlertGroup,avgAlertSection,avgAlertStamp);
+      if(!ok)alert("평단 도달 알림을 저장하지 못했습니다. 최신 기록과 기기 저장 상태를 확인해 주세요.");
+    }finally{button.disabled=false;redraw();}
+  });
+  view?.querySelectorAll?.("[data-purchase-avg-drop]").forEach(button=>{
+    const rowId=decodeURIComponent(button.dataset.purchaseAvgDrop);
+    const read=()=>{
+      const control=purchaseAvgDropControl(assetStore.doc.allocation,rowId,assetStore.prices);
+      const on=button.getAttribute("aria-checked")==="true";
+      if(!control||on!==(control.setting?.enabled===true))return null;
+      return {owner:control.owner.id,generation:control.setting?.generation,on};
+    };
+    const toggle=async request=>{
+      if(button.disabled)return;
+      if(!request)return redraw();
+      button.disabled=true;
+      try{
+        const ok=await assetStore.setPurchaseAvgDrop(rowId,request.owner,request.generation,!request.on);
+        if(!ok)alert("평단 도달 알림을 저장하지 못했습니다. 최신 기록과 기기 저장 상태를 확인해 주세요.");
+        return ok;
+      }finally{button.disabled=false;redraw();}
+    };
+    // 플래너 입력 저장이 카드를 다시 그려도 누른 시점의 소유자와 세대로만 실행한다.
+    if(bindAction)bindAction(button,toggle,{read});
+    else button.onclick=()=>toggle(read());
+  });
+}
