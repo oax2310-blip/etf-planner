@@ -112,7 +112,7 @@ function harness({local = empty(), remote = null, base = '', hadStoredState = tr
     }
   });
   if(allocation)context.assetStore={doc:{allocation},prices:JSON.parse(items.get('test-asset-etag')||'null'),acceptPrices(cfg,doc,etag){
-    this.prices=doc?{repo:cfg.repo,etag,usdCalendarDisputedDays:doc.usdCalendarDisputedDays??[],usdCalendarEvidenceAt:{}}:null;items.set('test-asset-etag',JSON.stringify(this.prices));
+    this.prices=doc?{repo:cfg.repo,etag,scheduledCollectionAt:context.priceScheduleStamp(doc.scheduledCollectionAt),usdCalendarDisputedDays:doc.usdCalendarDisputedDays??[],usdCalendarEvidenceAt:{}}:null;items.set('test-asset-etag',JSON.stringify(this.prices));
   }};
   if(fetcher){const request=context.fetch;context.fetch=(url,options)=>fetcher(url,options,request);}
   if(includeHistory)for(const name of ['alert-history-store.js','alert-history.js'])vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../js',name),'utf8'),context);
@@ -1493,13 +1493,40 @@ test('플래너 시세 실패·경고는 숨기지 않고 상태 줄과 주황 �
 test('플래너 시세 수집 지연은 숨기지 않고 상태 줄과 주황 점으로 표시한다', () => {
   const h=harness({connect:false}),status=h.elements.get('priceRefreshStatus'),dot=h.elements.get('priceRefreshDot');
   vm.runInContext(`sync.repo='me/fake-data';sync.token='fake-token';
-    priceData={updatedAt:new Date(Date.now()-10*3600000).toISOString(),stocks:{},futures:{}};priceStatus()`,h.context);
+    priceData={updatedAt:new Date(Date.now()-10*3600000).toISOString(),stocks:{'BTC-USD':{kind:'코인',asOf:'2026-01-01',close:1}},futures:{}};priceStatus()`,h.context);
   assert.equal(status.hidden,false);assert.equal(status.className,'late');assert.equal(status.textContent,'수집 지연');
   assert.equal(dot.className,'price-refresh-dot warn');
 });
 
+test('플래너 수집 지연 판정에 지금 시세 문서를 넘긴다(비트코인이 없으면 주말 예약 없음으로 본다)', () => {
+  const h=harness({connect:false});
+  vm.runInContext(`sync.repo='me/fake-data';sync.token='fake-token';
+    var lateCalls=[];priceCollectionLate=(...args)=>{lateCalls.push(args);return false;};
+    priceData={updatedAt:'2026-10-24T06:41:00+09:00',stocks:{'360750':{kind:'국내',asOf:'2026-10-23',close:1}},futures:{}};priceStatus()`,h.context);
+  assert.equal(vm.runInContext('lateCalls.length===1&&lateCalls[0][0]===priceData.updatedAt&&lateCalls[0][2]===priceData',h.context),true);
+  assert.equal(h.elements.get('priceRefreshStatus').textContent,'');
+});
+
+test('플래너: 비트코인 첫 조회가 실패해 오류만 남은 시세 파일은 일요일에 지연을 표시하고 비트코인 키가 없으면 주말을 뺀다', () => {
+  // 토 06:41 미국 마감 수집에서 다시 추가한 비트코인의 첫 조회가 실패(수집기 keep_old → {error})한 파일을 일 20:00에 연다.
+  const sunday=Date.parse('2026-10-25T20:00:00+09:00');
+  const FixedDate=class extends Date{constructor(...a){super(...(a.length?a:[sunday]));}static now(){return sunday;}};
+  for(const [stocks,late] of [[{'360750':{kind:'국내',asOf:'2026-10-23',close:1},'BTC-USD':{error:'조회 실패'}},true],
+    [{'360750':{kind:'국내',asOf:'2026-10-23',close:1}},false]]){
+    const h=harness({connect:false}),status=h.elements.get('priceRefreshStatus');
+    h.context.raw={updatedAt:'2026-10-24T06:41:00+09:00',stocks,futures:{}};
+    vm.runInContext(`sync.repo='me/fake-data';sync.token='fake-token';acceptPlannerPrices({},raw,"fake-etag")`,h.context);
+    assert.equal(vm.runInContext(`Object.hasOwn(priceData.stocks,'BTC-USD')`,h.context),late,'시세 축약(slimPrices)은 오류만 있는 항목의 키를 남긴다');
+    h.context.Date=FixedDate;vm.runInContext('priceStatus()',h.context);
+    assert.equal(status.className,late?'late':'',JSON.stringify(stocks));assert.equal(status.textContent,late?'수집 지연':'');
+    const detail=h.elements.get('priceStatus').textContent;
+    assert.equal(detail.includes('정기 수집이 예정보다 늦어지고 있습니다(NAS 예약 요청 지연·누락)'),late);
+    assert.doesNotMatch(detail,/GitHub 예약/);
+  }
+});
+
 test('동기화 연결 해제는 시세 기준 시각을 유지하고 수집 지연 문구와 주황 점을 지운다', async () => {
-  const prices = {updatedAt: new Date(Date.now() - 10 * 3600000).toISOString(), stocks: {}, futures: {}};
+  const prices = {updatedAt: new Date(Date.now() - 10 * 3600000).toISOString(), stocks: {'BTC-USD': {kind: '코인', asOf: '2026-01-01', close: 1}}, futures: {}}; // 비트코인을 받는 동안: 요일과 무관하게 10시간은 지연
   const h = harness({remote: empty(), prices});
   await h.restored();
 
@@ -4526,4 +4553,82 @@ test('옛 기기가 달러선물 자동 시세를 올려도 현물 기기는 같
   assert.equal(h.server.writes,1);
   assert.equal(h.remoteData().futures.levels[0].price,1390);
   assert.equal(h.remoteData().futures.positions[0].settlementPrice,1300);
+});
+
+test('플래너 원본 시세를 받아 휴장 예약을 캐시하고 시세 시각·가격은 갱신하지 않는다',()=>{
+  const updatedAt='2026-12-24T21:40:40+00:00',scheduledCollectionAt='2026-12-25T21:40:40+00:00';
+  const at=Date.parse('2026-12-27T20:00:00+09:00');
+  const h=harness({connect:false});
+  h.context.Date=class extends Date{constructor(...a){super(...(a.length?a:[at]));}static now(){return at;}};
+  h.context.raw={updatedAt,stocks:{'360750':{kind:'국내',close:1},SPY:{kind:'해외',close:1}},futures:{}};
+  vm.runInContext(`sync.repo='me/fake-data';sync.token='fake-token';acceptPlannerPrices({repo:sync.repo},raw,"old")`,h.context);
+  const time=h.elements.get('priceRefreshTime').textContent,status=h.elements.get('priceRefreshStatus');
+  assert.equal(status.className,'late','옛 원본에는 완료 확인이 없음');
+  h.context.raw.scheduledCollectionAt=scheduledCollectionAt;
+  vm.runInContext(`acceptPlannerPrices({repo:sync.repo},raw,"normal")`,h.context);
+  assert.equal(status.className,'');
+  assert.equal(h.elements.get('priceRefreshTime').textContent,time);
+  assert.equal(vm.runInContext('JSON.parse(localStorage.getItem(PRICE_KEY)).scheduledCollectionAt',h.context),scheduledCollectionAt);
+  delete h.context.raw.scheduledCollectionAt;
+  vm.runInContext(`acceptPlannerPrices({repo:sync.repo},raw,"older-manual",plannerChartDisk,0,true)`,h.context);
+  assert.equal(status.className,'','늦게 적용된 수동 응답은 동시간 시세의 정기 완료 근거를 지우지 않음');
+  h.context.raw.stocks['BTC-USD']={error:true};
+  vm.runInContext(`acceptPlannerPrices({repo:sync.repo},raw,"btc")`,h.context);
+  assert.equal(status.className,'late');
+  assert.match(h.elements.get('priceStatus').textContent,/주말 비트코인 수집 예약/);
+});
+
+test('같은 ETag에서도 정기 완료 필드가 없는 옛 기기 캐시는 원본을 한 번 다시 읽는다',async()=>{
+  for(const [route,cache] of [['planner','planner'],['planner','assets'],['assets','assets']]){
+    const {h,run,raw}=await sharedChartPrices();
+    const stamp='2026-12-18T21:40:40Z';
+    h.server.prices={etag:'"p1"',text:JSON.stringify({...raw,scheduledCollectionAt:stamp})};
+    const code=route==='planner'?'readPrices()':'assetStore.sync()';
+    const key=cache==='planner'?plannerPricesKey:sharedPricesKey;
+    const previous=JSON.parse(h.items.get(key));delete previous.scheduledCollectionAt;
+    h.items.set(key,JSON.stringify(previous));
+    if(cache==='planner')run('delete priceData.scheduledCollectionAt');
+    else h.fire('storage',{key:sharedPricesKey});
+    await run(code);
+    assert.equal(h.server.priceAsks.at(-1),null,route+' reads old '+cache);
+    assert.equal(JSON.parse(h.items.get(key)).scheduledCollectionAt,stamp);
+    await run(code);
+    assert.equal(h.server.priceAsks.at(-1),'"p1"','다음 조회는 다시 조건부');
+  }
+});
+
+test('플래너 즉시 수집이 늦게 응답해도 다른 자산 탭이 먼저 확인한 정기 완료 시각을 유지한다',async()=>{
+  const {h,run,raw}=await sharedChartPrices(),stamp='2026-12-25T21:40:40Z';
+  const at=Date.parse('2026-12-27T20:00:00+09:00');
+  h.context.Date=class extends Date{constructor(...a){super(...(a.length?a:[at]));}static now(){return at;}};
+  h.context.response={...raw,updatedAt:'2026-12-24T21:40:40Z'};
+  h.context.assetLatest={...h.context.response,scheduledCollectionAt:stamp};
+  run('assetStore.acceptPrices(assetStore.config(),assetLatest,"asset-latest")');
+  assert.equal(run('priceData.scheduledCollectionAt'),null,'플래너 메모리에서는 아직 못 읽음');
+  run('acceptPlannerPrices(assetStore.config(),response,"manual",plannerChartDisk,0,true)');
+  assert.equal(run('priceData.scheduledCollectionAt'),stamp);
+  assert.equal(h.elements.get('priceRefreshStatus').className,'');
+});
+
+test('플래너 원본 시세 → 지연 상세와 버튼 제목은 일부 실패·즉시수집·주말 BTC를 구분한다',()=>{
+  const prior='2026-12-18T19:00:30+00:00',weekend='2026-12-20T20:00+09:00';
+  const raw={updatedAt:'2026-12-19T06:40:40+09:00',scheduledCollectionAt:prior,stocks:{TEST:{kind:'해외',close:1}},futures:{}};
+  for(const [label,doc,now,uncertain,weekendHint] of [
+    ['정기 일부 조회 실패',{...raw,fx:{USDKRW:{close:1300,asOf:'2026-12-18',stale:true}}},weekend,true,false],
+    ['즉시수집 성공',{...raw,collectionRequests:[{id:'synthetic-request',failed:false}]},weekend,true,false],
+    ['같은 완료 시각은 NAS 지연',{...raw,updatedAt:prior},weekend,false,false],
+    ['주말 BTC',{...raw,stocks:{'BTC-USD':{error:true}}},weekend,false,true],
+    ['평일 BTC',{updatedAt:'2026-12-22T06:40:40+09:00',stocks:{'BTC-USD':{kind:'코인',close:1}},futures:{}},'2026-12-22T12:00+09:00',false,false],
+  ]){
+    const h=harness({connect:false}),at=Date.parse(now);
+    h.context.Date=class extends Date{constructor(...a){super(...(a.length?a:[at]));}static now(){return at;}};
+    h.context.fixture=doc;h.context.manual=label==='즉시수집 성공';
+    vm.runInContext(`sync.repo='me/fake-data';sync.token='fake-token';acceptPlannerPrices({repo:sync.repo},fixture,"fixture",plannerChartDisk,0,manual)`,h.context);
+    assert.equal(h.elements.get('priceRefreshStatus').className,'late',label);
+    for(const text of [h.elements.get('priceStatus').textContent,h.elements.get('refreshPricesBtn').title]){
+      assert.equal(text.includes('일부 시세 조회 실패 또는 즉시수집'),uncertain,label);
+      assert.equal(text.includes('NAS 예약 요청 지연·누락'),!uncertain,label);
+      assert.equal(text.includes('주말 비트코인 수집 예약'),weekendHint,label);
+    }
+  }
 });

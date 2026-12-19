@@ -418,7 +418,7 @@ async function readAssetPrices(cfg,{force=false,expected,notify=false}={}){
   let ticket,applied=false;
   try{
     const dispatch=start=>dispatchPriceRead(cfg,current,value=>{ticket=value;return start();},allowed);
-    const etag=!force&&prices?.repo===cfg.repo&&prices.format===A_PRICE_FORMAT&&Object.hasOwn(prices,"futures")&&Object.hasOwn(prices,"usdFuturesSettlements")&&Object.hasOwn(prices,"futuresPnlCollectedAt")&&Array.isArray(prices.usdCalendarDisputedDays)&&Object.hasOwn(prices,"usdCalendarEvidenceAt")&&prices.etag&&
+    const etag=!force&&prices?.repo===cfg.repo&&prices.format===A_PRICE_FORMAT&&Object.hasOwn(prices,"scheduledCollectionAt")&&Object.hasOwn(prices,"futures")&&Object.hasOwn(prices,"usdFuturesSettlements")&&Object.hasOwn(prices,"futuresPnlCollectedAt")&&Array.isArray(prices.usdCalendarDisputedDays)&&Object.hasOwn(prices,"usdCalendarEvidenceAt")&&prices.etag&&
       (typeof splitAuto!=="object"||splitAuto.cached(actionsCache,cfg.repo,prices.etag)!==null)?prices.etag:"";
     const r=await aGh(cfg,`/repos/${cfg.repo}/contents/${A_PRICE_FILE}`,{headers:{Accept:"application/vnd.github.raw+json",...(etag?{"If-None-Match":etag}:{})}},expected,dispatch);
     const d=r.status===304||r.status===404?null:r.ok?JSON.parse(await r.text()):null;
@@ -465,7 +465,7 @@ function acceptPrices(cfg,d,etag="",notify=true,read=priceReadStamp(cfg),confirm
     if(proof.usdCalendarDisputedDays.length||proof.usdCalendarResolvedDays)next={...next,updatedAt:checked,...proof};
   }
   if(d){const stocks={};for(const [k,e] of Object.entries(d.stocks||{})){if(!e||typeof e!=="object")continue;stocks[k]=Number(e.close)>0?{kind:e.kind,asOf:e.asOf,close:Number(e.close),...(e.stale?{stale:true}:{})}:{error:true};}
-    const fx=d.fx?.USDKRW;next={format:A_PRICE_FORMAT,repo:cfg.repo,...receipt,etag,updatedAt:String(d.updatedAt||""),stocks,fx:fx&&Number(fx.close)>0?{close:Number(fx.close),asOf:fx.asOf,ma:{"125개월선":plus(fx.ma?.["125개월선"])},...(fx.maAsOf?{maAsOf:fx.maAsOf}:{}),...(fx.maStale?{maStale:true}:{})}:null};}
+    const fx=d.fx?.USDKRW;next={format:A_PRICE_FORMAT,repo:cfg.repo,...receipt,etag,updatedAt:String(d.updatedAt||""),scheduledCollectionAt:priceScheduleForCache(d,confirmed.manual?latestCalendar:null,confirmed.manual?sameCalendar:null),stocks,fx:fx&&Number(fx.close)>0?{close:Number(fx.close),asOf:fx.asOf,ma:{"125개월선":plus(fx.ma?.["125개월선"])},...(fx.maAsOf?{maAsOf:fx.maAsOf}:{}),...(fx.maStale?{maStale:true}:{})}:null};}
   if(d){
     next.futures=futuresMarginPriceEntries(d);
     next.futuresPnlCollectedAt=typeof futuresPnlProofStamp==="function"?futuresPnlProofStamp(d.updatedAt):null;
@@ -476,7 +476,7 @@ function acceptPrices(cfg,d,etag="",notify=true,read=priceReadStamp(cfg),confirm
   // 원본 상태를 검증해 자산 페이지 축약 시세에도 붙인다. 평가 종가는 바꾸지 않는다.
   if(d&&typeof goldEstimate==="object")next=goldEstimate.attachStatus(next,d);
   if(typeof splitAuto==="object")actionsCache=splitAuto.remember(localStorage,cfg.repo,etag,d);
-  const content=p=>JSON.stringify(p?.futuresFileMissing?null:p&&{...p,etag:"",futuresRead:undefined,futuresPoll:undefined});
+  const content=p=>JSON.stringify(p?.futuresFileMissing?null:p&&{...p,etag:"",futuresRead:undefined,futuresPoll:undefined,scheduledCollectionAt:undefined});
   const changed=content(prices)!==content(next)||prevFuture!==futureView(next);
   prices=next;writePriceCache(next);
   const actionsChanged=before!==JSON.stringify(corporateActions());

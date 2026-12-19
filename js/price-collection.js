@@ -50,14 +50,57 @@ async function collectPricesNow(cfg, progress=()=>{}, same=()=>true, dispatch=se
     throw Error(waitingMessage);
   }finally{clearTimeout(timer);}
 }
-// 정기 수집이 늦어졌는지: GitHub 예약 실행이 빠지거나 크게 늦으면 그동안 시세·알림도 멈춘다. 마지막 수집(시세 파일 updatedAt)이
-// 한국 시간 평일 10:20~15:20(국내 장중 약 30분마다, 실제 시작은 예약보다 13~41분 늦음)에는 70분, 그 밖에는 7시간 30분 넘게 지났으면 true.
-// 장중 한 번 빠짐은 보통 1시간 안팎이라 두 번 이상 빠지거나 크게 늦을 때 표시한다. 그 밖의 시간은 휴장일에 저녁 수집을 건너뛰어
-// 16:40→23:10 예약 사이가 최대 7시간 가까이 빌 수 있어 길게 둔다(주말 3시간·밤 최대 3시간 반 간격도 두 번 이상 빠질 때 표시).
-// 수집 시각을 모르면 false. 화면 표시용이며 기록은 바꾸지 않는다.
-function priceCollectionLate(updatedAt, now=new Date()){
-  const at=Date.parse(updatedAt);if(!Number.isFinite(at))return false;
-  const kst=new Date(now.getTime()+9*3600e3),day=kst.getUTCDay(),minute=kst.getUTCHours()*60+kst.getUTCMinutes();
-  const intraday=day>=1&&day<=5&&minute>=10*60+20&&minute<15*60+20;
-  return now.getTime()-at>(intraday?70:450)*60e3;
+// 시세 시각과 NAS 예약 완료 시각은 별개다. 예전 파일·손상된 시각은 시세 시각으로 대체한다.
+function priceScheduleStamp(value){
+  if(typeof value!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00:00)$/.test(value))return null;
+  const at=Date.parse(value);
+  return Number.isFinite(at)&&new Date(at).toISOString().slice(0,19)===value.slice(0,19)?value:null;
+}
+// 수동 수집 영수증이 같은 시세 시각의 더 새 정기 확인과 경합하면 정기 확인을 되돌리지 않는다.
+function priceScheduleForCache(doc,...previous){
+  let stamp=priceScheduleStamp(doc?.scheduledCollectionAt),newest=Date.parse(stamp);
+  for(const source of previous){
+    const prior=priceScheduleStamp(source?.scheduledCollectionAt),at=Date.parse(prior);
+    if(at<=Date.now()&&(!(newest<=Date.now())||at>newest)){stamp=prior;newest=at;}
+  }
+  return stamp;
+}
+const PRICE_COLLECTION_KST=9*3600e3, PRICE_DAY=864e5;
+const PRICE_WEEKEND_QUIET=[400*60e3,(2*1440+570)*60e3]; // 토 06:40~월 09:30 KST
+function priceCollectionWantsBitcoin(prices){
+  const stocks=prices?.stocks&&typeof prices.stocks==="object"?prices.stocks:{};
+  return Object.hasOwn(stocks,"BTC-USD")||Object.values(stocks).some(e=>e?.kind==="코인");
+}
+function priceCollectionWeekendHint(prices,now){
+  const day=new Date(now.getTime()+PRICE_COLLECTION_KST).getUTCDay();
+  return (day===0||day===6)&&priceCollectionWantsBitcoin(prices)?"NAS의 주말 비트코인 수집 예약이 켜져 있는지 확인해 주세요.":"";
+}
+// 더 최근에 시세 파일이 쓰였어도 이 두 시각만으로 부분 실패와 즉시수집은 구분할 수 없다.
+function priceCollectionLateReason(prices,now){
+  const collected=Date.parse(priceScheduleStamp(prices?.scheduledCollectionAt)),updated=Date.parse(prices?.updatedAt);
+  if(!priceCollectionWantsBitcoin(prices)&&updated>collected&&updated<=now.getTime())
+    return "정기 수집 완료가 확인되지 않았습니다. 일부 시세 조회 실패 또는 즉시수집으로 시세 파일만 갱신됐을 수 있습니다.";
+  return "정기 수집이 예정보다 늦어지고 있습니다(NAS 예약 요청 지연·누락).";
+}
+// 시세가 같아 파일의 updatedAt이 그대로여도 정상 NAS 실행(휴장으로 조회가 불필요한 경우 포함)은 별도로 기록한다.
+// 비트코인 전용 예약은 이 새 시각을 올리지 않으므로, 비트코인 수집 중에는 종전 updatedAt과 시간 기준을 유지한다.
+function priceCollectionLate(updatedAt, now=new Date(), prices=null){
+  const end=now.getTime(),crypto=priceCollectionWantsBitcoin(prices);
+  const stamp=Date.parse(priceScheduleStamp(prices?.scheduledCollectionAt));
+  const at=!crypto&&Number.isFinite(stamp)&&stamp<=end?stamp:Date.parse(updatedAt);
+  if(!Number.isFinite(at))return false;
+  const kst=new Date(end+PRICE_COLLECTION_KST),day=kst.getUTCDay(),minute=kst.getUTCHours()*60+kst.getUTCMinutes();
+  const intraday=day>=1&&day<=5&&minute>=10*60+20&&minute<15*60+20,limit=(intraday?70:450)*60e3;
+  let elapsed=end-at;
+  if(!crypto&&elapsed>0&&elapsed<35*PRICE_DAY){ // 5주가 넘으면 주말을 빼도 늦다.
+    const local=at+PRICE_COLLECTION_KST,sinceSaturday=(new Date(local).getUTCDay()+1)%7;
+    for(let saturday=Math.floor(local/PRICE_DAY)*PRICE_DAY-sinceSaturday*PRICE_DAY-PRICE_COLLECTION_KST;saturday<end;saturday+=7*PRICE_DAY){
+      const quietStart=saturday+PRICE_WEEKEND_QUIET[0],quietEnd=saturday+PRICE_WEEKEND_QUIET[1];
+      // 쉬는 구간에 들어가기 전 마지막 두 예약(토 05:40·06:40)이 모두 빠졌으면 주말 제외로 숨기지 않는다.
+      // 마지막 예약이 늦게 완료될 수 있으므로 30분 기다린다. 다음 정상 실행이 확인되면 즉시 해제된다.
+      if(at<saturday+340*60e3&&end>quietStart+30*60e3)return true;
+      elapsed-=Math.max(0,Math.min(quietEnd,end)-Math.max(quietStart,at));
+    }
+  }
+  return elapsed>limit;
 }
