@@ -4572,10 +4572,29 @@ test('플래너 원본 시세를 받아 휴장 예약을 캐시하고 시세 시
   delete h.context.raw.scheduledCollectionAt;
   vm.runInContext(`acceptPlannerPrices({repo:sync.repo},raw,"older-manual",plannerChartDisk,0,true)`,h.context);
   assert.equal(status.className,'','늦게 적용된 수동 응답은 동시간 시세의 정기 완료 근거를 지우지 않음');
+  vm.runInContext(`priceData.scheduledCollectionAt='2027-01-01T00:00:00+00:00'`,h.context);
+  h.context.raw.scheduledCollectionAt=scheduledCollectionAt;
+  vm.runInContext(`acceptPlannerPrices({repo:sync.repo},raw,"future-cache-manual",plannerChartDisk,0,true)`,h.context);
+  assert.equal(vm.runInContext('JSON.parse(localStorage.getItem(PRICE_KEY)).scheduledCollectionAt',h.context),scheduledCollectionAt,'수동 응답이 기기 캐시의 미래 완료 시각을 이어받지 않음');
+  delete h.context.raw.scheduledCollectionAt;
   h.context.raw.stocks['BTC-USD']={error:true};
   vm.runInContext(`acceptPlannerPrices({repo:sync.repo},raw,"btc")`,h.context);
   assert.equal(status.className,'late');
   assert.match(h.elements.get('priceStatus').textContent,/주말 비트코인 수집 예약/);
+});
+
+test('플래너 수동 응답의 완료 시각이 기기 시계보다 미래면 기기 캐시의 지난 완료 시각을 쓴다',()=>{
+  const at=Date.parse('2026-12-22T20:00:00+09:00'),past='2026-12-22T10:40:40+00:00',future='2026-12-22T11:10:40+00:00';
+  const h=harness({connect:false});
+  h.context.Date=class extends Date{constructor(...a){super(...(a.length?a:[at]));}static now(){return at;}};
+  h.context.raw={updatedAt:'2026-12-22T06:40:40+09:00',scheduledCollectionAt:past,stocks:{'360750':{kind:'국내',close:1},SPY:{kind:'해외',close:1}},futures:{}};
+  vm.runInContext(`sync.repo='me/fake-data';sync.token='fake-token';acceptPlannerPrices({repo:sync.repo},raw,"normal")`,h.context);
+  const stored=()=>vm.runInContext('JSON.parse(localStorage.getItem(PRICE_KEY)).scheduledCollectionAt',h.context);
+  assert.equal(stored(),past);
+  h.context.raw={...h.context.raw,scheduledCollectionAt:future};
+  vm.runInContext(`acceptPlannerPrices({repo:sync.repo},raw,"manual",plannerChartDisk,0,true)`,h.context);
+  assert.equal(stored(),past,'기기 시계보다 미래인 응답 완료 시각 대신 지난 정기 완료 시각');
+  assert.equal(h.elements.get('priceRefreshStatus').className,'','지연 표시 없음');
 });
 
 test('같은 ETag에서도 정기 완료 필드가 없는 옛 기기 캐시는 원본을 한 번 다시 읽는다',async()=>{
@@ -4617,6 +4636,8 @@ test('플래너 원본 시세 → 지연 상세와 버튼 제목은 일부 실�
     ['정기 일부 조회 실패',{...raw,fx:{USDKRW:{close:1300,asOf:'2026-12-18',stale:true}}},weekend,true,false],
     ['즉시수집 성공',{...raw,collectionRequests:[{id:'synthetic-request',failed:false}]},weekend,true,false],
     ['같은 완료 시각은 NAS 지연',{...raw,updatedAt:prior},weekend,false,false],
+    ['미래 시세 시각은 NAS 지연',{...raw,updatedAt:'2026-12-20T20:05:00+09:00'},weekend,false,false], // 파일 시각이 지금보다 뒤면 일부 실패·즉시수집 근거로 보지 않음
+    ['지금과 같은 시세 시각은 일부 실패·즉시수집',{...raw,updatedAt:'2026-12-20T20:00:00+09:00'},weekend,true,false],
     ['주말 BTC',{...raw,stocks:{'BTC-USD':{error:true}}},weekend,false,true],
     ['평일 BTC',{updatedAt:'2026-12-22T06:40:40+09:00',stocks:{'BTC-USD':{kind:'코인',close:1}},futures:{}},'2026-12-22T12:00+09:00',false,false],
   ]){
