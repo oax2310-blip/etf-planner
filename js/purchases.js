@@ -1856,7 +1856,7 @@ function renderPurchases(replay){
         <div class="bp-meta"><div class="bp-meta-line"><span class="bp-shares">${shareLine}</span>${weight.text?`<span class="bp-gap">${weight.text}</span>`:""}</div><p class="alloc-link bp-goal" title="자산 배분 · 연결된 전체 계좌 합계 비중"><span>${parts.control}<span class="bp-gap-desktop">${parts.gapText}</span></span></p>${parts.weightScope?`<small class="bp-weight-scope">${parts.weightScope}</small>`:""}</div>${parts.hint}
       </div>${goldNote(it,lines?q:undefined)}${notes.map(t=>`<p class="buy-track-note">${t}</p>`).join("")}${purchaseNoteButtons(it,waits)}${dueBox}${purchaseAccountBox(it,s,accounts,sum)}${chartCard?"":fallback}</section>${parts.warnings}`;
     return `<div data-purchase-item="${id}" class="bp">${summary}${chartCard}
-      <div class="section-heading"><h2 id="purchaseCheckTitle">분할매수 체크</h2>${alertLine}</div>
+      <div class="section-heading"><h2 id="purchaseCheckTitle">분할매수 체크</h2>${alertLine}</div>${typeof purchaseAvgDropButton==="function"?purchaseAvgDropButton(doc.allocation,it.id,prices):""}
       <section class="purchase-table${completedOpen?"":" hide-completed"} no-alert${btcTable?" btc":""}" id="purchaseTable" aria-labelledby="purchaseCheckTitle">
         ${buyTarget}
         ${p.count?`<button class="completed-fold-bar" type="button" data-purchase-fold="${id}" aria-expanded="${completedOpen}" aria-controls="purchaseRows"${canFold?"":" disabled"}>
@@ -2278,6 +2278,7 @@ function renderPurchases(replay){
     });
     return source.finish(allocLink.reprice(key,trade,commit,source.options));
   }
+  if(typeof bindPurchaseAvgDropButtons==="function")bindPurchaseAvgDropButtons(el("buysView"),()=>redrawIdle());
   all("[data-purchase-alert-all]").forEach(button=>bindPurchaseAccountAction(button,()=>{
     const item=selected&&button.dataset.purchaseAlertAll===String(selected.it.id??"")?findItemByRef(selected.it)?.it:uniqueItem(button.dataset.purchaseAlertAll)?.it;
     if(!item?.buyPlan)return;
@@ -2569,9 +2570,12 @@ function openPurchase(target){
       return finishDialogSave(()=>{
         doc=assetStore.doc;const current=uniqueItem(id)?.it;
         if(!current||!d.open||editingOpened!==opened)return false;
+        if(current.buyPlan?.avgDrop)changes.avgDrop=current.buyPlan.avgDrop;
+        else delete changes.avgDrop;
         current.buyPlan=changes;return saveSection("allocation");
       },finish);
     }
+    if(item.buyPlan?.avgDrop)draft.avgDrop=item.buyPlan.avgDrop;else delete draft.avgDrop;
     item.buyPlan=draft;clearPurchaseMemoEdit(item.id);if(editing)clearPurchaseMemoEdit(editing.it.id);editing=null;editingOpened=null;selectPurchaseRecord(item);saveSection("allocation");d.close();render();};
   if(!d.open)d.showModal();
   if(!found&&matchMedia("(hover:hover) and (pointer:fine)").matches)picker().focus();

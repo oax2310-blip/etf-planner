@@ -58,9 +58,9 @@ function ambiguous(map,name){
 // 알림 종류: 규칙 ID로, 없거나 모르는 ID(직접 추가 기준선)는 옛 알림처럼 기준선 글자로 정한다(push.js pushAlertTab과 같은 구분).
 function alertKind(data){
   const rule=text(data?.ruleId),line=text(data?.line),has=p=>rule.startsWith(p);
-  const menu=has("trade:plan:")?"분할매도":has("trade:buy:")?"분할매수":has("trade:rebuy:")?"재매수":has("trade:future:")||has("trade:future-rebuy:")?"달러선물":
+  const menu=has("trade:plan:")?"분할매도":(has("trade:buy:")||has("avg-drop:"))?"분할매수":has("trade:rebuy:")?"재매수":has("trade:future:")||has("trade:future-rebuy:")?"달러선물":
     line.startsWith("분할매도 ")?"분할매도":line.startsWith("분할매수 ")||line.startsWith("매수대기 ")?"분할매수":line.startsWith("재매수 ")?"재매수":line.startsWith("달러선물 ")?"달러선물":"이동평균선";
-  const detail=menu==="분할매수"&&line.startsWith("매수대기 ")?"매수대기":menu==="재매수"&&/손절|신저점 이탈/.test(line)?"손절":
+  const detail=has("avg-drop:")?"평단 도달":menu==="분할매수"&&line.startsWith("매수대기 ")?"매수대기":menu==="재매수"&&/손절|신저점 이탈/.test(line)?"손절":
     menu==="달러선물"?/손절/.test(line)?"손절":/재매수/.test(line)?"재매수":"매수":"";
   return {menu,detail,text:detail?`${menu} · ${detail}`:menu};
 }
