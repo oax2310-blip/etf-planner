@@ -92,24 +92,23 @@ function saveAllocationTrade(change,{onWait=()=>{},onDeferred=()=>{},signal}={})
     return saved?.then?saved.catch(rejected):saved;
   }catch(error){return rejected(error);}
 }
+function writePurchaseAvgDrop(control,enabled){
+  if(!control||(enabled&&!control.canEnable)||typeof globalThis.crypto?.randomUUID!=="function")return false;
+  control.owner.buyPlan.avgDrop={v:1,enabled,generation:globalThis.crypto.randomUUID()};
+  return saveSection("allocation");
+}
 function setPurchaseAvgDrop(rowId,ownerId,prior,enabled){
   return saveAllocationTrade(()=>{
     const control=purchaseAvgDropControl(doc.allocation,rowId,visiblePrices());
-    if(!control||control.owner.id!==ownerId||control.setting?.generation!==prior||
-      (enabled&&!control.canEnable)||typeof globalThis.crypto?.randomUUID!=="function")return false;
-    control.owner.buyPlan.avgDrop={v:1,enabled,generation:globalThis.crypto.randomUUID()};
-    return saveSection("allocation");
+    if(!control||control.owner.id!==ownerId||control.setting?.generation!==prior)return false;
+    return writePurchaseAvgDrop(control,enabled);
   });
 }
 function setSectionPurchaseAvgDrop(groupId,section,expected){
   return saveAllocationTrade(()=>{
     const selection=purchaseAvgDropSection(doc.allocation,groupId,section,visiblePrices());
-    if(!selection||selection.stamp!==expected||typeof globalThis.crypto?.randomUUID!=="function")return false;
-    for(const {owner,setting} of selection.controls){
-      if((setting?.enabled===true)===selection.next)continue;
-      owner.buyPlan.avgDrop={v:1,enabled:selection.next,generation:globalThis.crypto.randomUUID()};
-    }
-    return saveSection("allocation");
+    if(!selection||selection.stamp!==expected)return false;
+    return writePurchaseAvgDrop(selection.control,!selection.on);
   });
 }
 // 편집 창을 닫기 전에는 입력을 격리된 초안에만 적용한다. 잠금 대기나 쓰기 실패는
@@ -1008,27 +1007,28 @@ function purchaseAvgDropButton(allocation,rowId,prices,averageLabel=false){
   const hint=purchaseAvgDropHint(control);
   return `<button class="${averageLabel?"asset-avg-alert-label":"purchase-avg-drop-switch"}" type="button" role="switch" aria-label="${averageLabel?"평균매수가 평단알림":"평단알림"}" aria-checked="${on}" title="${escA(hint)}" aria-description="${escA(hint)}" data-purchase-avg-drop="${encodeURIComponent(rowId)}">${averageLabel?"평균매수가":"평단알림"}</button>`;
 }
-// 소분류의 연결 계좌가 같은 분할매수 계획을 가리키면 한 번만 변경한다.
+// 소분류 토글은 일괄 변경이 아니라, 그 소분류의 보유 전체와 정확히 일치하는 한 계획의 별칭이다.
 function purchaseAvgDropSection(allocation,groupId,section,prices){
   const groups=(allocation?.groups||[]).filter(group=>group.id===groupId);
   if(groups.length!==1||!section)return null;
-  const byOwner=new Map();
-  for(const item of groups[0].items){
-    if(item.section!==section)continue;
-    const control=purchaseAvgDropControl(allocation,item.id,prices);
-    if(control)byOwner.set(control.owner.id,control);
-  }
-  const controls=[...byOwner.values()];
-  if(!controls.length)return null;
-  const on=controls.filter(c=>c.setting?.enabled===true).length;
-  const stamp=JSON.stringify(controls.map(c=>[c.owner.id,c.setting?.generation??null,c.setting?.enabled===true]).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0));
-  return {controls,stamp,next:on!==controls.length,pressed:on===0?"false":on===controls.length?"true":"mixed"};
+  const held=item=>plus(item.shares)||finite(item.shares)===null&&plus(item.amount);
+  const rows=groups[0].items.filter(item=>item.section===section&&held(item));
+  if(rows.length<2)return null;
+  const control=purchaseAvgDropControl(allocation,rows[0].id,prices);
+  if(!control)return null;
+  const linked=purchaseAvgDropIdentity(allocation,control.owner,prices)?.filter(held);
+  // 다른 계획의 보유를 빼거나 다른 소분류의 보유까지 섞은 값을 소분류 평단으로 표시하지 않는다.
+  if(!linked||linked.length!==rows.length||!rows.every(item=>linked.includes(item)))return null;
+  const on=control.setting?.enabled===true;
+  const stamp=JSON.stringify([control.owner.id,control.setting?.generation??null,on,rows.map(r=>r.id).sort()]);
+  return {control,stamp,on};
 }
 function purchaseAvgDropSectionButton(allocation,groupId,section,prices){
   const selection=purchaseAvgDropSection(allocation,groupId,section,prices);
   if(!selection)return "";
-  const title=escA(`${section} 소분류 평단알림 ${selection.next?"모두 켜기":"모두 끄기"}`);
-  return `<button class="purchase-avg-drop-switch section-avg-alert" type="button" aria-pressed="${selection.pressed}" aria-label="${title}" title="${title}"
+  const label=escA(`${section} 연결 계좌 합산 평단알림`);
+  const hint=escA(purchaseAvgDropHint(selection.control));
+  return `<button class="purchase-avg-drop-switch section-avg-alert" type="button" role="switch" aria-checked="${selection.on}" aria-label="${label}" title="${hint}" aria-description="${hint}"
     data-avg-alert-group="${escA(groupId)}" data-avg-alert-section="${escA(section)}" data-avg-alert-stamp="${escA(selection.stamp)}"></button>`;
 }
 function purchaseAvgDropStatusLabel(state){
@@ -1043,6 +1043,13 @@ function purchaseAvgDropHint(control){
   return [basis,money,status].filter(Boolean).join(" · ");
 }
 function updatePurchaseAvgDropLabels(){
+  document.querySelectorAll("[data-avg-alert-group]").forEach(button=>{
+    const {avgAlertGroup,avgAlertSection}=button.dataset;
+    const group=purchaseAvgDropSection(assetStore.doc.allocation,avgAlertGroup,avgAlertSection,assetStore.prices);
+    const hint=purchaseAvgDropHint(group?.control);
+    button.title=hint;
+    button.setAttribute("aria-description",hint);
+  });
   document.querySelectorAll("[data-purchase-avg-drop]").forEach(button=>{
     const rowId=decodeURIComponent(button.dataset.purchaseAvgDrop),control=purchaseAvgDropControl(assetStore.doc.allocation,rowId,assetStore.prices);
     const hint=purchaseAvgDropHint(control);

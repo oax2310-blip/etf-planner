@@ -417,5 +417,3 @@ details.future-roll>.future-roll-head::before{content:"";width:6px;height:6px;bo
 .purchase-avg-drop-switch[aria-checked=true]{color:var(--planner-mint,var(--good))}
 .purchase-avg-drop-switch[aria-checked=true]::after{background:radial-gradient(circle at 23.5px 50%,#fff 6px,transparent 6.5px) var(--planner-mint,var(--good))}
 .purchase-avg-drop-switch.section-avg-alert{min-width:44px;min-height:40px;justify-content:center}
-.purchase-avg-drop-switch[aria-pressed=true]::after{background:radial-gradient(circle at 23.5px 50%,#fff 6px,transparent 6.5px) var(--planner-mint,var(--good))}
-.purchase-avg-drop-switch[aria-pressed=mixed]::after{background:radial-gradient(circle at 50% 50%,#fff 5px,transparent 5.5px) var(--planner-mint,var(--good))}
