@@ -488,7 +488,7 @@ function renderAlloc(tab="alloc"){
     const unit=linkStep(it)<1?" BTC":"주";
     const hold=r.how==="shares"?`<span class="how holding">${nfShares.format(it.shares)}${unit}${r.q?` × ${quoteText(r.q)}`:""}</span>`:[quoteText(r.q),finite(it.shares)!==null?`${nfShares.format(it.shares)}${unit}`:"",r.how==="ratio"?`<span class="how live">입력 ${man(it.amount)} ${r.value>=it.amount?"+":"−"}${pc(Math.abs(r.value/it.amount-1)*100)}</span>`:it.ticker&&prices?stock?.error?'<span class="how quote-status"><span aria-hidden="true">!</span> 시세 조회 실패</span>':'<span class="how">시세 대기</span>':""].filter(Boolean).join(" · ");
     const meta=[code,hold].filter(Boolean).join(" · "), chips=memberChips(it),
-      avgAlert=typeof purchaseAvgDropButton==="function"?purchaseAvgDropButton(a,it.id,prices):"";
+      avgAlert=typeof purchaseAvgDropButton==="function"?purchaseAvgDropButton(a,it.id,prices,true):"";
     return `<div class="asset-row${it.done?" done":""}" data-alloc-item="${escA(it.id)}"><label class="check" title="점검완료 · 직접 표시, 계산에 영향 없음"><input type="checkbox" data-done="${escA(it.id)}"${it.done?" checked":""} aria-label="${escA(it.name)} 점검완료 (직접 표시)"></label>
       <div class="asset-body"><button class="asset-name" type="button" data-item="${escA(it.id)}"><strong>${escA(it.name)}${tradeBadge(trade.buy,"buy","매수중","분할매수")}${tradeBadge(trade.sell,"sell","매도중","분할매도")}</strong></button>
       <span class="asset-val">${man(r.value)}</span>${meta?`<small class="asset-meta">${meta}</small>`:""}<span class="asset-pct"><span>현재 ${pc(cur)}</span>${t!==null?`<small>목표 ${pc(t)}</small>${itemGap(it).html}`:""}</span>

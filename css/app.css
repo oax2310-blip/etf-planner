@@ -412,8 +412,9 @@ details.future-roll>.future-roll-head::before{content:"";width:6px;height:6px;bo
 }
 
 /* 평단알림은 기존 분할매수 알림과 같은 스위치 모양을 두 화면에서 쓴다. */
-.purchase-alert-switches,.asset-profit>.asset-avg-heading{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.asset-profit>.asset-avg-heading{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
 .purchase-avg-drop-switch{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0;border:0;background:none;color:var(--planner-meta,var(--text-2));font-size:11.5px;font-weight:700;white-space:nowrap}
 .purchase-avg-drop-switch::after{content:"";width:32px;height:17px;border-radius:9999px;background:radial-gradient(circle at 8.5px 50%,#fff 6px,transparent 6.5px) var(--line-strong)}
 .purchase-avg-drop-switch[aria-checked=true]{color:var(--planner-mint,var(--good))}
 .purchase-avg-drop-switch[aria-checked=true]::after{background:radial-gradient(circle at 23.5px 50%,#fff 6px,transparent 6.5px) var(--planner-mint,var(--good))}
+.purchase-avg-drop-switch.toggle-only{min-width:44px;min-height:28px;justify-content:center}

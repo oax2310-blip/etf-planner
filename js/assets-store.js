@@ -990,12 +990,12 @@ return {get doc(){return doc;},get localSaveFailed(){return localSaveFailed;},ge
 
 
 // 양쪽 화면은 같은 설정·계산을 읽고 같은 기기 저장 경로로만 바꾼다.
-function purchaseAvgDropButton(allocation,rowId,prices){
+function purchaseAvgDropButton(allocation,rowId,prices,toggleOnly=false){
   const control=purchaseAvgDropControl(allocation,rowId,prices);
   if(!control)return "";
   const on=control.setting?.enabled===true;
   const hint=purchaseAvgDropHint(control);
-  return `<button class="purchase-avg-drop-switch" type="button" role="switch" aria-checked="${on}" title="${hint}" aria-description="${hint}" data-purchase-avg-drop="${encodeURIComponent(rowId)}">평단알림</button>`;
+  return `<button class="purchase-avg-drop-switch${toggleOnly?" toggle-only":""}" type="button" role="switch" aria-label="평단알림" aria-checked="${on}" title="${hint}" aria-description="${hint}" data-purchase-avg-drop="${encodeURIComponent(rowId)}">${toggleOnly?"":"평단알림"}</button>`;
 }
 function purchaseAvgDropStatusLabel(state){
   return {armed:"하향 도달 감시 중",below:"수익 구간 대기",waiting:"시세·보유 확인 대기",triggered:"도달 · 발송 확인 중",sent:"발송됨 · 다시 켜야 재설정"}[state]||"서버 확인 전";
