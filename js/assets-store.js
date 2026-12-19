@@ -337,6 +337,8 @@ function priceReadCurrent(cfg,read){
 // 내 요청 ID가 확인된 수집본은 그 사이 일반 조회와 날짜가 같아도 반영한다.
 // 다만 실제 파일 조회 뒤에 확인한 삭제나 더 최신 수집본을 늦은 응답으로 되돌리지 않는다.
 function manualPriceReadCurrent(cfg,doc,read){
+  const deletion=priceScheduleDeletedThrough(connectedPriceCaches(cfg));
+  if(deletion&&read<=deletion)return false;
   const incoming=Date.parse(doc.updatedAt),planner=readJson(P_PRICE_KEY,null);
   const stale=cache=>futuresPriceReadOf(cache,true)>=read&&(cache.futuresFileMissing||
     Number.isFinite(incoming)&&Date.parse(cache.updatedAt)>incoming);
@@ -349,14 +351,24 @@ const priceCacheOrder=(a,b)=>futuresPriceReadOf(a)-futuresPriceReadOf(b)||
 function latestPriceFile(cfg){
   return connectedPriceCaches(cfg).reduce((latest,cache)=>!latest||priceCacheOrder(cache,latest)>0?cache:latest,null);
 }
+const assetPriceContent=p=>JSON.stringify(p?.futuresFileMissing?null:p&&{...p,etag:"",futuresRead:undefined,futuresPoll:undefined,scheduledCollectionAt:undefined,collectionSkips:undefined,collectionSkipsAt:undefined,collectionSkipsUnconfirmed:undefined,collectionSkipsRead:undefined,collectionSkipsReset:undefined,priceDeletedThrough:undefined});
+function assetFuturesPriceView(cache,repo,planner=readJson(P_PRICE_KEY,null)){
+  const selected=futuresMarginPriceSource(planner,cache,repo);
+  return JSON.stringify([selected?.futures,selected?.usdFuturesCalendar,selected?.usdFuturesSettlements]);
+}
 function usePriceCache(cache){
   if(JSON.stringify(cache)===JSON.stringify(prices))return;
   const sameFile=p=>JSON.stringify(p&&{...p,futuresPoll:undefined});
   const changed=sameFile(cache)!==sameFile(prices);
+  const meta=p=>JSON.stringify([p?.scheduledCollectionAt,p?.collectionSkips,p?.collectionSkipsAt,p?.collectionSkipsUnconfirmed,p?.collectionSkipsRead,p?.collectionSkipsReset,p?.priceDeletedThrough]);
+  const scheduleOnly=changed&&meta(cache)!==meta(prices)&&assetPriceContent(cache)===assetPriceContent(prices)&&
+    assetFuturesPriceView(cache,cache?.repo)===assetFuturesPriceView(prices,prices?.repo);
+  const before=scheduleOnly?JSON.stringify(corporateActions()):null;
   prices=cache&&typeof goldEstimate==="object"?goldEstimate.attachStatus(cache,cache):cache;
   if(!changed)return; // 304는 순서만 공유하며 화면과 평가 데이터는 그대로 둔다.
   actionsCache=typeof splitAuto==="object"?splitAuto.load(localStorage):null;
-  priceLine(prices?.futuresFileMissing?noAssetPriceFile:"");emit("change");
+  priceLine(prices?.futuresFileMissing?noAssetPriceFile:"");
+  if(!scheduleOnly||before!==JSON.stringify(corporateActions()))emit("change");
 }
 function reloadPriceCache(){
   const disk=readPriceCache();
@@ -366,14 +378,28 @@ function reloadPriceCache(){
 }
 // 성공한 조건부 조회는 시세 파일을 바꾸지 않고, 현재도 같은 ETag일 때만 순서를 확인한다.
 // 플래너·자산이 공유하는 기존 캐시에 남겨 먼저 보낸 200/404의 역순 반영을 막는다.
-function confirmPriceRead(cfg,etag,read,responseTag){
+function confirmPriceRead(cfg,etag,read,responseTag,plannerMemory,applyPlannerHoliday){
   if(!etag||responseTag&&etag!==responseTag||!sameConfig(cfg)||!priceReadCurrent(cfg,read))return false;
   const disk=readPriceCache(),planner=readJson(P_PRICE_KEY,null);
   const current=disk?.repo===cfg.repo&&(!prices||prices.repo!==cfg.repo||priceCacheOrder(disk,prices)>=0)?disk:prices;
-  if(current?.repo!==cfg.repo||current.format!==A_PRICE_FORMAT||current.futuresFileMissing||
-    !Object.hasOwn(current,"futures")||current.etag!==etag)return false;
+  if(current?.repo!==cfg.repo||current.format!==A_PRICE_FORMAT||current.futuresFileMissing||current.collectionSkipsUnconfirmed||
+    !Object.hasOwn(current,"futures")||!Object.hasOwn(current,"collectionSkipsAt")||current.etag!==etag)return false;
   if(planner?.marginCalendarRepo===cfg.repo&&planner.etag!==etag&&futuresPriceReadOf(planner)>=futuresPriceReadOf(current))return false;
-  const next={...current,futuresPoll:read};
+  const sources=connectedPriceCaches(cfg);
+  if(plannerMemory?.marginCalendarRepo===cfg.repo)sources.push(plannerMemory);
+  const deletion=priceScheduleDeletedThrough(sources);
+  if(deletion&&futuresPriceReadOf(current,true)<=deletion)return false;
+  const holiday=priceHolidayReconcile(sources);
+  const withHoliday=p=>holiday&&(JSON.stringify(p?.collectionSkips)!==JSON.stringify(holiday.collectionSkips)||
+    p?.collectionSkipsAt!==holiday.collectionSkipsAt||p?.collectionSkipsRead!==holiday.collectionSkipsRead||
+    (p?.collectionSkipsReset??-1)<(holiday.collectionSkipsReset??-1))?{...p,...holiday}:p;
+  if(planner?.marginCalendarRepo===cfg.repo&&(!deletion||futuresPriceReadOf(planner,true)>deletion)){
+    const updated=withHoliday(planner);
+    if(updated!==planner)writeJson(P_PRICE_KEY,updated);
+  }
+  if(plannerMemory?.marginCalendarRepo===cfg.repo&&(!deletion||futuresPriceReadOf(plannerMemory,true)>deletion))
+    applyPlannerHoliday?.(withHoliday(plannerMemory));
+  const next={...withHoliday(current),futuresPoll:read};
   // 드문 로컬 저장 실패도 현재 탭의 응답 순서까지 되돌리지 않는다.
   if(writePriceCache(next))reloadPriceCache();else usePriceCache(next);
   return true;
@@ -418,7 +444,7 @@ async function readAssetPrices(cfg,{force=false,expected,notify=false}={}){
   let ticket,applied=false;
   try{
     const dispatch=start=>dispatchPriceRead(cfg,current,value=>{ticket=value;return start();},allowed);
-    const etag=!force&&prices?.repo===cfg.repo&&prices.format===A_PRICE_FORMAT&&Object.hasOwn(prices,"scheduledCollectionAt")&&Object.hasOwn(prices,"futures")&&Object.hasOwn(prices,"usdFuturesSettlements")&&Object.hasOwn(prices,"futuresPnlCollectedAt")&&Array.isArray(prices.usdCalendarDisputedDays)&&Object.hasOwn(prices,"usdCalendarEvidenceAt")&&prices.etag&&
+    const etag=!force&&prices?.repo===cfg.repo&&prices.format===A_PRICE_FORMAT&&!prices.collectionSkipsUnconfirmed&&Object.hasOwn(prices,"scheduledCollectionAt")&&Object.hasOwn(prices,"collectionSkips")&&Object.hasOwn(prices,"collectionSkipsAt")&&Object.hasOwn(prices,"futures")&&Object.hasOwn(prices,"usdFuturesSettlements")&&Object.hasOwn(prices,"futuresPnlCollectedAt")&&Array.isArray(prices.usdCalendarDisputedDays)&&Object.hasOwn(prices,"usdCalendarEvidenceAt")&&prices.etag&&
       (typeof splitAuto!=="object"||splitAuto.cached(actionsCache,cfg.repo,prices.etag)!==null)?prices.etag:"";
     const r=await aGh(cfg,`/repos/${cfg.repo}/contents/${A_PRICE_FILE}`,{headers:{Accept:"application/vnd.github.raw+json",...(etag?{"If-None-Match":etag}:{})}},expected,dispatch);
     const d=r.status===304||r.status===404?null:r.ok?JSON.parse(await r.text()):null;
@@ -448,10 +474,7 @@ function acceptPrices(cfg,d,etag="",notify=true,read=priceReadStamp(cfg),confirm
   if(!confirmed.manual&&!priceReadCurrent(cfg,read)){reloadPriceCache();return false;}
   const receipt={futuresRead:confirmed.applied??priceReadStamp(cfg),futuresPoll:confirmed.manual?Math.max(read,latestPriceRequest(cfg)):read};
   const before=JSON.stringify(corporateActions());
-  const planner=readJson(P_PRICE_KEY,null),futureView=cache=>{
-    const selected=futuresMarginPriceSource(planner,cache,cfg.repo);
-    return JSON.stringify([selected?.futures,selected?.usdFuturesCalendar,selected?.usdFuturesSettlements]);
-  };
+  const planner=readJson(P_PRICE_KEY,null),futureView=cache=>assetFuturesPriceView(cache,cfg.repo,planner);
   const prevFuture=futureView(prices);
   const sameCalendar=prices?.repo===cfg.repo?prices:null,latestCalendar=latestPriceFile(cfg);
   let next={repo:cfg.repo,...receipt,futuresFileMissing:true};
@@ -464,8 +487,9 @@ function acceptPrices(cfg,d,etag="",notify=true,read=priceReadStamp(cfg),confirm
     const {usdFuturesCalendar:unused,...proof}=futuresCalendarSnapshot(null,null,checked,null,source,older,true);
     if(proof.usdCalendarDisputedDays.length||proof.usdCalendarResolvedDays)next={...next,updatedAt:checked,...proof};
   }
-  if(d){const stocks={};for(const [k,e] of Object.entries(d.stocks||{})){if(!e||typeof e!=="object")continue;stocks[k]=Number(e.close)>0?{kind:e.kind,asOf:e.asOf,close:Number(e.close),...(e.stale?{stale:true}:{})}:{error:true};}
-    const fx=d.fx?.USDKRW;next={format:A_PRICE_FORMAT,repo:cfg.repo,...receipt,etag,updatedAt:String(d.updatedAt||""),scheduledCollectionAt:priceScheduleForCache(d,confirmed.manual?latestCalendar:null,confirmed.manual?sameCalendar:null),stocks,fx:fx&&Number(fx.close)>0?{close:Number(fx.close),asOf:fx.asOf,ma:{"125개월선":plus(fx.ma?.["125개월선"])},...(fx.maAsOf?{maAsOf:fx.maAsOf}:{}),...(fx.maStale?{maStale:true}:{})}:null};}
+  if(d){const priceSchedule=confirmed.priceSchedule??priceScheduleSnapshot(d,read,confirmed.manual,connectedPriceCaches(cfg),etag);
+    const stocks={};for(const [k,e] of Object.entries(d.stocks||{})){if(!e||typeof e!=="object")continue;stocks[k]=Number(e.close)>0?{kind:e.kind,asOf:e.asOf,close:Number(e.close),...(e.stale?{stale:true}:{})}:{error:true};}
+    const fx=d.fx?.USDKRW;next={format:A_PRICE_FORMAT,repo:cfg.repo,...receipt,etag,updatedAt:String(d.updatedAt||""),...priceSchedule,stocks,fx:fx&&Number(fx.close)>0?{close:Number(fx.close),asOf:fx.asOf,ma:{"125개월선":plus(fx.ma?.["125개월선"])},...(fx.maAsOf?{maAsOf:fx.maAsOf}:{}),...(fx.maStale?{maStale:true}:{})}:null};}
   if(d){
     next.futures=futuresMarginPriceEntries(d);
     next.futuresPnlCollectedAt=typeof futuresPnlProofStamp==="function"?futuresPnlProofStamp(d.updatedAt):null;
@@ -476,8 +500,7 @@ function acceptPrices(cfg,d,etag="",notify=true,read=priceReadStamp(cfg),confirm
   // 원본 상태를 검증해 자산 페이지 축약 시세에도 붙인다. 평가 종가는 바꾸지 않는다.
   if(d&&typeof goldEstimate==="object")next=goldEstimate.attachStatus(next,d);
   if(typeof splitAuto==="object")actionsCache=splitAuto.remember(localStorage,cfg.repo,etag,d);
-  const content=p=>JSON.stringify(p?.futuresFileMissing?null:p&&{...p,etag:"",futuresRead:undefined,futuresPoll:undefined,scheduledCollectionAt:undefined});
-  const changed=content(prices)!==content(next)||prevFuture!==futureView(next);
+  const changed=assetPriceContent(prices)!==assetPriceContent(next)||prevFuture!==futureView(next);
   prices=next;writePriceCache(next);
   const actionsChanged=before!==JSON.stringify(corporateActions());
   priceLine(d?"":noAssetPriceFile);if((changed||actionsChanged)&&notify)emit("change");return changed||actionsChanged;
@@ -914,7 +937,7 @@ function start(readPlannerPrices=null){
   if(assetOnline())syncAssets();
 }
 return {get doc(){return doc;},get localSaveFailed(){return localSaveFailed;},get localBackupNeeded(){return assetMemoryOnly();},get prices(){return visiblePrices();},get futuresPriceCache(){return prices;},get priceRepo(){return priceRepo();},get corporateActions(){return corporateActions();},get priceMessage(){return priceMessage;},get missingPriceMessage(){return missingPriceMessage();},get priceRefreshing(){return priceRefreshBusy;},get status(){return {...aSync};},
-  get notice(){return notice();},leavePending:assetLeavePending,resumePending:assetResumePending,config:assetConfig,trackInputDraft,installmentInputDraft,installmentUnpersisted,saveSection,saveGroupSectionEdit,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,dispatchPriceRead,finishPriceRead,discardPriceRead,priceReadUnclear,priceReadStamp,withPriceCache,latestPriceRequest,latestPriceFile,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
+  get notice(){return notice();},leavePending:assetLeavePending,resumePending:assetResumePending,config:assetConfig,trackInputDraft,installmentInputDraft,installmentUnpersisted,saveSection,saveGroupSectionEdit,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,dispatchPriceRead,finishPriceRead,discardPriceRead,priceReadUnclear,priceReadStamp,withPriceCache,latestPriceRequest,latestPriceFile,connectedPriceCaches,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
   stageTrade,acceptTrade,tradeStamp:()=>JSON.stringify([lastRaw,doc]),leaveSnapshot:assetRaw,saveAllocationTrade,saveSectionEdit,afterAllocationSave,tradeCurrent:()=>lastRaw===assetRaw(),tradeSaveFailed:()=>setLocalSaveFailed(true),
   recordsStatus:setAssetSync,acceptRecords,keepMerged,
   recovery:()=>readJson(A_RECOVERY_KEY,[]),subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);}};

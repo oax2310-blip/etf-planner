@@ -112,7 +112,7 @@ function harness({local = empty(), remote = null, base = '', hadStoredState = tr
     }
   });
   if(allocation)context.assetStore={doc:{allocation},prices:JSON.parse(items.get('test-asset-etag')||'null'),acceptPrices(cfg,doc,etag){
-    this.prices=doc?{repo:cfg.repo,etag,scheduledCollectionAt:context.priceScheduleStamp(doc.scheduledCollectionAt),usdCalendarDisputedDays:doc.usdCalendarDisputedDays??[],usdCalendarEvidenceAt:{}}:null;items.set('test-asset-etag',JSON.stringify(this.prices));
+    this.prices=doc?{repo:cfg.repo,etag,scheduledCollectionAt:context.priceScheduleStamp(doc.scheduledCollectionAt),collectionSkips:context.priceCollectionSkips(doc.collectionSkips),collectionSkipsAt:null,usdCalendarDisputedDays:doc.usdCalendarDisputedDays??[],usdCalendarEvidenceAt:{}}:null;items.set('test-asset-etag',JSON.stringify(this.prices));
   }};
   if(fetcher){const request=context.fetch;context.fetch=(url,options)=>fetcher(url,options,request);}
   if(includeHistory)for(const name of ['alert-history-store.js','alert-history.js'])vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../js',name),'utf8'),context);
@@ -4583,6 +4583,31 @@ test('플래너 원본 시세를 받아 휴장 예약을 캐시하고 시세 시
   assert.match(h.elements.get('priceStatus').textContent,/주말 비트코인 수집 예약/);
 });
 
+test('플래너 원본 시세의 휴장 목록으로 NAS가 건너뛴 휴장 시간을 수집 지연에서 뺀다',()=>{
+  // 2026-12-25(금) 국내·미국 모두 휴장: 목요일 미국 장(12-24)의 06:40 마감 후 예약 뒤 월요일 09:30까지 NAS 요청이 없다.
+  const at=Date.parse('2026-12-26T12:00:00+09:00'),collectionSkips={KR:['2026-12-25','2026-12-31'],US:['2026-12-25','2027-01-01']};
+  const h=harness({connect:false});
+  h.context.Date=class extends Date{constructor(...a){super(...(a.length?a:[at]));}static now(){return at;}};
+  const stamp='2026-12-24T21:40:40Z';
+  h.context.raw={updatedAt:stamp,scheduledCollectionAt:stamp,stocks:{'360750':{kind:'국내',close:1},SPY:{kind:'해외',close:1}},futures:{}};
+  vm.runInContext(`sync.repo='me/fake-data';sync.token='fake-token';acceptPlannerPrices({repo:sync.repo},raw,"old")`,h.context);
+  const status=h.elements.get('priceRefreshStatus'),stored=()=>vm.runInContext('JSON.parse(localStorage.getItem(PRICE_KEY)).collectionSkips',h.context);
+  assert.equal(status.className,'late','휴장 목록이 없는 옛 원본은 금요일 낮부터 지연');
+  assert.equal(stored(),null);
+  h.context.raw.collectionSkips=collectionSkips;
+  vm.runInContext(`acceptPlannerPrices({repo:sync.repo},raw,"holiday")`,h.context);
+  assert.equal(status.className,'','휴장으로 비는 시간은 지연이 아님');
+  assert.deepEqual(stored(),collectionSkips);
+  for(const bad of [{KR:['2026-12-25']},{KR:['2026-02-30'],US:[]},{KR:'2026-12-25',US:[]},{KR:[],US:[],X:[]}]){
+    h.context.raw.collectionSkips=bad;
+    vm.runInContext(`acceptPlannerPrices({repo:sync.repo},raw,"bad")`,h.context);
+    assert.equal(status.className,'late',JSON.stringify(bad));assert.equal(stored(),null);
+  }
+  h.context.raw.collectionSkips=collectionSkips;h.context.raw.stocks['BTC-USD']={kind:'코인',close:1};
+  vm.runInContext(`acceptPlannerPrices({repo:sync.repo},raw,"btc")`,h.context);
+  assert.equal(status.className,'late','비트코인을 받는 동안에는 휴장 시간을 빼지 않음');
+});
+
 test('플래너 수동 응답의 완료 시각이 기기 시계보다 미래면 기기 캐시의 지난 완료 시각을 쓴다',()=>{
   const at=Date.parse('2026-12-22T20:00:00+09:00'),past='2026-12-22T10:40:40+00:00',future='2026-12-22T11:10:40+00:00';
   const h=harness({connect:false});
@@ -4611,6 +4636,26 @@ test('같은 ETag에서도 정기 완료 필드가 없는 옛 기기 캐시는 �
     await run(code);
     assert.equal(h.server.priceAsks.at(-1),null,route+' reads old '+cache);
     assert.equal(JSON.parse(h.items.get(key)).scheduledCollectionAt,stamp);
+    await run(code);
+    assert.equal(h.server.priceAsks.at(-1),'"p1"','다음 조회는 다시 조건부');
+  }
+});
+
+test('같은 ETag에서도 휴장 목록·판단 시각 필드가 없는 옛 기기 캐시는 원본을 한 번 다시 읽는다',async()=>{
+  for(const field of ['collectionSkips','collectionSkipsAt'])for(const [route,cache] of [['planner','planner'],['planner','assets'],['assets','assets']]){
+    const {h,run,raw}=await sharedChartPrices();
+    const collectionSkips={KR:['2026-12-25'],US:['2026-12-25']};
+    h.server.prices={etag:'"p1"',text:JSON.stringify({...raw,collectionSkips})};
+    const code=route==='planner'?'readPrices()':'assetStore.sync()';
+    const key=cache==='planner'?plannerPricesKey:sharedPricesKey;
+    const previous=JSON.parse(h.items.get(key));delete previous[field];
+    h.items.set(key,JSON.stringify(previous));
+    if(cache==='planner')run('delete priceData['+JSON.stringify(field)+']');
+    else h.fire('storage',{key:sharedPricesKey});
+    await run(code);
+    assert.equal(h.server.priceAsks.at(-1),null,route+' reads old '+cache);
+    assert.deepEqual(JSON.parse(h.items.get(key)).collectionSkips,collectionSkips);
+    assert.equal(JSON.parse(h.items.get(key)).collectionSkipsAt,null);
     await run(code);
     assert.equal(h.server.priceAsks.at(-1),'"p1"','다음 조회는 다시 조건부');
   }
@@ -4652,4 +4697,311 @@ test('플래너 원본 시세 → 지연 상세와 버튼 제목은 일부 실�
       assert.equal(text.includes('주말 비트코인 수집 예약'),weekendHint,label);
     }
   }
+});
+
+test('같은 updatedAt의 늦은 수동 응답은 플래너·자산의 휴장 판단을 되돌리지 않는다',async t=>{
+  const positive={KR:['2026-12-25'],US:[]},empty={KR:[],US:[]},other={KR:[],US:['2026-12-25']};
+  for(const route of ['manual','asset-manual'])for(const [prior,current] of [[positive,empty],[empty,positive],[positive,other]])
+    for(const dates of [true,false,"old-client"])await t.test(route+' '+JSON.stringify(current)+' dated '+dates,async()=>{
+      const f=await priceConfirmationTabs({tabCount:2});
+      const earlierAt='2026-12-10T02:00:01.000Z',currentAt='2026-12-10T02:00:02.000+00:00';
+      const set=(tag,close,days,stamp)=>f.h.server.prices={etag:'"'+tag+'"',text:JSON.stringify({...f.doc(close),collectionSkips:days,...(dates===true?{collectionSkipsAt:stamp}:{})})};
+      set('manual-old',1360,prior,earlierAt);
+      const waiting=f.issue(0,route,0,true);await f.started(0);
+      set('auto-current',1420,current,currentAt);await f.issue(1,'planner',0);
+      if(dates==='old-client')for(const key of [sharedPricesKey,plannerPricesKey]){
+        const cache=JSON.parse(f.h.items.get(key));delete cache.collectionSkipsAt;f.h.items.set(key,JSON.stringify(cache));
+      }
+      await f.release(0);await waiting;
+      const asset=f.cache(),planner=JSON.parse(f.h.items.get(plannerPricesKey));
+      assert.equal(asset.futures[f.month].close,1360,'정상 영수증·시세 반영은 그대로');
+      for(const saved of [asset,planner]){
+        assert.deepEqual(saved.collectionSkips,current);
+        assert.equal(saved.collectionSkipsAt,dates===true?currentAt:dates==='old-client'&&route==='asset-manual'&&saved===planner?undefined:null);
+      }
+    });
+});
+
+test('휴장 판단은 최신 확인 파일 한 개 대신 같은 저장소 후보 전체를 쓰고 정기 완료 순서를 따로 보존한다',async t=>{
+  for(const route of ['manual','asset-manual'])await t.test(route,async()=>{
+    const f=await priceConfirmationTabs({tabCount:1});
+    const t1='2026-12-10T02:01:00.000Z',t2='2026-12-10T02:02:00.000Z',t3='2026-12-10T02:03:00.000Z';
+    const positive={KR:['2026-12-25'],US:[]},none={KR:[],US:[]};
+    const p=JSON.parse(f.h.items.get(plannerPricesKey)),a=f.cache();
+    // 기기 다른 화면/버전이 시세를 먼저 확인하거나 나중에 복귀하면 마지막 조회와 휴장 판단은 다른 캐시에 있을 수 있다.
+    const first=Math.max(p.futuresRead,p.futuresPoll,a.futuresRead,a.futuresPoll)+1;
+    Object.assign(p,{futuresRead:first,futuresPoll:first,collectionSkipsAt:t3,collectionSkips:none,scheduledCollectionAt:t2});
+    Object.assign(a,{futuresRead:first+1,futuresPoll:first+1,collectionSkipsAt:t2,collectionSkips:positive,scheduledCollectionAt:t1});
+    f.h.items.set(plannerPricesKey,JSON.stringify(p));f.h.items.set(sharedPricesKey,JSON.stringify(a));
+    const set=(tag,pnl)=>f.h.server.prices={etag:'"'+tag+'"',text:JSON.stringify({...f.doc(1360),...pnl})};
+    set('manual-delayed',{collectionSkips:positive,collectionSkipsAt:t1,scheduledCollectionAt:t1});
+    await f.issue(0,route,0);
+    assert.deepEqual(f.cache().collectionSkips,none);
+    assert.equal(f.cache().collectionSkipsAt,t3);
+    assert.equal(f.cache().scheduledCollectionAt,t2);
+    // 더 늦게 발행했어도 섞어서는 안 되는 시각. 이번 응답의 휴장 판단만 최신인 경우 정상 반영.
+    const newest='2026-12-10T02:04:00.000Z';
+    set('manual-new',{collectionSkips:positive,collectionSkipsAt:newest,scheduledCollectionAt:t1});
+    await f.issue(0,route,0);
+    assert.deepEqual(f.cache().collectionSkips,positive);
+    assert.equal(f.cache().collectionSkipsAt,newest);
+    assert.equal(f.cache().scheduledCollectionAt,t2);
+    set('manual-corrupt-time',{collectionSkips:none,collectionSkipsAt:'2026-02-30T12:00:00.000Z',scheduledCollectionAt:t3});
+    await f.issue(0,route,0);
+    assert.deepEqual(f.cache().collectionSkips,positive);
+    assert.equal(f.cache().collectionSkipsAt,newest);
+    assert.equal(f.cache().scheduledCollectionAt,t3);
+  });
+});
+
+test('휴장 판단 무효 교체 또는 삭제·재생성에 이전 긍정 목록을 계속 붙이지 않는다',async t=>{
+  for(const route of ['planner','assets'])await t.test(route,async()=>{
+    const f=await priceConfirmationTabs({tabCount:2});
+    const stamp='2026-12-10T02:03:00.000Z',positive={KR:['2026-12-25'],US:[]};
+    const set=(tag,extra)=>f.h.server.prices={etag:'"'+tag+'"',text:JSON.stringify({...f.doc(1350),...extra})};
+    set('old-holiday',{collectionSkips:positive,collectionSkipsAt:stamp});await f.issue(0,'planner',0);
+    assert.deepEqual(f.cache().collectionSkips,positive);
+    set('latest-invalid',{collectionSkips:{KR:['2026-02-30'],US:[]},collectionSkipsAt:stamp});await f.issue(1,route,0);
+    assert.equal(f.cache().collectionSkips,null);assert.equal(f.cache().collectionSkipsAt,null);
+    set('manual-invalid',{collectionSkips:null});await f.issue(0,'manual',0);
+    assert.equal(f.cache().collectionSkips,null,'다른 탭의 이전 메모리 판단을 되살리지 않음');
+    set('restored-holiday',{collectionSkips:positive,collectionSkipsAt:stamp});await f.issue(0,'planner',0);
+    await f.issue(1,route,404);
+    assert.equal(f.cache().futuresFileMissing,true);
+    set('recreated',{collectionSkips:{KR:[],US:[]},collectionSkipsAt:'2026-12-10T02:02:00.000Z'});
+    await f.issue(0,'manual',0);
+    assert.deepEqual(f.cache().collectionSkips,{KR:[],US:[]});
+    assert.equal(f.cache().collectionSkipsAt,'2026-12-10T02:02:00.000Z');
+  });
+});
+
+test('이미 확인한 구파일 교체를 같은 시세 시각의 늦은 신파일 수동 응답으로 되돌리지 않는다',async t=>{
+  for(const route of ['manual','asset-manual'])await t.test(route,async()=>{
+    const f=await priceConfirmationTabs({tabCount:2});
+    const holiday={KR:['2026-12-25'],US:[]},withdrawal={KR:[],US:[]};
+    f.h.server.prices={etag:'"manual-dated"',text:JSON.stringify({...f.doc(1360),collectionSkips:holiday,collectionSkipsAt:'2026-12-10T02:01:00.000Z'})};
+    const waiting=f.issue(0,route,0,true);await f.started(0);
+    f.h.server.prices={etag:'"new-legacy-file"',text:JSON.stringify({...f.doc(1420),collectionSkips:withdrawal})};
+    await f.issue(1,'planner',0);
+    await f.release(0);await waiting;
+    assert.equal(f.cache().futures[f.month].close,1360,'휴장 교체는 영수증과 정상 시세 반영을 막지 않음');
+    assert.deepEqual(f.cache().collectionSkips,withdrawal);
+    assert.equal(f.cache().collectionSkipsAt,null);
+  });
+});
+
+test('늦은 수동 응답의 시세 ETag와 판단 시각을 구분해 304 또는 구파일 재확인을 선택한다',async t=>{
+  for(const [manual,automatic] of [['manual','planner'],['asset-manual','assets']])for(const dated of [true,false])
+    await t.test(manual+' '+dated,async()=>{
+      const f=await priceConfirmationTabs({tabCount:2});
+      const holiday={KR:['2026-12-25'],US:[]},withdrawal={KR:[],US:[]};
+      const t1='2026-12-10T02:01:00.000Z',t2='2026-12-10T02:02:00.000Z';
+      const older=dated?holiday:withdrawal,newer=dated?withdrawal:holiday;
+      const replaced={etag:'"file-a"',text:JSON.stringify({...f.doc(1360),collectionSkips:older,scheduledCollectionAt:t1,...(dated?{collectionSkipsAt:t1}:{})})};
+      f.h.server.prices=replaced;
+      const waiting=f.issue(0,manual,0,true);await f.started(0);
+      f.h.server.prices={etag:'"file-b"',text:JSON.stringify({...f.doc(1420),collectionSkips:newer,collectionSkipsAt:t2,scheduledCollectionAt:t2})};
+      await f.issue(1,'planner',0);
+      await f.release(0);await waiting;
+      assert.equal(f.cache().etag,replaced.etag,'차트·시세가 실제로 받은 수동 파일의 ETag는 그대로');
+      assert.deepEqual(f.cache().collectionSkips,newer);
+      assert.equal(f.cache().collectionSkipsUnconfirmed,true);
+      f.h.server.prices=replaced;
+      await f.issue(0,automatic,0);
+      assert.deepEqual([f.requests[0].etag,f.requests[0].status],[undefined,200]);
+      assert.deepEqual(f.cache().collectionSkips,dated?newer:older);
+      assert.equal(f.cache().collectionSkipsAt,dated?t2:null);
+      assert.equal(f.cache().collectionSkipsUnconfirmed,undefined);
+      assert.equal(f.cache().scheduledCollectionAt,t2,'같은 ETag에서 304 대신 읽어도 정기 확인은 되돌리지 않음');
+      await f.issue(0,automatic,0);
+      assert.deepEqual([f.requests[0].etag,f.requests[0].status],[replaced.etag,304]);
+    });
+});
+
+test('자산 단독 삭제와 재생성 뒤에도 플래너의 삭제 이전 휴장 판단은 되살리지 않는다',async()=>{
+  const f=await priceConfirmationTabs({tabCount:2});
+  const holiday={KR:['2026-12-25'],US:[]},withdrawal={KR:[],US:[]};
+  const first='2026-12-10T02:01:00.000Z',second='2026-12-10T02:02:00.000Z';
+  const set=(tag,days,stamp)=>f.h.server.prices={etag:'"'+tag+'"',text:JSON.stringify({...f.doc(1350),collectionSkips:days,collectionSkipsAt:stamp})};
+  set('old-holiday',holiday,second);await f.issue(0,'planner',0);
+  await f.issue(1,'assets',404);
+  assert.equal(f.cache().futuresFileMissing,true);
+  set('recreated-file',withdrawal,first);await f.issue(1,'assets',0);
+  assert.deepEqual(f.cache().collectionSkips,withdrawal);
+  assert.deepEqual(JSON.parse(f.h.items.get(plannerPricesKey)).collectionSkips,holiday,'다른 플래너 탭의 캐시는 아직 살아 있음');
+  await f.issue(0,'planner',0);
+  assert.deepEqual(f.cache().collectionSkips,withdrawal);
+  assert.equal(f.cache().collectionSkipsAt,first);
+});
+
+test('먼저 시작한 날짜 있는 수동 응답에 나중에 확인한 옛 파일 판단을 보존하면 정상 조회로 철회를 다시 확인한다',async t=>{
+  for(const [manual,automatic] of [['manual','assets'],['asset-manual','planner']])await t.test(manual,async()=>{
+    const f=await priceConfirmationTabs({tabCount:2});
+    const holiday={KR:['2026-12-25'],US:[]},withdrawal={KR:[],US:[]};
+    const stamp='2026-12-10T02:02:00.000Z';
+    const replaced={etag:'"dated-withdrawal"',text:JSON.stringify({...f.doc(1360),collectionSkips:withdrawal,collectionSkipsAt:stamp})};
+    f.h.server.prices=replaced;
+    const waiting=f.issue(0,manual,0,true);await f.started(0);
+    f.h.server.prices={etag:'"legacy-holiday"',text:JSON.stringify({...f.doc(1420),collectionSkips:holiday})};
+    await f.issue(1,'planner',0);
+    await f.release(0);await waiting;
+    assert.deepEqual(f.cache().collectionSkips,holiday);
+    assert.equal(f.cache().collectionSkipsUnconfirmed,true);
+    f.h.server.prices=replaced;
+    await f.issue(0,automatic,0);
+    assert.deepEqual([f.requests[0].etag,f.requests[0].status],[undefined,200]);
+    assert.deepEqual(f.cache().collectionSkips,withdrawal);
+    assert.equal(f.cache().collectionSkipsAt,stamp);
+    assert.equal(f.cache().collectionSkipsUnconfirmed,undefined);
+  });
+});
+
+test('판단 시각이 같아 조회 순서로 고른 휴장 목록은 같은 ETag의 새 정상 200으로 확인한다',async()=>{
+  const f=await priceConfirmationTabs({tabCount:2});
+  const a={KR:[],US:['2026-12-25']},b={KR:['2026-12-25'],US:[]},stamp='2026-12-10T02:02:00.000Z';
+  const file=(id,days)=>({etag:'"'+id+'"',text:JSON.stringify({...f.doc(1360),collectionSkips:days,collectionSkipsAt:stamp})});
+  f.h.server.prices=file('tie-a',a);
+  const waiting=f.issue(0,'manual',0,true);await f.started(0);
+  f.h.server.prices=file('tie-b',b);await f.issue(1,'assets',0);
+  await f.release(0);await waiting;
+  assert.deepEqual(f.cache().collectionSkips,b);
+  assert.equal(f.cache().collectionSkipsUnconfirmed,true);
+  f.h.server.prices=file('tie-a',a);await f.issue(0,'planner',0);
+  assert.equal(f.requests[0].status,200);
+  assert.deepEqual(f.cache().collectionSkips,a);
+  assert.equal(f.cache().collectionSkipsUnconfirmed,undefined);
+  await f.issue(0,'planner',0);
+  assert.equal(f.requests[0].status,304);
+});
+
+test('삭제 전에 진행 중이던 수동 GET은 파일 재생성 뒤에도 적용하지 않고 새 요청은 허용한다',async t=>{
+  for(const manual of ['manual','asset-manual'])await t.test(manual,async()=>{
+    const f=await priceConfirmationTabs({tabCount:2});
+    const holiday={KR:['2026-12-25'],US:[]},withdrawal={KR:[],US:[]};
+    const stamp1='2026-12-10T02:01:00.000Z',stamp2='2026-12-10T02:02:00.000Z',stamp3='2026-12-10T02:03:00.000Z';
+    const set=(id,close,collectionSkips,collectionSkipsAt)=>f.h.server.prices={etag:'"'+id+'"',text:JSON.stringify({...f.doc(close),collectionSkips,collectionSkipsAt})};
+    set('old-request',1360,holiday,stamp2);
+    const waiting=f.issue(0,manual,0,true);await f.started(0);
+    await f.issue(1,'assets',404);
+    set('after-delete',1420,withdrawal,stamp1);
+    await f.issue(1,'assets',0);
+    await f.release(0);await waiting;
+    assert.deepEqual(f.cache().collectionSkips,withdrawal);
+    assert.equal(f.cache().collectionSkipsAt,stamp1);
+    assert.equal(f.cache().futures[f.month].close,1420,'404 전의 수동 응답은 시세·판단 모두 적용하지 않음');
+    set('fresh-manual',1460,holiday,stamp3);
+    await f.issue(0,manual,0);
+    assert.deepEqual(f.cache().collectionSkips,holiday);
+    assert.equal(f.cache().collectionSkipsAt,stamp3);
+    assert.equal(f.cache().futures[f.month].close,1460);
+  });
+});
+
+test('404가 늦게 반영돼도 그 조회보다 뒤에 발행한 새 수동 GET은 정상 적용한다',async t=>{
+  for(const manual of ['manual','asset-manual'])await t.test(manual,async()=>{
+    const f=await priceConfirmationTabs({tabCount:2});
+    const deleting=f.issue(1,'assets',404,true);await f.started(1);
+    const withdrawal={KR:[],US:[]},stamp='2026-12-10T02:02:00.000Z';
+    f.h.server.prices={etag:'"recreated-after-404-issue"',text:JSON.stringify({...f.doc(1460),collectionSkips:withdrawal,collectionSkipsAt:stamp})};
+    const work=f.issue(0,manual,0,true);await f.started(0);
+    await f.release(1);await deleting;
+    assert.equal(f.cache().futuresFileMissing,true);
+    await f.release(0);await work;
+    assert.deepEqual(f.cache().collectionSkips,withdrawal);
+    assert.equal(f.cache().collectionSkipsAt,stamp);
+    assert.equal(f.cache().futures[f.month].close,1460);
+  });
+});
+
+test('휴장 2차: 반복 304에서 최신 다른 화면 철회만 두 캐시로 반영한다',async t=>{
+  for(const screen of ['planner','assets'])await t.test(screen,async()=>{
+  const f=await priceConfirmationTabs({tabCount:2}),a={KR:['2026-12-25'],US:[]},b={KR:[],US:[]};
+  const file=(id,days,stamp)=>({etag:'"'+id+'"',text:JSON.stringify({...f.doc(1360),collectionSkips:days,collectionSkipsAt:stamp})});
+  const old=file('old-positive',a,'2026-12-10T02:01:00.000Z');
+  f.h.server.prices=old;await f.issue(0,'planner',0);
+  f.h.server.prices=file('new-withdrawn',b,'2026-12-10T02:02:00.000Z');await f.issue(1,'assets',0);
+  f.h.server.prices=old;await f.issue(1,'assets',0);
+  const before=JSON.parse(f.h.items.get(plannerPricesKey));
+  for(let i=0;i<2;i++){
+    await f.issue(0,screen,0);
+    assert.equal(f.requests[0].status,304);
+    if(screen==='assets')f.tabs[0].fire('storage',{key:plannerPricesKey});
+    assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(priceData.collectionSkips)',f.tabs[0].context)),b);
+    const p=JSON.parse(f.h.items.get(plannerPricesKey));
+    assert.deepEqual(p.collectionSkips,b);
+    assert.deepEqual(f.cache().collectionSkips,b);
+    for(const k of ['futuresRead','updatedAt','scheduledCollectionAt','etag','stocks','futures'])assert.deepEqual(p[k],before[k],k);
+  }
+});
+});
+
+test('휴장 2차: 원본만 휴장 시각이 명시적으로 무효이면 정상 목록도 받지 않는다',async()=>{
+  const {h,run,raw}=await sharedChartPrices();
+  const days={KR:['2026-12-25'],US:[]};
+  for(const [field,expected] of [[{},days],[{collectionSkipsAt:null},null],[{collectionSkipsAt:'2026-12-01T09:00:00Z'},null],
+    [{collectionSkipsAt:'9999-01-01T00:00:00.000Z'},null],[{collectionSkipsAt:'2026-12-01T09:00:00.001+09:00'},null],
+    [{collectionSkipsAt:'2026-12-01T09:00:00.001Z'},days]]){
+    h.context.raw2={...raw,collectionSkips:days,...field};
+    run('acceptPlannerPrices(assetStore.config(),raw2,"test")');
+    for(const key of [plannerPricesKey,sharedPricesKey])assert.deepEqual(JSON.parse(h.items.get(key)).collectionSkips,expected);
+  }
+});
+
+test('휴장 2차: 차트 ETag만 달라진 새 본문은 디스크에 적용하지만 전체 시세 변경 신호는 없다',async()=>{
+  const {h,run,raw}=await sharedChartPrices();
+  h.server.prices={etag:'"holiday-only"',text:JSON.stringify({...raw,collectionSkips:{KR:[],US:[]},collectionSkipsAt:'2026-12-01T09:00:00.001Z'})};
+  assert.equal(await run('readPrices()'),false);
+  assert.equal(JSON.parse(h.items.get(CHART_KEY)).etag,'"holiday-only"');
+});
+
+test('휴장 2차: 원본 UTC 밀리초 경계와 명시 무효를 자산 200 경로에서도 검사한다',async()=>{
+  const f=await priceConfirmationTabs({tabCount:1}),days={KR:['2026-12-25'],US:[]};
+  const now=Date.parse('2026-12-25T12:00:00.000Z'),tab=f.tabs[0];
+  tab.context.Date=class extends Date{static now(){return now;}};
+  for(const [i,field,expected] of [
+    [0,{},days],[1,{collectionSkipsAt:'2026-12-25T12:00:00.000+00:00'},days],
+    [2,{collectionSkipsAt:'2026-12-25T12:00:00.001Z'},null],[3,{collectionSkipsAt:null},null],
+    [4,{collectionSkipsAt:'2026-12-25T12:00:00.00Z'},null]]){
+    f.h.server.prices={etag:'"bounds-'+i+'"',text:JSON.stringify({...f.doc(1360),collectionSkips:days,...field})};
+    await f.issue(0,'assets',0);
+    assert.deepEqual(f.cache().collectionSkips,expected);
+  }
+});
+
+test('휴장 2차: 304 쓰기 실패에도 이 탭의 최신 철회·확인 순서를 유지하고 다음 읽기에서 수렴한다',async t=>{
+  for(const failKey of [plannerPricesKey,sharedPricesKey])await t.test(failKey,async()=>{
+    const f=await priceConfirmationTabs({tabCount:2}),a={KR:['2026-12-25'],US:[]},b={KR:[],US:[]};
+    const file=(id,days,stamp)=>({etag:'"'+id+'"',text:JSON.stringify({...f.doc(1360),collectionSkips:days,collectionSkipsAt:stamp})});
+    const old=file('old-positive',a,'2026-12-10T02:01:00.000Z');
+    f.h.server.prices=old;await f.issue(0,'planner',0);
+    f.h.server.prices=file('new-withdrawn',b,'2026-12-10T02:02:00.000Z');await f.issue(1,'assets',0);
+    f.h.server.prices=old;await f.issue(1,'assets',0);
+    const prior=f.cache(),tab=f.tabs[0],restore=failStorageWrites(tab,[failKey],(_,value)=>failKey===plannerPricesKey||JSON.parse(value).futuresPoll>prior.futuresPoll);
+    try{await f.issue(0,'planner',0);}finally{restore();}
+    assert.equal(f.requests[0].status,304);
+    assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(priceData.collectionSkips)',tab.context)),b);
+    assert.ok(vm.runInContext('assetStore.prices.futuresPoll',tab.context)>prior.futuresPoll);
+    await f.issue(0,'planner',0);
+    assert.deepEqual(JSON.parse(f.h.items.get(plannerPricesKey)).collectionSkips,b);
+    assert.deepEqual(f.cache().collectionSkips,b);
+  });
+});
+
+test('휴장 2차: 다른 탭 차트 ETag만 바뀌면 화면을 다시 그리지 않는다',async()=>{
+  const {h,run}=await sharedChartPrices();
+  let renders=0;h.context.render=()=>{renders++;};
+  run('state.tab="buys"');
+  const original=JSON.parse(h.items.get(CHART_KEY)),changed={...original,etag:'"new-only-tag"'};
+  h.items.set(CHART_KEY,JSON.stringify(changed));
+  h.fire('storage',{key:CHART_KEY});
+  assert.equal(run('plannerCharts.etag'),changed.etag);
+  assert.equal(renders,0);
+  changed.entries.FAKEA.daily[1][4]=103;
+  h.items.set(CHART_KEY,JSON.stringify(changed));h.fire('storage',{key:CHART_KEY});
+  assert.equal(run('plannerPurchaseHistory("FAKEA").daily.at(-1)[4]'),103);
+  assert.equal(renders,1,'실제 봉 갱신은 그대로 그린다');
+  h.items.delete(CHART_KEY);h.fire('storage',{key:CHART_KEY});
+  assert.equal(renders,2,'실제 차트 제거는 그대로 그린다');
+  h.items.set(CHART_KEY,JSON.stringify(original));h.fire('pageshow',{persisted:true});
+  assert.equal(run('plannerCharts.etag'),original.etag,'복귀 때 놓친 캐시는 다시 읽는다');
 });

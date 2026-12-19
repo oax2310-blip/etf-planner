@@ -113,6 +113,52 @@ test('정기 수집 지연: 비트코인을 받지 않으면 토요일 06:40~월
 });
 
 
+test('정기 수집 지연: 수집기 휴장 목록(collectionSkips)의 NAS가 요청하지 않는 시간은 주말처럼 뺀다',()=>{
+  const context=vm.createContext({});vm.runInContext(source,context);
+  const stocks={'360750':{kind:'국내',close:1},SPY:{kind:'해외',close:1}};
+  // 실제 휴장(수집기 목록과 같은 모양): 2026-12-25 금 국내·미국, 12-31 목 국내만, 2027-01-01 금 국내·미국, 01-18 월 미국만, 03-26 금(성금요일) 미국만.
+  const collectionSkips={KR:['2026-12-25','2026-12-31','2027-01-01'],US:['2026-12-25','2027-01-01','2027-01-18','2027-03-26']};
+  const kst=s=>new Date(s+'+09:00');
+  const late=(run,now,skips=collectionSkips,extra={})=>context.priceCollectionLate(kst(run).toISOString(),kst(now),
+    {stocks,...extra,scheduledCollectionAt:kst(run).toISOString(),...(skips==='none'?{}:{collectionSkips:skips})});
+  const cases=[
+    // [마지막 정기 완료, 지금, 휴장 목록이 있을 때, 없을 때, 설명]
+    ['2026-12-25T06:40:40','2026-12-25T15:00',false,true,'성탄절 금요일 낮: 국내 예약 없음'],
+    ['2026-12-25T06:40:40','2026-12-26T12:00',false,true,'토요일 05:40·06:40(뉴욕 금요일 휴장)은 보내지 않음'],
+    ['2026-12-25T06:40:40','2026-12-28T10:15',false,true,'월요일 장중 판정 전'],
+    ['2026-12-25T06:40:40','2026-12-28T10:41',true,true,'월요일 09:30·10:00이 빠지면 지연'],
+    ['2026-12-31T06:40:40','2026-12-31T22:00',false,true,'국내만 휴장: 22:50 미국 장중 예약 전'],
+    ['2026-12-31T06:40:40','2027-01-01T06:30',true,true,'국내만 휴장: 그날 밤 미국 장중 예약이 모두 빠지면 지연(22:50부터 7시간 40분)'],
+    ['2026-12-30T23:50:40','2026-12-31T06:39',false,false,'국내 휴장 전 미국 밤 예약 누락은 평소 밤 기준'],
+    ['2026-12-30T23:50:40','2026-12-31T12:00',true,true,'국내 휴장일: 쉬는 시간 전 미국 밤·05:40·06:40 예약이 모두 빠지면 지연'],
+    ['2027-01-01T06:40:40','2027-01-04T10:15',false,true,'새해 금요일부터 월요일까지'],
+    ['2027-01-18T16:40:40','2027-01-19T09:00',false,true,'미국만 휴장: 국내 마감 후부터 다음 날 09:30 전'],
+    ['2027-01-18T16:40:40','2027-01-19T10:25',false,true,'미국만 휴장: 다음 날 09:30부터 55분(장중 70분 기준)'],
+    ['2027-01-18T16:40:40','2027-01-19T10:41',true,true,'미국만 휴장: 다음 날 09:30·10:00이 빠지면 지연'],
+    ['2027-01-18T15:00:40','2027-01-18T17:10',false,false,'미국만 휴장: 15:15·16:40이 빠져도 30분 유예'],
+    ['2027-01-18T15:00:40','2027-01-18T17:11',true,false,'미국만 휴장: 쉬는 시간 직전 15:15·16:40이 모두 빠지면 지연'],
+    ['2027-01-18T15:15:40','2027-01-18T23:00',false,true,'미국만 휴장: 16:40 하나만 빠짐'],
+    ['2026-12-31T05:00:40','2026-12-31T07:11',true,false,'국내만 휴장: 쉬는 시간 직전 05:40·06:40이 모두 빠지면 지연'],
+    ['2026-12-31T05:40:40','2026-12-31T20:00',false,true,'국내만 휴장: 06:40 하나만 빠짐'],
+    ['2027-03-26T16:40:40','2027-03-27T12:00',false,true,'성금요일: 저녁·미국 장중·토요일 마감 후 예약 없음'],
+    ['2027-03-26T16:40:40','2027-03-29T10:15',false,true,'성금요일 뒤 주말까지 이어서 뺌'],
+    ['2027-03-26T15:00:40','2027-03-27T12:00',true,true,'성금요일: 쉬는 시간 직전 15:15·16:40이 모두 빠지면 지연'],
+    ['2027-03-26T15:15:40','2027-03-29T10:15',false,true,'성금요일: 16:40 하나만 빠지고 주말까지'],
+    ['2026-12-17T22:40:40','2026-12-19T03:20',true,true,'휴장이 아닌 주(목요일 밤~토요일 새벽)는 그대로'],
+  ];
+  for(const [run,now,withSkips,without,label] of cases){
+    assert.equal(late(run,now),withSkips,label);
+    assert.equal(late(run,now,'none'),without,'목록 없음: '+label);
+  }
+  for(const bad of [null,'2026-12-25',[],{KR:collectionSkips.KR},{KR:collectionSkips.KR,US:collectionSkips.US,X:[]},
+    {KR:['2026-12-32'],US:[]},{KR:[],US:['2026-02-30']},{KR:['2026-12-25T00:00'],US:[]},{KR:[20261225],US:[]},{KR:Array(49).fill('2026-12-25'),US:[]}]){
+    assert.equal(context.priceCollectionSkips(bad),null,JSON.stringify(bad));
+    assert.equal(late('2026-12-25T06:40:40','2026-12-25T15:00',bad),true,'틀린 목록은 쓰지 않음: '+JSON.stringify(bad));
+  }
+  assert.deepEqual(JSON.parse(JSON.stringify(context.priceCollectionSkips(collectionSkips))),collectionSkips);
+  assert.equal(late('2026-12-25T06:40:40','2026-12-26T12:00',collectionSkips,{stocks:{...stocks,'BTC-USD':{kind:'코인',close:1}}}),true,'비트코인을 받는 동안에는 빼지 않음');
+});
+
 test('정기 수집 완료 시각: 휴장에 시세 파일이 그대로여도 실제 예약을 마쳤다면 지연이 아니다',()=>{
   const context=vm.createContext({});vm.runInContext(source,context);
   const stocks={'360750':{kind:'국내',close:1},SPY:{kind:'해외',close:1}};
@@ -148,4 +194,45 @@ test('정기 수집 완료 시각: 휴장에 시세 파일이 그대로여도 �
   for(const btc of [{kind:'코인',close:1},{error:true}]){
     assert.equal(late('2026-12-19T06:40:40','2026-12-20T19:40:40','2026-12-20T20:00',{stocks:{...stocks,'BTC-USD':btc}}),true,'비트코인 전용 예약은 기존 시세 파일 기준');
   }
+});
+
+test('휴장 날짜·UTC 판단 시각은 수집기 계약과 일치하고 잘못된 구간을 부분 채택하지 않는다',()=>{
+  const now=Date.parse('2027-01-02T00:00:00Z'),context=vm.createContext({});
+  vm.runInContext(source,context);
+  const validate=context.priceCollectionSkips;
+  for(const good of [{KR:[],US:[]},{KR:['0001-01-01','2024-02-29','9999-12-31'],US:Array(48).fill('2026-12-25')}])
+    assert.deepEqual(JSON.parse(JSON.stringify(validate(good))),good);
+  for(const bad of [{KR:['2026-12-25','2026-02-30'],US:[]},{KR:['0000-01-01'],US:[]},
+    {KR:['２０２６-12-25'],US:[]},{KR:['2025-02-29'],US:[]},{KR:[20261225],US:[]},{KR:[],US:[],XX:[]},{KR:[],US:Array(49).fill('2026-12-25')}])
+    assert.equal(validate(bad),null,JSON.stringify(bad));
+  const stamp=v=>context.priceCollectionDecisionStamp(v,now);
+  for(const good of ['2026-12-25T06:40:00.001Z','2027-01-02T00:00:00.000+00:00','0001-01-01T00:00:00.000Z'])
+    assert.equal(stamp(good),good);
+  for(const bad of [null,undefined,'',20261225,'0000-01-01T00:00:00.000Z','2026-02-30T00:00:00.000Z','2026-12-25T24:00:00.000Z',
+    '2027-01-02T00:00:00.001Z','2027-01-02T09:00:00.000+09:00','2027-01-02T00:00:00Z','2027-01-02T00:00:00.000Z\n'])
+    assert.equal(stamp(bad),null,String(bad));
+});
+
+test('같은 휴장 판단 시각이 충돌하면 철회를 우선하고 확인 순서도 같으면 수집 지연을 가리지 않는다',()=>{
+  const context=vm.createContext({});
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../js/futures-holdings.js'),'utf8')+'\n'+source,context);
+  const holiday=(skips,poll)=>({collectionSkips:skips,collectionSkipsAt:'2020-01-01T09:30:00.000+00:00',futuresRead:poll,futuresPoll:poll});
+  const a={KR:['2020-01-01'],US:[]},b={KR:[],US:['2020-01-01']},empty={KR:[],US:[]};
+  const select=(p,read,previous)=>JSON.parse(JSON.stringify(context.priceCollectionForCache(p,read,true,previous))).collectionSkips;
+  assert.deepEqual(select(holiday(a,5),5,[holiday(empty,4)]),empty,'순서가 늦어도 같은 시각의 철회 우선');
+  assert.deepEqual(select(holiday(a,5),5,[holiday(b,6)]),b,'확인한 최신 파일의 구체적인 순서');
+  assert.equal(select(holiday(a,5),5,[holiday(b,5)]),null,'같은 확인 순서도 모순될 때 추정 안 함');
+});
+
+test('휴장 2차: 304 순서는 원래 판단의 순서가 아니며 수동 투영은 폐기 경계가 아니다',()=>{
+  const context=vm.createContext({});
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../js/futures-holdings.js'),'utf8')+'\n'+source,context);
+  const dated='2020-01-01T09:30:00.000Z';
+  const a={KR:['2020-01-01'],US:[]},b={KR:[],US:['2020-01-01']};
+  const one={collectionSkips:a,collectionSkipsAt:dated,futuresRead:5,futuresPoll:90},two={collectionSkips:b,collectionSkipsAt:dated,futuresRead:6,futuresPoll:6};
+  const pick=(...sources)=>JSON.parse(JSON.stringify(context.priceHolidayReconcile(sources)));
+  assert.deepEqual(pick(one,two).collectionSkips,b);
+  const projected={collectionSkips:a,collectionSkipsAt:null,collectionSkipsRead:7,collectionSkipsUnconfirmed:true,futuresRead:8,futuresPoll:8};
+  assert.deepEqual(pick(two,projected).collectionSkips,b);
+  assert.deepEqual(pick(two,{...projected,collectionSkipsUnconfirmed:false,collectionSkipsReset:7}).collectionSkips,a);
 });
