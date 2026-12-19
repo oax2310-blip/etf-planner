@@ -308,6 +308,10 @@ const externalData = (()=>{
             stages(b.stages,`${t}.stages`);records(b.stages,`${t}.stages`,completion);
             recordMap(b.buys,`${t}.buys`,(fill,f)=>{trade(fill,f);completion(fill,f);});
             child(b,"lines",t);child(b,"wait",t);child(b,"notify",t,notify);
+            child(b,"avgDrop",t,(x,k)=>{
+              if(Object.keys(x).length!==3||x.v!==1||typeof x.enabled!=="boolean"||
+                typeof x.generation!=="string"||x.generation.length!==36||!/^[a-f0-9-]+$/.test(x.generation))fail(k);
+            });
           });
         });
       });

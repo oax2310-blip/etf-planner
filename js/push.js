@@ -13,7 +13,7 @@ try { pushConfig = JSON.parse(localStorage.getItem(PUSH_CONFIG_KEY) || "null"); 
 function pushAlertTab(target){
   const rule=target.ruleId;
   if(rule.startsWith("trade:plan:"))return "plans";
-  if(rule.startsWith("trade:buy:"))return "buys";
+  if(rule.startsWith("trade:buy:")||rule.startsWith("avg-drop:"))return "buys";
   if(rule.startsWith("trade:rebuy:"))return "rebuy";
   if(rule.startsWith("trade:future:")||rule.startsWith("trade:future-rebuy:"))return "futures";
   return target.line.startsWith("분할매도 ")?"plans":target.line.startsWith("분할매수 ")||target.line.startsWith("매수대기 ")?"buys":target.line.startsWith("달러선물 ")?"futures":target.line.startsWith("재매수 ")?"rebuy":null;
@@ -36,6 +36,18 @@ function pushAlertDestination(target){
       return {tab:kind,planId:record.id,planRecord:record};
     }
     if(kind==="buys"){
+      const avg=target.ruleId.match(/^avg-drop:([^:]+):([a-f0-9-]{36})$/);
+      if(avg){
+        let id;
+        try{id=decodeURIComponent(avg[1]);}catch{return null;}
+        const allItems=(assetStore.doc.allocation?.groups||[]).flatMap(g=>g.items||[]);
+        // 계좌 삭제로 계획이 이동한 경우 같은 티커·세대가 하나일 때만 따라간다.
+        const matches=buys.filter(it=>it.value.buyPlan.avgDrop?.generation===avg[2]);
+        if(matches.length!==1||matches[0].key!==id&&allItems.some(it=>it.id===id))return null;
+        id=matches[0].key;
+        if(matches.length!==1||!uniqueId(allItems,id))return null;
+        return {tab:kind,itemId:id,buyRecord:matches[0].value};
+      }
       const matches=target.ruleId?buys.filter(it=>typeof it.key==="string"&&it.key&&target.ruleId.startsWith(`trade:buy:${it.key}:`)):buys;
       if(matches.length!==1)return null;
       const record=matches[0].value;

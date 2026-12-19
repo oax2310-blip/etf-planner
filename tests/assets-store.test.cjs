@@ -1743,3 +1743,168 @@ test('다른 탭 휴장 판단 시각·목록만 바뀌면 자산 상단만 갱�
   assert.deepEqual(events,['prices','change']);
   assert.equal(h.store.prices.stocks.TEST.close,11);
 });
+
+
+test("소분류 평단알림은 같은 계획의 합산 손익분기점과 설정만 공유한다",async()=>{
+  const fixture=require("./purchase-avg-drop-fixture.json"),original=clone(fixture.assets);
+  const g=original.allocation.groups[0],owner=g.items[0],linked=g.items[1];
+  for(const item of g.items)item.section="채권";
+  const unrelated={...clone(owner),id:"independent-plan",ticker:"TLT",tradeTicker:"TLT",section:"주요섹터"};
+  delete unrelated.buyPlan.avgDrop;
+  const independent={...clone(unrelated),id:"independent-second",ticker:"GLDM",tradeTicker:"GLDM"};
+  const empty={id:"empty",ticker:"QQQ",shares:0,amount:0,section:"채권"};
+  g.items.push(empty,unrelated,independent);
+  const h=setup(original);h.store.start();
+  const select=(section="채권",allocation=h.store.doc.allocation,prices=h.store.prices)=>h.context.purchaseAvgDropSection(allocation,g.id,section,prices);
+  const read=id=>JSON.parse(h.storage.get(KEY)).allocation.groups[0].items.find(it=>it.id===id);
+  const first=select();
+  assert.equal(first.on,true);
+  assert.equal(first.control.owner.id,owner.id);
+  assert.equal(select("채권",h.store.doc.allocation,fixture.prices).control.observation.gap,fixture.expected.gap);
+  assert.equal(select("주요섹터"),null,"서로 다른 계획의 설정을 합치지 않음");
+  assert.equal(h.context.purchaseAvgDropControl(h.store.doc.allocation,unrelated.id,h.store.prices).owner.id,unrelated.id);
+  const notWhole=clone(h.store.doc.allocation);
+  notWhole.groups[0].items.find(it=>it.id===linked.id).section="별도 소분류";
+  notWhole.groups[0].items.push({...clone(linked),id:"same-plan-extra",section:"채권"});
+  assert.equal(select("채권",notWhole),null,"소분류 밖 연결 계좌까지 포함된 평단은 소분류 전체와 다름");
+  const extraHolding=clone(h.store.doc.allocation);
+  extraHolding.groups[0].items.find(it=>it.id===unrelated.id).section="채권";
+  assert.equal(select("채권",extraHolding),null,"다른 계획의 보유를 빼고 소분류 전체로 표시하지 않음");
+  assert.equal(await h.store.setPurchaseAvgDrop(linked.id,owner.id,first.control.setting.generation,false),true);
+  assert.equal(select().on,false);
+  assert.equal(await h.store.setSectionPurchaseAvgDrop(g.id,"채권",first.stamp),false,"오래된 소분류 스냅샷을 거부");
+  const current=select(),persisted=h.storage.get(KEY),write=h.context.localStorage.setItem;
+  h.context.localStorage.setItem=(key,value)=>{if(key===KEY)throw Error("합성 저장 실패");return write(key,value);};
+  assert.equal(await h.store.setSectionPurchaseAvgDrop(g.id,"채권",current.stamp),false);
+  assert.equal(h.storage.get(KEY),persisted);
+  assert.equal(select().on,false);
+  h.context.localStorage.setItem=write;
+  assert.equal(await h.store.setSectionPurchaseAvgDrop(g.id,"채권",current.stamp),true);
+  assert.equal(select().on,true);
+  assert.equal(read(owner.id).buyPlan.avgDrop.enabled,true);
+  assert.equal(read(linked.id).buyPlan,undefined,"연결 계좌에 별도 설정을 생성하지 않음");
+  assert.equal(read(unrelated.id).buyPlan.avgDrop,undefined);
+  assert.equal(read(independent.id).buyPlan.avgDrop,undefined);
+});
+
+test("시세 결측 중 완료 취소와 재완료, 백업 복원은 옛 ON을 되살리지 않는다",()=>{
+  const original=clone(require("./purchase-avg-drop-fixture.json").assets);
+  const owner=doc=>doc.allocation.groups[0].items[0],plan=owner(original).buyPlan;
+  delete plan.stages;
+  plan.lines={names:["25일선","32일선"],startLine:"25일선",budget:30};
+  plan.buys={"32일선:0":{shares:1,plannedShares:1,price:100,actual:13}};
+  const h=setup(original);h.store.start();
+  const live=()=>owner(h.store.doc).buyPlan;
+  const button=()=>h.context.purchaseAvgDropButton(h.store.doc.allocation,owner(original).id,null);
+  assert.match(button(),/aria-checked="true"/);
+  h.storage.set("etf-exit-planner-standalone-v1",JSON.stringify({plans:[]}));
+  const before=live();h.store.absorbLocal();
+  assert.equal(live(),before);
+  delete live().buys;
+  assert.equal(h.store.saveSection("allocation"),true);
+  assert.equal(live().avgDrop.enabled,false);
+  live().buys=clone(plan.buys);
+  assert.equal(h.store.saveSection("allocation"),true);
+  assert.equal(live().avgDrop.enabled,false);
+  assert.equal(h.store.restore(original),true);
+  assert.equal(live().avgDrop.enabled,false);
+  const legacy=clone(original);delete owner(legacy).buyPlan.avgDrop;
+  assert.equal(h.store.restore(legacy),true);
+  assert.equal(live().avgDrop,undefined);
+});
+
+test("완료 OFF에서 ON과 전량 매도·완료 취소 병합은 양방향 모두 재매수 뒤에도 OFF",()=>{
+  const base=clone(require("./purchase-avg-drop-fixture.json").assets);
+  base.allocation.groups[0].items.pop();
+  const owner=doc=>doc.allocation.groups[0].items[0];
+  owner(base).buyPlan.avgDrop.enabled=false;
+  for(const sold of [true,false])for(const swap of [true,false]){
+    const a=clone(base),b=clone(base);
+    Object.assign(owner(a).buyPlan.avgDrop,{enabled:true,generation:"2".repeat(36)});
+    if(sold)owner(b).shares=0;else owner(b).buyPlan.stages[0].done=false;
+    const {context}=setup(base);
+    Object.assign(context,{base,left:swap?a:b,right:swap?b:a});
+    const result=vm.runInContext("externalData.assets(purchaseHistory.merge(left,right,base).doc)",context);
+    assert.equal(owner(a).buyPlan.avgDrop.enabled,true);
+    assert.equal(owner(result).buyPlan.avgDrop.enabled,false);
+    const h=setup(result);h.store.start();
+    owner(h.store.doc).shares=2;owner(h.store.doc).buyPlan.stages[0].done=true;
+    assert.equal(h.store.saveSection("allocation"),true);
+    assert.equal(owner(JSON.parse(h.storage.get(KEY))).buyPlan.avgDrop.enabled,false);
+  }
+});
+
+function avgDropButtonFixture(enabled=false){
+  const data=clone(require('./purchase-avg-drop-fixture.json').assets);
+  const group=data.allocation.groups[0];
+  for(const row of group.items)row.section='채권';
+  group.items[0].buyPlan.avgDrop={v:1,enabled,generation:'00000000-0000-4000-8000-000000000000'};
+  const h=setup(data);h.store.start();
+  const select=()=>h.context.purchaseAvgDropSection(h.store.doc.allocation,group.id,'채권',h.store.prices);
+  const button=()=>{
+    const html=h.context.purchaseAvgDropSectionButton(h.store.doc.allocation,group.id,'채권',h.store.prices);
+    const attr=name=>html.match(new RegExp(name+'="([^"]*)"'))[1].replaceAll('&quot;','"');
+    const attrs=new Map([['aria-checked',attr('aria-checked')]]);
+    return {dataset:{avgAlertGroup:attr('data-avg-alert-group'),avgAlertSection:attr('data-avg-alert-section'),
+      avgAlertStamp:attr('data-avg-alert-stamp')},disabled:false,title:'',
+      setAttribute:(k,v)=>attrs.set(k,String(v)),getAttribute:k=>attrs.get(k)};
+  };
+  const disk=()=>JSON.parse(h.storage.get(KEY)), rows=doc=>doc.allocation.groups[0].items;
+  return {...h,select,button,disk,rows,group};
+}
+
+test('입력 중 다른 탭의 소분류 ON은 표시와 세대를 함께 갱신해 첫 클릭으로 끈다',async()=>{
+  const h=avgDropButtonFixture(),btn=h.button(),alerts=[];
+  const selector=s=>s==='[data-avg-alert-group]'?[btn]:[];
+  h.context.alert=message=>alerts.push(message);
+  h.context.document.querySelectorAll=selector;
+  h.context.document.activeElement={tagName:'INPUT'};
+  let redraws=0;
+  h.context.bindPurchaseAvgDropButtons({querySelectorAll:selector},()=>redraws++);
+  const newer=h.disk(),gen1='00000000-0000-4000-8000-000000000001';
+  h.rows(newer)[0].buyPlan.avgDrop={v:1,enabled:true,generation:gen1};
+  h.storage.set(KEY,JSON.stringify(newer));h.store.absorbLocal();
+  assert.equal(btn.getAttribute('aria-checked'),'true');
+  assert.equal(btn.dataset.avgAlertStamp,h.select().stamp,'다른 탭의 새 세대를 사용');
+  await btn.onclick();
+  assert.deepEqual(alerts,[]);assert.equal(redraws,1);
+  assert.equal(h.rows(h.disk())[0].buyPlan.avgDrop.enabled,false);
+  assert.notEqual(h.rows(h.disk())[0].buyPlan.avgDrop.generation,gen1);
+  assert.equal(h.rows(h.disk())[1].buyPlan,undefined);
+  const noLongerGroup=h.disk();
+  h.rows(noLongerGroup)[1].shares=0;
+  h.storage.set(KEY,JSON.stringify(noLongerGroup));h.store.absorbLocal();
+  assert.equal(h.select(),null);assert.equal(btn.dataset.avgAlertStamp,'');
+  const before=h.storage.get(KEY);
+  await btn.onclick();
+  assert.equal(h.storage.get(KEY),before);assert.equal(alerts.length,1);
+});
+
+test('자산 평단 버튼의 주 포인터는 초점을 유지하고 플래너 연결 경로에는 손대지 않는다',()=>{
+  const h=avgDropButtonFixture(),btn=h.button(),row={dataset:{purchaseAvgDrop:'fixture-actual'}};
+  const view={querySelectorAll:s=>s==='[data-avg-alert-group]'?[btn]:[row]};
+  h.context.bindPurchaseAvgDropButtons(view,()=>{});
+  for(const b of [btn,row]){
+    let canceled=0;
+    b.onpointerdown({button:2,preventDefault:()=>canceled++});
+    assert.equal(canceled,0);
+    b.onpointerdown({button:0,preventDefault:()=>canceled++});
+    assert.equal(canceled,1);
+  }
+  const planner={dataset:{purchaseAvgDrop:'fixture-actual'}},bound=[];
+  h.context.bindPurchaseAvgDropButtons({querySelectorAll:s=>s==='[data-purchase-avg-drop]'?[planner]:[]},
+    ()=>{},button=>bound.push(button));
+  assert.deepEqual(bound,[planner]);assert.equal(planner.onpointerdown,undefined);
+});
+
+test('소분류 평단알림은 포커스 없는 정상 클릭에서 켜고 다시 끌 수 있다',async()=>{
+  const h=avgDropButtonFixture(),alerts=[];
+  h.context.alert=message=>alerts.push(message);
+  for(const enabled of [true,false]){
+    const btn=h.button();
+    h.context.bindPurchaseAvgDropButtons({querySelectorAll:s=>s==='[data-avg-alert-group]'?[btn]:[]},()=>{});
+    await btn.onclick();
+    assert.equal(h.rows(h.disk())[0].buyPlan.avgDrop.enabled,enabled);
+  }
+  assert.deepEqual(alerts,[]);
+});

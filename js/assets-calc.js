@@ -337,6 +337,111 @@ function purchaseSummary(plan, entry=null, trade={}){
   return {count:stages.length,done:done.length,planned:stages.reduce((n,s)=>n+amount(s),0),
     actual:recorded.reduce((n,s)=>n+Math.max(0,finite(s.actual)??amount(s)),0),remaining:stages.reduce((n,s)=>n+purchaseStageRemaining(s),0)};
 }
+// 평단 하향 알림의 설정 정본은 계획 소유 자산의 buyPlan.avgDrop이다. 발송 상태는 저장하지 않는다.
+function purchaseAvgDropSetting(value){
+  return value&&Object.keys(value).length===3&&value.v===1&&typeof value.enabled==="boolean"&&
+    typeof value.generation==="string"&&/^[a-f0-9-]{36}$/.test(value.generation)&&value.generation.length===36?value:null;
+}
+function purchaseAvgDropComplete(alloc, it, prices){
+  const plan=it?.buyPlan;
+  if(!plan||plan.wait||(plan.lines?Object.values(purchaseBuys(plan)):plan.stages||[]).some(row=>row?.execPending===true))return false;
+  const currency=plan.currency||(purchaseQuoteKind(it.ticker)==="국내"?"KRW":"USD");
+  const entry=assetQuote(prices,it.ticker),target=plan.lines?purchaseTargets(alloc,prices,it,plan)[0]?.it:null;
+  const summary=purchaseSummary(plan,entry,{item:it,allocation:alloc,prices,target,currency,fx:assetFx(prices,alloc)});
+  if(!summary.count||summary.done!==summary.count)return false;
+  // 이평 시세가 없어서 새 회차가 계산되지 않은 상태를 완료로 오인하지 않는다.
+  return !plan.lines||summary.remaining===0||!!entry&&!entry.stale&&!entry.error&&
+    (!plan.lines.startLine||!!plus(entry.ma?.[purchaseLineName(plan.lines.startLine)]))&&
+    (!!plus(plan.lines.end)||!!plus(entry.ma?.[purchaseLineNames(plan.lines).at(-1)]));
+}
+function purchaseAvgDropIdentity(alloc,it,prices){
+  if(typeof it?.id!=="string"||!it.id.trim()||it.id.length>128||!it.buyPlan)return null;
+  const all=(alloc?.groups||[]).flatMap(g=>g.items||[]);
+  const safeId=id=>{try{return typeof id==="string"&&!!id.trim()&&encodeURIComponent(id).length<=400;}catch{return false;}};
+  const rows=purchaseAllocationSummary(alloc,prices,it).rows.map(r=>r.it);
+  if(!rows.length||rows.some(row=>!safeId(row.id)||all.filter(x=>x.id===row.id).length!==1)||
+    rows.filter(row=>row.buyPlan).length!==1)return null;
+  return rows;
+}
+// 기준 가격 축과 실제 보유를 분리한다. 혼합 보유는 완료 차트와 같은 현재 환율로 원가와 평가액을 함께 환산한다.
+// 시세가 없는 보유를 빼고 계산하지 않는다. 서버는 이번 실행에서 확인한 시세만 fresh 콜백으로 허용한다.
+function purchaseAvgDropObservation(alloc,it,prices,fresh=()=>true){
+  const rows=purchaseAvgDropIdentity(alloc,it,prices);
+  const ticker=linkTicker(it?.ticker),kind=purchaseQuoteKind(ticker);
+  if(!rows||!kind)return {state:"invalid"};
+  const held=rows.filter(row=>plus(row.shares)||finite(row.shares)===null&&plus(row.amount));
+  if(!held.length)return {state:"closed"};
+  const complete=purchaseAvgDropComplete(alloc,it,prices);
+  const holdings=held.map(row=>({row,code:linkTicker(assetTradeTicker(row)),shares:plus(row.shares),average:plus(row.averagePrice)}));
+  const plan=it.buyPlan, planBasis=plan.lines?[plan.lines.startLine,plan.lines.names,plan.lines.end,plan.lines.budget,
+    Object.entries(purchaseBuys(plan)).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([key,b])=>
+      [key,b.price,b.actual,b.shares,b.plannedShares,b.execPrice,b.tradePrice,b.tradeTargetId])]:plan.stages?.map(stage=>stage.id??null);
+  const basis=JSON.stringify([ticker,plan.currency??null,planBasis,holdings.map(({row,code,shares,average})=>
+    [row.id,code,shares,average,row.averageCurrency??null]).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0)]);
+  const wait={state:"waiting",basis,ticker};
+  if(!complete){
+    // 시세만 빠진 완료 기록은 기존 발송 대상을 보류한다. 체결 취소·부분 체결은 대기 대상이 아니다.
+    const fills=Object.values(purchaseBuys(plan)),entry=assetQuote(prices,it.ticker);
+    if(plan.lines&&!plan.wait&&fills.length&&fills.every(b=>!b.execPending&&(!plus(b.plannedShares)||b.shares>=b.plannedShares))&&
+      (!entry||entry.stale||entry.error||plan.lines.startLine&&!plus(entry.ma?.[purchaseLineName(plan.lines.startLine)])||
+        !plus(plan.lines.end)&&!plus(entry.ma?.[purchaseLineNames(plan.lines).at(-1)])))return {...wait,completionHeld:true};
+    return {state:"incomplete"};
+  }
+  if(holdings.some(h=>!h.shares||!h.average||!purchaseQuoteKind(h.code)))return wait;
+  const base=holdings[0],single=holdings.every(h=>h.code===base.code&&h.row.averageCurrency===base.row.averageCurrency);
+  const needsFx=holdings.some(h=>purchaseQuoteKind(h.code)!=="국내"&&(!single||h.row.averageCurrency==="KRW"&&h.code==="BTC-USD"));
+  const fxEntry=prices?.fx?.USDKRW??prices?.fx;
+  const fx=needsFx&&fresh("fx","USDKRW",fxEntry)&&!fxEntry?.stale&&!fxEntry?.error&&plus(fxEntry?.close);
+  if(needsFx&&!fx)return wait;
+  let cost=0,value=0,qty=0,current=null,currency=null;
+  for(const h of holdings){
+    const q=assetTradeQuote(prices,h.row);
+    if(!q||q.manual||q.stale||q.error||q.kind!==purchaseQuoteKind(h.code)||!fresh("stocks",assetTradeTicker(h.row),q))return wait;
+    const p=itemProfit(h.row,prices,fx),factor=!single&&p.currency==="USD"?fx:1;
+    if(!(p.cost>0&&p.value>0&&factor>0))return wait;
+    current=p.currentPriceKRW??q.close;currency=p.currency;
+    qty+=p.shares;cost+=p.cost*factor;value+=p.value*factor;
+  }
+  if(!single){
+    const quoteKey=String(it.ticker).trim().toUpperCase(),q=assetQuote(prices,quoteKey);
+    if(!q||q.kind!==kind||q.stale||q.error||!fresh("stocks",quoteKey,q))return wait;
+    current=q.close;currency=q.currency;
+  }
+  // 곱셈·합산·나눗셈의 반올림 오차 안에 있는 동가는 수익 구간을 열지 않는다.
+  const equal=Math.abs(value-cost)<=Number.EPSILON*(holdings.length+2)*Math.max(value,cost);
+  const average=equal?current:single?cost/qty:current/(value/cost),gap=equal?0:single?current-average:value-cost;
+  if(!Number.isFinite(average)||!Number.isFinite(gap))return wait;
+  return {state:"ready",basis,ticker,quoteTicker:single?base.code:ticker,average,current,currency,gap,mixed:!single};
+}
+function purchaseAvgDropControl(alloc,rowId,prices){
+  const all=(alloc?.groups||[]).flatMap(g=>g.items||[]), row=all.filter(it=>it.id===rowId);
+  if(row.length!==1)return null;
+  const owner=row[0].buyPlan?row[0]:all.find(it=>it.buyPlan&&purchaseAvgDropIdentity(alloc,it,prices)?.includes(row[0]));
+  if(!owner||!purchaseAvgDropIdentity(alloc,owner,prices))return null;
+  const setting=purchaseAvgDropSetting(owner.buyPlan.avgDrop);
+  const observation=purchaseAvgDropObservation(alloc,owner,prices);
+  const canEnable=observation.state==="ready"||observation.state==="waiting"&&!observation.completionHeld;
+  return canEnable||setting?.enabled?{owner,setting,observation,canEnable}:null;
+}
+// 저장 중 확인된 완료 취소·전량 매도는 OFF로 남긴다. 일시 시세 부족은 설정을 지우지 않는다.
+function purchaseAvgDropRetire(before,after,prices,restore=false){
+  if(!after)return;
+  const items=alloc=>(alloc?.groups||[]).flatMap(g=>g.items||[]);
+  const old=items(before);
+  for(const row of items(after)){
+    if(!row.buyPlan)continue;
+    const prior=old.find(x=>x.id===row.id), previous=purchaseAvgDropSetting(prior?.buyPlan?.avgDrop);
+    const setting=purchaseAvgDropSetting(row.buyPlan.avgDrop);
+    if(!previous?.enabled||setting&&!setting.enabled)continue;
+    const state=purchaseAvgDropObservation(after,row,prices).state;
+    const canceled=prior.buyPlan.lines&&Object.keys(purchaseBuys(prior.buyPlan)).some(key=>{
+      const fill=purchaseBuys(row.buyPlan)[key];
+      return !fill||plus(fill.plannedShares)&&fill.shares<fill.plannedShares;
+    });
+    if(restore||state==="closed"||canceled||state==="incomplete"&&purchaseAvgDropComplete(before,prior,prices))
+      row.buyPlan.avgDrop={...previous,enabled:false};
+  }
+}
 // 방향: 매수대기는 하락("down" — 현재가 ≤ 선택한 이동평균선), 이동평균선 돌파는 상승("up" — 현재가 ≥ 회차 가격이면 도달). 기존 직접 입력은 마지막 회차 가격이 첫 회차보다 높으면 상승, 그 밖은 하락.
 // 화면의 '도달' 표시와 휴대폰 알림이 같은 기준.
 function purchaseDirection(plan){
@@ -974,6 +1079,22 @@ function mergeThreeWay(local, remote, base, preferLocal=true){
         }
       }
       conflicts.push(path);return preferLocal?l:r;
+    }
+    // 계획 자체를 지운 쪽과 이 설정만 수정한 쪽을 합치면 삭제가 이긴다.
+    if(path.at(-1)==="buyPlan"&&plain(b)&&(!l||!r)){
+      const kept=l??r;
+      if(plain(kept)&&(b.avgDrop!==undefined||kept.avgDrop!==undefined)){
+        const without=(x)=>{const {avgDrop,...rest}=x;return rest;};
+        if(same(without(b),without(kept)))return undefined;
+        const copy=without(kept);
+        conflicts.push(path);return copy;
+      }
+    }
+    if(path.at(-1)==="avgDrop"&&path.at(-2)==="buyPlan"){
+      if(b!==undefined&&(!l||!r))return undefined;
+      if(purchaseAvgDropSetting(l)?.enabled===false)return l;
+      if(purchaseAvgDropSetting(r)?.enabled===false)return r;
+      conflicts.push(path);return preferLocal?(l??r):(r??l);
     }
     // 카드를 다시 켠 시각과 그때의 스위치 값을 다른 기기의 OFF와 섞지 않는다.
     if(path.at(-1)==="notify"&&plain(l)&&plain(r)&&l.onAt!==r.onAt&&(l.onAt!==b?.onAt||r.onAt!==b?.onAt)){

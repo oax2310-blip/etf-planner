@@ -7,7 +7,7 @@ const vm = require('node:vm');
 // 투자구성·자산 배분 맨 위 요약(기준 총자산 · 지역 구성 막대 · 합계·시세·환율 안내). assets.js를 가상 DOM으로 불러 그리며 종목·금액·시세는 모두 테스트용 가짜 값이다.
 const read = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
 function page(data, prices, hash = '#strategy', fixture = {}) {
-  const nodes = new Map(), storage = new Map(), interval=[], listeners={};
+  const nodes = new Map(), storage = new Map(), interval=[], listeners={}, timers=[];
   const beforeDoc=JSON.stringify(data);
   if(fixture.futures)storage.set('etf-exit-planner-standalone-v1',JSON.stringify({plans:[],futures:fixture.futures}));
   if(fixture.prices)storage.set('etf-planner-prices',JSON.stringify(fixture.prices));
@@ -16,7 +16,7 @@ function page(data, prices, hash = '#strategy', fixture = {}) {
     if(!nodes.has(id)){
       const classes=new Set(),attrs=new Map();
       nodes.set(id,{dataset:{},hidden:false,value:'',innerHTML:'',textContent:'',style:{},
-        classList:{toggle(name,on){if(on)classes.add(name);else classes.delete(name);},contains(name){return classes.has(name);}},
+        classList:{add:name=>classes.add(name),remove:name=>classes.delete(name),toggle(name,on){if(on)classes.add(name);else classes.delete(name);},contains(name){return classes.has(name);}},
         querySelector:sel=>node(`${id}:${sel}`),querySelectorAll:()=>[],setAttribute:(name,value)=>attrs.set(name,String(value)),getAttribute:name=>attrs.get(name)??null,showModal(){},close(){}});
     }
     return nodes.get(id);
@@ -46,7 +46,7 @@ function page(data, prices, hash = '#strategy', fixture = {}) {
   }:Date;
   const ctx = vm.createContext({Date:DateForTest, document, assetStore: store, splitNotices: {initialize() {}}, URLSearchParams, crypto: require('node:crypto').webcrypto,
     localStorage: {getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v))}, addEventListener:(event,fn)=>(listeners[event]??=[]).push(fn),
-    setInterval:fn=>interval.push(fn), setTimeout: fn => { fn(); return 1; },
+    setInterval:fn=>interval.push(fn), setTimeout: fn => { if(fixture.queuedTimers)timers.push(fn);else fn(); return 1; },
     location: {hash}, history: {replaceState() {}}, scrollTo() {}});
   const files=['js/ma-ladder.js','js/prices.js','js/futures-holdings.js','js/data-validation.js','js/assets-calc.js','js/member-link.js','js/ledger-benchmark.js','js/money-input.js','js/ui-folds.js','js/assets.js','js/assets-ledger.js','js/assets-savings.js','js/assets-installments.js'];
   vm.runInContext(files.map(read).join('\n;\n'),ctx);
@@ -57,7 +57,7 @@ function page(data, prices, hash = '#strategy', fixture = {}) {
   for(const [key,value] of before)assert.equal(storage.get(key),value,'자산 조회는 플래너·시세 원본을 변경하지 않음');
   assert.equal(JSON.stringify(data),beforeDoc,'조회가 자산 문서를 수정하지 않음');
   assert.equal(storage.get('etf-exit-planner-standalone-v1'),beforePlanner);
-  if(fixture.capture)fixture.capture({node,ctx,store,storage,interval,listeners,documentListeners,calculations:()=>calculations});
+  if(fixture.capture)fixture.capture({node,ctx,store,storage,interval,listeners,documentListeners,drain:()=>{for(const fn of timers.splice(0))fn();},calculations:()=>calculations});
   return node(hash.slice(1) + 'View').innerHTML;
 }
 // 요약 카드만: <section class="card alloc-summary"> … </section>
@@ -759,7 +759,7 @@ test('지수 버튼을 누르는 중 도착한 응답은 포인터가 끝난 뒤
   button.onpointerdown({button:0,isPrimary:true,pointerId:7,preventDefault(){}});
   vm.runInContext('sp500Data.latest={date:"2026-12-14",close:110};redrawIdle();',ctx);
   assert.match(card(),shown('+5.00%'));
-  documentListeners.pointercancel[0]({type:'pointercancel',pointerId:7});
+  documentListeners.pointercancel.forEach(fn=>fn({type:'pointercancel',pointerId:7,isPrimary:true}));
   assert.match(card(),shown('+10.00%'));
 });
 
@@ -798,7 +798,7 @@ test('Space 대기 중 지수 응답은 버튼을 유지하고 영역 밖 터치
   assert.equal(saved(),true);
   assert.match(profitCard(view.innerHTML),shown('+10.00%'));
   button.onpointerdown({button:0,isPrimary:true,pointerType:'touch',pointerId:7,preventDefault(){}});
-  documentListeners.pointerup[0]({type:'pointerup',pointerId:7,clientX:400,clientY:100});
+  documentListeners.pointerup.forEach(fn=>fn({type:'pointerup',pointerId:7,isPrimary:true,clientX:400,clientY:100}));
   button.onclick({detail:1});
   assert.equal(saved(),true,'늦은 터치 클릭을 취소해도 화면 설정은 그대로');
   button.onclick({detail:0});
@@ -901,4 +901,76 @@ test('정상 동기화에서 자산 배분 전체가 사라져도 본 적 있는
   h.storage.set(key,JSON.stringify({'asset.card.group.a':true,'asset.class.us':false,'asset.card.group.unseen':true}));
   vm.runInContext('doc={version:1};renderAlloc()',h.ctx);
   assert.deepEqual(JSON.parse(h.storage.get(key)),{'asset.card.group.unseen':true});
+});
+
+function totalPointerPage(tab){
+  let h;
+  page(alloc(),null,'#'+tab,{queuedTimers:true,capture:x=>{h=x;}});
+  h.drain();h.drain();
+  const input=h.node('allocTotal');input.id='allocTotal';input.setCustomValidity=()=>{};
+  const hint=h.node('allocTotalHint').classList;
+  let renders=0,saves=0;
+  h.ctx.render=()=>renders++;
+  h.store.saveSection=section=>{assert.equal(section,'allocation');saves++;return true;};
+  const fire=(type,event={})=>(h.documentListeners[type]??[]).forEach(fn=>fn({type,...event}));
+  return {...h,input,hint,fire,renders:()=>renders,saves:()=>saves};
+}
+
+test('총자산 포커스 해제는 마우스가 눌린 동안 안내와 다시 그리기를 유지한다',()=>{
+  const h=totalPointerPage('alloc');
+  vm.runInContext('redrawLater=true',h.ctx);
+  h.fire('pointerdown',{isPrimary:true});
+  h.fire('focusout',{target:h.input});
+  assert.equal(h.hint.contains('hold'),true);
+  h.drain();
+  assert.equal(h.hint.contains('hold'),true,'mouseup 전에는 타이머가 돌아도 숨기지 않음');
+  assert.equal(h.renders(),0);
+  h.fire('pointerup',{isPrimary:true});
+  assert.equal(h.hint.contains('hold'),true,'click이 발생할 동기 구간');
+  h.drain();
+  assert.equal(h.hint.contains('hold'),false);
+  assert.equal(h.renders(),1);
+});
+
+test('터치 pointerup 뒤 포커스 해제도 click까지 총자산 안내를 유지한다',()=>{
+  const h=totalPointerPage('strategy');
+  h.fire('pointerdown',{isPrimary:true});
+  h.fire('pointerup',{isPrimary:true});
+  h.fire('focusout',{target:h.input});
+  assert.equal(h.hint.contains('hold'),true);
+  h.drain();
+  assert.equal(h.hint.contains('hold'),false);
+  assert.match(read('css/assets.css'),/\.alloc-total-hint\.hold\{display:block\}/);
+});
+
+test('두 배분 탭의 총자산 change는 먼저 저장하되 포인터 해제 뒤에 다시 그린다',()=>{
+  for(const tab of ['strategy','alloc']){
+    const h=totalPointerPage(tab);
+    h.fire('pointerdown',{isPrimary:true});
+    h.input.value='1200';h.input.onchange();
+    assert.equal(h.saves(),1);assert.equal(h.store.doc.allocation.total,1200);
+    assert.equal(h.renders(),0,'change 안에서 기존 버튼을 교체하지 않음: '+tab);
+    h.drain();assert.equal(h.renders(),0,'pointerup 전 타이머가 돌아도 유지: '+tab);
+    h.fire('pointerup',{isPrimary:true});
+    assert.equal(h.renders(),0);
+    h.drain();assert.equal(h.renders(),1);
+  }
+});
+
+test('총자산 저장 알림이 늦게 와도 누르고 있는 배분 버튼을 교체하지 않는다',()=>{
+  for(const tab of ['strategy','alloc']){
+    const h=totalPointerPage(tab);
+    h.fire('pointerdown',{isPrimary:true});
+    h.input.value='1200';h.input.onchange();
+    h.fire('focusout',{target:h.input});
+    // blur에서 시작한 기기 저장의 비동기 완료 뒤 assets-start.js가 호출한다.
+    h.ctx.redrawIdle();
+    h.drain();
+    assert.equal(h.renders(),0,'비동기 저장 알림도 click까지 대기: '+tab);
+    assert.equal(h.hint.contains('hold'),true);
+    h.fire('pointerup',{isPrimary:true});
+    h.drain();
+    assert.ok(h.renders()>0);
+    assert.equal(h.hint.contains('hold'),false);
+  }
 });

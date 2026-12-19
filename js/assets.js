@@ -51,6 +51,8 @@ let canceledAllocIndexPointer=null;
 const isAssetEditor=element=>element&&/^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName)&&!element.closest("dialog");
 function redrawIdle(){
   if(allocTotalSaving)return; // the edit schedules its own redraw after focus moves
+  // 합계 쓰기가 끝났다는 비동기 알림도 마우스를 누른 버튼을 교체하지 않는다.
+  if(allocPointerHeld){redrawLater=true;afterPointerRelease(()=>{if(redrawLater)redrawIdle();});return;}
   const active=document.activeElement;
   if(isAssetEditor(active)||(ui.tab==="alloc"&&allocIndexGesture)){ redrawLater=true; return; }
   redrawLater=false;
@@ -58,7 +60,19 @@ function redrawIdle(){
   render();
   if(refocusIndex)el("allocView").querySelector("button.alloc-index-pill")?.focus({preventScroll:true});
 }
-document.addEventListener("focusout",()=>setTimeout(()=>{ if(redrawLater) redrawIdle(); },0));
+// 합계 입력의 포커스가 빠질 때 안내 숨김·미룬 다시 그리기는 누르던 버튼의 click이 끝난 뒤에 한다.
+// 터치는 pointerup 뒤 같은 작업에서 mousedown→포커스 이동→click, 마우스는 pointerup 때 click이 온다.
+let allocPointerHeld=false; const allocAfterPointer=[];
+function afterPointerRelease(fn){ if(allocPointerHeld)allocAfterPointer.push(fn); else setTimeout(fn,0); }
+function releaseAllocPointer(){ allocPointerHeld=false; const run=allocAfterPointer.splice(0); if(run.length)setTimeout(()=>run.forEach(fn=>fn()),0); }
+document.addEventListener("pointerdown",e=>{if(e.isPrimary)allocPointerHeld=true;},true);
+for(const type of ["pointerup","pointercancel"])document.addEventListener(type,e=>{if(e.isPrimary)releaseAllocPointer();},true);
+addEventListener("blur",releaseAllocPointer);
+document.addEventListener("focusout",e=>{
+  const hint=e.target?.id==="allocTotal"?el("allocTotalHint"):null;
+  hint?.classList.add("hold");
+  afterPointerRelease(()=>{hint?.classList.remove("hold"); if(redrawLater)redrawIdle();});
+});
 // 네이티브 click이 끝날 때까지 같은 버튼을 유지한다. hit test는 터치의 암묵 캡처와 무관한 실제 해제 위치다.
 function releaseAllocIndexGesture(e){
   const gesture=allocIndexGesture;
@@ -487,12 +501,13 @@ function renderAlloc(tab="alloc"){
     const code=tracksETF(it)?`<span title="${escA(`기준 ${String(it.ticker).toUpperCase()} → 매수 ${assetTradeTicker(it)}`)}">기준 ${escA(String(it.ticker).toUpperCase())} → ${escA(assetTradeTicker(it))}</span>`:it.ticker&&String(it.ticker).toUpperCase()!==String(it.name).trim().toUpperCase()?escA(String(it.ticker).toUpperCase()):"";
     const unit=linkStep(it)<1?" BTC":"주";
     const hold=r.how==="shares"?`<span class="how holding">${nfShares.format(it.shares)}${unit}${r.q?` × ${quoteText(r.q)}`:""}</span>`:[quoteText(r.q),finite(it.shares)!==null?`${nfShares.format(it.shares)}${unit}`:"",r.how==="ratio"?`<span class="how live">입력 ${man(it.amount)} ${r.value>=it.amount?"+":"−"}${pc(Math.abs(r.value/it.amount-1)*100)}</span>`:it.ticker&&prices?stock?.error?'<span class="how quote-status"><span aria-hidden="true">!</span> 시세 조회 실패</span>':'<span class="how">시세 대기</span>':""].filter(Boolean).join(" · ");
-    const meta=[code,hold].filter(Boolean).join(" · "), chips=memberChips(it);
+    const meta=[code,hold].filter(Boolean).join(" · "), chips=memberChips(it),
+      avgAlert=typeof purchaseAvgDropButton==="function"?purchaseAvgDropButton(a,it.id,prices,true):"";
     return `<div class="asset-row${it.done?" done":""}" data-alloc-item="${escA(it.id)}"><label class="check" title="점검완료 · 직접 표시, 계산에 영향 없음"><input type="checkbox" data-done="${escA(it.id)}"${it.done?" checked":""} aria-label="${escA(it.name)} 점검완료 (직접 표시)"></label>
       <div class="asset-body"><button class="asset-name" type="button" data-item="${escA(it.id)}"><strong>${escA(it.name)}${tradeBadge(trade.buy,"buy","매수중","분할매수")}${tradeBadge(trade.sell,"sell","매도중","분할매도")}</strong></button>
       <span class="asset-val">${man(r.value)}</span>${meta?`<small class="asset-meta">${meta}</small>`:""}<span class="asset-pct"><span>현재 ${pc(cur)}</span>${t!==null?`<small>목표 ${pc(t)}</small>${itemGap(it).html}`:""}</span>
       ${chips||it.note?`<div class="asset-extra">${chips}${it.note?`<p class="asset-note" title="${escA(it.note)}"><span class="alloc-note-label">메모</span>${noteLineA(it.note)}</p>`:""}</div>`:""}
-      ${p.shares===0?`<div class="asset-profit">${zeroHoldingA(unit)}</div>`:p.averagePrice===null?"":`<div class="asset-profit"><span class="average-price-value">평균매수가 ${averageMoneyA(p.averagePrice,p.currency)}</span>${profitLineA(p)}</div>`}</div></div>`; };
+      ${p.shares===0?`<div class="asset-profit">${zeroHoldingA(unit)}</div>`:p.averagePrice===null?(avgAlert?`<div class="asset-profit">${avgAlert}</div>`:""):`<div class="asset-profit"><span class="average-price-value">${avgAlert||"평균매수가"} ${averageMoneyA(p.averagePrice,p.currency)}</span>${profitLineA(p)}</div>`}</div></div>`; };
   // 그룹 손익은 검색·소분류 유무와 무관하게 이 그룹의 전체 종목 목록만 allocationProfitSummary의 통화별 원래 단위 합계로 계산한다.
   // 환율은 평가액과 같은 s.fx(assetFx: 시세 파일의 현물 환율, 없으면 직접 넣은 cashFx)를 쓴다.
   // 달러 평균가 보유는 매수 당시 환율 기록이 없어 매입금액·손익 모두 현재 환율로 원화 환산하며 환차손익은 제외한다. 원화 평균가 코인은 이미 원화이므로 다시 환산하지 않는다. 손익률은 합산 손익 ÷ 합산 매입금액 × 100.
@@ -517,7 +532,7 @@ function renderAlloc(tab="alloc"){
     return `<span class="group-profit" title="${escA(tip.join(" · "))}">손익 <b class="${profitColorA(amount)}">${profitManSignedA(amount)}</b><b class="${profitRateColorA(p.rate)}">${profitRateA(p.rate)}</b>${p.eligible<p.count?` · ${p.eligible}/${p.count}개`:""}${p.missingFx?" · 환율 없음":""}</span>`;
   };
   const groupCard=g=>{ const v=s.groups.get(g.id)||0, target=s.targets.groups.get(g.id),t=target.target, plain=g.items.filter(it=>!it.section), names=[...new Set([...(g.sections||[]).map(x=>x.name),...g.items.map(it=>it.section).filter(Boolean)])];
-    const sec=name=>{const meta=(g.sections||[]).find(x=>x.name===name)||{},sv=s.section(g.id,name),st=s.targets.section(g.id,name),cid=sectionClassId(a,g,name),classLabel=cid!==g.classId?classLabels.get(cid):"";return `<div class="sub-head"><b>${escA(name)}</b><span>${man(sv)} · ${pc(s.pct(sv))}${st.target!==null?` / 목표 ${pc(st.target)}${st.linked?" · 종목 합산":""}`:""}</span>${classLabel?`<small class="sub-class">투자구성 · ${escA(classLabel)}</small>`:""}${meta.note?`<small title="${escA(meta.note)}">${noteLineA(meta.note)}</small>`:""}</div>`;};
+    const sec=name=>{const meta=(g.sections||[]).find(x=>x.name===name)||{},sv=s.section(g.id,name),st=s.targets.section(g.id,name),cid=sectionClassId(a,g,name),classLabel=cid!==g.classId?classLabels.get(cid):"";const avgAlert=typeof purchaseAvgDropSectionButton==="function"?purchaseAvgDropSectionButton(a,g.id,name,prices):"";return `<div class="sub-head${avgAlert?" has-avg-alert":""}">${avgAlert?'<div class="sub-head-summary">':""}<b>${escA(name)}</b><span>${man(sv)} · ${pc(s.pct(sv))}${st.target!==null?` / 목표 ${pc(st.target)}${st.linked?" · 종목 합산":""}`:""}</span>${classLabel?`<small class="sub-class">투자구성 · ${escA(classLabel)}</small>`:""}${meta.note?`<small title="${escA(meta.note)}">${noteLineA(meta.note)}</small>`:""}${avgAlert?`</div>${avgAlert}`:""}</div>`;};
     const key=`group:${g.id}`,bodyId=`allocGroup-${encodeURIComponent(g.id)}`,profit=groupProfitLine(groupProfitSummary(g.items));
     const amountLine=`<p><b>${man(v)}</b> · ${pc(s.pct(v))}${t!==null?` / 목표 ${pc(t)} · <span class="group-gap">목표 대비 ${gapHtml(allocTargetGap(s.pct(v),t,g.items.length>0&&g.items.every(it=>itemGap(it).gray)),{why:"종목마다 1.0%p 이내이거나 매수중·매도중이라"})}</span>`:""}</p>`;
     return `<section class="card group-card"><div class="group-head"><div class="title-row"><h3>${foldButton(key,bodyId,`${g.name} 상세`,`<span>${escA(g.name)}</span>`)}</h3><button class="btn icon-btn" type="button" data-group="${escA(g.id)}" aria-label="${escA(g.name)} 그룹 수정" title="그룹 수정">${PEN}</button></div>
@@ -625,15 +640,15 @@ function renderAlloc(tab="alloc"){
       allocTotalSaving=!strategy;
       try{saveSection("allocation");}finally{allocTotalSaving=false;}
     }
-    if(strategy){render();return;}
-    setTimeout(()=>{
+    if(strategy){afterPointerRelease(()=>{if(ui.tab==="strategy")render();});return;}
+    afterPointerRelease(()=>{
       if(ui.tab!=="alloc")return;
       const nextFocus=document.activeElement?.id;
       // If still editing, typing must not be overwritten. Otherwise redraw after the native focus/click transition.
       redrawIdle();
       if(!redrawLater&&nextFocus&&document.activeElement?.id!==nextFocus)
         document.getElementById(nextFocus)?.focus({preventScroll:true});
-    },0);
+    });
   };
   totalInput.onkeydown=e=>{
     if(e.isComposing||e.keyCode===229)return;
@@ -659,6 +674,7 @@ function renderAlloc(tab="alloc"){
     for(const g of doc.allocation?.groups||[])for(const it of g.items)if(it.done){delete it.done;changed=true;}
     if(changed){saveSection("allocation");render();}
   };
+  if(typeof bindPurchaseAvgDropButtons==="function")bindPurchaseAvgDropButtons(view,()=>redrawIdle());
   all("[data-item]").forEach(b=>b.onclick=()=>openItem(b.dataset.item));
   all("[data-add-item]").forEach(b=>b.onclick=()=>openItem(null,b.dataset.addItem));
   all("[data-group]").forEach(b=>b.onclick=()=>openGroup(b.dataset.group));
