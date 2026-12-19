@@ -101,6 +101,17 @@ function setPurchaseAvgDrop(rowId,ownerId,prior,enabled){
     return saveSection("allocation");
   });
 }
+function setSectionPurchaseAvgDrop(groupId,section,expected){
+  return saveAllocationTrade(()=>{
+    const selection=purchaseAvgDropSection(doc.allocation,groupId,section,visiblePrices());
+    if(!selection||selection.stamp!==expected||typeof globalThis.crypto?.randomUUID!=="function")return false;
+    for(const {owner,setting} of selection.controls){
+      if((setting?.enabled===true)===selection.next)continue;
+      owner.buyPlan.avgDrop={v:1,enabled:selection.next,generation:globalThis.crypto.randomUUID()};
+    }
+    return saveSection("allocation");
+  });
+}
 // 편집 창을 닫기 전에는 입력을 격리된 초안에만 적용한다. 잠금 대기나 쓰기 실패는
 // 조회 중인 구역과 저장본을 모두 보존하고, 저장 성공 때만 목표·원장 보정을 함께 확정한다.
 function saveSectionEdit(section,edit,isCurrent,signal,onWait){
@@ -983,19 +994,42 @@ function start(readPlannerPrices=null){
 }
 return {get doc(){return doc;},get localSaveFailed(){return localSaveFailed;},get localBackupNeeded(){return assetMemoryOnly();},get prices(){return visiblePrices();},get futuresPriceCache(){return prices;},get priceRepo(){return priceRepo();},get corporateActions(){return corporateActions();},get priceMessage(){return priceMessage;},get missingPriceMessage(){return missingPriceMessage();},get priceRefreshing(){return priceRefreshBusy;},get status(){return {...aSync};},
   get notice(){return notice();},leavePending:assetLeavePending,resumePending:assetResumePending,config:assetConfig,trackInputDraft,installmentInputDraft,installmentUnpersisted,saveSection,saveGroupSectionEdit,saveSavingsMilestone,sync:syncAssets,start,refreshConfig,refreshPrices,restore,keepLost,dispatchPriceRead,finishPriceRead,discardPriceRead,priceReadUnclear,priceReadStamp,withPriceCache,latestPriceRequest,latestPriceFile,connectedPriceCaches,priceReadCurrent,confirmPriceRead,manualPriceReadCurrent,acceptPrices,choose,renderNotice,absorbLocal,
-  purchaseAvgDropServerStatus,setPurchaseAvgDrop,stageTrade,acceptTrade,tradeStamp:()=>JSON.stringify([lastRaw,doc]),leaveSnapshot:assetRaw,saveAllocationTrade,saveSectionEdit,afterAllocationSave,tradeCurrent:()=>lastRaw===assetRaw(),tradeSaveFailed:()=>setLocalSaveFailed(true),
+  purchaseAvgDropServerStatus,setPurchaseAvgDrop,setSectionPurchaseAvgDrop,stageTrade,acceptTrade,tradeStamp:()=>JSON.stringify([lastRaw,doc]),leaveSnapshot:assetRaw,saveAllocationTrade,saveSectionEdit,afterAllocationSave,tradeCurrent:()=>lastRaw===assetRaw(),tradeSaveFailed:()=>setLocalSaveFailed(true),
   recordsStatus:setAssetSync,acceptRecords,keepMerged,
   recovery:()=>readJson(A_RECOVERY_KEY,[]),subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);}};
 })();
 
 
 // 양쪽 화면은 같은 설정·계산을 읽고 같은 기기 저장 경로로만 바꾼다.
-function purchaseAvgDropButton(allocation,rowId,prices,toggleOnly=false){
+function purchaseAvgDropButton(allocation,rowId,prices,averageLabel=false){
   const control=purchaseAvgDropControl(allocation,rowId,prices);
   if(!control)return "";
   const on=control.setting?.enabled===true;
   const hint=purchaseAvgDropHint(control);
-  return `<button class="purchase-avg-drop-switch${toggleOnly?" toggle-only":""}" type="button" role="switch" aria-label="평단알림" aria-checked="${on}" title="${hint}" aria-description="${hint}" data-purchase-avg-drop="${encodeURIComponent(rowId)}">${toggleOnly?"":"평단알림"}</button>`;
+  return `<button class="${averageLabel?"asset-avg-alert-label":"purchase-avg-drop-switch"}" type="button" role="switch" aria-label="${averageLabel?"평균매수가 평단알림":"평단알림"}" aria-checked="${on}" title="${escA(hint)}" aria-description="${escA(hint)}" data-purchase-avg-drop="${encodeURIComponent(rowId)}">${averageLabel?"평균매수가":"평단알림"}</button>`;
+}
+// 소분류의 연결 계좌가 같은 분할매수 계획을 가리키면 한 번만 변경한다.
+function purchaseAvgDropSection(allocation,groupId,section,prices){
+  const groups=(allocation?.groups||[]).filter(group=>group.id===groupId);
+  if(groups.length!==1||!section)return null;
+  const byOwner=new Map();
+  for(const item of groups[0].items){
+    if(item.section!==section)continue;
+    const control=purchaseAvgDropControl(allocation,item.id,prices);
+    if(control)byOwner.set(control.owner.id,control);
+  }
+  const controls=[...byOwner.values()];
+  if(!controls.length)return null;
+  const on=controls.filter(c=>c.setting?.enabled===true).length;
+  const stamp=JSON.stringify(controls.map(c=>[c.owner.id,c.setting?.generation??null,c.setting?.enabled===true]).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0));
+  return {controls,stamp,next:on!==controls.length,pressed:on===0?"false":on===controls.length?"true":"mixed"};
+}
+function purchaseAvgDropSectionButton(allocation,groupId,section,prices){
+  const selection=purchaseAvgDropSection(allocation,groupId,section,prices);
+  if(!selection)return "";
+  const title=escA(`${section} 소분류 평단알림 ${selection.next?"모두 켜기":"모두 끄기"}`);
+  return `<button class="purchase-avg-drop-switch section-avg-alert" type="button" aria-pressed="${selection.pressed}" aria-label="${title}" title="${title}"
+    data-avg-alert-group="${escA(groupId)}" data-avg-alert-section="${escA(section)}" data-avg-alert-stamp="${escA(selection.stamp)}"></button>`;
 }
 function purchaseAvgDropStatusLabel(state){
   return {armed:"하향 도달 감시 중",below:"수익 구간 대기",waiting:"시세·보유 확인 대기",triggered:"도달 · 발송 확인 중",sent:"발송됨 · 다시 켜야 재설정"}[state]||"서버 확인 전";
@@ -1017,6 +1051,15 @@ function updatePurchaseAvgDropLabels(){
   });
 }
 function bindPurchaseAvgDropButtons(view,redraw){
+  view?.querySelectorAll?.("[data-avg-alert-group]").forEach(button=>button.onclick=async()=>{
+    if(button.disabled)return;
+    const {avgAlertGroup,avgAlertSection,avgAlertStamp}=button.dataset;
+    button.disabled=true;
+    try{
+      const ok=await assetStore.setSectionPurchaseAvgDrop(avgAlertGroup,avgAlertSection,avgAlertStamp);
+      if(!ok)alert("평단 도달 알림을 저장하지 못했습니다. 최신 기록과 기기 저장 상태를 확인해 주세요.");
+    }finally{button.disabled=false;redraw();}
+  });
   view?.querySelectorAll?.("[data-purchase-avg-drop]").forEach(button=>button.onclick=async()=>{
     if(button.disabled)return;
     const rowId=decodeURIComponent(button.dataset.purchaseAvgDrop);

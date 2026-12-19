@@ -460,3 +460,9 @@ a.alloc-chip.on.buy:active{background:var(--danger-line)}
 @media(max-width:540px){
   .ledger-keys.both,.benchmark-grid.all,.benchmark-ytd-cells.all{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+
+.sub-head-summary{display:contents}
+.has-avg-alert .sub-head-summary{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;min-width:0;flex:1}
+.sub-head.has-avg-alert{flex-wrap:nowrap;align-items:center;padding-block:0}
+.asset-avg-alert-label{border:0;padding:0;background:none;color:inherit;font:inherit;min-height:30px;white-space:nowrap}
+.asset-avg-alert-label[aria-checked=true]{color:var(--planner-mint,var(--good));font-weight:700}

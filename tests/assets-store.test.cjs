@@ -1743,3 +1743,43 @@ test('다른 탭 휴장 판단 시각·목록만 바뀌면 자산 상단만 갱�
   assert.deepEqual(events,['prices','change']);
   assert.equal(h.store.prices.stocks.TEST.close,11);
 });
+
+
+test("소분류 평단알림은 연결 계좌 중복 없이 원자 저장하고 일반 종목 제어와 공유한다",async()=>{
+  const original=clone(require("./purchase-avg-drop-fixture.json").assets);
+  const g=original.allocation.groups[0],owner=g.items[0];
+  assert.ok(g.items.length>1);
+  for(const item of g.items)item.section="일반";
+  const other={...clone(owner),id:"other-plan",ticker:"TLT",tradeTicker:"TLT"};
+  delete other.buyPlan.avgDrop;
+  g.items.push(other);
+  const excluded={...clone(other),id:"outside",ticker:"GLDM",tradeTicker:"GLDM",section:"별도"};
+  g.items.push(excluded);
+  const h=setup(original);h.store.start();
+  const select=()=>h.context.purchaseAvgDropSection(h.store.doc.allocation,g.id,"일반",h.store.prices);
+  const read=id=>JSON.parse(h.storage.get(KEY)).allocation.groups[0].items.find(it=>it.id===id);
+  const readSection=select();
+  assert.equal(readSection.controls.length,2);
+  assert.equal(readSection.pressed,"mixed");
+  const old=owner.buyPlan.avgDrop.generation;
+  assert.equal(await h.store.setSectionPurchaseAvgDrop(g.id,"일반",readSection.stamp),true);
+  assert.equal(read(owner.id).buyPlan.avgDrop.generation,old,"이미 켜진 연결 계획은 새 세대로 바꾸지 않음");
+  assert.equal(read(other.id).buyPlan.avgDrop.enabled,true);
+  assert.equal(read(excluded.id).buyPlan.avgDrop,undefined);
+  assert.equal(select().pressed,"true");
+  assert.equal(await h.store.setSectionPurchaseAvgDrop(g.id,"일반",readSection.stamp),false,"오래된 소분류 스냅샷을 거부");
+  const current=select(),persisted=h.storage.get(KEY),write=h.context.localStorage.setItem;
+  h.context.localStorage.setItem=(key,value)=>{if(key===KEY)throw Error("합성 저장 실패");return write(key,value);};
+  assert.equal(await h.store.setSectionPurchaseAvgDrop(g.id,"일반",current.stamp),false);
+  assert.equal(h.storage.get(KEY),persisted);
+  assert.equal(select().pressed,"true");
+  h.context.localStorage.setItem=write;
+  assert.equal(await h.store.setSectionPurchaseAvgDrop(g.id,"일반",current.stamp),true);
+  assert.equal(select().pressed,"false");
+  const next=select();
+  assert.notEqual(read(owner.id).buyPlan.avgDrop.generation,old);
+  assert.equal(await h.store.setPurchaseAvgDrop(owner.id,owner.id,read(owner.id).buyPlan.avgDrop.generation,true),true);
+  assert.equal(select().pressed,"mixed");
+  assert.notEqual(next.stamp,select().stamp);
+  assert.equal(h.context.purchaseAvgDropSection(h.store.doc.allocation,g.id,"없는 소분류",h.store.prices),null);
+});
