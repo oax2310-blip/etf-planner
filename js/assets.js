@@ -51,6 +51,8 @@ let canceledAllocIndexPointer=null;
 const isAssetEditor=element=>element&&/^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName)&&!element.closest("dialog");
 function redrawIdle(){
   if(allocTotalSaving)return; // the edit schedules its own redraw after focus moves
+  // 합계 쓰기가 끝났다는 비동기 알림도 마우스를 누른 버튼을 교체하지 않는다.
+  if(allocPointerHeld){redrawLater=true;afterPointerRelease(()=>{if(redrawLater)redrawIdle();});return;}
   const active=document.activeElement;
   if(isAssetEditor(active)||(ui.tab==="alloc"&&allocIndexGesture)){ redrawLater=true; return; }
   redrawLater=false;
@@ -58,7 +60,19 @@ function redrawIdle(){
   render();
   if(refocusIndex)el("allocView").querySelector("button.alloc-index-pill")?.focus({preventScroll:true});
 }
-document.addEventListener("focusout",()=>setTimeout(()=>{ if(redrawLater) redrawIdle(); },0));
+// 합계 입력의 포커스가 빠질 때 안내 숨김·미룬 다시 그리기는 누르던 버튼의 click이 끝난 뒤에 한다.
+// 터치는 pointerup 뒤 같은 작업에서 mousedown→포커스 이동→click, 마우스는 pointerup 때 click이 온다.
+let allocPointerHeld=false; const allocAfterPointer=[];
+function afterPointerRelease(fn){ if(allocPointerHeld)allocAfterPointer.push(fn); else setTimeout(fn,0); }
+function releaseAllocPointer(){ allocPointerHeld=false; const run=allocAfterPointer.splice(0); if(run.length)setTimeout(()=>run.forEach(fn=>fn()),0); }
+document.addEventListener("pointerdown",e=>{if(e.isPrimary)allocPointerHeld=true;},true);
+for(const type of ["pointerup","pointercancel"])document.addEventListener(type,e=>{if(e.isPrimary)releaseAllocPointer();},true);
+addEventListener("blur",releaseAllocPointer);
+document.addEventListener("focusout",e=>{
+  const hint=e.target?.id==="allocTotal"?el("allocTotalHint"):null;
+  hint?.classList.add("hold");
+  afterPointerRelease(()=>{hint?.classList.remove("hold"); if(redrawLater)redrawIdle();});
+});
 // 네이티브 click이 끝날 때까지 같은 버튼을 유지한다. hit test는 터치의 암묵 캡처와 무관한 실제 해제 위치다.
 function releaseAllocIndexGesture(e){
   const gesture=allocIndexGesture;
@@ -626,15 +640,15 @@ function renderAlloc(tab="alloc"){
       allocTotalSaving=!strategy;
       try{saveSection("allocation");}finally{allocTotalSaving=false;}
     }
-    if(strategy){render();return;}
-    setTimeout(()=>{
+    if(strategy){afterPointerRelease(()=>{if(ui.tab==="strategy")render();});return;}
+    afterPointerRelease(()=>{
       if(ui.tab!=="alloc")return;
       const nextFocus=document.activeElement?.id;
       // If still editing, typing must not be overwritten. Otherwise redraw after the native focus/click transition.
       redrawIdle();
       if(!redrawLater&&nextFocus&&document.activeElement?.id!==nextFocus)
         document.getElementById(nextFocus)?.focus({preventScroll:true});
-    },0);
+    });
   };
   totalInput.onkeydown=e=>{
     if(e.isComposing||e.keyCode===229)return;

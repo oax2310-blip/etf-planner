@@ -1833,3 +1833,78 @@ test("완료 OFF에서 ON과 전량 매도·완료 취소 병합은 양방향 �
     assert.equal(owner(JSON.parse(h.storage.get(KEY))).buyPlan.avgDrop.enabled,false);
   }
 });
+
+function avgDropButtonFixture(enabled=false){
+  const data=clone(require('./purchase-avg-drop-fixture.json').assets);
+  const group=data.allocation.groups[0];
+  for(const row of group.items)row.section='채권';
+  group.items[0].buyPlan.avgDrop={v:1,enabled,generation:'00000000-0000-4000-8000-000000000000'};
+  const h=setup(data);h.store.start();
+  const select=()=>h.context.purchaseAvgDropSection(h.store.doc.allocation,group.id,'채권',h.store.prices);
+  const button=()=>{
+    const html=h.context.purchaseAvgDropSectionButton(h.store.doc.allocation,group.id,'채권',h.store.prices);
+    const attr=name=>html.match(new RegExp(name+'="([^"]*)"'))[1].replaceAll('&quot;','"');
+    const attrs=new Map([['aria-checked',attr('aria-checked')]]);
+    return {dataset:{avgAlertGroup:attr('data-avg-alert-group'),avgAlertSection:attr('data-avg-alert-section'),
+      avgAlertStamp:attr('data-avg-alert-stamp')},disabled:false,title:'',
+      setAttribute:(k,v)=>attrs.set(k,String(v)),getAttribute:k=>attrs.get(k)};
+  };
+  const disk=()=>JSON.parse(h.storage.get(KEY)), rows=doc=>doc.allocation.groups[0].items;
+  return {...h,select,button,disk,rows,group};
+}
+
+test('입력 중 다른 탭의 소분류 ON은 표시와 세대를 함께 갱신해 첫 클릭으로 끈다',async()=>{
+  const h=avgDropButtonFixture(),btn=h.button(),alerts=[];
+  const selector=s=>s==='[data-avg-alert-group]'?[btn]:[];
+  h.context.alert=message=>alerts.push(message);
+  h.context.document.querySelectorAll=selector;
+  h.context.document.activeElement={tagName:'INPUT'};
+  let redraws=0;
+  h.context.bindPurchaseAvgDropButtons({querySelectorAll:selector},()=>redraws++);
+  const newer=h.disk(),gen1='00000000-0000-4000-8000-000000000001';
+  h.rows(newer)[0].buyPlan.avgDrop={v:1,enabled:true,generation:gen1};
+  h.storage.set(KEY,JSON.stringify(newer));h.store.absorbLocal();
+  assert.equal(btn.getAttribute('aria-checked'),'true');
+  assert.equal(btn.dataset.avgAlertStamp,h.select().stamp,'다른 탭의 새 세대를 사용');
+  await btn.onclick();
+  assert.deepEqual(alerts,[]);assert.equal(redraws,1);
+  assert.equal(h.rows(h.disk())[0].buyPlan.avgDrop.enabled,false);
+  assert.notEqual(h.rows(h.disk())[0].buyPlan.avgDrop.generation,gen1);
+  assert.equal(h.rows(h.disk())[1].buyPlan,undefined);
+  const noLongerGroup=h.disk();
+  h.rows(noLongerGroup)[1].shares=0;
+  h.storage.set(KEY,JSON.stringify(noLongerGroup));h.store.absorbLocal();
+  assert.equal(h.select(),null);assert.equal(btn.dataset.avgAlertStamp,'');
+  const before=h.storage.get(KEY);
+  await btn.onclick();
+  assert.equal(h.storage.get(KEY),before);assert.equal(alerts.length,1);
+});
+
+test('자산 평단 버튼의 주 포인터는 초점을 유지하고 플래너 연결 경로에는 손대지 않는다',()=>{
+  const h=avgDropButtonFixture(),btn=h.button(),row={dataset:{purchaseAvgDrop:'fixture-actual'}};
+  const view={querySelectorAll:s=>s==='[data-avg-alert-group]'?[btn]:[row]};
+  h.context.bindPurchaseAvgDropButtons(view,()=>{});
+  for(const b of [btn,row]){
+    let canceled=0;
+    b.onpointerdown({button:2,preventDefault:()=>canceled++});
+    assert.equal(canceled,0);
+    b.onpointerdown({button:0,preventDefault:()=>canceled++});
+    assert.equal(canceled,1);
+  }
+  const planner={dataset:{purchaseAvgDrop:'fixture-actual'}},bound=[];
+  h.context.bindPurchaseAvgDropButtons({querySelectorAll:s=>s==='[data-purchase-avg-drop]'?[planner]:[]},
+    ()=>{},button=>bound.push(button));
+  assert.deepEqual(bound,[planner]);assert.equal(planner.onpointerdown,undefined);
+});
+
+test('소분류 평단알림은 포커스 없는 정상 클릭에서 켜고 다시 끌 수 있다',async()=>{
+  const h=avgDropButtonFixture(),alerts=[];
+  h.context.alert=message=>alerts.push(message);
+  for(const enabled of [true,false]){
+    const btn=h.button();
+    h.context.bindPurchaseAvgDropButtons({querySelectorAll:s=>s==='[data-avg-alert-group]'?[btn]:[]},()=>{});
+    await btn.onclick();
+    assert.equal(h.rows(h.disk())[0].buyPlan.avgDrop.enabled,enabled);
+  }
+  assert.deepEqual(alerts,[]);
+});

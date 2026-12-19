@@ -1045,7 +1045,7 @@ function purchaseAvgDropHint(control){
   const status=setting?.enabled?purchaseAvgDropStatusLabel(assetStore.purchaseAvgDropServerStatus?.(owner.id,setting.generation)):"꺼짐";
   return [basis,money,status].filter(Boolean).join(" · ");
 }
-// 다른 탭이 저장해도 입력 중인 칸은 다시 그리지 않는다. 스위치 표시만 최신 기록에 맞춘다.
+// 다른 탭이 저장해도 입력 중인 칸은 다시 그리지 않는다. 표시와 누를 때 쓰는 기준(stamp)을 함께 최신 기록에 맞춘다.
 assetStore.subscribe(type=>{
   if(type==="change"&&typeof document==="object"&&/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName))
     updatePurchaseAvgDropLabels();
@@ -1056,6 +1056,7 @@ function updatePurchaseAvgDropLabels(){
     const group=purchaseAvgDropSection(assetStore.doc.allocation,avgAlertGroup,avgAlertSection,assetStore.prices);
     const hint=purchaseAvgDropHint(group?.control);
     button.setAttribute("aria-checked",String(group?.on===true));
+    button.dataset.avgAlertStamp=group?.stamp??"";
     button.title=hint;
     button.setAttribute("aria-description",hint);
   });
@@ -1068,14 +1069,19 @@ function updatePurchaseAvgDropLabels(){
   });
 }
 function bindPurchaseAvgDropButtons(view,redraw,bindAction){
-  view?.querySelectorAll?.("[data-avg-alert-group]").forEach(button=>button.onclick=async()=>{
-    if(button.disabled)return;
-    const {avgAlertGroup,avgAlertSection,avgAlertStamp}=button.dataset;
-    button.disabled=true;
-    try{
-      const ok=await assetStore.setSectionPurchaseAvgDrop(avgAlertGroup,avgAlertSection,avgAlertStamp);
-      if(!ok)alert("평단 도달 알림을 저장하지 못했습니다. 최신 기록과 기기 저장 상태를 확인해 주세요.");
-    }finally{button.disabled=false;redraw();}
+  // 입력 중에는 포커스를 옮기지 않아 초안과 진행 중 저장을 건드리지 않는다(접기 버튼과 같음).
+  const keepDraftFocus=e=>{if(e.button===0)e.preventDefault();};
+  view?.querySelectorAll?.("[data-avg-alert-group]").forEach(button=>{
+    button.onpointerdown=keepDraftFocus;
+    button.onclick=async()=>{
+      if(button.disabled)return;
+      const {avgAlertGroup,avgAlertSection,avgAlertStamp}=button.dataset;
+      button.disabled=true;
+      try{
+        const ok=await assetStore.setSectionPurchaseAvgDrop(avgAlertGroup,avgAlertSection,avgAlertStamp);
+        if(!ok)alert("평단 도달 알림을 저장하지 못했습니다. 최신 기록과 기기 저장 상태를 확인해 주세요.");
+      }finally{button.disabled=false;redraw();}
+    };
   });
   view?.querySelectorAll?.("[data-purchase-avg-drop]").forEach(button=>{
     const rowId=decodeURIComponent(button.dataset.purchaseAvgDrop);
@@ -1097,6 +1103,9 @@ function bindPurchaseAvgDropButtons(view,redraw,bindAction){
     };
     // 플래너 입력 저장이 카드를 다시 그려도 누른 시점의 소유자와 세대로만 실행한다.
     if(bindAction)bindAction(button,toggle,{read});
-    else button.onclick=()=>toggle(read());
+    else {
+      button.onpointerdown=keepDraftFocus;
+      button.onclick=()=>toggle(read());
+    }
   });
 }
