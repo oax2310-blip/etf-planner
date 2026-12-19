@@ -67,6 +67,37 @@ function priceScheduleForCache(doc,...previous){
 }
 const PRICE_COLLECTION_KST=9*3600e3, PRICE_DAY=864e5;
 const PRICE_WEEKEND_QUIET=[400*60e3,(2*1440+570)*60e3]; // 토 06:40~월 09:30 KST
+// 수집기 collectionSkips(수집 저장소 scripts/collection_skips.py): NAS가 휴장으로 예약 요청을 보내지 않는 국내·미국 휴장 평일.
+// 형식이 하나라도 틀리면 없는 것으로 본다(휴장 시간을 빼지 않고 예전처럼 판정).
+function priceCollectionSkips(value){
+  if(!value||typeof value!=="object"||Array.isArray(value))return null;
+  const keys=Object.keys(value);
+  if(keys.length!==2||!keys.includes("KR")||!keys.includes("US"))return null;
+  const out={};
+  for(const market of ["KR","US"]){
+    const days=value[market];
+    if(!Array.isArray(days)||days.length>48)return null;
+    for(const day of days){
+      const at=typeof day==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(day)?Date.parse(day+"T00:00:00Z"):NaN;
+      if(!Number.isFinite(at)||new Date(at).toISOString().slice(0,10)!==day)return null; // 2026-02-30 같은 날짜도 거부
+    }
+    out[market]=[...days];
+  }
+  return out;
+}
+// 휴장으로 NAS 예약 실행이 없는 한국 시간 구간(수집기의 건너뛰는 시간과 같은 규칙).
+// 국내 휴장일 D: D 06:40(미국 마감 후 예약)~D 22:50(미국 장중 첫 예약). 국내 장중·마감·저녁 요청이 없다.
+// 미국 휴장일 D(뉴욕 날짜): D 16:40(국내 마감 후 예약)~D+1 09:30(국내 장중 첫 예약). 저녁·미국 장중·D+1 06:40 요청이 없다.
+// 세 번째 값은 쉬는 구간 직전 마지막 두 예약의 간격(국내 휴장: 05:40·06:40, 미국 휴장: 15:15·16:40).
+function priceCollectionHolidayQuiet(skips){
+  const out=[];
+  for(const [market,from,to,lead] of [["KR",400,1370,60],["US",1000,1440+570,85]])
+    for(const day of skips?.[market]||[]){
+      const base=Date.parse(day+"T00:00:00Z")-PRICE_COLLECTION_KST;
+      out.push([base+from*60e3,base+to*60e3,lead*60e3]);
+    }
+  return out;
+}
 function priceCollectionWantsBitcoin(prices){
   const stocks=prices?.stocks&&typeof prices.stocks==="object"?prices.stocks:{};
   return Object.hasOwn(stocks,"BTC-USD")||Object.values(stocks).some(e=>e?.kind==="코인");
@@ -93,13 +124,22 @@ function priceCollectionLate(updatedAt, now=new Date(), prices=null){
   const intraday=day>=1&&day<=5&&minute>=10*60+20&&minute<15*60+20,limit=(intraday?70:450)*60e3;
   let elapsed=end-at;
   if(!crypto&&elapsed>0&&elapsed<35*PRICE_DAY){ // 5주가 넘으면 주말을 빼도 늦다.
+    // 휴장 목록(collectionSkips)이 없거나 틀린 옛 파일은 주말만 뺀다. 비트코인을 받는 동안은 이 블록 전체를 건너뛴다.
+    const quiet=priceCollectionHolidayQuiet(priceCollectionSkips(prices?.collectionSkips));
     const local=at+PRICE_COLLECTION_KST,sinceSaturday=(new Date(local).getUTCDay()+1)%7;
-    for(let saturday=Math.floor(local/PRICE_DAY)*PRICE_DAY-sinceSaturday*PRICE_DAY-PRICE_COLLECTION_KST;saturday<end;saturday+=7*PRICE_DAY){
-      const quietStart=saturday+PRICE_WEEKEND_QUIET[0],quietEnd=saturday+PRICE_WEEKEND_QUIET[1];
-      // 쉬는 구간에 들어가기 전 마지막 두 예약(토 05:40·06:40)이 모두 빠졌으면 주말 제외로 숨기지 않는다.
+    for(let saturday=Math.floor(local/PRICE_DAY)*PRICE_DAY-sinceSaturday*PRICE_DAY-PRICE_COLLECTION_KST;saturday<end;saturday+=7*PRICE_DAY)
+      quiet.push([saturday+PRICE_WEEKEND_QUIET[0],saturday+PRICE_WEEKEND_QUIET[1],60*60e3]); // 주말 직전 두 예약: 토 05:40·06:40
+    // 겹치거나 이어진 주말·휴장 구간은 한 덩어리로 보고 한 번만 뺀다.
+    let cursor=at,blockEnd=-Infinity;
+    for(const [start,stop,lead] of quiet.sort((a,b)=>a[0]-b[0])){
+      // 쉬는 덩어리에 들어가기 전 마지막 두 예약이 모두 빠졌으면 쉬는 시간으로 숨기지 않는다.
       // 마지막 예약이 늦게 완료될 수 있으므로 30분 기다린다. 다음 정상 실행이 확인되면 즉시 해제된다.
-      if(at<saturday+340*60e3&&end>quietStart+30*60e3)return true;
-      elapsed-=Math.max(0,Math.min(quietEnd,end)-Math.max(quietStart,at));
+      // 금요일(뉴욕) 미국 휴장처럼 덩어리가 앞당겨 시작하면 그 시작 직전 두 예약으로 본다.
+      if(start>blockEnd&&at<start-lead&&end>start+30*60e3)return true;
+      blockEnd=Math.max(blockEnd,stop);
+      const from=Math.max(start,cursor),to=Math.min(stop,end);
+      if(to>from)elapsed-=to-from;
+      cursor=Math.max(cursor,Math.min(stop,end));
     }
   }
   return elapsed>limit;

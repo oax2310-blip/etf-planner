@@ -680,9 +680,9 @@ test('월초 수집 시각만 없는 옛 자산 시세는 ETag 없이 다시 받
 });
 
 test('자산 단독 화면은 달력·정기 완료 증거가 빠진 옛 캐시를 첫 요청부터 무조건부로 갱신한다',async t=>{
-  for(const field of ['usdCalendarDisputedDays','usdCalendarEvidenceAt','scheduledCollectionAt'])await t.test(field,async()=>{
+  for(const field of ['usdCalendarDisputedDays','usdCalendarEvidenceAt','scheduledCollectionAt','collectionSkips'])await t.test(field,async()=>{
     const original=fake(),cacheKey='etf-planner-assets-prices',etag='"asset-migration"',day='2026-12-31';
-    const asks=[],quote={updatedAt:'2026-12-30T14:50:00+09:00',scheduledCollectionAt:'2026-12-30T06:00:00Z',stocks:{},
+    const asks=[],quote={updatedAt:'2026-12-30T14:50:00+09:00',scheduledCollectionAt:'2026-12-30T06:00:00Z',collectionSkips:{KR:['2026-12-31'],US:['2027-01-01']},stocks:{},
       usdFuturesCalendar:{days:{'2026-12-30':true,'2027-01-01':false,'2027-01-04':true}},usdCalendarDisputedDays:[day]};
     const fetcher=async(url,options)=>{
       if(url.endsWith('/repos/example/private-data'))return json({private:true});
@@ -712,6 +712,7 @@ test('자산 단독 화면은 달력·정기 완료 증거가 빠진 옛 캐시�
     assert.deepEqual(asks.splice(0),[undefined],'옛 캐시는 첫 시세 요청에서 If-None-Match를 생략');
     assert.deepEqual(clone(store.prices.usdCalendarDisputedDays),[day]);
     assert.equal(store.prices.scheduledCollectionAt,quote.scheduledCollectionAt);
+    assert.deepEqual(clone(store.prices.collectionSkips),quote.collectionSkips);
     assert.equal(store.prices.usdFuturesCalendar.days[day],undefined);
     assert.equal(store.prices.usdCalendarEvidenceAt[day],Date.parse(quote.updatedAt));
     await store.sync();
@@ -1640,6 +1641,26 @@ test('자산 원본 acceptPrices에서 화면 priceLine까지 휴장 완료 확�
   assert.equal(JSON.parse(h.storage.get('etf-planner-assets-prices')).scheduledCollectionAt,stamp,'수동 응답이 기기 캐시의 미래 완료 시각을 이어받지 않음');
   h.store.acceptPrices(cfg,{...raw,scheduledCollectionAt:stamp,stocks:{...raw.stocks,'BTC-USD':{error:true}}},'btc');h.context.paint();
   assert.equal(status.className,'late');assert.match(detail.textContent,/주말 비트코인 수집 예약/);
+});
+
+test('자산 원본의 휴장 목록으로 NAS가 건너뛴 휴장 시간을 화면 수집 지연에서 뺀다',()=>{
+  // 2027-01-18(월) 미국만 휴장: 국내 16:40 마감 후 예약 뒤 다음 날 09:30까지 NAS 요청이 없다.
+  const h=setup(),cfg={repo:'example/private-data',token:'fake-token'},at=Date.parse('2027-01-19T06:00:00+09:00');
+  h.storage.set('etf-planner-data-repo',cfg.repo);h.storage.set('etf-planner-github-token',cfg.token);
+  h.context.Date=class extends Date{constructor(...a){super(...(a.length?a:[at]));}static now(){return at;}};
+  const nodes=new Map(),node=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',className:''});return nodes.get(id);};
+  h.context.node=node;h.context.nf2=new Intl.NumberFormat('ko-KR');
+  const head=fs.readFileSync(path.join(root,'js/assets-start.js'),'utf8').split('function setAssetSync()')[0];
+  vm.runInNewContext('const el=node;let prices;'+head+'\nfunction paint(){prices=assetStore.prices;priceLine();}',h.context);
+  const stamp='2027-01-18T07:40:40Z',raw={updatedAt:stamp,scheduledCollectionAt:stamp,stocks:{'360750':{kind:'국내',close:1},SPY:{kind:'해외',close:1}}};
+  const status=node('priceRefreshStatus');
+  h.store.acceptPrices(cfg,raw,'old');h.context.paint();assert.equal(status.className,'late','휴장 목록이 없으면 밤사이 지연');
+  h.store.acceptPrices(cfg,{...raw,collectionSkips:{KR:[],US:['2027-01-18']}},'holiday');h.context.paint();
+  assert.equal(status.className,'');
+  assert.deepEqual(JSON.parse(h.storage.get('etf-planner-assets-prices')).collectionSkips,{KR:[],US:['2027-01-18']});
+  h.store.acceptPrices(cfg,{...raw,collectionSkips:{KR:[],US:['2027-01-18'],extra:[]}},'bad');h.context.paint();
+  assert.equal(status.className,'late','형식이 틀린 목록은 쓰지 않음');
+  assert.equal(JSON.parse(h.storage.get('etf-planner-assets-prices')).collectionSkips,null);
 });
 
 test('자산 수동 응답의 완료 시각이 기기 시계보다 미래면 기기 캐시의 지난 완료 시각을 쓴다',()=>{

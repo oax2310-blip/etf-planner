@@ -113,6 +113,52 @@ test('정기 수집 지연: 비트코인을 받지 않으면 토요일 06:40~월
 });
 
 
+test('정기 수집 지연: 수집기 휴장 목록(collectionSkips)의 NAS가 요청하지 않는 시간은 주말처럼 뺀다',()=>{
+  const context=vm.createContext({});vm.runInContext(source,context);
+  const stocks={'360750':{kind:'국내',close:1},SPY:{kind:'해외',close:1}};
+  // 실제 휴장(수집기 목록과 같은 모양): 2026-12-25 금 국내·미국, 12-31 목 국내만, 2027-01-01 금 국내·미국, 01-18 월 미국만, 03-26 금(성금요일) 미국만.
+  const collectionSkips={KR:['2026-12-25','2026-12-31','2027-01-01'],US:['2026-12-25','2027-01-01','2027-01-18','2027-03-26']};
+  const kst=s=>new Date(s+'+09:00');
+  const late=(run,now,skips=collectionSkips,extra={})=>context.priceCollectionLate(kst(run).toISOString(),kst(now),
+    {stocks,...extra,scheduledCollectionAt:kst(run).toISOString(),...(skips==='none'?{}:{collectionSkips:skips})});
+  const cases=[
+    // [마지막 정기 완료, 지금, 휴장 목록이 있을 때, 없을 때, 설명]
+    ['2026-12-25T06:40:40','2026-12-25T15:00',false,true,'성탄절 금요일 낮: 국내 예약 없음'],
+    ['2026-12-25T06:40:40','2026-12-26T12:00',false,true,'토요일 05:40·06:40(뉴욕 금요일 휴장)은 보내지 않음'],
+    ['2026-12-25T06:40:40','2026-12-28T10:15',false,true,'월요일 장중 판정 전'],
+    ['2026-12-25T06:40:40','2026-12-28T10:41',true,true,'월요일 09:30·10:00이 빠지면 지연'],
+    ['2026-12-31T06:40:40','2026-12-31T22:00',false,true,'국내만 휴장: 22:50 미국 장중 예약 전'],
+    ['2026-12-31T06:40:40','2027-01-01T06:30',true,true,'국내만 휴장: 그날 밤 미국 장중 예약이 모두 빠지면 지연(22:50부터 7시간 40분)'],
+    ['2026-12-30T23:50:40','2026-12-31T06:39',false,false,'국내 휴장 전 미국 밤 예약 누락은 평소 밤 기준'],
+    ['2026-12-30T23:50:40','2026-12-31T12:00',true,true,'국내 휴장일: 쉬는 시간 전 미국 밤·05:40·06:40 예약이 모두 빠지면 지연'],
+    ['2027-01-01T06:40:40','2027-01-04T10:15',false,true,'새해 금요일부터 월요일까지'],
+    ['2027-01-18T16:40:40','2027-01-19T09:00',false,true,'미국만 휴장: 국내 마감 후부터 다음 날 09:30 전'],
+    ['2027-01-18T16:40:40','2027-01-19T10:25',false,true,'미국만 휴장: 다음 날 09:30부터 55분(장중 70분 기준)'],
+    ['2027-01-18T16:40:40','2027-01-19T10:41',true,true,'미국만 휴장: 다음 날 09:30·10:00이 빠지면 지연'],
+    ['2027-01-18T15:00:40','2027-01-18T17:10',false,false,'미국만 휴장: 15:15·16:40이 빠져도 30분 유예'],
+    ['2027-01-18T15:00:40','2027-01-18T17:11',true,false,'미국만 휴장: 쉬는 시간 직전 15:15·16:40이 모두 빠지면 지연'],
+    ['2027-01-18T15:15:40','2027-01-18T23:00',false,true,'미국만 휴장: 16:40 하나만 빠짐'],
+    ['2026-12-31T05:00:40','2026-12-31T07:11',true,false,'국내만 휴장: 쉬는 시간 직전 05:40·06:40이 모두 빠지면 지연'],
+    ['2026-12-31T05:40:40','2026-12-31T20:00',false,true,'국내만 휴장: 06:40 하나만 빠짐'],
+    ['2027-03-26T16:40:40','2027-03-27T12:00',false,true,'성금요일: 저녁·미국 장중·토요일 마감 후 예약 없음'],
+    ['2027-03-26T16:40:40','2027-03-29T10:15',false,true,'성금요일 뒤 주말까지 이어서 뺌'],
+    ['2027-03-26T15:00:40','2027-03-27T12:00',true,true,'성금요일: 쉬는 시간 직전 15:15·16:40이 모두 빠지면 지연'],
+    ['2027-03-26T15:15:40','2027-03-29T10:15',false,true,'성금요일: 16:40 하나만 빠지고 주말까지'],
+    ['2026-12-17T22:40:40','2026-12-19T03:20',true,true,'휴장이 아닌 주(목요일 밤~토요일 새벽)는 그대로'],
+  ];
+  for(const [run,now,withSkips,without,label] of cases){
+    assert.equal(late(run,now),withSkips,label);
+    assert.equal(late(run,now,'none'),without,'목록 없음: '+label);
+  }
+  for(const bad of [null,'2026-12-25',[],{KR:collectionSkips.KR},{KR:collectionSkips.KR,US:collectionSkips.US,X:[]},
+    {KR:['2026-12-32'],US:[]},{KR:[],US:['2026-02-30']},{KR:['2026-12-25T00:00'],US:[]},{KR:[20261225],US:[]},{KR:Array(49).fill('2026-12-25'),US:[]}]){
+    assert.equal(context.priceCollectionSkips(bad),null,JSON.stringify(bad));
+    assert.equal(late('2026-12-25T06:40:40','2026-12-25T15:00',bad),true,'틀린 목록은 쓰지 않음: '+JSON.stringify(bad));
+  }
+  assert.deepEqual(JSON.parse(JSON.stringify(context.priceCollectionSkips(collectionSkips))),collectionSkips);
+  assert.equal(late('2026-12-25T06:40:40','2026-12-26T12:00',collectionSkips,{stocks:{...stocks,'BTC-USD':{kind:'코인',close:1}}}),true,'비트코인을 받는 동안에는 빼지 않음');
+});
+
 test('정기 수집 완료 시각: 휴장에 시세 파일이 그대로여도 실제 예약을 마쳤다면 지연이 아니다',()=>{
   const context=vm.createContext({});vm.runInContext(source,context);
   const stocks={'360750':{kind:'국내',close:1},SPY:{kind:'해외',close:1}};

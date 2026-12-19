@@ -659,8 +659,8 @@ async function fetchPlannerPrices(cfg,force,same,expected,allowed){
       read=cfg.read=futuresPriceReadStamp(futuresPriceReadOf(priceData));return start();
     };
     const assetCovered=!assets||assets.prices?.repo===cfg.repo&&assets.prices.etag===etag&&
-      Object.hasOwn(assets.prices,"scheduledCollectionAt")&&Array.isArray(assets.prices.usdCalendarDisputedDays)&&Object.hasOwn(assets.prices,"usdCalendarEvidenceAt");
-    const conditional=!force&&etag&&plannerPricesForRecords(cfg.repo)&&priceData.format===PRICE_FORMAT&&Object.hasOwn(priceData,"scheduledCollectionAt")&&Object.hasOwn(priceData,"usdFuturesCalendar")&&Object.hasOwn(priceData,"usdFuturesSettlements")&&Object.hasOwn(priceData,"futuresPnlCollectedAt")&&Array.isArray(priceData.usdCalendarDisputedDays)&&Object.hasOwn(priceData,"usdCalendarEvidenceAt")&&chartCovered()&&assetCovered&&(typeof splitAuto!=="object"||splitAuto.cached(plannerActionsCache,cfg.repo,etag)!==null);
+      Object.hasOwn(assets.prices,"scheduledCollectionAt")&&Object.hasOwn(assets.prices,"collectionSkips")&&Array.isArray(assets.prices.usdCalendarDisputedDays)&&Object.hasOwn(assets.prices,"usdCalendarEvidenceAt");
+    const conditional=!force&&etag&&plannerPricesForRecords(cfg.repo)&&priceData.format===PRICE_FORMAT&&Object.hasOwn(priceData,"scheduledCollectionAt")&&Object.hasOwn(priceData,"collectionSkips")&&Object.hasOwn(priceData,"usdFuturesCalendar")&&Object.hasOwn(priceData,"usdFuturesSettlements")&&Object.hasOwn(priceData,"futuresPnlCollectedAt")&&Array.isArray(priceData.usdCalendarDisputedDays)&&Object.hasOwn(priceData,"usdCalendarEvidenceAt")&&chartCovered()&&assetCovered&&(typeof splitAuto!=="object"||splitAuto.cached(plannerActionsCache,cfg.repo,etag)!==null);
     const path=`/repos/${cfg.repo}/contents/${PRICE_FILE}`,headers={Accept:"application/vnd.github.raw+json"};
     let requestTag=conditional?etag:"";
     let response=await gh(path,{headers:requestTag?{...headers,"If-None-Match":requestTag}:headers},expected,dispatch);
@@ -723,9 +723,9 @@ function acceptPlannerPrices(cfg,doc,etag,chartDiskAtRequest=plannerChartDisk,re
   const sameCalendar=priceData?.marginCalendarRepo===cfg.repo?priceData:null,slim=keepNewerFx(slimPrices(doc),sameCalendar),
     calendar=futuresCalendarSnapshot(doc.usdFuturesCalendar,sameCalendar?.usdFuturesCalendar,doc.updatedAt,doc.usdCalendarDisputedDays,
       assets?.latestPriceFile?.(cfg),sameCalendar),
-    next={...(typeof goldEstimate==="object"?goldEstimate.attach(slim,doc):slim),...calendar,scheduledCollectionAt:priceScheduleForCache(doc,manual?sameCalendar:null,manual?assets?.latestPriceFile?.(cfg):null),
+    next={...(typeof goldEstimate==="object"?goldEstimate.attach(slim,doc):slim),...calendar,scheduledCollectionAt:priceScheduleForCache(doc,manual?sameCalendar:null,manual?assets?.latestPriceFile?.(cfg):null),collectionSkips:priceCollectionSkips(doc.collectionSkips),
       futuresPnlCollectedAt:typeof futuresPnlProofStamp==="function"?futuresPnlProofStamp(doc.updatedAt):null,
-      usdFuturesSettlements:typeof futuresPnlSettlements==="function"?futuresPnlSettlements(doc.usdFuturesSettlements):{},marginCalendarRepo:cfg.repo,futuresRead:applied,futuresPoll:observed,etag},plain=d=>JSON.stringify({...d,etag:"",futuresRead:undefined,futuresPoll:undefined,scheduledCollectionAt:undefined}),changed=!priceData||plain(priceData)!==plain(next);
+      usdFuturesSettlements:typeof futuresPnlSettlements==="function"?futuresPnlSettlements(doc.usdFuturesSettlements):{},marginCalendarRepo:cfg.repo,futuresRead:applied,futuresPoll:observed,etag},plain=d=>JSON.stringify({...d,etag:"",futuresRead:undefined,futuresPoll:undefined,scheduledCollectionAt:undefined,collectionSkips:undefined}),changed=!priceData||plain(priceData)!==plain(next);
   const before=JSON.stringify(plannerCorporateActions());
   const tickers=plannerChartTickers(),charts=tickers.length?purchaseChartData.extract(doc,cfg.repo,etag,tickers):null;
   const previous=plannerCharts?.repo===cfg.repo?plannerCharts?.entries:null;

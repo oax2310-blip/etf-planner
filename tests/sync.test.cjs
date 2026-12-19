@@ -112,7 +112,7 @@ function harness({local = empty(), remote = null, base = '', hadStoredState = tr
     }
   });
   if(allocation)context.assetStore={doc:{allocation},prices:JSON.parse(items.get('test-asset-etag')||'null'),acceptPrices(cfg,doc,etag){
-    this.prices=doc?{repo:cfg.repo,etag,scheduledCollectionAt:context.priceScheduleStamp(doc.scheduledCollectionAt),usdCalendarDisputedDays:doc.usdCalendarDisputedDays??[],usdCalendarEvidenceAt:{}}:null;items.set('test-asset-etag',JSON.stringify(this.prices));
+    this.prices=doc?{repo:cfg.repo,etag,scheduledCollectionAt:context.priceScheduleStamp(doc.scheduledCollectionAt),collectionSkips:context.priceCollectionSkips(doc.collectionSkips),usdCalendarDisputedDays:doc.usdCalendarDisputedDays??[],usdCalendarEvidenceAt:{}}:null;items.set('test-asset-etag',JSON.stringify(this.prices));
   }};
   if(fetcher){const request=context.fetch;context.fetch=(url,options)=>fetcher(url,options,request);}
   if(includeHistory)for(const name of ['alert-history-store.js','alert-history.js'])vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../js',name),'utf8'),context);
@@ -4583,6 +4583,31 @@ test('플래너 원본 시세를 받아 휴장 예약을 캐시하고 시세 시
   assert.match(h.elements.get('priceStatus').textContent,/주말 비트코인 수집 예약/);
 });
 
+test('플래너 원본 시세의 휴장 목록으로 NAS가 건너뛴 휴장 시간을 수집 지연에서 뺀다',()=>{
+  // 2026-12-25(금) 국내·미국 모두 휴장: 목요일 미국 장(12-24)의 06:40 마감 후 예약 뒤 월요일 09:30까지 NAS 요청이 없다.
+  const at=Date.parse('2026-12-26T12:00:00+09:00'),collectionSkips={KR:['2026-12-25','2026-12-31'],US:['2026-12-25','2027-01-01']};
+  const h=harness({connect:false});
+  h.context.Date=class extends Date{constructor(...a){super(...(a.length?a:[at]));}static now(){return at;}};
+  const stamp='2026-12-24T21:40:40Z';
+  h.context.raw={updatedAt:stamp,scheduledCollectionAt:stamp,stocks:{'360750':{kind:'국내',close:1},SPY:{kind:'해외',close:1}},futures:{}};
+  vm.runInContext(`sync.repo='me/fake-data';sync.token='fake-token';acceptPlannerPrices({repo:sync.repo},raw,"old")`,h.context);
+  const status=h.elements.get('priceRefreshStatus'),stored=()=>vm.runInContext('JSON.parse(localStorage.getItem(PRICE_KEY)).collectionSkips',h.context);
+  assert.equal(status.className,'late','휴장 목록이 없는 옛 원본은 금요일 낮부터 지연');
+  assert.equal(stored(),null);
+  h.context.raw.collectionSkips=collectionSkips;
+  vm.runInContext(`acceptPlannerPrices({repo:sync.repo},raw,"holiday")`,h.context);
+  assert.equal(status.className,'','휴장으로 비는 시간은 지연이 아님');
+  assert.deepEqual(stored(),collectionSkips);
+  for(const bad of [{KR:['2026-12-25']},{KR:['2026-02-30'],US:[]},{KR:'2026-12-25',US:[]},{KR:[],US:[],X:[]}]){
+    h.context.raw.collectionSkips=bad;
+    vm.runInContext(`acceptPlannerPrices({repo:sync.repo},raw,"bad")`,h.context);
+    assert.equal(status.className,'late',JSON.stringify(bad));assert.equal(stored(),null);
+  }
+  h.context.raw.collectionSkips=collectionSkips;h.context.raw.stocks['BTC-USD']={kind:'코인',close:1};
+  vm.runInContext(`acceptPlannerPrices({repo:sync.repo},raw,"btc")`,h.context);
+  assert.equal(status.className,'late','비트코인을 받는 동안에는 휴장 시간을 빼지 않음');
+});
+
 test('플래너 수동 응답의 완료 시각이 기기 시계보다 미래면 기기 캐시의 지난 완료 시각을 쓴다',()=>{
   const at=Date.parse('2026-12-22T20:00:00+09:00'),past='2026-12-22T10:40:40+00:00',future='2026-12-22T11:10:40+00:00';
   const h=harness({connect:false});
@@ -4611,6 +4636,25 @@ test('같은 ETag에서도 정기 완료 필드가 없는 옛 기기 캐시는 �
     await run(code);
     assert.equal(h.server.priceAsks.at(-1),null,route+' reads old '+cache);
     assert.equal(JSON.parse(h.items.get(key)).scheduledCollectionAt,stamp);
+    await run(code);
+    assert.equal(h.server.priceAsks.at(-1),'"p1"','다음 조회는 다시 조건부');
+  }
+});
+
+test('같은 ETag에서도 휴장 목록 필드가 없는 옛 기기 캐시는 원본을 한 번 다시 읽는다',async()=>{
+  for(const [route,cache] of [['planner','planner'],['planner','assets'],['assets','assets']]){
+    const {h,run,raw}=await sharedChartPrices();
+    const collectionSkips={KR:['2026-12-25'],US:['2026-12-25']};
+    h.server.prices={etag:'"p1"',text:JSON.stringify({...raw,collectionSkips})};
+    const code=route==='planner'?'readPrices()':'assetStore.sync()';
+    const key=cache==='planner'?plannerPricesKey:sharedPricesKey;
+    const previous=JSON.parse(h.items.get(key));delete previous.collectionSkips;
+    h.items.set(key,JSON.stringify(previous));
+    if(cache==='planner')run('delete priceData.collectionSkips');
+    else h.fire('storage',{key:sharedPricesKey});
+    await run(code);
+    assert.equal(h.server.priceAsks.at(-1),null,route+' reads old '+cache);
+    assert.deepEqual(JSON.parse(h.items.get(key)).collectionSkips,collectionSkips);
     await run(code);
     assert.equal(h.server.priceAsks.at(-1),'"p1"','다음 조회는 다시 조건부');
   }
