@@ -2278,7 +2278,7 @@ function renderPurchases(replay){
     });
     return source.finish(allocLink.reprice(key,trade,commit,source.options));
   }
-  if(typeof bindPurchaseAvgDropButtons==="function")bindPurchaseAvgDropButtons(el("buysView"),()=>redrawIdle());
+  if(typeof bindPurchaseAvgDropButtons==="function")bindPurchaseAvgDropButtons(el("buysView"),redrawIdle,bindPurchaseAccountAction);
   all("[data-purchase-alert-all]").forEach(button=>bindPurchaseAccountAction(button,()=>{
     const item=selected&&button.dataset.purchaseAlertAll===String(selected.it.id??"")?findItemByRef(selected.it)?.it:uniqueItem(button.dataset.purchaseAlertAll)?.it;
     if(!item?.buyPlan)return;

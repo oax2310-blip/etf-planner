@@ -371,12 +371,22 @@ function purchaseAvgDropObservation(alloc,it,prices,fresh=()=>true){
   if(!rows||!kind)return {state:"invalid"};
   const held=rows.filter(row=>plus(row.shares)||finite(row.shares)===null&&plus(row.amount));
   if(!held.length)return {state:"closed"};
-  if(!purchaseAvgDropComplete(alloc,it,prices))return {state:"incomplete"};
+  const complete=purchaseAvgDropComplete(alloc,it,prices);
   const holdings=held.map(row=>({row,code:linkTicker(assetTradeTicker(row)),shares:plus(row.shares),average:plus(row.averagePrice)}));
-  const plan=it.buyPlan, planBasis=plan.lines?[plan.lines.startLine,plan.lines.names,plan.lines.end,Object.keys(purchaseBuys(plan)).sort()]:plan.stages?.map(stage=>stage.id??null);
+  const plan=it.buyPlan, planBasis=plan.lines?[plan.lines.startLine,plan.lines.names,plan.lines.end,plan.lines.budget,
+    Object.entries(purchaseBuys(plan)).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([key,b])=>
+      [key,b.price,b.actual,b.shares,b.plannedShares,b.execPrice,b.tradePrice,b.tradeTargetId])]:plan.stages?.map(stage=>stage.id??null);
   const basis=JSON.stringify([ticker,plan.currency??null,planBasis,holdings.map(({row,code,shares,average})=>
     [row.id,code,shares,average,row.averageCurrency??null]).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0)]);
-  const wait={state:"waiting",basis};
+  const wait={state:"waiting",basis,ticker};
+  if(!complete){
+    // 시세만 빠진 완료 기록은 기존 발송 대상을 보류한다. 체결 취소·부분 체결은 대기 대상이 아니다.
+    const fills=Object.values(purchaseBuys(plan)),entry=assetQuote(prices,it.ticker);
+    if(plan.lines&&!plan.wait&&fills.length&&fills.every(b=>!b.execPending&&(!plus(b.plannedShares)||b.shares>=b.plannedShares))&&
+      (!entry||entry.stale||entry.error||plan.lines.startLine&&!plus(entry.ma?.[purchaseLineName(plan.lines.startLine)])||
+        !plus(plan.lines.end)&&!plus(entry.ma?.[purchaseLineNames(plan.lines).at(-1)])))return {...wait,completionHeld:true};
+    return {state:"incomplete"};
+  }
   if(holdings.some(h=>!h.shares||!h.average||!purchaseQuoteKind(h.code)))return wait;
   const base=holdings[0],single=holdings.every(h=>h.code===base.code&&h.row.averageCurrency===base.row.averageCurrency);
   const needsFx=holdings.some(h=>purchaseQuoteKind(h.code)!=="국내"&&(!single||h.row.averageCurrency==="KRW"&&h.code==="BTC-USD"));
@@ -397,7 +407,9 @@ function purchaseAvgDropObservation(alloc,it,prices,fresh=()=>true){
     if(!q||q.kind!==kind||q.stale||q.error||!fresh("stocks",quoteKey,q))return wait;
     current=q.close;currency=q.currency;
   }
-  const average=single?cost/qty:current/(value/cost),gap=single?current-average:value-cost;
+  // 곱셈·합산·나눗셈의 반올림 오차 안에 있는 동가는 수익 구간을 열지 않는다.
+  const equal=Math.abs(value-cost)<=Number.EPSILON*(holdings.length+2)*Math.max(value,cost);
+  const average=equal?current:single?cost/qty:current/(value/cost),gap=equal?0:single?current-average:value-cost;
   if(!Number.isFinite(average)||!Number.isFinite(gap))return wait;
   return {state:"ready",basis,ticker,quoteTicker:single?base.code:ticker,average,current,currency,gap,mixed:!single};
 }
@@ -408,7 +420,7 @@ function purchaseAvgDropControl(alloc,rowId,prices){
   if(!owner||!purchaseAvgDropIdentity(alloc,owner,prices))return null;
   const setting=purchaseAvgDropSetting(owner.buyPlan.avgDrop);
   const observation=purchaseAvgDropObservation(alloc,owner,prices);
-  const canEnable=observation.state==="ready"||observation.state==="waiting";
+  const canEnable=observation.state==="ready"||observation.state==="waiting"&&!observation.completionHeld;
   return canEnable||setting?.enabled?{owner,setting,observation,canEnable}:null;
 }
 // 저장 중 확인된 완료 취소·전량 매도는 OFF로 남긴다. 일시 시세 부족은 설정을 지우지 않는다.
@@ -422,7 +434,11 @@ function purchaseAvgDropRetire(before,after,prices,restore=false){
     const setting=purchaseAvgDropSetting(row.buyPlan.avgDrop);
     if(!previous?.enabled||setting&&!setting.enabled)continue;
     const state=purchaseAvgDropObservation(after,row,prices).state;
-    if(restore||state==="closed"||state==="incomplete"&&purchaseAvgDropComplete(before,prior,prices))
+    const canceled=prior.buyPlan.lines&&Object.keys(purchaseBuys(prior.buyPlan)).some(key=>{
+      const fill=purchaseBuys(row.buyPlan)[key];
+      return !fill||plus(fill.plannedShares)&&fill.shares<fill.plannedShares;
+    });
+    if(restore||state==="closed"||canceled||state==="incomplete"&&purchaseAvgDropComplete(before,prior,prices))
       row.buyPlan.avgDrop={...previous,enabled:false};
   }
 }

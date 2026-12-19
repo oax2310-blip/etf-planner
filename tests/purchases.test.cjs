@@ -8408,3 +8408,21 @@ test('기기 접기: 실제 자산 쓰기에 실패하면 대표 계좌의 접�
   assert.equal(keys['purchase.accounts.a'],true);
   assert.equal(keys['purchase.accounts.b'],undefined);
 });
+
+test("목표 비중을 고친 뒤 첫 평단알림 터치로 입력과 설정을 모두 저장한다",async()=>{
+  const r=setup({realStore:true,manual:true,interactiveFocus:true,seed:(_,it)=>{
+    it.averagePrice=10000;it.buyPlan.stages[0].done=true;
+  }});
+  r.ctx.crypto=require("node:crypto").webcrypto;
+  const input=r.input("[data-purchase-target]"),button=r.input("[data-purchase-avg-drop]");
+  input.value="25";r.ctx.document.activeElement=input;
+  input.blur=()=>{r.ctx.document.activeElement=null;input.onchange();};
+  let prevented=false;
+  button.onpointerdown({button:0,preventDefault(){prevented=true;}});
+  assert.equal(prevented,true);
+  await button.onclick();
+  const item=JSON.parse(r.storage.get("etf-planner-assets-v1")).allocation.groups[0].items[0];
+  assert.equal(item.target,25);
+  assert.equal(item.buyPlan.avgDrop.enabled,true);
+  assert.equal(r.input("[data-purchase-avg-drop]").getAttribute("aria-checked"),"true");
+});

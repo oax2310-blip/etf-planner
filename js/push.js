@@ -36,12 +36,15 @@ function pushAlertDestination(target){
       return {tab:kind,planId:record.id,planRecord:record};
     }
     if(kind==="buys"){
-      const avg=target.ruleId.match(/^avg-drop:([^:]+):[a-f0-9-]{36}$/);
+      const avg=target.ruleId.match(/^avg-drop:([^:]+):([a-f0-9-]{36})$/);
       if(avg){
         let id;
         try{id=decodeURIComponent(avg[1]);}catch{return null;}
         const allItems=(assetStore.doc.allocation?.groups||[]).flatMap(g=>g.items||[]);
-        const matches=buys.filter(it=>it.key===id);
+        // 계좌 삭제로 계획이 이동한 경우 같은 티커·세대가 하나일 때만 따라간다.
+        const matches=buys.filter(it=>it.value.buyPlan.avgDrop?.generation===avg[2]);
+        if(matches.length!==1||matches[0].key!==id&&allItems.some(it=>it.id===id))return null;
+        id=matches[0].key;
         if(matches.length!==1||!uniqueId(allItems,id))return null;
         return {tab:kind,itemId:id,buyRecord:matches[0].value};
       }

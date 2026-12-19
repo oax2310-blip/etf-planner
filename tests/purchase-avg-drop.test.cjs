@@ -70,3 +70,35 @@ test("수집기와 공유하는 합성 원본·관측 fixture의 가격과 부�
   for(const key of ["ticker","quoteTicker","currency","gap","state"])assert.equal(result[key],fixture.expected[key]);
   assert.ok(Math.abs(result.average-fixture.expected.average)<1e-12);
 });
+
+test("3주 소수 평단과 혼합 손익 상쇄는 수익이 아니다",()=>{
+  const {it,alloc,adjust,prices,purchaseAvgDropObservation:read}=setup();
+  it.shares=3;it.averagePrice=100.09;
+  prices.stocks.SPY.close=100.09;
+  assert.equal(read(alloc,it,prices).gap,0);
+  prices.stocks.SPY.close=100.10;
+  assert.ok(read(alloc,it,prices).gap>0);
+  adjust.averagePrice=180.03;alloc.groups[0].items.push(adjust);
+  assert.equal(read(alloc,it,prices).gap,0);
+  prices.stocks.SPY.close=100.11;
+  assert.ok(read(alloc,it,prices).gap>0);
+});
+
+test("옛 알림 해시는 실제 계좌 이전 뒤 같은 세대 하나만 선택한다",()=>{
+  const {alloc,it,settings}=setup(),items=alloc.groups[0].items;
+  const linked={id:"other",ticker:"SPY",shares:1,averagePrice:100};
+  items.push(linked);it.shares=0;
+  const ctx={assetStore:{doc:{allocation:alloc}},state:{plans:[]},rebuyItems:()=>[],URLSearchParams};
+  const api=vm.runInNewContext(base+"\n"+["alloc-link","alert-target","push"].map(x=>fs.readFileSync("js/"+x+".js","utf8")).join("\n;")+
+    "\n;({allocLink,pushAlertDestination,pushAlertHash,pushAlertTargetFromHash})",ctx);
+  const hash=api.pushAlertHash({ticker:"SPY",ruleId:"avg-drop:owner:"+settings.generation,line:"평단 도달"});
+  const find=()=>api.pushAlertDestination(api.pushAlertTargetFromHash(hash));
+  assert.equal(find().buyRecord,it);
+  assert.equal(api.allocLink.keepBuyPlans(alloc,new Set([it])).moved[0].to,linked);
+  items.shift();
+  assert.equal(find().buyRecord,linked);
+  items.push({...linked,id:"duplicate"});
+  assert.equal(find(),null);
+  items.pop();linked.buyPlan.avgDrop={...settings,generation:"2".repeat(36)};
+  assert.equal(find(),null);
+});

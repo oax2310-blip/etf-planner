@@ -947,7 +947,9 @@ function absorbLocal(){
   if(!incoming||peerPlanner===lastPlannerRaw&&JSON.stringify(incoming)===JSON.stringify(lastLocal)){lastRaw=raw;return false;}
   const merged=mergeLocalAssets(doc,incoming,null,peerPlanner);
   if(!merged)return false;
-  keepMerged(merged);doc=JSON.parse(JSON.stringify(merged.doc));
+  keepMerged(merged);
+  // 플래너만 저장된 경우에도 병합 검사는 거치되, 값이 같은 자산 행의 입력 참조는 유지한다.
+  if(raw!==lastRaw||peerPlanner===lastPlannerRaw||JSON.stringify(doc)!==JSON.stringify(merged.doc))doc=JSON.parse(JSON.stringify(merged.doc));
   if(JSON.stringify(doc)!==JSON.stringify(incoming)){
     if(!linkedStorage)writeLocal();
     else{
@@ -1000,12 +1002,13 @@ return {get doc(){return doc;},get localSaveFailed(){return localSaveFailed;},ge
 
 
 // 양쪽 화면은 같은 설정·계산을 읽고 같은 기기 저장 경로로만 바꾼다.
+const escapeAvgDrop=v=>String(v??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
 function purchaseAvgDropButton(allocation,rowId,prices,averageLabel=false){
   const control=purchaseAvgDropControl(allocation,rowId,prices);
   if(!control)return "";
   const on=control.setting?.enabled===true;
   const hint=purchaseAvgDropHint(control);
-  return `<button class="${averageLabel?"asset-avg-alert-label":"purchase-avg-drop-switch"}" type="button" role="switch" aria-label="${averageLabel?"평균매수가 평단알림":"평단알림"}" aria-checked="${on}" title="${escA(hint)}" aria-description="${escA(hint)}" data-purchase-avg-drop="${encodeURIComponent(rowId)}">${averageLabel?"평균매수가":"평단알림"}</button>`;
+  return `<button class="${averageLabel?"asset-avg-alert-label":"purchase-avg-drop-switch"}" type="button" role="switch" aria-label="${averageLabel?"평균매수가 평단알림":"평단알림"}" aria-checked="${on}" title="${escapeAvgDrop(hint)}" aria-description="${escapeAvgDrop(hint)}" data-purchase-avg-drop="${encodeURIComponent(rowId)}">${averageLabel?"평균매수가":"평단알림"}</button>`;
 }
 // 소분류 토글은 일괄 변경이 아니라, 그 소분류의 보유 전체와 정확히 일치하는 한 계획의 별칭이다.
 function purchaseAvgDropSection(allocation,groupId,section,prices){
@@ -1026,10 +1029,10 @@ function purchaseAvgDropSection(allocation,groupId,section,prices){
 function purchaseAvgDropSectionButton(allocation,groupId,section,prices){
   const selection=purchaseAvgDropSection(allocation,groupId,section,prices);
   if(!selection)return "";
-  const label=escA(`${section} 연결 계좌 합산 평단알림`);
-  const hint=escA(purchaseAvgDropHint(selection.control));
+  const label=escapeAvgDrop(`${section} 연결 계좌 합산 평단알림`);
+  const hint=escapeAvgDrop(purchaseAvgDropHint(selection.control));
   return `<button class="purchase-avg-drop-switch section-avg-alert" type="button" role="switch" aria-checked="${selection.on}" aria-label="${label}" title="${hint}" aria-description="${hint}"
-    data-avg-alert-group="${escA(groupId)}" data-avg-alert-section="${escA(section)}" data-avg-alert-stamp="${escA(selection.stamp)}"></button>`;
+    data-avg-alert-group="${escapeAvgDrop(groupId)}" data-avg-alert-section="${escapeAvgDrop(section)}" data-avg-alert-stamp="${escapeAvgDrop(selection.stamp)}"></button>`;
 }
 function purchaseAvgDropStatusLabel(state){
   return {armed:"하향 도달 감시 중",below:"수익 구간 대기",waiting:"시세·보유 확인 대기",triggered:"도달 · 발송 확인 중",sent:"발송됨 · 다시 켜야 재설정"}[state]||"서버 확인 전";
@@ -1042,22 +1045,29 @@ function purchaseAvgDropHint(control){
   const status=setting?.enabled?purchaseAvgDropStatusLabel(assetStore.purchaseAvgDropServerStatus?.(owner.id,setting.generation)):"꺼짐";
   return [basis,money,status].filter(Boolean).join(" · ");
 }
+// 다른 탭이 저장해도 입력 중인 칸은 다시 그리지 않는다. 스위치 표시만 최신 기록에 맞춘다.
+assetStore.subscribe(type=>{
+  if(type==="change"&&typeof document==="object"&&/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName))
+    updatePurchaseAvgDropLabels();
+});
 function updatePurchaseAvgDropLabels(){
   document.querySelectorAll("[data-avg-alert-group]").forEach(button=>{
     const {avgAlertGroup,avgAlertSection}=button.dataset;
     const group=purchaseAvgDropSection(assetStore.doc.allocation,avgAlertGroup,avgAlertSection,assetStore.prices);
     const hint=purchaseAvgDropHint(group?.control);
+    button.setAttribute("aria-checked",String(group?.on===true));
     button.title=hint;
     button.setAttribute("aria-description",hint);
   });
   document.querySelectorAll("[data-purchase-avg-drop]").forEach(button=>{
     const rowId=decodeURIComponent(button.dataset.purchaseAvgDrop),control=purchaseAvgDropControl(assetStore.doc.allocation,rowId,assetStore.prices);
     const hint=purchaseAvgDropHint(control);
+    button.setAttribute("aria-checked",String(control?.setting?.enabled===true));
     button.title=hint;
     button.setAttribute("aria-description",hint);
   });
 }
-function bindPurchaseAvgDropButtons(view,redraw){
+function bindPurchaseAvgDropButtons(view,redraw,bindAction){
   view?.querySelectorAll?.("[data-avg-alert-group]").forEach(button=>button.onclick=async()=>{
     if(button.disabled)return;
     const {avgAlertGroup,avgAlertSection,avgAlertStamp}=button.dataset;
@@ -1067,16 +1077,26 @@ function bindPurchaseAvgDropButtons(view,redraw){
       if(!ok)alert("평단 도달 알림을 저장하지 못했습니다. 최신 기록과 기기 저장 상태를 확인해 주세요.");
     }finally{button.disabled=false;redraw();}
   });
-  view?.querySelectorAll?.("[data-purchase-avg-drop]").forEach(button=>button.onclick=async()=>{
-    if(button.disabled)return;
+  view?.querySelectorAll?.("[data-purchase-avg-drop]").forEach(button=>{
     const rowId=decodeURIComponent(button.dataset.purchaseAvgDrop);
-    const old=purchaseAvgDropControl(assetStore.doc.allocation,rowId,assetStore.prices);
-    const on=button.getAttribute("aria-checked")==="true";
-    if(!old||on!==(old.setting?.enabled===true))return redraw();
-    button.disabled=true;
-    try{
-      const ok=await assetStore.setPurchaseAvgDrop(rowId,old.owner.id,old.setting?.generation,!on);
-      if(!ok)alert("평단 도달 알림을 저장하지 못했습니다. 최신 기록과 기기 저장 상태를 확인해 주세요.");
-    }finally{button.disabled=false;redraw();}
+    const read=()=>{
+      const control=purchaseAvgDropControl(assetStore.doc.allocation,rowId,assetStore.prices);
+      const on=button.getAttribute("aria-checked")==="true";
+      if(!control||on!==(control.setting?.enabled===true))return null;
+      return {owner:control.owner.id,generation:control.setting?.generation,on};
+    };
+    const toggle=async request=>{
+      if(button.disabled)return;
+      if(!request)return redraw();
+      button.disabled=true;
+      try{
+        const ok=await assetStore.setPurchaseAvgDrop(rowId,request.owner,request.generation,!request.on);
+        if(!ok)alert("평단 도달 알림을 저장하지 못했습니다. 최신 기록과 기기 저장 상태를 확인해 주세요.");
+        return ok;
+      }finally{button.disabled=false;redraw();}
+    };
+    // 플래너 입력 저장이 카드를 다시 그려도 누른 시점의 소유자와 세대로만 실행한다.
+    if(bindAction)bindAction(button,toggle,{read});
+    else button.onclick=()=>toggle(read());
   });
 }
