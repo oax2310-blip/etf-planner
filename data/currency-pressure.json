@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-18T01:33:33.337Z",
+  "generatedAt": "2026-12-20T07:02:55.621Z",
   "series": {
     "usGdp": {
       "code": "GDPC1",
@@ -248,11 +248,11 @@
           "firstSeenAt": "2026-10-30T02:01:20.653Z"
         }
       ],
-      "sourceUpdatedAt": null,
+      "sourceUpdatedAt": "2026-11-25 07:57:22-06",
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-18T01:33:33.337Z",
-      "lastAttemptAt": "2026-12-18T01:33:33.337Z",
+      "fetchedAt": "2026-12-20T07:02:55.621Z",
+      "lastAttemptAt": "2026-12-20T07:02:55.621Z",
       "revisedPeriods": [],
       "lastRevisionAt": "2026-11-26T04:12:21.742Z"
     },
@@ -978,11 +978,11 @@
           "firstSeenAt": "2026-11-25T04:56:14.662Z"
         }
       ],
-      "sourceUpdatedAt": null,
+      "sourceUpdatedAt": "2026-11-24 12:02:08-06",
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-18T01:33:33.337Z",
-      "lastAttemptAt": "2026-12-18T01:33:33.337Z",
+      "fetchedAt": "2026-12-20T07:02:55.621Z",
+      "lastAttemptAt": "2026-12-20T07:02:55.621Z",
       "revisedPeriods": [],
       "lastRevisionAt": "2026-11-25T04:56:14.662Z"
     },
@@ -1713,11 +1713,11 @@
           "firstSeenAt": "2026-12-02T17:37:06.803Z"
         }
       ],
-      "sourceUpdatedAt": null,
+      "sourceUpdatedAt": "2026-12-01 15:16:39-06",
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-18T01:33:33.337Z",
-      "lastAttemptAt": "2026-12-18T01:33:33.337Z",
+      "fetchedAt": "2026-12-20T07:02:55.621Z",
+      "lastAttemptAt": "2026-12-20T07:02:55.621Z",
       "revisedPeriods": [],
       "lastRevisionAt": null
     },
@@ -2448,11 +2448,11 @@
           "firstSeenAt": "2026-12-02T17:37:06.803Z"
         }
       ],
-      "sourceUpdatedAt": null,
+      "sourceUpdatedAt": "2026-12-01 15:16:55-06",
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-18T01:33:33.337Z",
-      "lastAttemptAt": "2026-12-18T01:33:33.337Z",
+      "fetchedAt": "2026-12-20T07:02:55.621Z",
+      "lastAttemptAt": "2026-12-20T07:02:55.621Z",
       "revisedPeriods": [],
       "lastRevisionAt": null
     },
@@ -3188,8 +3188,8 @@
       "sourceUpdatedAt": null,
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-18T01:33:33.337Z",
-      "lastAttemptAt": "2026-12-18T01:33:33.337Z",
+      "fetchedAt": "2026-12-20T07:02:55.621Z",
+      "lastAttemptAt": "2026-12-20T07:02:55.621Z",
       "revisedPeriods": [],
       "lastRevisionAt": "2026-12-15T16:04:26.543Z"
     },
@@ -3929,8 +3929,8 @@
       "sourceUpdatedAt": null,
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-18T01:33:33.337Z",
-      "lastAttemptAt": "2026-12-18T01:33:33.337Z",
+      "fetchedAt": "2026-12-20T07:02:55.621Z",
+      "lastAttemptAt": "2026-12-20T07:02:55.621Z",
       "revisedPeriods": [],
       "lastRevisionAt": null
     },
@@ -4189,8 +4189,8 @@
       "sourceUpdatedAt": null,
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-18T01:33:33.337Z",
-      "lastAttemptAt": "2026-12-18T01:33:33.337Z",
+      "fetchedAt": "2026-12-20T07:02:55.621Z",
+      "lastAttemptAt": "2026-12-20T07:02:55.621Z",
       "revisedPeriods": [],
       "lastRevisionAt": "2026-12-09T06:50:23.103Z"
     }
