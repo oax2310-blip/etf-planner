@@ -1,7 +1,6 @@
 // 가짜 상태와 DOM만 사용한다. 투자 입력·원천 네트워크·실제 알림은 사용하지 않는다.
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const source=fs.readFileSync(path.join(__dirname,'../js/gold-estimate.js'),'utf8');
-const plain=v=>JSON.parse(JSON.stringify(v));
 const at='2026-11-06T10:12:00+09:00',later='2026-11-06T10:42:00+09:00',ACK='etf-planner-gold-estimate-ack';
 const item={ticker:'GLDM',section:'금(골드)'},allocation={groups:[{items:[item]}]};
 const state=(extra={})=>({at,ran:true,computed:0,holds:{current:1},streak:3,since:at,last:{code:'current',at},...extra});

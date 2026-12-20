@@ -29,7 +29,7 @@
 .sale-track .buy-track-cells.dense{gap:1px}.sale-track .buy-track-cells.tight{gap:0}.sale-track .buy-track-cells.tight i{border-radius:0}
 .sale-track .buy-track-end small+small{color:var(--text-3)}.sale-track .buy-track-legend .sold::before{background:transparent;box-shadow:inset 0 0 0 1px var(--text-3)}
 .sale-track .metric-edit{display:inline-flex;align-items:baseline;cursor:text}.sale-track .buy-track-end .metric-edit svg{width:12px;height:12px;margin-left:5px}.sale-track .fx-edit{gap:.3em}.sale-track .fx-edit svg{width:12px;height:12px;margin-left:1px}
-.sale-track-sub,.buy-track-sub{margin:6px 0 0;font-size:12px;color:var(--text-2);text-align:center;word-break:keep-all;overflow-wrap:anywhere}.buy-track-sub b{color:var(--text);font-weight:600}
+.sale-track-sub{margin:6px 0 0;font-size:12px;color:var(--text-2);text-align:center;word-break:keep-all;overflow-wrap:anywhere}
 .buy-track-legend{display:flex;flex-wrap:wrap;align-items:center;gap:5px 10px;margin-top:11px;padding-top:10px;border-top:1px solid var(--line);font-size:12px;color:var(--text-2)}
 .buy-track-legend span{display:inline-flex;align-items:center;gap:5px}.buy-track-legend span::before{content:"";width:8px;height:8px;border-radius:2px;background:var(--warn)}.buy-track-legend .next::before{background:var(--accent)}.buy-track-legend b{color:var(--text);font-weight:700}
 .buy-track-legend em{margin-left:2px;padding:0 6px;border-radius:99px;background:var(--surface-2);color:var(--text);font-size:11px;font-style:normal;font-weight:700;line-height:18px}.buy-track-legend em.up{background:var(--danger-soft);color:var(--danger)}.buy-track-legend em.down{background:var(--accent-soft);color:var(--accent)}
@@ -42,7 +42,7 @@
 .buy-wait-track.next::before{background:var(--surface);box-shadow:0 0 0 2px var(--accent)}.buy-wait-track.crossed::after{background:var(--surface);box-shadow:0 0 0 2px var(--warn)}
 .buy-wait-track.next::after,.buy-wait-track.crossed::before{background:var(--text);box-shadow:0 0 0 1.5px var(--text)}
 .buy-wait .buy-track-count.next b{color:var(--accent)}.buy-wait .buy-track-count.due b{color:var(--warn)}
-.buy-wait-alert{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;margin-top:11px;padding-top:10px;border-top:1px solid var(--line);font-size:12px;color:var(--text-2)}.buy-wait-alert .trade-alert-toggle{margin:-4px 0}
+.buy-wait-alert{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;margin-top:11px;padding-top:10px;border-top:1px solid var(--line);font-size:12px;color:var(--text-2)}
 .purchase-progress{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:10px;font-size:12px;color:var(--text-2);font-variant-numeric:tabular-nums}.purchase-status{padding:3px 8px;border-radius:99px;background:var(--accent-soft);color:var(--accent);font-weight:600}.purchase-status.done{background:var(--done-row);color:var(--good)}
 .purchase-row.done{background:var(--done-row)}.purchase-row.done .price,.purchase-row.done .purchase-qty{color:var(--text-3)}.purchase-row .stage-price .price{font-weight:600}
 /* 체결가: 달러선물의 같은 자리 점선 편집(.future-tap-price)을 기준가 아래 줄에 재사용한다. 달러 회차는 원화 환산 줄을 대신한다. */
@@ -59,14 +59,13 @@
 /* 비트코인 회차표(.btc): 매도·매수 수량(위)과 체결 칸(아래)을 한 칸에 쌓고 회차·기준가·알림·상태는 두 줄에 걸쳐 가운데. 칸 폭은 BTC 소수 8자리가 수량·입력칸 모두 한 줄에 들어가는 너비 */
 .purchase-table.btc :is(.purchase-table-head,.purchase-row){grid-template-columns:var(--round-column,max-content) minmax(0,1fr) 128px 56px 100px}.purchase-table.btc.no-alert :is(.purchase-table-head,.purchase-row){grid-template-columns:var(--round-column,max-content) minmax(0,1fr) 128px 100px}
 .purchase-table.btc .purchase-table-head>:nth-child(n+4){text-align:center}.purchase-table.btc .purchase-row{row-gap:3px}
-.purchase-table.btc .purchase-row>:is(.check,.stage-price,.purchase-alert,.status){grid-row:1/3}.purchase-table.btc .purchase-row>.check{grid-column:1}.purchase-table.btc .purchase-row>.stage-price{grid-column:2}.purchase-table.btc .purchase-row>.purchase-alert{grid-column:4}.purchase-table.btc .purchase-row>.status{grid-column:-2/-1}
+.purchase-table.btc .purchase-row>:is(.check,.stage-price,.status){grid-row:1/3}.purchase-table.btc .purchase-row>.check{grid-column:1}.purchase-table.btc .purchase-row>.stage-price{grid-column:2}.purchase-table.btc .purchase-row>.status{grid-column:-2/-1}
 .purchase-table.btc .purchase-row>.purchase-qty{grid-column:3;grid-row:1;align-self:end;font-size:13px;line-height:1.3;white-space:nowrap}.purchase-table.btc .purchase-row>.purchase-fill{grid-column:3;grid-row:2;align-self:start}
 .purchase-table.btc .purchase-fill input{width:86px;min-height:26px;padding:2px 5px;font-size:12px} /* 입력칸은 BTC 소수 8자리(12px 약 72px)만큼만 */
 .purchase-qty .qty-left{margin-right:4px;font-size:11px;font-weight:700;color:var(--warn)}
 .purchase-table.btc .purchase-row>.check{display:grid;grid-template-columns:auto minmax(0,1fr);align-content:center;row-gap:2px}.purchase-table.btc .purchase-row .purchase-round{display:contents}.purchase-table.btc .purchase-round small{grid-column:1/-1;white-space:nowrap} /* 회차 칸 아래 줄(부분 체결·도달)은 체크칸 밑부터 써서 한 줄에 */
 .purchase-fill{display:flex;justify-content:flex-end;min-width:0}.purchase-fill input{width:100%;min-width:0;min-height:34px;padding:5px 8px;border:1px solid var(--line-strong);border-radius:8px;background:var(--field);color:var(--text);font-weight:600;text-align:right;-moz-appearance:textfield;appearance:textfield}
 .purchase-fill input::-webkit-inner-spin-button,.purchase-fill input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}.purchase-row.partial .purchase-fill input{border-color:var(--warn-line);color:var(--warn)}.purchase-row.done .purchase-fill input{color:var(--good)}
-.purchase-alert{display:flex;justify-content:center;min-width:0}.purchase-alert .trade-alert-toggle{gap:0;padding:4px}.purchase-alert .trade-alert-toggle:not(.completed)>span{display:none}
 .purchase-sub{grid-column:2/-1;margin-top:-4px;font-size:11.5px;line-height:1.5;color:var(--text-3);font-variant-numeric:tabular-nums;word-break:keep-all;overflow-wrap:anywhere}
 /* 분할매도 회차표(plans.js planSaleRow)도 이 표를 쓴다. 한 회차를 여러 계좌로 나눈 통합 매도는 계좌마다 작은 줄: 계좌(굵게)·종목 이름은 기준가 칸, 계획 수량·체결 입력은 같은 열(subgrid). */
 /* 회차 취소는 안내 줄 안에서 실제 버튼 크기로 누를 영역을 확보한다. 계좌 입력 줄 위로 가상 영역을 겹치지 않는다. */
@@ -80,7 +79,6 @@
 .purchase-buy-target.many{align-items:flex-start}.purchase-buy-target.many>span{margin-top:1px}.sale-sellers{display:grid;flex:1;gap:6px;min-width:0;margin:0;padding:0;list-style:none}.sale-sellers li{display:grid;min-width:0}
 /* 분할매도 회차표의 이평선 위치 줄(plans.js planLineMark): 회차 사이 얇은 띠, 선 이름은 강조색·점선 표시. 완료 회차와 함께 접힌다. */
 .sale-line-mark{display:flex;flex-wrap:wrap;align-items:center;gap:2px 14px;min-height:30px;padding:5px 20px;border-bottom:1px solid var(--line);background:var(--completed-fold-bg);color:var(--text-2);font-size:12px;line-height:1.4;font-variant-numeric:tabular-nums}.sale-line-mark span{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}.sale-line-mark span::before{content:"";width:14px;border-top:1.5px dashed var(--accent)}.sale-line-mark b{font-weight:600;color:var(--accent)}.purchase-table.hide-completed .sale-line-mark.done:not(.last-done){display:none}
-.purchase-note{margin:0;padding:12px 16px;border-top:1px solid var(--line);font-size:12.5px;line-height:1.6;color:var(--text-2);white-space:pre-wrap;overflow-wrap:anywhere}
 .purchase-stage-rows{display:grid;gap:10px;margin-bottom:18px}.purchase-stage{display:grid;grid-template-columns:44px repeat(3,minmax(0,1fr)) auto;align-items:end;gap:8px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2)}.purchase-stage>b{grid-row:1;grid-column:1;align-self:center;font-size:13px}.purchase-stage>b small{display:block;font-size:10px;color:var(--good);font-weight:500}.purchase-stage label{display:grid;gap:4px;min-width:0;font-size:11.5px;color:var(--text-2)}.purchase-stage input{width:100%;min-width:0;min-height:36px;padding:6px 8px;border:1px solid var(--line-strong);border-radius:8px;background:var(--field);color:var(--text);font-size:13px}.purchase-stage input:focus,.purchase-fill input:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 /* 회차 칸: 윗줄 가격·수량·예정액·삭제, 아랫줄 예정일·조건. 체결은 카드의 누적 주수로 입력한다. */
 .purchase-stage>[data-purchase-remove]{grid-row:1;grid-column:5}.purchase-stage .date-field{grid-row:2;grid-column:2}.purchase-stage .condition-field{grid-row:2;grid-column:3/5}
@@ -88,7 +86,7 @@
 .purchase-head{padding:14px 16px 10px}.purchase-head .title-row{justify-content:space-between}.purchase-head p{margin:4px 0 0;font-size:13px;color:var(--text-2);font-variant-numeric:tabular-nums}
 .purchase-empty{display:grid;justify-items:center;gap:10px}.purchase-empty p{margin:0;max-width:52ch;font-size:13.5px;line-height:1.6;word-break:keep-all}
 .purchase-save-status{margin-bottom:10px}:is(#purchaseDialog,#planDialog,#rebuyDialog) .field-hint{font-size:11.5px;color:var(--text-3);line-height:1.5;word-break:keep-all}:is(#purchaseDialog,#planDialog,#rebuyDialog) [hidden]{display:none}
-.purchase-progress>.trade-alert-actions{margin-left:auto}.purchase-alert-off{flex-basis:100%;font-size:11.5px;color:var(--text-3)}.purchase-row.due{box-shadow:inset 3px 0 var(--warn);background:var(--warn-soft)}
+.purchase-row.due{box-shadow:inset 3px 0 var(--warn);background:var(--warn-soft)}
 /* 계획 창 매수대기 결과(purchases.js waitResult)의 '기준선 도달' 칩(PC·폰 공통) */
 .purchase-due{display:inline-block;margin-left:8px;padding:1px 7px;border:1px solid var(--warn-line);border-radius:99px;color:var(--warn);font-size:11px;font-weight:700;vertical-align:1px}
 /* 계획 창: 종목 검색 목록(고르면 한 줄로 접고 '변경' — item-search.js, 분할매도·재매수 창 공통), 가격 구간 회차 계산 */
@@ -104,10 +102,10 @@
 .purchase-ladder-result{display:grid;gap:4px;padding:12px 14px 0;font-size:13px;line-height:1.55;color:var(--text-2);font-variant-numeric:tabular-nums;word-break:keep-all;overflow-wrap:anywhere}.purchase-ladder-result p{margin:0}.purchase-ladder-result b{color:var(--text)}.purchase-ladder-result small{font-size:12px;color:var(--text-3)}.ladder-error{color:var(--warn);font-weight:600}
 .purchase-ladder-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0;padding:12px 14px 14px}section.purchase-ladder{padding-top:14px}
 .purchase-mode{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px;margin-top:16px;padding:3px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2)}.purchase-mode label{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:38px;padding:6px 8px;border-radius:8px;font-size:13px;font-weight:600;color:var(--text-2);cursor:pointer}.purchase-mode label:has(input:checked){background:var(--surface);color:var(--text);box-shadow:0 0 0 1px var(--line-strong)}.purchase-mode input{accent-color:var(--accent);margin:0}
-.purchase-wait-grid{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;padding:0 14px}.purchase-wait-grid .field{margin:0}.purchase-wait-notify{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text-2);white-space:nowrap}.purchase-wait-notify input{accent-color:var(--accent)}
+.purchase-wait-grid{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;padding:0 14px}.purchase-wait-grid .field{margin:0}
 .purchase-status.reached{background:var(--warn-soft);color:var(--warn)}
 .purchase-line-preview{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 12px;padding:10px 14px 0}.purchase-line-preview:empty{display:none}.purchase-line-preview span{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;min-height:30px;padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface);font-size:11.5px;line-height:1.5;color:var(--text-2);font-variant-numeric:tabular-nums;text-align:right;word-break:keep-all}.purchase-line-preview b{flex:none;font-weight:600;color:var(--text);text-align:left;white-space:nowrap}.purchase-line-preview .due{border-color:var(--warn-line);background:var(--warn-soft)}.purchase-line-preview .done{border-color:transparent;background:var(--done-row);color:var(--good)}
-.purchase-row.line>.check b{white-space:nowrap}.purchase-head p.purchase-wait{margin-top:6px;padding:6px 10px;border-radius:8px;background:var(--surface-2);font-size:12px;color:var(--text-3);word-break:keep-all}.purchase-currency{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-2)}.purchase-currency select{min-height:30px;padding:3px 6px;border:1px solid var(--line-strong);border-radius:7px;background:var(--field);color:var(--text)}.purchase-ladder-foot small{font-size:11.5px;line-height:1.5;color:var(--text-3);word-break:keep-all}
+.purchase-row.line>.check b{white-space:nowrap}.purchase-currency{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-2)}.purchase-currency select{min-height:30px;padding:3px 6px;border:1px solid var(--line-strong);border-radius:7px;background:var(--field);color:var(--text)}.purchase-ladder-foot small{font-size:11.5px;line-height:1.5;color:var(--text-3);word-break:keep-all}
 .purchase-row>.check input[type=checkbox]:disabled{cursor:default;opacity:.4}
 .purchase-tracking-info{padding:8px 10px;border:1px solid var(--accent-line);border-radius:8px;background:var(--accent-soft);font-size:12px;line-height:1.6;overflow-wrap:anywhere}.purchase-tracking-info b{color:var(--text)}
 .purchase-target-info{padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font-size:12px;line-height:1.6;overflow-wrap:anywhere}.purchase-target-info b{color:var(--text)}
@@ -122,7 +120,7 @@
   .purchase-table.no-alert :is(.purchase-table-head,.purchase-row){grid-template-columns:var(--round-column) minmax(0,1fr) 46px 58px}
   .purchase-table-head{padding:8px 12px;font-size:11.5px}.purchase-row{min-height:52px;padding:6px 12px}.sale-line-mark{padding:4px 12px;font-size:11.5px}.purchase-row .check{min-width:0;gap:8px}
   .purchase-row .stage-price{flex-direction:column;align-items:flex-start;gap:0;line-height:1.25}.purchase-row .stage-price .price{font-size:14px;overflow-wrap:anywhere}.purchase-row .stage-price .price.long{font-size:13px}.purchase-row .stage-price .price.xlong{font-size:12px}.purchase-row .stage-price .krw{font-size:11px}
-  .purchase-qty{font-size:14px}.purchase-fill input{min-height:32px;padding:4px 7px;font-size:14px}.purchase-alert .trade-alert-toggle.completed{padding:0;font-size:11px}
+  .purchase-qty{font-size:14px}.purchase-fill input{min-height:32px;padding:4px 7px;font-size:14px}
   .purchase-sub{margin-top:-2px;font-size:11px}.purchase-buy-target{padding:10px 14px}.buy-target-name b{white-space:normal}.completed-fold-bar{padding-right:14px;padding-left:14px}
   .purchase-buy-target .buy-target-info{font-size:11px}
   .purchase-stage{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.purchase-stage>b{grid-column:1/3}.purchase-stage>[data-purchase-remove]{grid-column:3;justify-self:end}.purchase-stage .date-field{grid-row:3;grid-column:1/-1}.purchase-stage .condition-field{grid-row:4;grid-column:1/-1}
@@ -333,7 +331,7 @@
 .bp-acc-tag{flex:none;padding:1px 5px;border-radius:5px;background:rgba(128,128,128,.14);color:var(--text-2);font-size:10px;font-weight:700}.bp-acc-row.lead .bp-acc-tag{background:color-mix(in srgb,var(--bp-blue) 16%,transparent);color:var(--bp-blue-2)}
 .bp-acc-l2{font-size:12px;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bp-acc-pl{flex:none;display:flex;flex-direction:column;align-items:flex-end;gap:2px;text-align:right}.bp-acc-pl b{font-size:13.5px;font-weight:800;letter-spacing:-.02em}.bp-acc-pl small{font-size:11.5px;font-weight:600}
-.bp-sep{color:var(--text-3)}.bp-muted{color:var(--text-3)}
+.bp-muted{color:var(--text-3)}
 .bp-acc-ctrl{flex:none;display:flex;gap:4px}
 .bp .bp-acc-move,.bp .bp-acc-del{min-width:28px;min-height:28px;padding:0 6px;border-radius:8px;font-size:12px;font-weight:700}.bp .bp-acc-move:disabled{opacity:.3}.bp .bp-acc-del{color:var(--danger)}
 .bp-acc-actions{display:flex;align-items:center;gap:6px;padding-top:2px}.bp-acc-actions .accent{margin-left:auto;color:var(--bp-blue-2)}
@@ -540,7 +538,6 @@
 #purchaseTable .purchase-fill input{
   min-height:26px;padding:2px;border:0;border-bottom:1px solid var(--line-strong);border-radius:0;background:none;font-size:12px;
 }
-#purchaseTable .purchase-alert .trade-alert-toggle{padding:0;border:0;background:none}
 #purchaseTable .purchase-row>.status{
   grid-column:-2/-1;
   display:flex;justify-content:flex-end;align-items:center;gap:6px;justify-self:stretch;

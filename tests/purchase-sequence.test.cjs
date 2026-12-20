@@ -66,8 +66,6 @@ test('8자리 원장 잔액의 부동소수점 오차는 완료로, 실제 한 �
   assert.ok(stats().skipped.length>0);
 });
 
-const progressPlan=()=>({lines:{names:['60선','80선','80일선','100일선'],budget:1,end:200},notify:{stages:true}});
-const progressQuote=()=>({kind:'국내',asOf:'2026-01-02',close:150,ma:{'60선':100,'80선':100.008,'80일선':140,'100일선':170}});
 
 test('시·일·주·월 선택선은 이름이 아닌 가격 순서로, 다음 선까지 ⅓·⅔ 지점을 만든다',()=>{
   const plan=screenPlan(), before=JSON.stringify(plan);

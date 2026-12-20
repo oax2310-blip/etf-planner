@@ -92,7 +92,7 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
   const purchaseForm=document.getElementById('purchaseForm');
   const accountForm=document.getElementById('purchaseAccountForm');for(const name of ['group','accountName'])accountForm[name]=element();
   document.getElementById('purchaseLinkForm').item=element();
-  for(const name of ['item','mode','waitPeriod','waitUnit','waitNotify','lineStartPeriod','lineStartUnit','lineSet','lineTarget','lineEnd','lineLastPeriod','lineLastUnit','lineBudget','manualCurrency','cardName','note'])purchaseForm[name]=element();
+  for(const name of ['item','mode','waitPeriod','waitUnit','lineStartPeriod','lineStartUnit','lineSet','lineTarget','lineEnd','lineLastPeriod','lineLastUnit','lineBudget','manualCurrency','cardName','note'])purchaseForm[name]=element();
   const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8');
   for(const name of ['lineBudget','lineEnd']){
     const tag=html.match(new RegExp(`<input[^>]*name="${name}"[^>]*>`))[0],node=purchaseForm[name];
@@ -328,7 +328,6 @@ const waitCard=r=>{const html=r.html();return html.slice(html.indexOf('<section 
 // 계획 진행 카드(purchases.js statusCard)의 상태 칩과 완료/전체 회차
 const summaryCard=r=>{const html=r.html();return html.slice(html.indexOf('<section class="card bp-sum'),html.indexOf('<div class="section-heading">'));};
 const countText=(done,count)=>new RegExp(`<span class="bp-count[^"]*">${done} / ${count}회 완료 \\(${count?Math.round(done/count*100):0}%\\)`);
-const trackStatus=(status,done,count)=>new RegExp(`buy-track-chip[^"]*">${status}</span>.*?<div class="buy-track-count"><b>${done}</b><span>/ ${count}회</span>`);
 function linkedAccounts(r,{ticker=r.item.ticker,tradeTicker='333333',price=20000}={}){
   const other={id:'b',name:'다른 계좌 ETF',ticker,tradeTicker,shares:5},zero={id:'c',name:'보유량 0인 ETF',ticker:r.item.ticker,tradeTicker:r.item.tradeTicker,shares:0};
   r.doc.allocation.groups.push({id:'g2',name:'추가 계좌',items:[other,zero]});
