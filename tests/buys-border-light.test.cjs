@@ -56,7 +56,9 @@ test('분할매수 테두리 셀렉터는 해당 탭과 계획 창에만 적용�
     assert.equal(outside,false,selector);
   }
 });
-test('분할매수 테두리는 색 속성과 전용 변수만 바꾼다',()=>{
+test('분할매수 테두리는 !important 없이 색 속성과 전용 변수만 바꾼다',()=>{
+  // 색 전용 블록에는 느낌표가 필요 없다. 이스케이프된 important도 앞의 !는 남는다.
+  assert.doesNotMatch(block,/!/,'승인 CSS 블록은 !important를 사용하지 않는다');
   for(const {decl} of rules)for(const [property] of decl)assert.match(property,/^(?:--buys-[a-z-]+|border-color|border-top-color)$/);
 });
 test('완전 투명 외곽선은 지정한 카드와 도달 상자에만 쓴다',()=>{
