@@ -376,8 +376,7 @@ function makePurchaseHarness({items, trades = null, prices = null, realStorage =
     'purchaseMemo', 'purchaseMemoCount', 'savePurchaseNote', 'purchaseMemoEdit', 'purchaseMemoCancel',
     'addPurchase', 'purchaseGoAlloc', 'purchasePlansToggle', 'purchasePlansBackdrop',
     'purchasePlanSearch', 'purchasePlanNone', 'purchaseList', 'purchaseTable', 'purchaseMain',
-    'lineEndNote', 'lineTargetNote', 'lineBudgetNote', 'linePreview', 'lineList',
-    'waitLineNote', 'waitPreview', 'manualRowsBox', 'linesFields', 'waitFields', 'manualFields',
+    'lineEndNote', 'lineTargetNote', 'lineBudgetNote', 'linePreview',
     'linkDialog', 'linkForm', 'linkWhat', 'linkHint', 'linkRows', 'linkSkip',
   ]) getNode(id);
 
