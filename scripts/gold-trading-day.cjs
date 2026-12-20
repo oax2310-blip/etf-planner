@@ -1,4 +1,4 @@
-// GLDM(NYSE Arca) 정규장 기준 최근 마감 거래일. Yahoo 데이터와 무관한 지연 진단용이다.
+// GLDM(NYSE Arca) 정규장 기준 최근 마감 거래일. 오후 요청 생략과 지연 진단에 사용한다.
 // NYSE Group 현물 정규장 공식 일정(2026-12-20 확인, 2025~2028년):
 // https://www.nyse.com/trade/hours-calendars
 // https://ir.theice.com/press/news-details/2024/NYSE-Group-Announces-2025-2026-and-2027-Holiday-and-Early-Closings-Calendar/default.aspx
@@ -22,7 +22,8 @@ const EARLY={
   2027:new Set(['11-26']),
   2028:new Set(['07-03','11-24'])
 };
-function expectedCloseDate(now){
+// 기본은 실제 마감. 당일 종가 채택 시각을 지정하면 그보다 이른 당일은 제외한다.
+function expectedCloseDate(now, minimumHour=0){
   const {date,hour}=zoned(now,'America/New_York');
   for(let day=new Date(`${date}T00:00:00Z`);;day.setUTCDate(day.getUTCDate()-1)){
     const y=day.getUTCFullYear(), m=day.getUTCMonth()+1, weekday=day.getUTCDay();
@@ -30,8 +31,7 @@ function expectedCloseDate(now){
     if(weekday===0||weekday===6)continue;
     const d=day.toISOString().slice(0,10), md=d.slice(5);
     if(CLOSED[y].has(md)||(y<=2027&&d>nasdaqMonthEnd(y,m)))continue;
-    // 실제 정규장 마감으로만 판단한다. Yahoo 종가 채택 여유 시간(17시)은 별도다.
-    if(d<date||hour>=(EARLY[y].has(md)?13:16))return d;
+    if(d<date||hour>=Math.max(minimumHour,EARLY[y].has(md)?13:16))return d;
   }
 }
 module.exports={expectedCloseDate};

@@ -121,14 +121,18 @@ test('생성 파일은 정해진 키·GLDM 계열의 요약만 담고 cleanGoldD
   assert.ok(!('chart' in file)&&!('points' in file)&&!('timestamp' in file),'일별 원자료 전체를 저장하지 않는다');
 });
 
-test('dry-run도 실제 계산과 검증을 거치되 변경할 값이 있어도 기록하거나 가격을 출력하지 않는다',async()=>{
-  const f=publicFileFixture(),payload=chart(),summary=summarize(parseChart(payload).points,'2026-10-16');
+test('dry-run과 일반 수집은 기존 검증 요약을 출력하고 dry-run은 기록하지 않는다',async()=>{
+  const f=publicFileFixture(),payload=chart(),{points}=parseChart(payload);
+  const latest=points.at(-1),summary=summarize(points,'2026-10-16');
+  const expected={changed:true,points:points.length,first:points[0].date,last:latest.date,...summary,latest};
   const before=f.text();
   await f.run(now.toISOString(),payload,['--dry-run']);
-  assert.equal(f.count(),0);assert.equal(f.text(),before);assert.deepEqual(f.logs(),[]);
+  assert.equal(f.count(),0);assert.equal(f.text(),before);
+  assert.deepEqual(f.logs(),[JSON.stringify({dryRun:true,...expected},null,1)],'dry-run 요약');
   const invalid=structuredClone(payload);invalid.chart.result[0].meta.symbol='GLD';
   await assert.rejects(f.run(now.toISOString(),invalid,['--dry-run']),/unexpected-series/);
   await f.run(now.toISOString(),payload);
+  assert.deepEqual(f.logs().slice(1),[JSON.stringify({dryRun:false,...expected},null,1)],'일반 수집 요약');
   const file=JSON.parse(f.text());
   assert.deepEqual(file.verified,summary.verified);assert.equal(file.verified.length,5);
   assert.deepEqual(file.monthEnd,summary.monthEnd);assert.equal(file.monthEnd.at(-1).ym,'2026-09');
@@ -367,27 +371,39 @@ test('GLDM 지연은 날짜만 한 줄 경고하고 성공하며, 17시 채택 �
   const f=publicFileFixture(),payload=chart('2020-12-01','2026-10-16');
   await f.run('2026-10-16T20:59:59Z',payload,['--dry-run']);
   assert.equal(f.count(),0);
-  assert.deepEqual(f.warnings(),['::warning::기대일=2026-10-16 실제일=2026-10-15']);
+  assert.deepEqual(f.warnings(),[],'뉴욕 16:59:59에는 당일 종가를 채택하지 않으므로 경고 없음');
   await f.run('2026-10-16T21:00:00Z',payload);
   assert.equal(JSON.parse(f.text()).latest.date,'2026-10-16');
-  assert.equal(f.warnings().length,1,'17시 이후 당일 값을 채택하면 경고 없음');
-  assert.deepEqual(f.logs(),[]);
+  assert.deepEqual(f.warnings(),[],'17시 이후 당일 값을 채택하면 경고 없음');
+
+  const alreadyLate=publicFileFixture();
+  await alreadyLate.run('2026-10-16T20:59:59Z',chart('2020-12-01','2026-10-14'),['--dry-run']);
+  assert.deepEqual(alreadyLate.warnings(),['::warning::기대일=2026-10-15 실제일=2026-10-14'],'이전 거래일 종가까지 늦으면 17시 전에도 경고');
 
   const late=publicFileFixture();
-  await late.run('2026-10-16T22:50:00Z',chart());
+  await late.run('2026-10-16T21:00:00Z',chart());
   assert.equal(JSON.parse(late.text()).latest.date,'2026-10-15','늦은 응답은 지연 경고와 함께 기존 방식으로 처리');
   assert.deepEqual(late.warnings(),['::warning::기대일=2026-10-16 실제일=2026-10-15']);
-  assert.deepEqual(late.logs(),[]);
+});
+
+test('GLDM 조기폐장일에도 뉴욕 17시 전에는 당일 종가 지연을 경고하지 않는다',async()=>{
+  const payload=omitCloses(chart('2020-12-01','2026-11-26'),d=>d==='2026-11-26');
+  const f=publicFileFixture();
+  await f.run('2026-11-27T21:59:59Z',payload);
+  assert.equal(JSON.parse(f.text()).latest.date,'2026-11-25');
+  assert.deepEqual(f.warnings(),[]);
+  await f.run('2026-11-27T22:00:00Z',payload);
+  assert.deepEqual(f.warnings(),['::warning::기대일=2026-11-27 실제일=2026-11-25']);
 });
 
 test('공식 달력이 없는 해에도 기존 수집과 검증을 생략하지 않는다',async()=>{
   const f=publicFileFixture(),payload=chart('2020-12-01','2028-12-29');
   await f.run('2029-01-03T22:50:00Z',payload);
   assert.equal(JSON.parse(f.text()).latest.date,'2028-12-29');
-  assert.deepEqual(f.warnings(),[]);assert.deepEqual(f.logs(),[]);
+  assert.deepEqual(f.warnings(),[]);
 });
 
-test('CLI 공표치 검증 실패는 종료 1이고 가격·응답·요약을 출력하지 않는다',async()=>{
+test('CLI 공표치 검증 실패는 종료 1과 기존 불일치 진단 본문을 남긴다',async()=>{
   const payload=chart(undefined,undefined,p=>{
     const q=p.chart.result[0].indicators.quote[0];
     q.close=q.close.map(v=>v===GOLD_ETF_YEAR_END[2025]?98765.43:v);
@@ -401,10 +417,11 @@ test('CLI 공표치 검증 실패는 종료 1이고 가격·응답·요약을 �
   }
   const ctx=vm.createContext({require:fakeRequire,module:mod,__dirname:path.dirname(SCRIPT),process:proc,
     fetch:async()=>({ok:true,json:async()=>payload}),AbortSignal,Date:FakeDate,Intl,
-    console:{error:x=>errors.push(x),log:()=>assert.fail('요약 로그 금지'),warn:()=>assert.fail('검증 실패는 지연 성공이 아니다')}});
+    console:{error:x=>errors.push(x),log:()=>assert.fail('검증 실패 전에 성공 요약 금지'),warn:()=>assert.fail('검증 실패는 지연 성공이 아니다')}});
   await vm.runInContext(fs.readFileSync(SCRIPT,'utf8'),ctx);
   assert.equal(proc.exitCode,1);
-  assert.deepEqual(errors,['금 ETF(GLDM) 수집을 완료하지 못했습니다(official-mismatch-close-2025). 기존 자료는 그대로 둡니다.']);
+  const diagnostic=JSON.stringify([{year:2025,close:98765.43,official:GOLD_ETF_YEAR_END[2025]}]);
+  assert.deepEqual(errors,[`금 ETF(GLDM) 수집을 완료하지 못했습니다(official-mismatch-close-2025: ${diagnostic}). 기존 자료는 그대로 둡니다.`]);
 });
 
 const afternoon=['--afternoon'];
@@ -420,6 +437,15 @@ test('GLDM 오후 최신이면 요청 없음',async()=>{
   await fixture.run(retryTime,()=>assert.fail('최신 자료에는 Yahoo 요청 금지'),afternoon);
   assert.deepEqual(fixture.stats(),{fetches:0,reads:1,writes:0,renames:0});
   assert.equal(fixture.text(),before);assert.deepEqual(fixture.warnings(),[]);
+});
+
+test('GLDM 오후 요청 생략은 경고와 달리 실제 마감일로 판단한다',async()=>{
+  const f=publicFileFixture(),previous=throughDay('2026-10-15');
+  await f.run('2026-10-16T20:59:59Z',previous);
+  const before=f.text();
+  await f.run('2026-10-16T20:59:59Z',previous,afternoon);
+  assert.deepEqual(f.stats(),{fetches:2,reads:2,writes:1,renames:1},'전일 저장분은 실제 마감 뒤부터 요청 생략 대상이 아니다');
+  assert.equal(f.text(),before);assert.deepEqual(f.warnings(),[]);
 });
 
 test('GLDM 오후 지연이면 수집',async()=>{
@@ -447,7 +473,8 @@ test('GLDM 오후 재시도로 지연 해소 또는 같은 내용 그대로 보�
   await late.run(retryTime,payload,afternoon);
   assert.deepEqual(late.warnings().slice(1),['::warning::기대일=2026-12-18 실제일=2026-12-17']);
   assert.deepEqual(late.stats(),{fetches:2,reads:2,writes:1,renames:1});
-  assert.equal(late.text(),before);assert.deepEqual(late.logs(),[]);
+  assert.equal(late.text(),before);
+  assert.deepEqual(late.logs().map(log=>JSON.parse(log).changed),[true,false]);
 });
 
 test('GLDM 오후 응답이 더 새롭지만 기대일 전이면 기존 저장 정책으로 기록',async()=>{

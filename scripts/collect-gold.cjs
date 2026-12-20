@@ -112,9 +112,9 @@ function readPrevious(){
 }
 async function main(argv=process.argv.slice(2), now=new Date(), fetcher=fetch){
   const dry=argv.includes('--dry-run'), afternoon=argv.includes('--afternoon');
-  const expected=expectedCloseDate(now);
   let previous;
   if(afternoon){
+    const expected=expectedCloseDate(now);
     previous=readPrevious();
     const storedDate=cleanGoldData(previous)?.latest?.date;
     if(expected&&storedDate === expected)return;
@@ -124,17 +124,15 @@ async function main(argv=process.argv.slice(2), now=new Date(), fetcher=fetch){
   const summary={...summarize(points,closedMonthCutoff(now,zone,points),latest),latest};
   if(!afternoon)previous=readPrevious();
   const file=nextFile(previous,summary,now.toISOString());
+  console.log(JSON.stringify({dryRun:dry,changed:!!file,points:points.length,first:points[0]?.date,last:points[points.length-1]?.date,...summary},null,1));
   if(file&&!dry){
     const temp=`${OUT}.tmp`;
     try{fs.writeFileSync(temp,`${JSON.stringify(file,null,2)}\n`);fs.renameSync(temp,OUT);}
     finally{fs.rmSync(temp,{force:true});}
   }
-  if(expected&&actual&&actual<expected)console.warn(`::warning::기대일=${expected} 실제일=${actual}`);
-}
-// 공표치 대조 진단과 외부 응답·파일 오류의 본문은 CLI 로그로 보내지 않는다.
-function errorLabel(error){
-  const safe=/^(?:http-\d{3}|invalid-response|unexpected-series|missing-base|no-verification(?:-\d{4})?|official-mismatch-(?:close-)?\d{4}(?:,\d{4})*|incomplete-(?:month-\d{4}-\d{2}|year-\d{4})|latest-date-regressed|year-end-date-regressed-\d{4}|month-end-date-regressed-\d{4}-\d{2})(?=:|$)/;
-  return safe.exec(error?.message)?.[0]??'collection-failed';
+  // 경고는 실제 장 마감이 아니라 당일 봉을 종가로 채택할 수 있는 시각부터 낸다.
+  const warningDate=expectedCloseDate(now,CLOSE_HOUR);
+  if(warningDate&&actual&&actual<warningDate)console.warn(`::warning::기대일=${warningDate} 실제일=${actual}`);
 }
 module.exports={parseChart,summarize,rangeStart,fetchChart,nextFile,main};
-if(require.main===module)main().catch(e=>{console.error(`금 ETF(GLDM) 수집을 완료하지 못했습니다(${errorLabel(e)}). 기존 자료는 그대로 둡니다.`);process.exitCode=1;});
+if(require.main===module)main().catch(e=>{console.error(`금 ETF(GLDM) 수집을 완료하지 못했습니다(${e.message}). 기존 자료는 그대로 둡니다.`);process.exitCode=1;});
