@@ -2,6 +2,7 @@
 'use strict';
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const {fredApi,fredApiKey,fredObservations}=require('./fed-benchmark.cjs');
 const ROOT = path.resolve(__dirname,'..');
 const CONFIG = path.join(ROOT,'data/currency-sources.json');
 const OUTPUT = path.join(ROOT,'data/currency-pressure.json');
@@ -18,18 +19,28 @@ function numberOrNull(raw) {
   const value=Number(String(raw).replaceAll(',',''));
   return Number.isFinite(value) ? value : null;
 }
-function parseFredCsv(csv, frequency) {
-  const lines=csv.trim().split(/\r?\n/);
-  if(!/^(observation_date|DATE),/i.test(lines[0] || '')) throw Error('invalid-response');
+function parseFredRows(rows,frequency) {
   const seen=new Set();
-  return lines.slice(1).filter(Boolean).map(line=>{
-    const [date,raw]=line.split(',');
-    if(!/^\d{4}-(0[1-9]|1[0-2])-01$/.test(date)) throw Error('invalid-period');
+  return rows.map(([date,raw])=>{
+    if(typeof date!=='string'||!/^\d{4}-(0[1-9]|1[0-2])-01$/.test(date)) throw Error('invalid-period');
     if(frequency==='Q' && !['01','04','07','10'].includes(date.slice(5,7))) throw Error('invalid-period');
     const period=frequency==='M'?date.slice(0,7):`${date.slice(0,4)}-Q${Math.ceil(Number(date.slice(5,7))/3)}`;
     if(seen.has(period)) throw Error('duplicate-period');seen.add(period);
     return {period,value:numberOrNull(raw)};
   }).sort((a,b)=>a.period.localeCompare(b.period));
+}
+function parseFredCsv(csv,frequency) {
+  const lines=csv.trim().split(/\r?\n/);
+  if(!/^(observation_date|DATE),/i.test(lines[0] || '')) throw Error('invalid-response');
+  return parseFredRows(lines.slice(1).filter(Boolean).map(line=>line.split(',')),frequency);
+}
+function parseFredJson(body,frequency,begin){
+  const rows=fredObservations(body).map(row=>{
+    if(typeof row?.value!=='string')throw Error('invalid-fred-json');
+    if(typeof row.date!=='string'||row.date<begin)throw Error('invalid-period');
+    return [row.date,row.value];
+  });
+  return parseFredRows(rows,frequency);
 }
 function parseEcosRows(rows, spec) {
   if(!Array.isArray(rows) || !rows.length) throw Error('empty-response');
@@ -50,17 +61,20 @@ async function fetchText(url, fetcher=fetch) {
 }
 async function collectFred(spec,start,fetcher=fetch,env=process.env) {
   const sourceUrl=`https://fred.stlouisfed.org/series/${spec.code}`;
-  const observations=parseFredCsv(await fetchText(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=${spec.code}&cosd=${start}-01-01`,fetcher),spec.frequency);
+  const apiKey=fredApiKey(env),begin=`${start}-01-01`;
+  const observations=apiKey
+    ?parseFredJson(await fredApi(spec.code,apiKey,fetcher,begin),spec.frequency,begin)
+    :parseFredCsv(await fetchText(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=${spec.code}&cosd=${begin}`,fetcher),spec.frequency);
   if(!observations.some(o=>o.value!==null)) throw Error('empty-response');
   let sourceUpdatedAt=null;
-  if(env.FRED_API_KEY) {
+  if(apiKey) {
     try {
-      const url=new URL('https://api.stlouisfed.org/fred/series');
-      url.search=new URLSearchParams({series_id:spec.code,api_key:env.FRED_API_KEY,file_type:'json'});
-      const metadata=JSON.parse(await fetchText(url,fetcher));
-      const s=metadata.seriess?.[0];
-      if(s?.id===spec.code && s.frequency_short===spec.frequency) sourceUpdatedAt=s.last_updated || null;
-    } catch (_) { /* 메타데이터 실패 시 CSV 값에 갱신일을 추정해 넣지 않는다. */ }
+      const metadata=await fredApi(spec.code,apiKey,fetcher);
+      const s=metadata?.seriess?.[0];
+      if(s?.id===spec.code && s.frequency_short===spec.frequency
+        && typeof s.last_updated==='string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}[+-]\d{2}(?::?\d{2})?$/.test(s.last_updated))
+        sourceUpdatedAt=s.last_updated;
+    } catch (_) { /* 메타데이터만 실패하면 관측치는 유지하고 갱신일을 추정하지 않는다. */ }
   }
   return {...spec,sourceUrl,observations,sourceUpdatedAt,releaseDate:null};
 }
