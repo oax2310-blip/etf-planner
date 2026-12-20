@@ -1,12 +1,14 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
+const {createHash}=require('node:crypto');
 const {readFileSync}=require('node:fs');
 const {join}=require('node:path');
 
-const css=readFileSync(join(__dirname,'../css/purchases.css'),'utf8');
+const css=readFileSync(join(__dirname,'../css/purchases.css'),'utf8').replace(/\r\n/g,'\n');
 const label='분할매수 테두리 연하게·카드 외곽선 없앰';
 const start='/* '+label+': 시작 */',end='/* '+label+': 끝 */';
-const block=css.slice(css.indexOf(start)+start.length,css.indexOf(end)).replace(/\/\*[\s\S]*?\*\//g,'');
+const approvedBlock=css.slice(css.indexOf(start),css.indexOf(end)+end.length);
+const block=approvedBlock.slice(start.length,-end.length).replace(/\/\*[\s\S]*?\*\//g,'');
 const rules=[...block.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([,selector,body])=>({
   selector:selector.trim(),decl:body.split(';').filter(s=>s.trim()).map(s=>s.split(':',2).map(v=>v.trim()))
 }));
@@ -33,17 +35,6 @@ function selectorParts(source){
 const ids='(?:#buysView|#purchaseDialog|#purchaseAccountDialog|#purchaseLinkDialog|#purchaseNoteDialog)';
 const scope=new RegExp('^(?::root\\[data-theme=dark\\] |dialog)?\\x3awhere\\('+ids+'(?:,'+ids+')*\\)(?=\\s|$)');
 
-// 색 전체가 투명한 리터럴만 셈한다. color-mix(...,transparent)의 재료는 제외한다.
-function transparentColor(value){
-  if(/^transparent$/i.test(value)||/^#(?:[\da-f]{3}|[\da-f]{6}0)0$/i.test(value))return true;
-  const color=value.match(/^(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(([^()]*)\)$/i);
-  if(!color)return false;
-  const [,name,body]=color,parts=body.split(','),slash=body.lastIndexOf('/');
-  const alpha=(slash>=0?body.slice(slash+1):/^(rgba?|hsla?)$/i.test(name)&&parts.length===4?parts.at(-1):'').trim();
-  const number=alpha.match(/^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)%?$/i);
-  return !!number&&Number(number[1])<=0;
-}
-
 test('분할매수 테두리 블록은 CSS 맨 끝에 한 개만 둔다',()=>{
   assert.equal(css.split(start).length,2);
   assert.equal(css.split(end).length,2);
@@ -61,13 +52,11 @@ test('분할매수 테두리는 !important 없이 색 속성과 전용 변수만
   assert.doesNotMatch(block,/!/,'승인 CSS 블록은 !important를 사용하지 않는다');
   for(const {decl} of rules)for(const [property] of decl)assert.match(property,/^(?:--buys-[a-z-]+|border-color|border-top-color)$/);
 });
-test('완전 투명 외곽선은 지정한 카드와 도달 상자에만 쓴다',()=>{
-  const transparent=rules.flatMap(({selector,decl})=>decl.filter(([,v])=>transparentColor(v)).map(([name])=>[selector,name]));
-  assert.deepEqual(transparent,[
-    [':where(#buysView) .card','border-color'],
-    [':where(#buysView) .bp .card:is(.bp-sum,.bp-chart,.purchase-price-chart)','border-color'],
-    [':where(#buysView) .bp-due','border-color']
-  ]);
+test('분할매수 테두리는 승인된 CSS 블록과 그대로 일치한다',()=>{
+  // CSS 문법을 흉내 내지 않는다. 사용자가 새 시안을 승인하고 블록 전체를 검토했을 때만 갱신한다.
+  // 시작·끝 표식을 포함한 UTF-8 본문을 비교하며 줄 끝(CRLF/LF)만 정규화한다.
+  assert.equal(createHash('sha256').update(approvedBlock,'utf8').digest('hex'),
+    '16d7d4451c63fd13cf279ceadf50b7e4b0e3708e38eadbb339fb12ab9efce797','승인된 분할매수 테두리 CSS 블록 내용이 달라졌습니다');
 });
 test('분할매수의 라이트·다크 구분선 알파는 0 초과 .06 이하이다',()=>{
   for(const name of ['--buys-hairline','--buys-row-line']){
