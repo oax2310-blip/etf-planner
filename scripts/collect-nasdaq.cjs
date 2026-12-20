@@ -51,10 +51,11 @@ const lagDays=(today,date)=>(Date.parse(today)-Date.parse(date))/DAY;
 const validDates=dates=>Array.isArray(dates)&&dates.length<=MAX_UNCONFIRMED&&dates.every(isDay)&&new Set(dates).size===dates.length;
 async function live(previous,now,fetcher=fetch,{acceptFredDates=[],env=process.env}={}){
   if(!validDates(acceptFredDates))throw Error('invalid-accept-fred-dates');
-  const fred=(await readFred('NASDAQXNDX',fetcher,env)).filter(p=>p.close!==null).map(cents);
+  // 실행 기록에 선택한 경로·날짜·건수만 남긴다(키·시세는 제외).
+  live.report={fredMode:null,fredLatest:null,yahooLatest:null,yahooError:null,unconfirmed:0,acceptedFredDates:[]};
+  const fred=(await readFred('NASDAQXNDX',fetcher,env,mode=>{live.report.fredMode=mode;})).filter(p=>p.close!==null).map(cents);
   const fredLast=fred.at(-1)?.date, fredByDate=new Map(fred.map(p=>[p.date,p.close])), today=nyDate(now);
-  // 실행 기록용: 공급원별 마지막 날짜와 미대조 건수만 남긴다(값은 남기지 않음).
-  live.report={fredLatest:fredLast??null,yahooLatest:null,yahooError:null,unconfirmed:0,acceptedFredDates:[]};
+  live.report.fredLatest=fredLast??null;
   if(!fredLast)throw Error('missing-fred');
   if(lagDays(today,fredLast)>MAX_LAG_DAYS)throw Error('stale-fred');
   // 지난 파일의 미대조 종가는 하나라도 형식이 틀리면 조용히 버리지 않고 기록을 멈춘다(대조 누락 방지).

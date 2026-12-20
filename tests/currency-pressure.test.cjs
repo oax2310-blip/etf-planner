@@ -222,3 +222,69 @@ test('공개 캐시는 공식 출처와 유효한 수치만 포함하고 자료 
     assert.ok(buildRows(data).every(row=>row.pressure===null));assert.equal(validate(buildRows(data)).n,0);
   }
 });
+
+const testFredEnv={FRED_API_KEY:'synthetic-fred-key-not-a-credential'};
+const testFredSpec={code:'GDPC1',frequency:'Q'};
+const apiRows={count:3,offset:0,observations:[{date:'2025-01-01',value:'100'},{date:'2025-04-01',value:'.'},{date:'2025-07-01',value:'102'}]};
+test('통화강도 FRED는 키가 있으면 공식 API 관측치와 메타데이터만 요청한다',async()=>{
+  const paths=[];
+  const fetcher=async(url,options)=>{
+    const u=new URL(url);paths.push(u.pathname);
+    assert.equal(u.origin,'https://api.stlouisfed.org');
+    assert.equal(u.searchParams.get('series_id'),testFredSpec.code);
+    assert.equal(u.searchParams.get('api_key')===testFredEnv.FRED_API_KEY,true);
+    assert.equal(options.redirect,'error');
+    assert.equal(options.credentials,'omit');
+    if(u.pathname==='/fred/series/observations'){
+      assert.equal(u.searchParams.get('observation_start'),'2025-01-01');
+      assert.equal(u.searchParams.get('file_type'),'json');assert.equal(u.searchParams.get('sort_order'),'asc');
+      assert.equal(u.searchParams.get('limit'),'100000');
+      return {ok:true,json:async()=>apiRows};
+    }
+    return {ok:true,json:async()=>({seriess:[{id:testFredSpec.code,frequency_short:'Q',last_updated:'2026-12-18 12:00:00-06'}]})};
+  };
+  const result=await collectFred(testFredSpec,'2025',fetcher,{FRED_API_KEY:`  ${testFredEnv.FRED_API_KEY}  `});
+  assert.deepEqual(paths,['/fred/series/observations','/fred/series']);
+  assert.deepEqual(result.observations,[{period:'2025-Q1',value:100},{period:'2025-Q2',value:null},{period:'2025-Q3',value:102}]);
+  assert.equal(result.sourceUpdatedAt,'2026-12-18 12:00:00-06');
+});
+
+test('통화강도 FRED는 잘림·잘못된 분기·중복 기간을 멈추고 키가 없을 때만 CSV를 쓴다',async()=>{
+  for(const [body,code] of [
+    [{...apiRows,count:4},'truncated-fred-series'],
+    [{...apiRows,offset:1},'truncated-fred-series'],
+    [{count:'3',observations:apiRows.observations},'invalid-fred-json'],
+    [{...apiRows,observations:apiRows.observations.map((r,i)=>i===0?{...r,date:'2025-02-01'}:r)},'invalid-period'],
+    [{...apiRows,observations:[apiRows.observations[0],...apiRows.observations.slice(0,2)]},'duplicate-period']
+  ]){
+    let attempts=0;
+    await assert.rejects(collectFred(testFredSpec,'2025',async()=>{
+      attempts++;return {ok:true,json:async()=>body};
+    },testFredEnv),e=>e.message===code);
+    assert.equal(attempts,1,'API 실패 후 CSV 또는 메타데이터로 이어지지 않는다');
+  }
+  let calls=0;
+  const csv=await collectFred({code:'M2SL',frequency:'M'},'2025',async url=>{
+    calls++;assert.equal(new URL(url).origin,'https://fred.stlouisfed.org');
+    assert.equal(new URL(url).searchParams.has('api_key'),false);
+    return {ok:true,text:async()=>'observation_date,M2SL\n2025-01-01,100\n2025-02-01,.'};
+  },{FRED_API_KEY:' '});
+  assert.equal(calls,1);assert.equal(csv.sourceUpdatedAt,null);
+  assert.deepEqual(csv.observations,[{period:'2025-01',value:100},{period:'2025-02',value:null}]);
+});
+
+test('통화강도 FRED API 예외에 키와 요청 URL을 남기지 않고 메타데이터 실패는 안전하게 무시한다',async()=>{
+  await assert.rejects(collectFred(testFredSpec,'2025',async url=>{
+    throw new Error(String(url));
+  },testFredEnv),e=>e.message==='fred-api-network-error');
+  for(const corruptMetadata of [true,false]){
+    const result=await collectFred(testFredSpec,'2025',async url=>{
+      const u=new URL(url);
+      if(u.pathname.endsWith('/observations'))return {ok:true,json:async()=>apiRows};
+      if(corruptMetadata)return {ok:true,json:async()=>({seriess:[{id:testFredSpec.code,frequency_short:'Q',last_updated:String(url)}]})};
+      throw new Error(String(url));
+    },testFredEnv);
+    assert.equal(result.sourceUpdatedAt,null);
+    assert.equal(JSON.stringify(result).includes(testFredEnv.FRED_API_KEY),false);
+  }
+});

@@ -17,14 +17,22 @@ function parseCsv(body,series,rows){
     validateRow(...fields,rows);
   }
 }
+function fredObservations(body){
+  if(!Array.isArray(body?.observations)||!Number.isSafeInteger(body.count)||body.count<0)throw Error('invalid-fred-json');
+  if((body.offset!==undefined&&body.offset!==0)||body.count>body.observations.length)throw Error('truncated-fred-series');
+  return body.observations;
+}
 function parseJson(body,rows){
-  if(!Array.isArray(body?.observations))throw Error('invalid-fred-json');
-  if(Number.isFinite(body.count)&&body.count>body.observations.length)throw Error('truncated-fred-series');
   // API는 문자열 값을 준다. 빈 날짜·값, 중복·역순 날짜는 CSV와 같은 규칙으로 검사한다.
-  for(const record of body.observations){
+  for(const record of fredObservations(body)){
     if(typeof record?.date!=='string'||typeof record?.value!=='string')throw Error('invalid-fred-json');
     validateRow(record.date,record.value,rows);
   }
+}
+function validRetryAfter(value){
+  if(/^\d+$/.test(value))return true;
+  const time=Date.parse(value);
+  return Number.isFinite(time)&&new Date(time).toUTCString()===value;
 }
 function safeDiag(mode,response,apiKey){
   // 자유 형식 헤더의 URL·여러 줄·긴 값·키 원문/인코딩 값은 통째로 생략한다.
@@ -32,19 +40,15 @@ function safeDiag(mode,response,apiKey){
   const headers=[];
   for(const name of ['server','content-type','cf-ray','x-location','x-cache','retry-after']){
     const value=response.headers?.get?.(name);
-    if(typeof value==='string'&&value.length<=60&&!/[\r\n]/.test(value)&&/^[a-z0-9][a-z0-9 ._+;=/()-]*$/i.test(value)
+    if(typeof value==='string'&&value.length<=60&&!/[\r\n]/.test(value)
+      &&(name==='retry-after'?validRetryAfter(value):/^[a-z0-9][a-z0-9 ._+;=/()-]*$/i.test(value))
       &&!value.includes('//')&&!denied.some(key=>value.toLowerCase().includes(key)))headers.push(`${name}=${value}`);
   }
   return `[${[mode,...headers].join('; ')}]`;
 }
-async function readFred(series,fetcher=fetch,env=process.env){
-  if(!['DEXKOUS','NASDAQXNDX'].includes(series))throw Error('unapproved-series');
-  const apiKey=typeof env?.FRED_API_KEY==='string'?env.FRED_API_KEY.trim():'';
+const fredApiKey=env=>typeof env?.FRED_API_KEY==='string'?env.FRED_API_KEY.trim():'';
+async function fetchFred(url,fetcher,apiKey){
   const mode=apiKey?'api':'csv';
-  const url=apiKey
-    ?`https://api.stlouisfed.org/fred/series/observations?${new URLSearchParams({
-      series_id:series,observation_start:START,file_type:'json',sort_order:'asc',limit:'100000',api_key:apiKey})}`
-    :`https://fred.stlouisfed.org/graph/fredgraph.csv?id=${series}&cosd=${START}`;
   let response;
   try{
     response=await fetcher(url,{
@@ -53,13 +57,27 @@ async function readFred(series,fetcher=fetch,env=process.env){
     });
   }catch{throw Error(`fred-${mode}-network-error`);}
   if(!response.ok)throw Error(`fred-http-${response.status} ${safeDiag(mode,response,apiKey)}`);
-  let body;
-  try{body=apiKey?await response.json():await response.text();}
+  try{return apiKey?await response.json():await response.text();}
   catch{throw Error(apiKey?'invalid-fred-json':'invalid-fred-csv');}
+}
+function fredApi(series,apiKey,fetcher,start){
+  if(!apiKey||typeof series!=='string'||!/^[A-Z0-9_]+$/.test(series))throw Error('invalid-fred-request');
+  const path=start===undefined?'series':'series/observations';
+  if(start!==undefined&&!validDate(start))throw Error('invalid-fred-request');
+  const query=new URLSearchParams(start===undefined
+    ?{series_id:series,file_type:'json',api_key:apiKey}
+    :{series_id:series,observation_start:start,file_type:'json',sort_order:'asc',limit:'100000',api_key:apiKey});
+  return fetchFred(`https://api.stlouisfed.org/fred/${path}?${query}`,fetcher,apiKey);
+}
+async function readFred(series,fetcher=fetch,env=process.env,onMode){
+  if(!['DEXKOUS','NASDAQXNDX'].includes(series))throw Error('unapproved-series');
+  const apiKey=fredApiKey(env);
+  // 호출별 통지라 여러 수집이 동시에 실행돼도 모드가 섞이지 않는다. 파일이나 키는 넘기지 않는다.
+  onMode?.(apiKey?'api':'csv');
   const rows=[];
-  if(apiKey)parseJson(body,rows);
-  else parseCsv(body,series,rows);
+  if(apiKey)parseJson(await fredApi(series,apiKey,fetcher,START),rows);
+  else parseCsv(await fetchFred(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=${series}&cosd=${START}`,fetcher,''),series,rows);
   if(!rows.length)throw Error('empty-fred-series');
   return rows;
 }
-module.exports={readFred};
+module.exports={readFred,fredApi,fredApiKey,fredObservations};

@@ -216,7 +216,7 @@ test('NASDAQ 최근 종가: 장 마감 뒤 Yahoo 값을 쓰고, 장중 값은 �
   const evening=await nasdaq.live(null,new Date('2026-03-09T22:45:00Z'),nasdaqFetch({until:'2026-03-06',yahooDate:'2026-03-09',yahooClose:24100.004}));
   assert.deepEqual(evening.latest,{date:'2026-03-09',close:24100});
   assert.equal(evening.sourceName,'Nasdaq, Inc. · FRED · Yahoo Finance');
-  assert.deepEqual(nasdaq.live.report,{fredLatest:'2026-03-06',yahooLatest:'2026-03-09',yahooError:null,unconfirmed:1,acceptedFredDates:[]},'실행 기록은 날짜·건수만');
+  assert.deepEqual(nasdaq.live.report,{fredMode:'csv',fredLatest:'2026-03-06',yahooLatest:'2026-03-09',yahooError:null,unconfirmed:1,acceptedFredDates:[]},'실행 기록은 경로·날짜·건수만');
   const corrected=await nasdaq.live(evening,new Date('2026-03-09T23:30:00Z'),nasdaqFetch({until:'2026-03-06',yahooDate:'2026-03-09',yahooClose:24100.5}));
   assert.deepEqual(corrected.latest,{date:'2026-03-09',close:24100.5},'같은 날짜면 새 Yahoo 값이 지난 기록보다 우선');
   const intraday=await nasdaq.live(null,new Date('2026-03-09T15:00:00Z'),nasdaqFetch({until:'2026-03-06',yahooDate:'2026-03-09',yahooClose:24100}));
@@ -308,9 +308,9 @@ test('환율 참조(DEXKOUS)가 21일 넘게 멈추면 Yahoo가 새로워도 기
     ?{ok:true,text:async()=>['observation_date,DEXKOUS',...range.filter(d=>d<=to).map(d=>d+',1340')].join('\n')}
     :yahoo('KRW=X','KRW',range,range.map(()=>1350));
   assert.equal((await fx.live(null,now,read('2026-03-06'))).latest.date,'2026-03-09');
-  assert.deepEqual(fx.live.report,{referenceLatest:'2026-03-06',verifiedLatest:'2026-03-06'});
+  assert.deepEqual(fx.live.report,{fredMode:'csv',referenceLatest:'2026-03-06',verifiedLatest:'2026-03-06'});
   await assert.rejects(fx.live(null,now,read('2026-01-30')),/stale-fx-reference/);
-  assert.deepEqual(fx.live.report,{referenceLatest:'2026-01-30',verifiedLatest:'2026-01-30'});
+  assert.deepEqual(fx.live.report,{fredMode:'csv',referenceLatest:'2026-01-30',verifiedLatest:'2026-01-30'});
 });
 test('공개 자료를 쓰는 워크플로 작업은 main에서만 돌고, PR 작업은 읽기만 한다',()=>{
   const fs=require('node:fs');
@@ -433,12 +433,12 @@ test('환율 대조는 실제 마지막 공통 관측일이 21일 안이어야 �
     ?{ok:true,text:async()=>['observation_date,DEXKOUS',...range.filter(d=>d<='2026-03-06').map(d=>d+',1340')].join('\n')}
     :yahoo('KRW=X','KRW',range,range.map(()=>1350));
   await fx.live(null,now,read);
-  assert.deepEqual(fx.live.report,{referenceLatest:'2026-03-06',verifiedLatest:'2026-03-06'});
+  assert.deepEqual(fx.live.report,{fredMode:'csv',referenceLatest:'2026-03-06',verifiedLatest:'2026-03-06'});
 });
 
 const demoKey='synthetic+fred key';
 const fredEnv={FRED_API_KEY:demoKey};
-const fredJson=(days,values)=>({count:days.length,observations:days.map((date,i)=>({date,value:String(values[i])}))});
+const fredJson=(days,values)=>({count:days.length,offset:0,observations:days.map((date,i)=>({date,value:String(values[i])}))});
 test('FRED 키가 있으면 공식 JSON API로 NASDAQ 공표치·원달러 교차 대조를 유지한다',async()=>{
   const req=[];
   const get=(series,body,yahooPort)=>async(url,options)=>{
@@ -455,9 +455,9 @@ test('FRED 키가 있으면 공식 JSON API로 NASDAQ 공표치·원달러 교�
     return {ok:true,json:async()=>body};
   };
   const index=await nasdaq.live(null,now,get('NASDAQXNDX',fredJson(dates,closes.map((v,i)=>i===dates.length-1?'.':v)),{ok:false,status:500}),{env:fredEnv});
-  assert.equal(index.verified.length,5);assert.equal(index.latest.date,'2026-03-09');
+  assert.equal(nasdaq.live.report.fredMode,'api');assert.equal(Object.hasOwn(index,'fredMode'),false);assert.equal(index.verified.length,5);assert.equal(index.latest.date,'2026-03-09');
   const krw=await fx.live(null,now,get('DEXKOUS',fredJson(dates,dates.map(()=>1340)),yahoo('KRW=X','KRW',dates,dates.map(()=>1350))),fredEnv);
-  assert.equal(krw.verified.length,7);assert.equal(krw.latest.date,'2026-03-09');
+  assert.equal(fx.live.report.fredMode,'api');assert.equal(Object.hasOwn(krw,'fredMode'),false);assert.equal(krw.verified.length,7);assert.equal(krw.latest.date,'2026-03-09');
   assert.deepEqual(req,['NASDAQXNDX','DEXKOUS']);
 });
 
@@ -474,6 +474,11 @@ test('FRED 키가 없거나 공백이면 기존 CSV에 요청 헤더를 붙인�
 test('FRED JSON은 누락·잘린 응답·역순/무효 날짜·무효 수치·빈 배열을 거부한다',async()=>{
   for(const [body,error] of [
     [{},'invalid-fred-json'],
+    [{observations:[{date:'2020-12-01',value:'1'}]},'invalid-fred-json'],
+    [{...fredJson(['2020-12-01'],[1]),count:'5'},'invalid-fred-json'],
+    [{...fredJson(['2020-12-01'],[1]),count:-1},'invalid-fred-json'],
+    [{...fredJson(['2020-12-01'],[1]),count:1.5},'invalid-fred-json'],
+    [{...fredJson(['2020-12-01'],[1]),offset:10},'truncated-fred-series'],
     [{...fredJson(['2020-12-01'],[1]),count:2},'truncated-fred-series'],
     [fredJson(['2020-12-02','2020-12-01'],[1,1]),'invalid-fred-date'],
     [fredJson(['2020-12-01','2020-12-01'],[1,1]),'invalid-fred-date'],
@@ -504,5 +509,13 @@ test('FRED HTTP·네트워크·파싱 실패는 키·요청 URL·응답 본문 �
     await assert.rejects(readFred('DEXKOUS',mode==='fetch'?fail:async()=>({ok:true,json:fail}),fredEnv),e=>{
       clean(e);return e.message===(mode==='fetch'?'fred-api-network-error':'invalid-fred-json');
     });
+  }
+});
+
+test('FRED 진단은 Retry-After HTTP 날짜를 보존하되 URL은 숨긴다',async()=>{
+  const date='Sun, 20 Dec 2026 06:20:00 GMT';
+  for(const [retry,expected] of [[date,` [csv; retry-after=${date}]`],['https://example.test/503',' [csv]']]){
+    await assert.rejects(readFred('DEXKOUS',async()=>({ok:false,status:503,
+      headers:{get:name=>name==='retry-after'?retry:null}}),{}),e=>e.message===`fred-http-503${expected}`);
   }
 });
