@@ -4,6 +4,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const {GOLD_LBMA_YEAR_END,GOLD_ETF_YEAR_END,cleanGoldData}=require('../js/ledger-benchmark.js');
 const {CLOSE_HOUR,closedMonthCutoff}=require('./month-close.cjs');
+const {expectedCloseDate}=require('./gold-trading-day.cjs');
 
 const OUT=path.join(__dirname,'../data/gold-etf.json');
 const SYMBOL='GLDM';
@@ -109,16 +110,21 @@ function nextFile(previous, summary, fetchedAt){
 async function main(argv=process.argv.slice(2), now=new Date(), fetcher=fetch){
   const dry=argv.includes('--dry-run');
   const {zone,points}=parseChart(await fetchChart(rangeStart(),now,fetcher));
-  const latest=latestTradingClose(points,now,zone);
+  const latest=latestTradingClose(points,now,zone), actual=latest?.date, expected=expectedCloseDate(now);
   const summary={...summarize(points,closedMonthCutoff(now,zone,points),latest),latest};
   let previous=null;try{previous=JSON.parse(fs.readFileSync(OUT,'utf8'));}catch{}
   const file=nextFile(previous,summary,now.toISOString());
-  console.log(JSON.stringify({dryRun:dry,changed:!!file,points:points.length,first:points[0]?.date,last:points[points.length-1]?.date,...summary},null,1));
   if(file&&!dry){
     const temp=`${OUT}.tmp`;
     try{fs.writeFileSync(temp,`${JSON.stringify(file,null,2)}\n`);fs.renameSync(temp,OUT);}
     finally{fs.rmSync(temp,{force:true});}
   }
+  if(expected&&actual&&actual<expected)console.warn(`::warning::기대일=${expected} 실제일=${actual}`);
+}
+// 공표치 대조 진단과 외부 응답·파일 오류의 본문은 CLI 로그로 보내지 않는다.
+function errorLabel(error){
+  const safe=/^(?:http-\d{3}|invalid-response|unexpected-series|missing-base|no-verification(?:-\d{4})?|official-mismatch-(?:close-)?\d{4}(?:,\d{4})*|incomplete-(?:month-\d{4}-\d{2}|year-\d{4})|latest-date-regressed|year-end-date-regressed-\d{4}|month-end-date-regressed-\d{4}-\d{2})(?=:|$)/;
+  return safe.exec(error?.message)?.[0]??'collection-failed';
 }
 module.exports={parseChart,summarize,rangeStart,fetchChart,nextFile,main};
-if(require.main===module)main().catch(e=>{console.error(`금 ETF(GLDM) 수집을 완료하지 못했습니다(${e.message}). 기존 자료는 그대로 둡니다.`);process.exitCode=1;});
+if(require.main===module)main().catch(e=>{console.error(`금 ETF(GLDM) 수집을 완료하지 못했습니다(${errorLabel(e)}). 기존 자료는 그대로 둡니다.`);process.exitCode=1;});

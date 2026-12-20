@@ -4,6 +4,8 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
+const {createRequire}=require('node:module');
+const {expectedCloseDate}=require('../scripts/gold-trading-day.cjs');
 const {parseChart,summarize,rangeStart,fetchChart,nextFile}=require('../scripts/collect-gold.cjs');
 const {GOLD_LBMA_YEAR_END,GOLD_ETF_YEAR_END,cleanGoldData,benchmarkDailyReturns}=require('../js/ledger-benchmark.js');
 // 실제 수집 결과의 날짜에 불변 환율을 연결해 기존 월말 경계 검증을 유지한다.
@@ -11,6 +13,7 @@ const collectRates=raw=>benchmarkDailyReturns(cleanGoldData(raw),'gold',{
   days:[...new Set([...raw.yearEnd,...raw.monthEnd,raw.latest].filter(Boolean).map(p=>p.date))].sort().map(date=>[date,1300])
 });
 const SCRIPT=path.join(__dirname,'../scripts/collect-gold.cjs'),OUT=path.join(__dirname,'../data/gold-etf.json');
+const requireGold=createRequire(SCRIPT);
 const round=v=>Math.round(v*100)/100,pct=(a,b)=>(a/b-1)*100;
 const now=new Date('2026-10-16T22:50:00Z');
 const level=date=>Number(date.slice(0,4))<=2025?(GOLD_ETF_YEAR_END[date.slice(0,4)]??30):GOLD_ETF_YEAR_END[2025]*(1+Number(date.slice(5,7))/100);
@@ -52,7 +55,7 @@ test('2020~지난해 연말과 올해 끝난 월말만 추출하고 2021~2025 �
 
 // 정확 대조를 통과하는 가상 GLDM 상수를 주입해 LBMA 교차 확인을 독립적으로 검증한다. 실제 상수는 바꾸지 않는다.
 function collectorWithGold(etf){
-  const refs={...require('../js/ledger-benchmark.js'),GOLD_ETF_YEAR_END:etf},fakeRequire=name=>name.startsWith('node:')?require(name):refs;
+  const refs={...require('../js/ledger-benchmark.js'),GOLD_ETF_YEAR_END:etf},fakeRequire=name=>name==='../js/ledger-benchmark.js'?refs:requireGold(name);
   const ctx=vm.createContext({require:fakeRequire,module:{exports:{}},__dirname:path.dirname(SCRIPT)});
   vm.runInContext(fs.readFileSync(SCRIPT,'utf8'),ctx);return ctx.module.exports;
 }
@@ -118,12 +121,17 @@ test('생성 파일은 정해진 키·GLDM 계열의 요약만 담고 cleanGoldD
   assert.ok(!('chart' in file)&&!('points' in file)&&!('timestamp' in file),'일별 원자료 전체를 저장하지 않는다');
 });
 
-test('dry-run은 파일을 바꾸지 않고 실제 응답 대신 가짜 자료로 verified만 출력한다',async()=>{
+test('dry-run도 실제 계산과 검증을 거치되 변경할 값이 있어도 기록하거나 가격을 출력하지 않는다',async()=>{
   const f=publicFileFixture(),payload=chart(),summary=summarize(parseChart(payload).points,'2026-10-16');
-  f.seed(nextFile(null,summary,now.toISOString()));const before=f.text();
-  const log=await f.dryRun(now.toISOString(),payload);
-  assert.equal(f.count(),0);assert.equal(f.text(),before);assert.equal(log.dryRun,true);assert.equal(log.verified.length,5);
-  assert.deepEqual(log.verified,summary.verified);assert.equal(log.monthEnd.at(-1).ym,'2026-09');
+  const before=f.text();
+  await f.run(now.toISOString(),payload,['--dry-run']);
+  assert.equal(f.count(),0);assert.equal(f.text(),before);assert.deepEqual(f.logs(),[]);
+  const invalid=structuredClone(payload);invalid.chart.result[0].meta.symbol='GLD';
+  await assert.rejects(f.run(now.toISOString(),invalid,['--dry-run']),/unexpected-series/);
+  await f.run(now.toISOString(),payload);
+  const file=JSON.parse(f.text());
+  assert.deepEqual(file.verified,summary.verified);assert.equal(file.verified.length,5);
+  assert.deepEqual(file.monthEnd,summary.monthEnd);assert.equal(file.monthEnd.at(-1).ym,'2026-09');
 });
 
 test('HTTP·종목·검증 실패는 기존 자료를 보존하고 CLI는 exitCode 1로 끝난다',async()=>{
@@ -131,7 +139,7 @@ test('HTTP·종목·검증 실패는 기존 자료를 보존하고 CLI는 exitCo
   await f.run(iso,chart());const before=f.text(),writes=f.count();
   await assert.rejects(f.run(iso,chart(undefined,undefined,p=>{p.chart.result[0].meta.symbol='GLD';return p;})),/unexpected-series/);
   await assert.rejects(f.run(iso,chart(undefined,undefined,p=>{const r=p.chart.result[0];r.indicators.quote[0].close=r.indicators.quote[0].close.map(v=>v===GOLD_ETF_YEAR_END[2025]?v*2:v);return p;})),/official-mismatch-close-2025/);
-  const mod={exports:{}},proc={argv:[]};let error='';const fakeRequire=name=>name==='node:fs'?new Proxy({}, {get(){assert.fail('HTTP 오류 전에 파일 접근 금지');}}):name==='node:path'?path:name==='./month-close.cjs'?require('../scripts/month-close.cjs'):require('../js/ledger-benchmark.js');fakeRequire.main=mod;
+  const mod={exports:{}},proc={argv:[]};let error='';const fakeRequire=name=>name==='node:fs'?new Proxy({}, {get(){assert.fail('HTTP 오류 전에 파일 접근 금지');}}):requireGold(name);fakeRequire.main=mod;
   const context=vm.createContext({require:fakeRequire,module:mod,__dirname:path.dirname(SCRIPT),process:proc,AbortSignal,Date,Intl,
     fetch:async()=>({ok:false,status:403}),console:{error:x=>{error+=x;}}});
   await vm.runInContext(fs.readFileSync(SCRIPT,'utf8'),context);assert.equal(proc.exitCode,1);assert.match(error,/http-403.*기존 자료는 그대로 둡니다/);assert.equal(f.text(),before);assert.equal(f.count(),writes);
@@ -144,8 +152,8 @@ test('새 파일은 검증 후에만 교체하고 쓰기 실패·같은 값·dry
   let fail=false;
   const fakeFs={readFileSync:p=>files.get(p),writeFileSync:(p,text)=>{writes.push(p);files.set(p,text);if(fail)throw Error('disk-full');},
     renameSync:(from,to)=>{files.set(to,files.get(from));files.delete(from);},rmSync:p=>files.delete(p)};
-  const fakeRequire=name=>name==='node:fs'?fakeFs:name==='node:path'?path:name==='./month-close.cjs'?require('../scripts/month-close.cjs'):require('../js/ledger-benchmark.js');
-  const context=vm.createContext({require:fakeRequire,module:{exports:{}},__dirname:path.dirname(SCRIPT),console:{log(){}},AbortSignal,Date,Intl,process:{argv:[]}});
+  const fakeRequire=name=>name==='node:fs'?fakeFs:requireGold(name);
+  const context=vm.createContext({require:fakeRequire,module:{exports:{}},__dirname:path.dirname(SCRIPT),console:{log(){},warn(){}},AbortSignal,Date,Intl,process:{argv:[]}});
   vm.runInContext(fs.readFileSync(SCRIPT,'utf8'),context);const run=context.module.exports.main,fetcher=async()=>({ok:true,json:async()=>chart()});
   await run([],now,fetcher);assert.equal(writes.length,0);assert.equal(files.get(OUT),original);
   const updated=chart(),r=updated.chart.result[0],i=r.timestamp.findIndex(t=>new Date(t*1000).toISOString().startsWith('2026-09-30'));r.indicators.quote[0].close[i]+=1;
@@ -156,8 +164,11 @@ test('새 파일은 검증 후에만 교체하고 쓰기 실패·같은 값·dry
 });
 
 test('10월 31일 토요일처럼 그달 거래가 끝났으면 다음 달을 기다리지 않고 그달 말 종가를 남긴다',async()=>{
-  const f=publicFileFixture();
-  const run=iso=>f.dryRun(iso,chart('2020-12-01','2026-10-30'));
+  const run=async iso=>{
+    const f=publicFileFixture();
+    await f.run(iso,chart('2020-12-01','2026-10-30'));
+    return JSON.parse(f.text());
+  };
   assert.deepEqual((await run('2026-10-31T22:50:00Z')).monthEnd.at(-1),{ym:'2026-10',date:'2026-10-30',close:round(GOLD_ETF_YEAR_END[2025]*1.1)},'뉴욕 10월 31일 토요일');
   assert.equal((await run('2026-10-30T22:50:00Z')).monthEnd.at(-1).ym,'2026-10','마지막 금요일 장 마감 뒤');
   assert.equal((await run('2026-10-30T19:00:00Z')).monthEnd.at(-1).ym,'2026-09','장중인 마지막 금요일은 기다린다');
@@ -168,8 +179,8 @@ test('검증된 최신 GLDM 종가만 교체하고 수집 시각만 바뀌거나
   const files=new Map(),writes=[];
   const fakeFs={readFileSync:p=>files.get(p),writeFileSync:(p,data)=>{writes.push(p);files.set(p,data);},
     renameSync:(from,to)=>{files.set(to,files.get(from));files.delete(from);},rmSync:p=>files.delete(p)};
-  const fakeRequire=name=>name==='node:fs'?fakeFs:name==='node:path'?path:name==='./month-close.cjs'?require('../scripts/month-close.cjs'):require('../js/ledger-benchmark.js');
-  const ctx=vm.createContext({require:fakeRequire,module:{exports:{}},__dirname:path.dirname(SCRIPT),console:{log(){}},AbortSignal,Date,Intl,process:{argv:[]}});
+  const fakeRequire=name=>name==='node:fs'?fakeFs:requireGold(name);
+  const ctx=vm.createContext({require:fakeRequire,module:{exports:{}},__dirname:path.dirname(SCRIPT),console:{log(){},warn(){}},AbortSignal,Date,Intl,process:{argv:[]}});
   vm.runInContext(fs.readFileSync(SCRIPT,'utf8'),ctx);
   const run=(iso,payload)=>ctx.module.exports.main([],new Date(iso),async()=>({ok:true,json:async()=>payload}));
   const updated=chart('2020-12-01','2026-10-16',p=>{
@@ -197,12 +208,12 @@ function publicFileFixture(){
   const script=path.join(__dirname,'../scripts/collect-gold.cjs'),files=new Map(),writes=[];
   const fileSystem={readFileSync:p=>files.get(p),writeFileSync:(p,data)=>{writes.push(p);files.set(p,data);},
     renameSync:(from,to)=>{files.set(to,files.get(from));files.delete(from);},rmSync:p=>files.delete(p)};
-  const requireFixture=name=>name==='node:fs'?fileSystem:name==='node:path'?path:name==='./month-close.cjs'?require('../scripts/month-close.cjs'):require('../js/ledger-benchmark.js');
-  let printed="";
-  const ctx=vm.createContext({require:requireFixture,module:{exports:{}},__dirname:path.dirname(script),console:{log(value){printed=value;}},AbortSignal,Date,Intl,process:{argv:[]}});
+  const requireFixture=name=>name==='node:fs'?fileSystem:requireGold(name);
+  const logs=[],warnings=[];
+  const ctx=vm.createContext({require:requireFixture,module:{exports:{}},__dirname:path.dirname(script),console:{log(value){logs.push(value);},warn(value){warnings.push(value);}},AbortSignal,Date,Intl,process:{argv:[]}});
   vm.runInContext(fs.readFileSync(script,'utf8'),ctx);
   const run=(iso,payload,argv=[])=>ctx.module.exports.main(argv,new Date(iso),async()=>({ok:true,json:async()=>payload}));
-  return {run, async dryRun(iso,payload){await run(iso,payload,["--dry-run"]);return JSON.parse(printed);},
+  return {run,logs:()=>logs.slice(),warnings:()=>warnings.slice(),
     text:()=>files.get(OUT),count:()=>writes.length,seed:data=>files.set(OUT,JSON.stringify(data))};
 }
 function omitCloses(payload, omit){
@@ -319,4 +330,74 @@ test('게시된 일별 종가가 증명한 같은 기간보다 이른 연·월�
     await assert.rejects(f.run(`${next}T22:50:00Z`,stale),new RegExp(subject));
     assert.equal(f.text(),old);assert.equal(f.count(),n);
   }
+});
+
+test('뉴욕의 실제 마감 거래일은 시차·휴장·임시휴장·조기폐장·월말 경계를 따른다',()=>{
+  for(const [kst,expected] of [
+    ['2026-12-18 07:50','2026-12-17'],['2026-12-18 10:48','2026-12-17'],
+    ['2026-12-19 10:43','2026-12-18'],['2026-12-19 15:50','2026-12-18'],
+    ['2026-12-22 07:50','2026-12-21'],['2026-12-25 07:50','2026-12-24'],
+    ['2026-12-26 07:50','2026-12-24'],['2027-01-02 07:50','2026-12-31'],
+    ['2026-01-19 07:50','2026-01-16'],['2026-01-20 07:50','2026-01-16'],
+    ['2027-01-18 07:50','2027-01-15'],['2027-01-19 07:50','2027-01-15'],
+    ['2027-06-01 07:50','2027-05-28'],
+    ['2026-12-18 05:59','2026-12-16'],['2026-12-18 06:00','2026-12-17'],
+    ['2026-07-08 04:59','2026-07-06'],['2026-07-08 05:00','2026-07-07'],
+    ['2026-12-25 02:59','2026-12-23'],['2026-12-25 03:00','2026-12-24'],
+    ['2025-01-10 07:50','2025-01-08'], // 카터 전 대통령 국가 애도의 날
+    ['2026-04-04 07:50','2026-04-02'], // Good Friday
+    ['2026-07-04 07:50','2026-07-02'], // 토요일 독립기념일 대체휴장
+    ['2027-06-19 07:50','2027-06-17'], // 토요일 Juneteenth 대체휴장
+    ['2026-11-28 02:59','2026-11-25'],['2026-11-28 03:00','2026-11-27'],
+    ['2027-12-24 07:50','2027-12-23'],['2027-12-25 07:50','2027-12-23'],
+    ['2028-01-01 07:50','2027-12-31'],['2028-01-02 07:50','2027-12-31'],
+    ['2028-07-04 01:59','2028-06-30'],['2028-07-04 02:00','2028-07-03'],
+    ['2024-12-31 07:50',null],['2029-01-02 07:50',null]
+  ]){
+    assert.equal(expectedCloseDate(new Date(kst.replace(' ','T')+':00+09:00')),expected,kst);
+  }
+});
+
+test('GLDM 지연은 날짜만 한 줄 경고하고 성공하며, 17시 채택 기준은 유지한다',async()=>{
+  const f=publicFileFixture(),payload=chart('2020-12-01','2026-10-16');
+  await f.run('2026-10-16T20:59:59Z',payload,['--dry-run']);
+  assert.equal(f.count(),0);
+  assert.deepEqual(f.warnings(),['::warning::기대일=2026-10-16 실제일=2026-10-15']);
+  await f.run('2026-10-16T21:00:00Z',payload);
+  assert.equal(JSON.parse(f.text()).latest.date,'2026-10-16');
+  assert.equal(f.warnings().length,1,'17시 이후 당일 값을 채택하면 경고 없음');
+  assert.deepEqual(f.logs(),[]);
+
+  const late=publicFileFixture();
+  await late.run('2026-10-16T22:50:00Z',chart());
+  assert.equal(JSON.parse(late.text()).latest.date,'2026-10-15','늦은 응답은 지연 경고와 함께 기존 방식으로 처리');
+  assert.deepEqual(late.warnings(),['::warning::기대일=2026-10-16 실제일=2026-10-15']);
+  assert.deepEqual(late.logs(),[]);
+});
+
+test('공식 달력이 없는 해에도 기존 수집과 검증을 생략하지 않는다',async()=>{
+  const f=publicFileFixture(),payload=chart('2020-12-01','2028-12-29');
+  await f.run('2029-01-03T22:50:00Z',payload);
+  assert.equal(JSON.parse(f.text()).latest.date,'2028-12-29');
+  assert.deepEqual(f.warnings(),[]);assert.deepEqual(f.logs(),[]);
+});
+
+test('CLI 공표치 검증 실패는 종료 1이고 가격·응답·요약을 출력하지 않는다',async()=>{
+  const payload=chart(undefined,undefined,p=>{
+    const q=p.chart.result[0].indicators.quote[0];
+    q.close=q.close.map(v=>v===GOLD_ETF_YEAR_END[2025]?98765.43:v);
+    return p;
+  });
+  const mod={exports:{}},proc={argv:[]},errors=[];
+  const fakeRequire=name=>name==='node:fs'?new Proxy({}, {get(){assert.fail('검증 실패 전에 파일 접근 금지');}}):requireGold(name);
+  fakeRequire.main=mod;
+  class FakeDate extends Date{
+    constructor(...args){super(...(args.length?args:[now.getTime()]));}
+  }
+  const ctx=vm.createContext({require:fakeRequire,module:mod,__dirname:path.dirname(SCRIPT),process:proc,
+    fetch:async()=>({ok:true,json:async()=>payload}),AbortSignal,Date:FakeDate,Intl,
+    console:{error:x=>errors.push(x),log:()=>assert.fail('요약 로그 금지'),warn:()=>assert.fail('검증 실패는 지연 성공이 아니다')}});
+  await vm.runInContext(fs.readFileSync(SCRIPT,'utf8'),ctx);
+  assert.equal(proc.exitCode,1);
+  assert.deepEqual(errors,['금 ETF(GLDM) 수집을 완료하지 못했습니다(official-mismatch-close-2025). 기존 자료는 그대로 둡니다.']);
 });

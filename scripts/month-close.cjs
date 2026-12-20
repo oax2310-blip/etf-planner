@@ -21,4 +21,4 @@ function closedMonthCutoff(now, timeZone, points=[]){
   if(!closed)return date;
   return m===12?`${y+1}-01-01`:`${y}-${String(m+1).padStart(2,'0')}-01`;
 }
-module.exports={CLOSE_HOUR,lastWeekday,closedMonthCutoff};
+module.exports={CLOSE_HOUR,zoned,lastWeekday,closedMonthCutoff};
