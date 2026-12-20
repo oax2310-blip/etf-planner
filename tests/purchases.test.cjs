@@ -4023,6 +4023,18 @@ test('인라인 메모 초안이 있으면 계획 수정 창의 메모 칸이 �
   r.element('purchaseMemoEdit').onclick();assert.match(r.html(),/<textarea id="purchaseMemo"[^>]*>창에서 쓴 메모<\/textarea>/,'창 저장 뒤 옛 초안 없음');
   r.edit();assert.equal(r.form.note.value,'창에서 쓴 메모','초안 없이 편집만 열려 있으면 저장된 메모');
 });
+test('분할매수 메모 상한은 계획 창과 매수대기·돌파·직접 입력 메모 칸 모두 4,000자여서, 메모 칸에서 저장한 긴 메모가 계획 창 저장을 막지 않고 고치지 않은 긴 메모도 그대로 남는다',()=>{
+  const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8'),start=html.indexOf('id="purchaseForm"'),form=html.slice(start,html.indexOf('</form>',start));
+  assert.ok(start>0);assert.equal(form.match(/<textarea name="note"[^>]*>/)[0],'<textarea name="note" maxlength="4000">','계획 창 메모 상한은 4,000자(브라우저는 고친 값이 상한을 넘으면 제출을 막음)');
+  for(const [kind,opts] of [['매수대기',{wait:'25일선',ma:{'25일선':10000}}],['돌파',{}],['직접 입력',{manual:true}]]){
+    const r=setup(opts);assert.match(r.html(),/<textarea id="purchaseMemo"[^>]*\bmaxlength="4000"/,`${kind} 메모 칸 상한은 4,000자`);
+  }
+  const r=setup(),long='가'.repeat(3000);r.item.buyPlan.note=long;r.render();
+  r.edit();assert.equal(r.form.note.value,long,'계획 창은 긴 메모를 그대로 채움');r.form.note.value=long.slice(1);r.submit();
+  assert.equal(r.item.buyPlan.note,long.slice(1),'계획 창에서 고친 긴 메모 저장');
+  const over='나'.repeat(4001);r.item.buyPlan.note=over;r.render();r.edit();r.form.cardName.value='새 이름';r.submit();
+  assert.equal(r.item.buyPlan.note,over,'상한을 넘는 옛 메모도 고치지 않으면 자르지 않고 보존');assert.equal(r.item.buyPlan.cardName,'새 이름');
+});
 test('계획을 삭제하면 계좌 펼침·순서 바꾸기·완료 회차 펼침도 지워, 같은 종목의 새 계획(창으로 만들거나 동기화로 복원)은 기본 상태로 시작한다',()=>{
   const opts={budget:100,end:null,names:['25일선','32일선'],price:12500,ma:{'25일선':10000,'32일선':16000}};
   const completeFirstTwo=r=>{
