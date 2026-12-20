@@ -139,10 +139,10 @@ test('HTTP·종목·검증 실패는 기존 자료를 보존하고 CLI는 exitCo
   await f.run(iso,chart());const before=f.text(),writes=f.count();
   await assert.rejects(f.run(iso,chart(undefined,undefined,p=>{p.chart.result[0].meta.symbol='GLD';return p;})),/unexpected-series/);
   await assert.rejects(f.run(iso,chart(undefined,undefined,p=>{const r=p.chart.result[0];r.indicators.quote[0].close=r.indicators.quote[0].close.map(v=>v===GOLD_ETF_YEAR_END[2025]?v*2:v);return p;})),/official-mismatch-close-2025/);
-  const mod={exports:{}},proc={argv:[]};let error='';const fakeRequire=name=>name==='node:fs'?new Proxy({}, {get(){assert.fail('HTTP 오류 전에 파일 접근 금지');}}):requireGold(name);fakeRequire.main=mod;
+  const mod={exports:{}},proc={argv:[]};let error='', fileAccess=0;const fakeRequire=name=>name==='node:fs'?new Proxy({}, {get(){fileAccess++;assert.fail('HTTP 오류 전에 파일 접근 금지');}}):requireGold(name);fakeRequire.main=mod;
   const context=vm.createContext({require:fakeRequire,module:mod,__dirname:path.dirname(SCRIPT),process:proc,AbortSignal,Date,Intl,
     fetch:async()=>({ok:false,status:403}),console:{error:x=>{error+=x;}}});
-  await vm.runInContext(fs.readFileSync(SCRIPT,'utf8'),context);assert.equal(proc.exitCode,1);assert.match(error,/http-403.*기존 자료는 그대로 둡니다/);assert.equal(f.text(),before);assert.equal(f.count(),writes);
+  await vm.runInContext(fs.readFileSync(SCRIPT,'utf8'),context);assert.equal(fileAccess,0);assert.equal(proc.exitCode,1);assert.match(error,/http-403.*기존 자료는 그대로 둡니다/);assert.equal(f.text(),before);assert.equal(f.count(),writes);
 });
 
 test('새 파일은 검증 후에만 교체하고 쓰기 실패·같은 값·dry-run에는 기존 파일을 유지한다',async()=>{
@@ -206,15 +206,20 @@ test('검증된 최신 GLDM 종가만 교체하고 수집 시각만 바뀌거나
 // 실제 수집기 main에 가짜 Yahoo 응답과 메모리 파일만 연결한다.
 function publicFileFixture(){
   const script=path.join(__dirname,'../scripts/collect-gold.cjs'),files=new Map(),writes=[];
-  const fileSystem={readFileSync:p=>files.get(p),writeFileSync:(p,data)=>{writes.push(p);files.set(p,data);},
-    renameSync:(from,to)=>{files.set(to,files.get(from));files.delete(from);},rmSync:p=>files.delete(p)};
+  let fetches=0,reads=0,renames=0;
+  const fileSystem={readFileSync:p=>{reads++;return files.get(p);},writeFileSync:(p,data)=>{writes.push(p);files.set(p,data);},
+    renameSync:(from,to)=>{renames++;files.set(to,files.get(from));files.delete(from);},rmSync:p=>files.delete(p)};
   const requireFixture=name=>name==='node:fs'?fileSystem:requireGold(name);
   const logs=[],warnings=[];
   const ctx=vm.createContext({require:requireFixture,module:{exports:{}},__dirname:path.dirname(script),console:{log(value){logs.push(value);},warn(value){warnings.push(value);}},AbortSignal,Date,Intl,process:{argv:[]}});
   vm.runInContext(fs.readFileSync(script,'utf8'),ctx);
-  const run=(iso,payload,argv=[])=>ctx.module.exports.main(argv,new Date(iso),async()=>({ok:true,json:async()=>payload}));
+  const run=(iso,payload,argv=[])=>ctx.module.exports.main(argv,new Date(iso),async()=>{
+    fetches++;
+    return typeof payload==='function'?payload():{ok:true,json:async()=>payload};
+  });
   return {run,logs:()=>logs.slice(),warnings:()=>warnings.slice(),
-    text:()=>files.get(OUT),count:()=>writes.length,seed:data=>files.set(OUT,JSON.stringify(data))};
+    text:()=>files.get(OUT),count:()=>writes.length,stats:()=>({fetches,reads,writes:writes.length,renames}),
+    seed:data=>files.set(OUT,JSON.stringify(data)),seedText:text=>files.set(OUT,text)};
 }
 function omitCloses(payload, omit){
   const r=payload.chart.result[0],q=r.indicators.quote[0];
@@ -400,4 +405,147 @@ test('CLI 공표치 검증 실패는 종료 1이고 가격·응답·요약을 �
   await vm.runInContext(fs.readFileSync(SCRIPT,'utf8'),ctx);
   assert.equal(proc.exitCode,1);
   assert.deepEqual(errors,['금 ETF(GLDM) 수집을 완료하지 못했습니다(official-mismatch-close-2025). 기존 자료는 그대로 둡니다.']);
+});
+
+const afternoon=['--afternoon'];
+const retryTime='2026-12-19T15:50:00+09:00';
+const throughDay=day=>chart('2020-12-01',day);
+
+test('GLDM 오후 최신이면 요청 없음',async()=>{
+  const fixture=publicFileFixture(),payload=throughDay('2026-12-18');
+  const seed=publicFileFixture();
+  await seed.run(retryTime,payload);
+  fixture.seedText(seed.text());
+  const before=fixture.text();
+  await fixture.run(retryTime,()=>assert.fail('최신 자료에는 Yahoo 요청 금지'),afternoon);
+  assert.deepEqual(fixture.stats(),{fetches:0,reads:1,writes:0,renames:0});
+  assert.equal(fixture.text(),before);assert.deepEqual(fixture.warnings(),[]);
+});
+
+test('GLDM 오후 지연이면 수집',async()=>{
+  const f=publicFileFixture();
+  await f.run('2026-12-18T10:48:00+09:00',throughDay('2026-12-17'));
+  assert.equal(JSON.parse(f.text()).latest.date,'2026-12-17');
+  await f.run(retryTime,throughDay('2026-12-18'),afternoon);
+  assert.deepEqual(f.stats(),{fetches:2,reads:2,writes:2,renames:2},'오후 요청 1회·저장 파일 읽기 1회');
+  assert.equal(JSON.parse(f.text()).latest.date,'2026-12-18');
+  assert.deepEqual(f.warnings(),[]);
+});
+
+test('GLDM 오후 재시도로 지연 해소 또는 같은 내용 그대로 보존',async()=>{
+  const recover=publicFileFixture();
+  await recover.run('2026-12-18T10:48:00+09:00',throughDay('2026-12-16'));
+  assert.deepEqual(recover.warnings(),['::warning::기대일=2026-12-17 실제일=2026-12-16']);
+  await recover.run('2026-12-18T15:50:00+09:00',throughDay('2026-12-17'),afternoon);
+  assert.equal(JSON.parse(recover.text()).latest.date,'2026-12-17');
+  assert.equal(recover.warnings().length,1);
+
+  const late=publicFileFixture(),payload=throughDay('2026-12-17');
+  await late.run('2026-12-19T10:43:00+09:00',payload);
+  assert.deepEqual(late.warnings(),['::warning::기대일=2026-12-18 실제일=2026-12-17']);
+  const before=late.text();
+  await late.run(retryTime,payload,afternoon);
+  assert.deepEqual(late.warnings().slice(1),['::warning::기대일=2026-12-18 실제일=2026-12-17']);
+  assert.deepEqual(late.stats(),{fetches:2,reads:2,writes:1,renames:1});
+  assert.equal(late.text(),before);assert.deepEqual(late.logs(),[]);
+});
+
+test('GLDM 오후 응답이 더 새롭지만 기대일 전이면 기존 저장 정책으로 기록',async()=>{
+  const f=publicFileFixture();
+  await f.run('2026-12-18T10:48:00+09:00',throughDay('2026-12-16'));
+  await f.run(retryTime,throughDay('2026-12-17'),afternoon);
+  assert.equal(JSON.parse(f.text()).latest.date,'2026-12-17');
+  assert.deepEqual(f.stats(),{fetches:2,reads:2,writes:2,renames:2});
+  assert.deepEqual(f.warnings().slice(1),['::warning::기대일=2026-12-18 실제일=2026-12-17']);
+});
+
+test('GLDM 오후 이외 일반·dry-run은 최신이어도 요청',async()=>{
+  const f=publicFileFixture(),payload=throughDay('2026-12-18');
+  await f.run(retryTime,payload);
+  const before=f.text();
+  await f.run(retryTime,payload);
+  await f.run(retryTime,payload,['--dry-run']);
+  assert.deepEqual(f.stats(),{fetches:3,reads:3,writes:1,renames:1});
+  assert.equal(f.text(),before);assert.deepEqual(f.warnings(),[]);
+});
+
+test('GLDM 오후 자료 없음·파싱 실패·검증 실패·옛 파일은 요청',async()=>{
+  const payload=throughDay('2026-12-18'),seed=publicFileFixture();
+  await seed.run(retryTime,payload);
+  const current=JSON.parse(seed.text());
+  for(const [name,stored] of [
+    ['파일 없음',undefined],['파싱 불가','{'],
+    ['다른 종목',JSON.stringify({...current,symbol:'GLD'})],
+    ['유효하지 않은 종가',JSON.stringify({...current,latest:{...current.latest,close:0}})],
+    ['옛 파일',JSON.stringify({...current,latest:undefined})]
+  ]){
+    const f=publicFileFixture();
+    if(stored!==undefined)f.seedText(stored);
+    await f.run(retryTime,payload,afternoon);
+    assert.deepEqual(f.stats(),{fetches:1,reads:1,writes:1,renames:1},name);
+    assert.equal(JSON.parse(f.text()).latest.date,'2026-12-18',name);
+  }
+});
+
+test('GLDM 오후 미래 저장일도 요청하고 날짜 후퇴는 차단',async()=>{
+  const seed=publicFileFixture();
+  await seed.run('2026-12-22T07:50:00+09:00',throughDay('2026-12-21'));
+  const f=publicFileFixture();
+  f.seedText(seed.text());
+  const before=f.text();
+  await assert.rejects(f.run(retryTime,throughDay('2026-12-18'),afternoon),/latest-date-regressed/);
+  assert.deepEqual(f.stats(),{fetches:1,reads:1,writes:0,renames:0});
+  assert.equal(f.text(),before);assert.deepEqual(f.warnings(),[]);
+});
+
+test('GLDM 오후 기대일 미확정은 날짜가 같아도 요청',async()=>{
+  const f=publicFileFixture(),payload=throughDay('2028-12-29'),time='2029-01-03T22:50:00Z';
+  await f.run(time,payload);
+  const before=f.text();
+  await f.run(time,payload,afternoon);
+  assert.deepEqual(f.stats(),{fetches:2,reads:2,writes:1,renames:1});
+  assert.equal(f.text(),before);assert.deepEqual(f.warnings(),[]);
+});
+
+test('GLDM 오후 HTTP와 공표치 검증 실패는 여전히 실패',async()=>{
+  const f=publicFileFixture(),payload=throughDay('2026-12-17');
+  await f.run('2026-12-18T10:48:00+09:00',payload);
+  const before=f.text();
+  await assert.rejects(f.run(retryTime,()=>({ok:false,status:403}),afternoon),/http-403/);
+  assert.deepEqual(f.stats(),{fetches:3,reads:2,writes:1,renames:1});
+  const invalid=throughDay('2026-12-18'),q=invalid.chart.result[0].indicators.quote[0];
+  q.close=q.close.map(v=>v===GOLD_ETF_YEAR_END[2025]?v*2:v);
+  await assert.rejects(f.run(retryTime,invalid,afternoon),/official-mismatch-close-2025/);
+  assert.deepEqual(f.stats(),{fetches:4,reads:3,writes:1,renames:1});
+  assert.equal(f.text(),before);assert.deepEqual(f.warnings(),[]);
+});
+
+test('GLDM 오후 워크플로는 원본 예약으로만 분기하고 기존 배포 제한을 유지',()=>{
+  const yaml=fs.readFileSync(path.join(__dirname,'../.github/workflows/gold-etf.yml'),'utf8');
+  assert.deepEqual([...yaml.matchAll(/^\s*- cron: '([^']+)'$/gm)].map(x=>x[1]),
+    ['50 22 1-7,26-31 * *','50 22 * * 1-5','50 6 * * 2-6']);
+  const [on,jobs]=yaml.split('\njobs:\n');
+  const push=on.split('\n  push:\n')[1].split('\n  pull_request:\n')[0];
+  const pr=on.split('\n  pull_request:\n')[1].split('\n  workflow_dispatch:')[0];
+  assert.match(push,/branches: \[main\]/);
+  for(const block of [push,pr])for(const file of ['gold-trading-day.cjs','nasdaq-month-end.cjs'])
+    assert.ok(block.includes('      - scripts/'+file));
+  const [check,collect]=jobs.split('\n  collect:\n');
+  assert.match(check,/if: github.event_name == 'pull_request'/);
+  assert.match(check,/run: node scripts\/collect-gold\.cjs --dry-run/);
+  assert.doesNotMatch(check,/GOLD_AFTERNOON|--afternoon/);
+  assert.match(collect,/if: github.event_name != 'pull_request' && github.ref == 'refs\/heads\/main'/);
+  assert.ok(collect.includes([
+    '      - name: 금 ETF(GLDM) 수집',
+    '        env:',
+    "          GOLD_AFTERNOON: ${{ github.event_name == 'schedule' && github.event.schedule == '50 6 * * 2-6' }}",
+    '        run: |',
+    '          if [ "$GOLD_AFTERNOON" = "true" ]; then',
+    '            node scripts/collect-gold.cjs --afternoon',
+    '          else',
+    '            node scripts/collect-gold.cjs',
+    '          fi'
+  ].join('\n')));
+  assert.match(collect,/if \[ -n "\$\(git status --porcelain -- data\/gold-etf\.json\)" \]; then/);
+  assert.match(collect,/if: steps\.commit\.outputs\.changed == 'true'[\s\S]*?\/pages\/builds/);
 });

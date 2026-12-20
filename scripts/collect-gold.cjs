@@ -1,5 +1,5 @@
 // GLDM(SPDR Gold MiniShares, 보수 0.10%) 달러 종가에서 연말·월말 값과 최근 거래일 종가를 data/gold-etf.json에 기록한다.
-// 개인 기록·토큰·Secrets를 읽지 않는다. 사용: node scripts/collect-gold.cjs [--dry-run]
+// 개인 기록·토큰·Secrets를 읽지 않는다. 사용: node scripts/collect-gold.cjs [--dry-run] [--afternoon]
 const fs=require('node:fs');
 const path=require('node:path');
 const {GOLD_LBMA_YEAR_END,GOLD_ETF_YEAR_END,cleanGoldData}=require('../js/ledger-benchmark.js');
@@ -107,12 +107,22 @@ function nextFile(previous, summary, fetchedAt){
   const same=previous&&JSON.stringify({...previous,fetchedAt:undefined})===JSON.stringify({...body,fetchedAt:undefined});
   return same?null:body;
 }
+function readPrevious(){
+  try{return JSON.parse(fs.readFileSync(OUT,'utf8'));}catch{return null;}
+}
 async function main(argv=process.argv.slice(2), now=new Date(), fetcher=fetch){
-  const dry=argv.includes('--dry-run');
+  const dry=argv.includes('--dry-run'), afternoon=argv.includes('--afternoon');
+  const expected=expectedCloseDate(now);
+  let previous;
+  if(afternoon){
+    previous=readPrevious();
+    const storedDate=cleanGoldData(previous)?.latest?.date;
+    if(expected&&storedDate === expected)return;
+  }
   const {zone,points}=parseChart(await fetchChart(rangeStart(),now,fetcher));
-  const latest=latestTradingClose(points,now,zone), actual=latest?.date, expected=expectedCloseDate(now);
+  const latest=latestTradingClose(points,now,zone), actual=latest?.date;
   const summary={...summarize(points,closedMonthCutoff(now,zone,points),latest),latest};
-  let previous=null;try{previous=JSON.parse(fs.readFileSync(OUT,'utf8'));}catch{}
+  if(!afternoon)previous=readPrevious();
   const file=nextFile(previous,summary,now.toISOString());
   if(file&&!dry){
     const temp=`${OUT}.tmp`;
