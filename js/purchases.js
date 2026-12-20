@@ -711,7 +711,7 @@ function purchaseTargetInline(it,s,target,scope,weight=""){
 }
 // 제목의 목표 줄·안내·경고 조각. 제목(매수대기)과 요약 카드(돌파·직접 입력)가 같은 값을 쓴다.
 function purchaseTargetParts({g,it},s,entry=quoteOf(it),showSummaryWeight=false){
-  const {pct,target,gap,scope}=purchaseAllocationSummary(doc.allocation,prices,it,it.buyPlan,s);
+  const {pct,target,gap,scope,base}=purchaseAllocationSummary(doc.allocation,prices,it,it.buyPlan,s);
   const name=planTitleName(it,s),head=stockNames.titleParts(name); // 카드 이름이 있으면 계획 이름으로, 없으면 매수 반영 대상 종목 이름. 이름 끝 괄호는 제목 꼬리표로(규칙은 stock-names.js titleParts)
   const twin=linkedPlans(it,s).filter(r=>r.it!==it); // 새 계획 창이 막기 전에 만든 같은 종목의 중복 계획은 합치지 않고 알리기만 한다.
   const weight=showSummaryWeight?`<span class="bp-weight">${fixed1.format(pct)}% / ${pc(target)}</span>`:"";
@@ -720,7 +720,7 @@ function purchaseTargetParts({g,it},s,entry=quoteOf(it),showSummaryWeight=false)
   const gapText=target===null?"":gap===null?"":Math.abs(gap)<.5?" · 목표 도달":gap>0?` · 목표까지 ${man(gap)}`:` · 목표 초과 ${man(-gap)}`;
   const targetText=target!==null?` / ${control}${gapText}`:` · ${control}`;
   const warnings=`${entry?priceWarning(entry,escA(it.ticker||it.name)):""}${twin.length?`<div class="warning">같은 종목의 다른 계좌 줄(${twin.map(r=>escA(r.it.name)).join(", ")})에도 분할매수 계획이 있어 예산과 알림이 겹칩니다. 하나만 남기고 삭제하세요.</div>`:""}`;
-  return {pct,target,gap,name,head,control,hint,gapText,targetText,warnings,weightScope};
+  return {pct,target,gap,base,name,head,control,hint,gapText,targetText,warnings,weightScope};
 }
 function purchaseHeading({g,it},s,quote,entry=quoteOf(it)){
   const {pct,name,head,hint,targetText,warnings}=purchaseTargetParts({g,it},s,entry);
@@ -745,12 +745,18 @@ function waitCard({g,it},s,notes){
 // 매수대기 계획은 제목·연결 보유·대기 카드를 그대로 쓴다. 여기 화면은 표시만 하며 저장 기록에 필드를 만들지 않는다.
 const bpSign=v=>v>0?"+":v<0?"−":"",bpRound1=v=>v===null?null:Math.sign(v)*Math.round(Math.abs(v)*10)/10||0; // 소수 첫째 자리로 보이는 값은 그 반올림 값으로 부호·색을 정한다(−0% 방지)
 const bpShort=t=>String(t||"").replace(/(\d+)(일|주|월)선$/,"$1$2"); // x축 글자: 25일선 → 25일(시선·직접 이름은 그대로)
-// 요약 카드: 비중 환산 오차만 도달로 보고, 실제 초과는 로즈, 90%부터는 민트. 목표 0%는 보유가 있을 때만 트랙을 채운다.
-// 매수대기 제목 줄의 0.5만원 도달 범위는 유지한다. 요약 카드에서 미달액이 0만원으로 반올림되면 0.1만원 미만으로 표시한다.
-function purchaseWeightStatus({pct,target,gap}){
-  if(gap===null)return {tone:"",progress:0,text:""};
+// 목록과 요약 카드의 목표 판정은 표시용 반올림이 아니라 비중 환산 오차만 허용한다.
+function purchaseWeightComparison({pct,target,gap,base}){
+  if(gap===null||!Number.isFinite(target)||!Number.isFinite(pct)||!(base>0))return null;
   const excess=pct-target,atTarget=Math.abs(excess)<=1e-12*Math.max(Math.abs(pct),Math.abs(target));
-  const over=excess>0&&!atTarget;
+  return {excess,atTarget,over:excess>0&&!atTarget};
+}
+// 실제 초과는 로즈, 90%부터는 민트. 목표 0%는 보유가 있을 때만 트랙을 채운다.
+// 매수대기 제목 줄의 0.5만원 도달 범위는 유지한다. 요약 카드에서 미달액이 0만원으로 반올림되면 0.1만원 미만으로 표시한다.
+function purchaseWeightStatus(holding){
+  const comparison=purchaseWeightComparison(holding);
+  if(!comparison)return {tone:"",progress:0,text:""};
+  const {excess,atTarget,over}=comparison,{pct,target,gap}=holding;
   const progress=target>0?(atTarget?100:Math.max(0,Math.min(pct/target*100,100))):over?100:0;
   const tone=over?" weight-over":(progress>=90-1e-9||atTarget)?" weight-near":"";
   const text=atTarget?"목표 도달"
@@ -1880,10 +1886,15 @@ function renderPurchases(replay){
   }
   const list=plans.map(({g,it},i)=>{
     const p=summaries[i],wait=it.buyPlan.wait?purchaseWaitInfo(it.buyPlan,waitEntry(it)):null;
-    const progress=wait?wait.gapPct===null?"시세 대기":wait.reached?"도달":"대기":p.count?`${p.done}/${p.count}`:it.buyPlan.lines&&purchaseAllocationSummary(doc.allocation,prices,it,it.buyPlan,s).buyable===0?"목표 도달":it.buyPlan.lines&&!(it.buyPlan.lines.budget>0)?"예산 대기":"시세 대기",reached=!!wait?.reached;
+    const comparison=!wait&&(p.count===0||p.done===p.count)
+      ?purchaseWeightComparison(purchaseAllocationSummary(doc.allocation,prices,it,it.buyPlan,s)):null;
+    const showGoal=!!(comparison?.atTarget||comparison?.over),showCount=!wait&&!showGoal&&p.count>0;
+    const progress=wait?wait.gapPct===null?"시세 대기":wait.reached?"도달":"대기"
+      :showGoal?"목표 도달":showCount?`${p.done}/${p.count}`
+      :it.buyPlan.lines&&!(it.buyPlan.lines.budget>0)?"예산 대기":"시세 대기",reached=!!wait?.reached;
     const context=[g.name,it.section,it.ticker].filter(Boolean).join(" · "),mode=wait?"매수대기":it.buyPlan.lines?"이동평균선 돌파":"직접 입력",{card,code,name,sub,clashed}=displayRows[i],showCode=!!sub&&sub!==name&&clashed;
     const words=[name,sub,autoName(it),g.name,it.section,it.ticker,it.name,mode].filter(Boolean).join(" ").toLowerCase();
-    return `<div class="plan-cell" data-plan-search="${escA(words)}"><button class="plan-item${it===selected?.it?" active":""}${showCode?" show-code":""}" type="button" data-purchase-select="${escA(it.id)}" aria-pressed="${it===selected?.it}" aria-controls="purchaseMain" title="${escA(`${name}${card&&sub?` · ${sub}`:""} · ${context} · ${mode} · ${progress}${!wait&&p.count?"회 완료":""}`)}"><span class="plan-row"><strong>${escA(name)}</strong><span class="plan-count${reached?" due":""}">${progress}${!wait&&p.count?'<span class="plan-unit">회</span>':""}</span></span><span class="plan-title">${sub&&sub!==name?escA(sub):""}</span>${wait?"":`<span class="plan-bar"><i style="width:${Math.round(p.done/Math.max(p.count,1)*100)}%"></i></span>`}</button><button class="plan-rename" type="button" data-purchase-rename="${escA(it.id)}" aria-label="${escA(name)} 카드 이름 변경" title="카드 이름 변경">${PEN}</button></div>`;
+    return `<div class="plan-cell" data-plan-search="${escA(words)}"><button class="plan-item${it===selected?.it?" active":""}${showCode?" show-code":""}" type="button" data-purchase-select="${escA(it.id)}" aria-pressed="${it===selected?.it}" aria-controls="purchaseMain" title="${escA(`${name}${card&&sub?` · ${sub}`:""} · ${context} · ${mode} · ${progress}${showCount?"회 완료":""}`)}"><span class="plan-row"><strong>${escA(name)}</strong><span class="plan-count${reached?" due":""}">${progress}${showCount?'<span class="plan-unit">회</span>':""}</span></span><span class="plan-title">${sub&&sub!==name?escA(sub):""}</span>${wait?"":`<span class="plan-bar"><i style="width:${Math.round(p.done/Math.max(p.count,1)*100)}%"></i></span>`}</button><button class="plan-rename" type="button" data-purchase-rename="${escA(it.id)}" aria-label="${escA(name)} 카드 이름 변경" title="카드 이름 변경">${PEN}</button></div>`;
   }).join("");
   const empty=plans.length?emptyCard("목록에서 분할매수 계획을 선택하세요","왼쪽 저장된 계획에서 확인할 종목을 고르세요.",""):items.length?emptyCard("아직 분할매수 계획이 없습니다","저장된 계획의 ＋ 추가를 눌러 종목과 매수 방식을 고르세요.",""):emptyCard("분할매수할 종목을 추가하세요","자산 배분에서 종목을 등록하면 목표 비중과 연결해 분할매수 계획을 만들 수 있습니다.",`<button class="btn primary" id="purchaseGoAlloc" type="button">자산 배분으로</button>`);
   unmountPriceChart?.();unmountPriceChart=null;
