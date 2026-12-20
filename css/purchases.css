@@ -607,3 +607,31 @@
 .purchase-link-preview p{margin:4px 0}
 .purchase-link-status{margin:0;font-size:13px;color:var(--text-2)}
 .purchase-link-status:not(:empty){margin-top:10px}
+
+/* 분할매수 테두리 연하게·카드 외곽선 없앰: 시작 */
+:where(#buysView,#purchaseDialog,#purchaseAccountDialog,#purchaseLinkDialog,#purchaseNoteDialog){--buys-hairline:rgba(15,23,41,.06);--buys-row-line:rgba(15,23,41,.05);--buys-box-accent:color-mix(in srgb,var(--accent) 22%,transparent)}
+@media screen{:root[data-theme=dark] :where(#buysView,#purchaseDialog,#purchaseAccountDialog,#purchaseLinkDialog,#purchaseNoteDialog){--buys-hairline:rgba(255,255,255,.05);--buys-row-line:rgba(255,255,255,.04)}}
+/* 카드 외곽선 없앰(두께는 남겨 크기 변화 0px) */
+:where(#buysView) .card{border-color:transparent}
+:where(#buysView) .bp .card:is(.bp-sum,.bp-chart,.purchase-price-chart){border-color:transparent}
+/* 기준가 도달 상자: 주황 외곽선 없앰, 안쪽 줄 연하게. 주황 배경·제목·점은 그대로 */
+:where(#buysView) .bp-due{border-color:transparent}
+:where(#buysView) .bp-due>:is(.bp-due-row,.bp-due-more,.bp-due-foot){border-top-color:color-mix(in srgb,var(--bp-orange) 8%,transparent)}
+/* 창 외곽선 연하게 */
+dialog:where(#purchaseDialog,#purchaseAccountDialog,#purchaseLinkDialog,#purchaseNoteDialog){border-color:var(--buys-hairline)}
+/* 카드·창 안 묶음 외곽선 */
+:where(#purchaseDialog) :is(.purchase-target-info,.purchase-picked,.purchase-stage,.purchase-pick,.purchase-mode){border-color:var(--buys-hairline)}
+:where(#purchaseDialog) .purchase-line-preview span{border-color:var(--buys-hairline)}
+:where(#purchaseDialog) :is(.purchase-ladder,.purchase-tracking-info){border-color:var(--buys-box-accent)}
+:where(#purchaseAccountDialog) .purchase-account-link{border-color:var(--buys-hairline)}
+:where(#buysView) .bp-memo{border-color:var(--buys-hairline)}
+@media screen{:root[data-theme=dark] :where(#buysView) .bp-memo{border-color:var(--buys-hairline)}}
+:where(#buysView) .price-chart-units{border-color:var(--buys-hairline)}
+/* 목록·표 구분선 */
+:where(#buysView) .bp-acc-row{border-top-color:var(--buys-hairline)}
+:where(#buysView) .sale-linked-holding{border-top-color:var(--buys-hairline)}
+:where(#buysView) .buy-wait-alert{border-top-color:var(--buys-hairline)}
+:where(#buysView) #purchaseTable .purchase-row{border-top-color:var(--buys-row-line)}
+:where(#buysView) #purchaseTable :is(.completed-fold-bar,.purchase-fold-wait){border-color:var(--buys-hairline)}
+:where(#buysView) #purchaseTable .completed-fold-empty{border-top-color:var(--buys-row-line)}
+/* 분할매수 테두리 연하게·카드 외곽선 없앰: 끝 */
