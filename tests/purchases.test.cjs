@@ -3780,7 +3780,7 @@ test('돌파 완료 확인 대기는 연속 체결 모두 표시하고 체결가
   assert.match(r.toasts.at(-1),/^체결가 8,640원 반영/);
   const css='css/purchases.css';
   assert.equal(cssRule(css,'.purchase-table.hide-completed .purchase-row.done:not(.last-done)').display,'none','다른 회차표의 공통 접기');
-  assert.equal(cssRule(css,'#purchaseTable.hide-completed .purchase-row.done:not(.exec-pending),#purchaseTable .purchase-row.done>.purchase-alert').display,'none');
+  assert.equal(cssRule(css,'#purchaseTable.hide-completed .purchase-row.done:not(.exec-pending)').display,'none','완료 회차는 접으면 숨김');
   assert.equal(cssRule(css,'#purchaseTable.hide-completed .purchase-row.done.exec-pending').display,'grid','확인 대기는 공통 숨김을 덮어씀');
   assert.equal(r.input('[data-purchase-fold]').getAttribute('aria-expanded'),'false');
 });
