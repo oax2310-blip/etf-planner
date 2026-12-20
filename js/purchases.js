@@ -6,7 +6,7 @@ const nf1=new Intl.NumberFormat("ko-KR",{maximumFractionDigits:1}),nf2=new Intl.
 const fixed1=new Intl.NumberFormat("ko-KR",{minimumFractionDigits:1,maximumFractionDigits:1});
 const man=v=>`${nf1.format(Math.round((Number(v)||0)*10)/10)}만원`;
 const pc=v=>v===null||v===undefined||!Number.isFinite(Number(v))?"—":`${(Math.abs(v)<1?nf2:nf1).format(Number(v))}%`;
-const PEN=PENCIL,dlg=el;
+const PEN=PENCIL;
 const numIn=moneyInputNumber;
 const setNum=(obj,key,v)=>{const n=numIn(v);if(n===null)delete obj[key];else obj[key]=n;};
 const setText=(obj,key,v)=>{const t=String(v??"").trim();if(t)obj[key]=t;else delete obj[key];};
@@ -1732,7 +1732,7 @@ function renderPurchases(replay){
     const completedOpen=canFold&&purchaseFoldOpen("completed",it.id,openCompletedPurchases);
     // 시세 대기·회차 간격 안내는 계획 진행 카드 아래쪽에 둔다(계산 요약 카드는 두지 않음).
     const waits=currentNotes.get(it.id);
-    const alertLine=purchaseCardSwitch(it,alertable);
+    const alertOn=purchaseOnTickers().has(purchaseAlertTicker(it)),alertLine=purchaseCardSwitch(it,alertable,alertOn);
     // 새 체결이 들어갈 회차(미체결 → 없으면 부분 체결 → 모두 완료면 전체)의 계좌·ETF가 같으면 회차 위에 표시한다.
     // 보유는 새 체결이 반영될 계좌의 현재 수량·평가액을 읽기만 한다.
     // 미체결 회차의 예상액·잔액까지 같으면 '회당'으로 함께 올린다. 예상액·잔액은 실제 매수 코드가 계획 코드와 다를 때만 둔다(otherCode). 다른 계좌·ETF로 체결한 완료·부분 체결 회차만 회차 아래 작은 줄에 계좌를 둔다(실제 ETF 코드를 넣기 전에 같은 계좌로 체결한 옛 기록은 같은 계좌로 본다). 부분 체결의 남은 예상액은 회차마다 다르므로 비트코인 표는 회차 아래에, 그 밖의 표는 그 회차 상태 칸에 둔다(renderPurchases row leftText).
@@ -1856,7 +1856,7 @@ function renderPurchases(replay){
         <div class="bp-meta"><div class="bp-meta-line"><span class="bp-shares">${shareLine}</span>${weight.text?`<span class="bp-gap">${weight.text}</span>`:""}</div><p class="alloc-link bp-goal" title="자산 배분 · 연결된 전체 계좌 합계 비중"><span>${parts.control}<span class="bp-gap-desktop">${parts.gapText}</span></span></p>${parts.weightScope?`<small class="bp-weight-scope">${parts.weightScope}</small>`:""}</div>${parts.hint}
       </div>${goldNote(it,lines?q:undefined)}${notes.map(t=>`<p class="buy-track-note">${t}</p>`).join("")}${purchaseNoteButtons(it,waits)}${dueBox}${purchaseAccountBox(it,s,accounts,sum)}${chartCard?"":fallback}</section>${parts.warnings}`;
     return `<div data-purchase-item="${id}" class="bp">${summary}${chartCard}
-      <div class="section-heading"><h2 id="purchaseCheckTitle">분할매수 체크</h2>${complete&&!purchaseOnTickers().has(purchaseAlertTicker(it))&&typeof purchaseAvgDropButton==="function"?(purchaseAvgDropButton(doc.allocation,it.id,prices)||alertLine):alertLine}</div>
+      <div class="section-heading"><h2 id="purchaseCheckTitle">분할매수 체크</h2>${complete&&!alertOn&&typeof purchaseAvgDropButton==="function"?(purchaseAvgDropButton(doc.allocation,it.id,prices)||alertLine):alertLine}</div>
       <section class="purchase-table${completedOpen?"":" hide-completed"} no-alert${btcTable?" btc":""}" id="purchaseTable" aria-labelledby="purchaseCheckTitle">
         ${buyTarget}
         ${p.count?`<button class="completed-fold-bar" type="button" data-purchase-fold="${id}" aria-expanded="${completedOpen}" aria-controls="purchaseRows"${canFold?"":" disabled"}>
@@ -2463,7 +2463,7 @@ function renderPurchaseDraft(){
 function openPurchase(target){
   if(purchaseDialogSaving)return;
   doc=assetStore.doc;prices=assetStore.prices;
-  const found=target&&typeof target==="object"?findItemByRef(target):target?uniqueItem(target):null,f=form(),d=dlg("purchaseDialog"),s=allocationSummary(doc.allocation,prices);
+  const found=target&&typeof target==="object"?findItemByRef(target):target?uniqueItem(target):null,f=form(),d=el("purchaseDialog"),s=allocationSummary(doc.allocation,prices);
   // 저장할 값을 복사한 뒤 잠금을 기다리는 동안 같은 창의 후속 입력을 받지 않는다.
   function finishDialogSave(change,finish){
     let deferred=false;
@@ -2601,7 +2601,7 @@ function redrawIdle(){
 function initialize(){
   if(initialized)return;initialized=true;
   let resizeTimer=0;globalThis.addEventListener?.("resize",()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{const w=el("buysView")?.querySelector?.(".bp-plot")?.clientWidth;if(w>0&&Math.abs(w-purchasePlotW)>1)redrawIdle();},150);}); // 곡선 그래프 폭 맞춤
-  el("purchaseDialog").querySelectorAll("[data-close]").forEach(b=>b.onclick=()=>{if(!purchaseDialogSaving)dlg("purchaseDialog").close();});
+  el("purchaseDialog").querySelectorAll("[data-close]").forEach(b=>b.onclick=()=>{if(!purchaseDialogSaving)el("purchaseDialog").close();});
   el("purchaseDialog").addEventListener("cancel",e=>{if(purchaseDialogSaving)e.preventDefault();});
   el("purchaseDialog").addEventListener("close",()=>{if(redrawLater)redrawIdle();});
   const f=form();picker();
@@ -2681,8 +2681,7 @@ function purchaseOnTickers(){
   }
   return tickers;
 }
-function purchaseCardSwitch(it,alertable){
-  const on=purchaseOnTickers().has(purchaseAlertTicker(it));
+function purchaseCardSwitch(it,alertable,on=purchaseOnTickers().has(purchaseAlertTicker(it))){
   return `<button class="purchase-alert-switch" type="button" role="switch" aria-label="분할매수 알림" aria-checked="${on}" ${alertable?`data-purchase-alert-all="${escA(it.id)}" data-on="${on?"off":"on"}"`:`disabled title="휴대폰 알림은 자산 배분에서 시세 종목 코드를 넣으면 켤 수 있습니다"`}>알림</button>`;
 }
 // 떠나기 보호에는 초안 값이나 선택 상태를 넘기지 않는다. 화면에서 가린 카드의 편집도 확인한다.
