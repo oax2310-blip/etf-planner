@@ -8437,3 +8437,93 @@ test("목표 비중을 고친 뒤 첫 평단알림 터치로 입력과 설정을
   assert.equal(item.buyPlan.avgDrop.enabled,true);
   assert.equal(r.input("[data-purchase-avg-drop]").getAttribute("aria-checked"),"true");
 });
+
+const savedPurchaseRow=(r,id='a')=>{
+  const button=r.html().split('<button class="plan-item').slice(1).map(part=>part.split('</button>')[0])
+    .find(part=>part.includes(`data-purchase-select="${id}"`));
+  assert.ok(button,`저장된 계획 행: ${id}`);
+  const [,tone,label,unit]=button.match(/<span class="plan-count([^"]*)">([^<]+)(<span class="plan-unit">회<\/span>)?/);
+  const title=button.match(/ title="([^"]*)"/)[1];
+  assert.ok(title.endsWith(` · ${label}${unit?'회 완료':''}`),title);
+  return {label,unit:!!unit,due:tone===' due',bar:button.match(/<span class="plan-bar"><i style="width:(\d+)%"/)?.[1]};
+};
+
+test('저장된 계획 목표 비중: 직접 입력·돌파 완료의 미달/동일/초과와 갱신',()=>{
+  for(const manual of [true,false]){
+    const r=setup({manual,legacy:!manual});
+    if(manual)Object.assign(r.item.buyPlan.stages[0],{done:true,actual:8});
+    const expectedRounds={label:'1/1',unit:true,due:false,bar:'100'};
+    for(const [target,shares,met] of [[20,19,false],[19,19,true],[18,19,true],[19,18.998,false]]){
+      r.item.target=target;r.item.shares=shares;r.render();
+      const before=JSON.stringify(r.doc), rules=JSON.stringify(r.rules());
+      assert.deepEqual(savedPurchaseRow(r),met?{label:'목표 도달',unit:false,due:false,bar:'100'}:expectedRounds);
+      r.render();
+      assert.equal(JSON.stringify(r.doc),before);
+      assert.equal(JSON.stringify(r.rules()),rules);
+    }
+    r.item.target=15;r.item.shares=19;r.render();assert.equal(savedPurchaseRow(r).label,'목표 도달');
+    delete r.item.target;r.render();assert.deepEqual(savedPurchaseRow(r),expectedRounds);
+    r.item.target=0;r.render();assert.equal(savedPurchaseRow(r).label,'목표 도달');
+    r.item.shares=0;delete r.doc.allocation.total;r.render();assert.deepEqual(savedPurchaseRow(r),expectedRounds);
+    r.doc.allocation.total=1000;r.item.shares=290;r.item.target=29;r.render();
+    assert.equal(savedPurchaseRow(r).label,'목표 도달','환산 오차 허용');
+  }
+});
+
+test('저장된 계획 목표 비중: 실제 회차 진행/부분/취소, 무회차와 매수대기 우선',()=>{
+  const r=setup({manual:true});
+  r.item.target=5;
+  const stage=r.item.buyPlan.stages[0];
+  r.render();assert.deepEqual(savedPurchaseRow(r),{label:'0/1',unit:true,due:false,bar:'0'});
+  r.change('[data-purchase-shares][data-stage="0"]',1);
+  assert.ok(r.item.buyPlan.stages[0].partial);
+  assert.equal(savedPurchaseRow(r).label,'0/1');
+  Object.assign(r.item.buyPlan.stages[0],{done:true,shares:8,actual:8});delete r.item.buyPlan.stages[0].partial;
+  r.render();assert.equal(savedPurchaseRow(r).label,'목표 도달');
+  r.item.buyPlan.stages[0]={...stage,done:false};r.render();assert.equal(savedPurchaseRow(r).label,'0/1');
+  r.item.buyPlan.stages=[];
+  r.render();assert.deepEqual(savedPurchaseRow(r),{label:'목표 도달',unit:false,due:false,bar:'0'});
+  r.item.target=50;r.render();assert.equal(savedPurchaseRow(r).label,'시세 대기');
+
+  const line=setup({end:null,budget:0});
+  line.item.target=50;line.render();assert.equal(savedPurchaseRow(line).label,'예산 대기');
+  line.item.buyPlan.lines.budget=8.9;line.render();assert.equal(savedPurchaseRow(line).label,'시세 대기');
+  delete line.item.target;line.item.buyPlan.lines.target=5;line.render();
+  assert.equal(savedPurchaseRow(line).label,'목표 도달','옛 계획 목표');
+
+  const wait=setup({wait:'25선',ma:{'25선':9800}});
+  wait.item.target=0;wait.render();
+  assert.deepEqual(savedPurchaseRow(wait),{label:'대기',unit:false,due:false,bar:undefined});
+  wait.prices.stocks['111111'].close=9800;wait.render();
+  assert.deepEqual(savedPurchaseRow(wait),{label:'도달',unit:false,due:true,bar:undefined});
+  delete wait.prices.stocks['111111'].ma;wait.render();
+  assert.deepEqual(savedPurchaseRow(wait),{label:'시세 대기',unit:false,due:false,bar:undefined});
+});
+
+test('저장된 계획 목표 비중: 연결 종목 산정과 선택·검색·시세 갱신은 행별 독립',()=>{
+  const r=setup({manual:true,tracking:true});
+  r.item.target=8;r.item.section='묶음';
+  Object.assign(r.item.buyPlan.stages[0],{done:true,actual:8});
+  const donePlan=()=>({stages:[{id:'done',price:10000,amount:1,shares:1,done:true,actual:1}]});
+  const linked={id:'linked',name:'연결 매수 종목',ticker:'222222',shares:10,target:11,section:'묶음'};
+  const other={id:'other',name:r.item.name,ticker:'333333',amount:1,target:12,buyPlan:donePlan()};
+  const wait={id:'wait',name:'대기 비교군',ticker:'444444',amount:10,target:0,buyPlan:{wait:{line:'25선'}}};
+  const open={id:'open',name:'진행 비교군',ticker:'555555',amount:10,target:0,buyPlan:{stages:[{id:'open',price:10000,amount:1,shares:1}]}};
+  r.doc.allocation.groups.push({id:'other-group',name:'비교 계좌',items:[linked,other,wait,open]});
+  r.render();
+  const labels=()=>['a','other','wait','open'].map(id=>savedPurchaseRow(r,id).label);
+  assert.equal(r.summary().rows.length,2,'두 코드가 겹쳐도 계좌별 한 번만 포함');
+  assert.deepEqual(labels(),['목표 도달','1/1','시세 대기','0/1']);
+  const search=r.element('purchasePlanSearch');r.type(search,'비교군');
+  assert.deepEqual(labels(),['목표 도달','1/1','시세 대기','0/1']);
+  r.inputs('[data-purchase-select]').find(button=>button.dataset.purchaseSelect==='other').onclick();
+  assert.deepEqual(labels(),['목표 도달','1/1','시세 대기','0/1']);
+  r.prices.stocks['222222'].close=8000;r.render();
+  assert.deepEqual(labels(),['1/1','1/1','시세 대기','0/1']);
+  delete linked.target;delete r.item.target;
+  r.doc.allocation.groups[0].sections=[{name:'묶음',target:8}];
+  r.doc.allocation.groups[1].sections=[{name:'묶음',target:7}];
+  r.render();
+  assert.equal(r.summary().scope,'section');
+  assert.equal(savedPurchaseRow(r).label,'목표 도달');
+});
