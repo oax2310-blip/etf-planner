@@ -517,7 +517,7 @@
 #purchaseTable.btc.no-alert .purchase-row{
   grid-template-columns:minmax(var(--check-round),1fr) minmax(0,1.25fr) minmax(96px,.85fr) minmax(44px,.65fr);
 }
-#purchaseTable.hide-completed .purchase-row.done:not(.exec-pending),#purchaseTable .purchase-row.done>.purchase-alert{display:none}
+#purchaseTable.hide-completed .purchase-row.done:not(.exec-pending){display:none}
 #purchaseTable.hide-completed .purchase-row.done.exec-pending{display:grid}
 #purchaseTable .purchase-exec-confirm{
   min-width:44px;min-height:44px;padding:0 1px;border:0;background:none;color:var(--accent);
