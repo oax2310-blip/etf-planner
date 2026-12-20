@@ -1,9 +1,10 @@
 // GLDM(SPDR Gold MiniShares, 보수 0.10%) 달러 종가에서 연말·월말 값과 최근 거래일 종가를 data/gold-etf.json에 기록한다.
-// 개인 기록·토큰·Secrets를 읽지 않는다. 사용: node scripts/collect-gold.cjs [--dry-run]
+// 개인 기록·토큰·Secrets를 읽지 않는다. 사용: node scripts/collect-gold.cjs [--dry-run] [--afternoon]
 const fs=require('node:fs');
 const path=require('node:path');
 const {GOLD_LBMA_YEAR_END,GOLD_ETF_YEAR_END,cleanGoldData}=require('../js/ledger-benchmark.js');
 const {CLOSE_HOUR,closedMonthCutoff}=require('./month-close.cjs');
+const {expectedCloseDate}=require('./gold-trading-day.cjs');
 
 const OUT=path.join(__dirname,'../data/gold-etf.json');
 const SYMBOL='GLDM';
@@ -106,12 +107,22 @@ function nextFile(previous, summary, fetchedAt){
   const same=previous&&JSON.stringify({...previous,fetchedAt:undefined})===JSON.stringify({...body,fetchedAt:undefined});
   return same?null:body;
 }
+function readPrevious(){
+  try{return JSON.parse(fs.readFileSync(OUT,'utf8'));}catch{return null;}
+}
 async function main(argv=process.argv.slice(2), now=new Date(), fetcher=fetch){
-  const dry=argv.includes('--dry-run');
+  const dry=argv.includes('--dry-run'), afternoon=argv.includes('--afternoon');
+  let previous;
+  if(afternoon){
+    const expected=expectedCloseDate(now);
+    previous=readPrevious();
+    const storedDate=cleanGoldData(previous)?.latest?.date;
+    if(expected&&storedDate === expected)return;
+  }
   const {zone,points}=parseChart(await fetchChart(rangeStart(),now,fetcher));
-  const latest=latestTradingClose(points,now,zone);
+  const latest=latestTradingClose(points,now,zone), actual=latest?.date;
   const summary={...summarize(points,closedMonthCutoff(now,zone,points),latest),latest};
-  let previous=null;try{previous=JSON.parse(fs.readFileSync(OUT,'utf8'));}catch{}
+  if(!afternoon)previous=readPrevious();
   const file=nextFile(previous,summary,now.toISOString());
   console.log(JSON.stringify({dryRun:dry,changed:!!file,points:points.length,first:points[0]?.date,last:points[points.length-1]?.date,...summary},null,1));
   if(file&&!dry){
@@ -119,6 +130,9 @@ async function main(argv=process.argv.slice(2), now=new Date(), fetcher=fetch){
     try{fs.writeFileSync(temp,`${JSON.stringify(file,null,2)}\n`);fs.renameSync(temp,OUT);}
     finally{fs.rmSync(temp,{force:true});}
   }
+  // 경고는 실제 장 마감이 아니라 당일 봉을 종가로 채택할 수 있는 시각부터 낸다.
+  const warningDate=expectedCloseDate(now,CLOSE_HOUR);
+  if(warningDate&&actual&&actual<warningDate)console.warn(`::warning::기대일=${warningDate} 실제일=${actual}`);
 }
 module.exports={parseChart,summarize,rangeStart,fetchChart,nextFile,main};
 if(require.main===module)main().catch(e=>{console.error(`금 ETF(GLDM) 수집을 완료하지 못했습니다(${e.message}). 기존 자료는 그대로 둡니다.`);process.exitCode=1;});

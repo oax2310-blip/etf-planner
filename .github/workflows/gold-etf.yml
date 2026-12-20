@@ -2,16 +2,20 @@ name: 금 ETF(GLDM) 종가 자료 갱신
 # 월별 손익의 금 ETF 비교용 연말·월말과 최근 거래일 종가를 공개 자료로 기록한다(scripts/collect-gold.cjs). Secrets·개인 기록을 쓰지 않는다.
 on:
   schedule:
-    # 매월 26~31일·1~7일 UTC 22:50(뉴욕 장 마감 뒤 17~18시대, 한국시간 다음날 07:50). 그달 마지막 평일 장 마감 뒤나 주말로 끝나는 달의 마지막 금요일 뒤면
+    # 매월 UTC 26~31일·1~7일 22:50 = KST 다음 날 07:50. 그달 마지막 평일 장 마감 뒤나 주말로 끝나는 달의 마지막 금요일 뒤면
     # 다음 달을 기다리지 않고 그달 말 종가를 기록한다(scripts/month-close.cjs). 1~7일은 실패·늦은 정정 재시도다.
     - cron: '50 22 1-7,26-31 * *'
-    # 평일 최근 종가도 같은 검증을 거쳐 기록한다. 공개 JSON이 달라질 때만 커밋한다.
+    # UTC 월~금 22:50 = KST 화~토 07:50. 최근 종가도 같은 검증을 거쳐 기록한다.
     - cron: '50 22 * * 1-5'
+    # UTC 화~토 06:50 = KST 화~토 15:50. 아침 반영이 늦은 종가를 재시도한다.
+    - cron: '50 6 * * 2-6'
   push:
     branches: [main]
     paths:
       - scripts/collect-gold.cjs
       - scripts/month-close.cjs
+      - scripts/gold-trading-day.cjs
+      - scripts/nasdaq-month-end.cjs
       - js/ledger-benchmark.js
       - .github/workflows/gold-etf.yml
   # PR에서는 실제 수집과 공표치 확인만 하고 기록하지 않는다(읽기 권한).
@@ -19,6 +23,8 @@ on:
     paths:
       - scripts/collect-gold.cjs
       - scripts/month-close.cjs
+      - scripts/gold-trading-day.cjs
+      - scripts/nasdaq-month-end.cjs
       - js/ledger-benchmark.js
       - .github/workflows/gold-etf.yml
   workflow_dispatch:
@@ -58,7 +64,14 @@ jobs:
         with:
           node-version: '24'
       - name: 금 ETF(GLDM) 수집
-        run: node scripts/collect-gold.cjs
+        env:
+          GOLD_AFTERNOON: ${{ github.event_name == 'schedule' && github.event.schedule == '50 6 * * 2-6' }}
+        run: |
+          if [ "$GOLD_AFTERNOON" = "true" ]; then
+            node scripts/collect-gold.cjs --afternoon
+          else
+            node scripts/collect-gold.cjs
+          fi
       - name: 계산·자료 계약 확인
         run: node --test --experimental-test-isolation=none tests/ledger-benchmark.test.cjs tests/gold-collect.test.cjs tests/month-close.test.cjs
       - name: 공개 금 ETF 자료만 기록
