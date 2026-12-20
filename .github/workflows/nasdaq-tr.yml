@@ -1,5 +1,5 @@
 name: NASDAQ-100 Total Return 종가 자료 갱신
-# 월별 손익·자산 배분의 NASDAQ 비교용 연말·월말과 최근 종가를 공개 자료로 기록한다(scripts/collect-nasdaq.cjs, FRED NASDAQXNDX·Yahoo ^XNDX 최근 종가). Secrets·개인 기록을 쓰지 않는다.
+# 월별 손익·자산 배분의 NASDAQ 비교용 연말·월말과 최근 종가를 공개 자료로 기록한다(scripts/collect-nasdaq.cjs, FRED NASDAQXNDX·Yahoo ^XNDX 최근 종가). FRED_API_KEY는 공개통계 전용이다. 개인 기록·쓰기 토큰은 사용하지 않는다.
 on:
   schedule:
     # 월~금 UTC 22:45(뉴욕 장 마감 뒤, 한국시간 다음날 07:45): Yahoo ^XNDX 최근 종가로 S&P 500·금과 같은 날 종가를 기록한다.
@@ -56,6 +56,8 @@ jobs:
       - name: 수집 계약 확인
         run: node --test --experimental-test-isolation=none tests/benchmark-collect.test.cjs
       - name: 수집 시험(기록 없음)
+        env:
+          FRED_API_KEY: ${{ github.event.pull_request.head.repo.full_name == github.repository && secrets.FRED_API_KEY || '' }}
         run: node scripts/collect-nasdaq.cjs --dry-run
   collect:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -74,6 +76,7 @@ jobs:
       - name: NASDAQ-100 Total Return 수집
         # 승인 날짜는 셸 문장에 직접 넣지 않고 환경 변수로만 넘기며, 수집기가 YYYY-MM-DD 형식과 실제 불일치 여부를 확인한다.
         env:
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
           ACCEPT_FRED_DATES: ${{ github.event_name == 'workflow_dispatch' && inputs.accept_fred_dates || '' }}
         run: node scripts/collect-nasdaq.cjs ${ACCEPT_FRED_DATES:+"--accept-fred-dates=$ACCEPT_FRED_DATES"}
       - name: 계산·자료 계약 확인

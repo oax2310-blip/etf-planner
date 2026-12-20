@@ -7,6 +7,7 @@ on:
     paths:
       - data/currency-sources.json
       - scripts/collect-currency-pressure.cjs
+      - scripts/fed-benchmark.cjs
   workflow_dispatch:
 permissions:
   contents: write

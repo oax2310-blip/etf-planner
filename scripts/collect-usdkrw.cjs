@@ -7,7 +7,7 @@
 // 오늘 일봉은 UTC 21시(뉴욕 장 마감 뒤) 이후에만 그날 환율로 넣고, 다음 날 실행에서 마감 값으로 정정한다. 그 전에는 장중이라 제외한다.
 // 이렇게 해야 같은 저녁 기록되는 S&P 500·금 최근 종가가 같은 날 환율로 원화 환산된다.
 // 한 번 게시한 날짜가 새 응답에서 빠지거나 최신일이 뒤로 가면 기록하지 않는다. 같은 날짜의 값 정정은 허용한다.
-// 개인 기록·토큰·Secrets를 읽지 않는다. 사용: node scripts/collect-usdkrw.cjs [--dry-run]
+// 개인 기록·쓰기 토큰은 읽지 않는다. 공개통계 전용 FRED_API_KEY는 선택적 환경변수이며 출력하지 않는다. 사용: node scripts/collect-usdkrw.cjs [--dry-run]
 // https://fred.stlouisfed.org/series/DEXKOUS (checked 2026-12-17)
 const {join}=require('node:path');
 const {run}=require('./collect-benchmark-series.cjs');
@@ -16,9 +16,9 @@ const {readFred}=require('./fed-benchmark.cjs');
 const META={index:'USD/KRW',symbol:'KRW=X',currency:'KRW'};
 const FIRST_YEAR=2020; // 2021년 비교의 시작 환율(2020년 12월 말)이 필요하다.
 const DAY=86400000, MAX_REFERENCE_LAG_DAYS=21;
-async function verify(summary,points,{fetchReference}){
+async function verify(summary,points,{fetchReference,env=process.env,onFredMode}){
   if(typeof fetchReference!=='function')throw Error('missing-fx-reference');
-  const rows=await readFred('DEXKOUS',fetchReference);
+  const rows=await readFred('DEXKOUS',fetchReference,env,onFredMode);
   const reference=new Map(rows.filter(p=>p.close!==null).map(p=>[p.date,p.close]));
   verify.referenceLatest=[...reference.keys()].at(-1)??null;
   const common=points.filter(p=>reference.has(p.date));
@@ -38,7 +38,7 @@ async function verify(summary,points,{fetchReference}){
   });
 }
 const iso=date=>typeof date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(date)&&new Date(`${date}T00:00:00Z`).toJSON()?.slice(0,10)===date;
-// source = {sourceName, sourceUrl, read(now) → {symbol,currency,zone,points:[{date,close}]}, fetchReference}
+// source = {sourceName, sourceUrl, read(now) → {symbol,currency,zone,points:[{date,close}]}, fetchReference, env, onFredMode}
 async function next(previous,now,source=null){
   if(!source)throw Error('missing-source-adapter');
   const {read,sourceName,sourceUrl}=source;
@@ -71,15 +71,16 @@ async function next(previous,now,source=null){
   const file={schemaVersion:1,...META,sourceName,sourceUrl,fetchedAt:now.toISOString(),verified,daily,latest};
   return old&&JSON.stringify({...old,fetchedAt:undefined})===JSON.stringify({...file,fetchedAt:undefined})?null:file;
 }
-// 실행 기록용: 참조 공급원의 마지막 날짜와 실제 대조한 마지막 공통 관측일만 남긴다(값은 남기지 않음).
-async function live(previous,now,fetcher=fetch){
+// 실행 기록용: 선택 경로와 참조·대조한 날짜만 남긴다(키·시세는 제외).
+async function live(previous,now,fetcher=fetch,env=process.env){
   verify.referenceLatest=null;verify.verifiedLatest=null;
+  let fredMode=null;
   try{
     return await next(previous,now,{
       sourceName:'Yahoo Finance',sourceUrl:'https://finance.yahoo.com/quote/KRW%3DX/history/',
-      read:t=>readYahoo(META.symbol,t,fetcher),fetchReference:fetcher
+      read:t=>readYahoo(META.symbol,t,fetcher),fetchReference:fetcher,env,onFredMode:mode=>{fredMode=mode;}
     });
-  }finally{live.report={referenceLatest:verify.referenceLatest,verifiedLatest:verify.verifiedLatest};}
+  }finally{live.report={fredMode,referenceLatest:verify.referenceLatest,verifiedLatest:verify.verifiedLatest};}
 }
 module.exports={next,verify,live};
 if(require.main===module)run(live,join(__dirname,'../data/usdkrw.json'),process.argv.slice(2),new Date())
