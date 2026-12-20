@@ -1,5 +1,5 @@
 name: 원·달러 환율 자료 갱신
-# 월별 손익·자산 배분 지수 비교의 원화 환산용 원·달러 일별 종가를 공개 자료로 기록한다(scripts/collect-usdkrw.cjs, Yahoo Finance KRW=X, FRED DEXKOUS 교차 확인). Secrets·개인 기록을 쓰지 않는다.
+# 월별 손익·자산 배분 지수 비교의 원화 환산용 원·달러 일별 종가를 공개 자료로 기록한다(scripts/collect-usdkrw.cjs, Yahoo Finance KRW=X, FRED DEXKOUS 교차 확인). FRED_API_KEY는 공개통계 전용이다. 개인 기록·쓰기 토큰은 사용하지 않는다.
 on:
   schedule:
     # 월~금 UTC 21:30: 뉴욕 장 마감 뒤 그날 환율을 넣어, 22:40·22:50에 기록되는 S&P 500·금 최근 종가가 같은 날 환율로 환산되게 한다.
@@ -44,6 +44,8 @@ jobs:
       - name: 수집 계약 확인
         run: node --test --experimental-test-isolation=none tests/benchmark-collect.test.cjs
       - name: 수집 시험(기록 없음)
+        env:
+          FRED_API_KEY: ${{ github.event.pull_request.head.repo.full_name == github.repository && secrets.FRED_API_KEY || '' }}
         run: node scripts/collect-usdkrw.cjs --dry-run
   collect:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -60,6 +62,8 @@ jobs:
         with:
           node-version: '24'
       - name: 원·달러 환율 수집
+        env:
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
         run: node scripts/collect-usdkrw.cjs
       - name: 계산·자료 계약 확인
         run: node --test --experimental-test-isolation=none tests/ledger-benchmark.test.cjs tests/benchmark-collect.test.cjs

@@ -15,7 +15,8 @@
 //   승인은 파일에 남기지 않는다.
 // - 월말: Yahoo 값 때문에 FRED에 아직 없는 월말 세션이 확정 대상이 되면, 그 세션 뒤의 이번 Yahoo 값을 빼고 다시 계산해
 //   월말을 다음 실행으로 미룬다. 앞서 게시한 값까지 빠져 최신일이 뒤로 가면 기록하지 않는다(collect-benchmark-series.cjs).
-// 개인 기록·토큰·Secrets를 읽지 않는다. 사용: node scripts/collect-nasdaq.cjs [--dry-run] [--accept-fred-dates=YYYY-MM-DD,…]
+// 개인 기록·쓰기 토큰은 읽지 않는다. 사용: node scripts/collect-nasdaq.cjs [--dry-run] [--accept-fred-dates=YYYY-MM-DD,…]
+// 공개통계 전용 FRED_API_KEY가 있으면 공식 API를 사용한다. 키는 환경변수로만 받고 출력하지 않는다.
 const {join}=require('node:path');
 const {collect,run}=require('./collect-benchmark-series.cjs');
 // Nasdaq Global Indexes, TR calendar year, checked 2026-12-17:
@@ -48,9 +49,9 @@ const isClose=p=>p&&isDay(p.date)&&Number.isFinite(p.close)&&p.close>0;
 const lagDays=(today,date)=>(Date.parse(today)-Date.parse(date))/DAY;
 // 승인 날짜 목록: 실제 날짜만, 중복 없이, 미대조 목록 한도까지.
 const validDates=dates=>Array.isArray(dates)&&dates.length<=MAX_UNCONFIRMED&&dates.every(isDay)&&new Set(dates).size===dates.length;
-async function live(previous,now,fetcher=fetch,{acceptFredDates=[]}={}){
+async function live(previous,now,fetcher=fetch,{acceptFredDates=[],env=process.env}={}){
   if(!validDates(acceptFredDates))throw Error('invalid-accept-fred-dates');
-  const fred=(await readFred('NASDAQXNDX',fetcher)).filter(p=>p.close!==null).map(cents);
+  const fred=(await readFred('NASDAQXNDX',fetcher,env)).filter(p=>p.close!==null).map(cents);
   const fredLast=fred.at(-1)?.date, fredByDate=new Map(fred.map(p=>[p.date,p.close])), today=nyDate(now);
   // 실행 기록용: 공급원별 마지막 날짜와 미대조 건수만 남긴다(값은 남기지 않음).
   live.report={fredLatest:fredLast??null,yahooLatest:null,yahooError:null,unconfirmed:0,acceptedFredDates:[]};

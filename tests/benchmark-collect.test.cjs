@@ -1,8 +1,27 @@
-const {test}=require('node:test');
+const {test,beforeEach,afterEach}=require('node:test');
 const assert=require('node:assert/strict');
 const {readFileSync}=require('node:fs');
 const nasdaq=require('../scripts/collect-nasdaq.cjs');
 const fx=require('../scripts/collect-usdkrw.cjs');
+const {readFred}=require('../scripts/fed-benchmark.cjs');
+// CSV 모의 테스트는 개발 셸의 키와 무관하게 실행한다.
+let savedFredKey;
+beforeEach(()=>{savedFredKey=process.env.FRED_API_KEY;delete process.env.FRED_API_KEY;});
+afterEach(()=>{if(savedFredKey===undefined)delete process.env.FRED_API_KEY;else process.env.FRED_API_KEY=savedFredKey;});
+const PR_FRED_LINE="          FRED_API_KEY: ${{ github.event.pull_request.head.repo.full_name == github.repository && secrets.FRED_API_KEY || '' }}";
+const MAIN_FRED_LINE="          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}";
+function fredWorkflowBoundary(job,script,isPr){
+  const command=isPr?`node scripts/collect-${script}.cjs --dry-run`:`node scripts/collect-${script}.cjs`;
+  const lines=job.split('\n'),step=lines.findIndex(l=>l.startsWith('        run: '+command));
+  const env=lines.lastIndexOf('        env:',step),allowed=isPr?PR_FRED_LINE:MAIN_FRED_LINE;
+  const from=lines.slice(0,step).findLastIndex(l=>l.startsWith('      - '));
+  assert.ok(step>env&&env>from,'FRED 키는 이 수집 스텝 env에만 둔다');
+  assert.equal(lines.filter(l=>l===allowed).length,1,'지정된 FRED 키 표현식만 허용');
+  const i=lines.indexOf(allowed);
+  assert.ok(i>env&&i<step,'다른 스텝에는 FRED 키를 전달하지 않는다');
+  lines.splice(i,1);
+  assert.doesNotMatch(lines.join('\n'),/\bsecrets\b/i,'다른 Secret 참조 금지');
+}
 const now=new Date('2026-03-10T14:00:00Z');
 const historicalMonths=[];
 // 공급자 모의 자료는 독립된 예정 일정으로 만든다. 검증 대상 함수의 반환을 기대값으로 쓰지 않는다.
@@ -136,11 +155,12 @@ test('수집기는 --dry-run에서 쓰지 않고, 바뀐 검증 통과 자료만
     assert.match(check,/if: github.event_name == 'pull_request'/);
     assert.match(check,/persist-credentials: false/);
     assert.ok(check.includes(`node scripts/collect-${script}.cjs --dry-run`));
-    assert.doesNotMatch(check,/write|secrets|git (?:push|add)/);
+    assert.doesNotMatch(check,/write|git (?:push|add)/);
+    fredWorkflowBoundary(check,script,true);fredWorkflowBoundary(collect,script,false);
     assert.match(collect,/if: github.event_name != 'pull_request'/);
     assert.match(collect,/contents: write/);
     assert.ok(collect.includes(`git add data/${out}.json`)&&!/git add (?!data\/)/.test(collect),'공개 자료 파일만 기록');
-    assert.doesNotMatch(text,/secrets\./,'Secrets를 쓰지 않음');
+    assert.doesNotMatch(text.slice(0,text.indexOf('  check:')),/\bsecrets\b/i,'워크플로 전역에는 Secret을 두지 않음');
     const pins=[...text.matchAll(/uses: [\w/-]+@(\S+)/g)].map(m=>m[1]);
     assert.ok(pins.length&&pins.every(pin=>/^[a-f0-9]{40}$/.test(pin)));
   }
@@ -314,7 +334,10 @@ test('공개 자료를 쓰는 워크플로 작업은 main에서만 돌고, PR �
       if(/github\.event_name == 'pull_request'/.test(cond)){
         assert.doesNotMatch(perms,/write/,`${name}:${id} PR 작업은 읽기 권한`);
         assert.match(job,/persist-credentials: false/);
-        assert.doesNotMatch(job,/secrets\.|git (?:push|add)/);
+        assert.doesNotMatch(job,/git (?:push|add)/);
+        const script={'nasdaq-tr.yml':'nasdaq','usdkrw.yml':'usdkrw'}[name];
+        if(script)fredWorkflowBoundary(job,script,true);
+        else assert.doesNotMatch(job,/\bsecrets\b/i);
       }
     }
   }
@@ -411,4 +434,75 @@ test('환율 대조는 실제 마지막 공통 관측일이 21일 안이어야 �
     :yahoo('KRW=X','KRW',range,range.map(()=>1350));
   await fx.live(null,now,read);
   assert.deepEqual(fx.live.report,{referenceLatest:'2026-03-06',verifiedLatest:'2026-03-06'});
+});
+
+const demoKey='synthetic+fred key';
+const fredEnv={FRED_API_KEY:demoKey};
+const fredJson=(days,values)=>({count:days.length,observations:days.map((date,i)=>({date,value:String(values[i])}))});
+test('FRED 키가 있으면 공식 JSON API로 NASDAQ 공표치·원달러 교차 대조를 유지한다',async()=>{
+  const req=[];
+  const get=(series,body,yahooPort)=>async(url,options)=>{
+    const u=new URL(url);
+    if(u.hostname.includes('yahoo.com')){assert.equal(u.searchParams.has('api_key'),false);return yahooPort;}
+    req.push(series);
+    assert.equal(u.origin+u.pathname,'https://api.stlouisfed.org/fred/series/observations');
+    assert.equal(u.searchParams.get('series_id'),series);
+    assert.equal(u.searchParams.get('api_key')===demoKey,true);
+    assert.deepEqual([...u.searchParams].filter(([k])=>!['api_key','series_id'].includes(k)),[
+      ['observation_start','2020-12-01'],['file_type','json'],['sort_order','asc'],['limit','100000']]);
+    assert.equal(options.credentials,'omit');assert.equal(options.redirect,'error');
+    assert.equal(options.headers.Accept,'application/json');
+    return {ok:true,json:async()=>body};
+  };
+  const index=await nasdaq.live(null,now,get('NASDAQXNDX',fredJson(dates,closes.map((v,i)=>i===dates.length-1?'.':v)),{ok:false,status:500}),{env:fredEnv});
+  assert.equal(index.verified.length,5);assert.equal(index.latest.date,'2026-03-09');
+  const krw=await fx.live(null,now,get('DEXKOUS',fredJson(dates,dates.map(()=>1340)),yahoo('KRW=X','KRW',dates,dates.map(()=>1350))),fredEnv);
+  assert.equal(krw.verified.length,7);assert.equal(krw.latest.date,'2026-03-09');
+  assert.deepEqual(req,['NASDAQXNDX','DEXKOUS']);
+});
+
+test('FRED 키가 없거나 공백이면 기존 CSV에 요청 헤더를 붙인다',async()=>{
+  for(const env of [{},{FRED_API_KEY:'  '}])assert.deepEqual(await readFred('DEXKOUS',async(url,opts)=>{
+    assert.equal(url,'https://fred.stlouisfed.org/graph/fredgraph.csv?id=DEXKOUS&cosd=2020-12-01');
+    assert.deepEqual(opts.headers,{'User-Agent':'etf-planner-public-statistics/1.0',Accept:'text/csv,*/*;q=0.9'});
+    assert.equal(opts.credentials,'omit');
+    return {ok:true,text:async()=>'DATE,DEXKOUS\r\n2020-12-01,.\r\n2020-12-02,\r\n2020-12-03,1340\r\n'};
+  },env),[{date:'2020-12-01',close:null},{date:'2020-12-02',close:null},{date:'2020-12-03',close:1340}]);
+  await assert.rejects(readFred('INVALID',()=>assert.fail('허용 목록 밖 요청 금지'),fredEnv),/unapproved-series/);
+});
+
+test('FRED JSON은 누락·잘린 응답·역순/무효 날짜·무효 수치·빈 배열을 거부한다',async()=>{
+  for(const [body,error] of [
+    [{},'invalid-fred-json'],
+    [{...fredJson(['2020-12-01'],[1]),count:2},'truncated-fred-series'],
+    [fredJson(['2020-12-02','2020-12-01'],[1,1]),'invalid-fred-date'],
+    [fredJson(['2020-12-01','2020-12-01'],[1,1]),'invalid-fred-date'],
+    [fredJson(['2026-02-30'],[1]),'invalid-fred-date'],
+    [fredJson(['2020-11-30'],[1]),'invalid-fred-date'],
+    [fredJson(['2020-12-01'],[0]),'invalid-fred-observation'],
+    [fredJson(['2020-12-01'],['1e4']),'invalid-fred-observation'],
+    [fredJson([],[]),'empty-fred-series']
+  ])await assert.rejects(readFred('NASDAQXNDX',async()=>({ok:true,json:async()=>body}),fredEnv),e=>e.message===error);
+});
+
+test('FRED HTTP·네트워크·파싱 실패는 키·요청 URL·응답 본문 없이 중단하고 API 실패에서 CSV로 바꾸지 않는다',async()=>{
+  let calls=0;
+  const hidden=[demoKey,encodeURIComponent(demoKey),'https://api.stlouisfed.org','sensitive-response-body'];
+  const clean=e=>assert.equal(hidden.some(marker=>String(e).includes(marker)),false,'키·URL·응답 원문 비노출');
+  const raw=Object.fromEntries([['server','AkamaiGHost'],['content-type','text/html'],['x-location','edge'],['x-cache',demoKey],['cf-ray',encodeURIComponent(demoKey)],['retry-after','https://api.stlouisfed.org?q=secret'],['unrelated','sensitive-response-body']]);
+  await assert.rejects(readFred('DEXKOUS',async()=>{
+    calls++;return {ok:false,status:403,headers:{get:k=>raw[k]},json:()=>assert.fail('실패 본문 읽기 금지'),text:()=>assert.fail('실패 본문 읽기 금지')};
+  },fredEnv),e=>{
+    clean(e);assert.equal(e.message,'fred-http-403 [api; server=AkamaiGHost; content-type=text/html; x-location=edge]');return true;
+  });
+  assert.equal(calls,1,'키 실패를 숨기는 CSV 재시도 금지');
+  await assert.rejects(readFred('DEXKOUS',async()=>({ok:false,status:429,headers:{get:name=>({
+    server:'edge\n', 'retry-after':'120','x-location':'https://example.com/path','x-cache':'cache-miss'
+  })[name]}}),{}),e=>e.message==='fred-http-429 [csv; x-cache=cache-miss; retry-after=120]');
+  for(const mode of ['fetch','json']){
+    const fail=()=>{throw Error(hidden.join(' '));};
+    await assert.rejects(readFred('DEXKOUS',mode==='fetch'?fail:async()=>({ok:true,json:fail}),fredEnv),e=>{
+      clean(e);return e.message===(mode==='fetch'?'fred-api-network-error':'invalid-fred-json');
+    });
+  }
 });
