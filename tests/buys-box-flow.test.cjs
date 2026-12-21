@@ -50,8 +50,9 @@ test('제목 줄·상자 색 블록은 좌우 여백과 배경만 바꾼다',()=
   const allowed=new Set(['margin-left','margin-right','background','--bpc-bg']);
   for(const [,decl] of rules(block))for(const [key] of decl)assert.ok(allowed.has(key),key);
   const heading=scope+'>.section-heading';
-  const offsets=['18px','14px'].map(px=>heading+'{margin-left:'+px+';margin-right:'+px+'}');
-  assert.ok(block.includes(offsets[0])&&block.includes('@media(max-width:700px){'+offsets[1]+'}'));
+  const offsets=['18px','14px'].map(px=>'calc('+px+' + 1px)').map(value=>heading+'{margin-left:'+value+';margin-right:'+value+'}');
+  assert.ok(block.includes(offsets[0])&&block.includes('@media(max-width:700px){'+offsets[1]+'}'),
+    '제목과 버튼은 상자 좌우 패딩에 테두리 1px을 더해 놓는다');
   assert.equal(rules(block).filter(([sel])=>sel===heading).length,2);
 });
 
