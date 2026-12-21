@@ -38,6 +38,7 @@ function bindPurchaseInput(x,read,commit){
     const value=read(),before=purchasePendingSave;
     if(value===undefined)return rejectPurchaseEdit();
     const tab=purchaseHandoff?.edit===x&&purchaseHandoff.afterTabSave?purchaseHandoff:null;
+    if(tab)tab.value=value;
     const apply=()=>{
       if(!tab)return commit(value);
       // 잠금을 기다리는 중 후속 키가 와도 이 저장의 출처를 다음 Tab과 혼동하지 않는다.
@@ -2217,11 +2218,11 @@ function renderPurchases(replay){
     }
   }
   // Tab 기본 이동은 브라우저에 둔다. 같은 숫자의 표기 수정도 기존 저장은 그대로 한다.
-  function rememberRowTab(x,e,initial){
+  function rememberRowTab(x,e){
     if(e.key!=="Tab"||e.defaultPrevented||e.isComposing||e.altKey||e.ctrlKey||e.metaKey||
-      numIn(x.value)===initial||state.tab!=="buys"||assetStore.tradeCurrent?.()===false)return;
+      state.tab!=="buys"||assetStore.tradeCurrent?.()===false)return;
     const prior=purchaseRowInputs.get(x),record=prior?.record;
-    if(!record?.buyPlan||uniqueItem(record.id)?.it!==record)return;
+    if(!record?.buyPlan||numIn(x.value)===prior.initial||uniqueItem(record.id)?.it!==record)return;
     const table=x.closest("#purchaseTable:not(.btc)");if(!table)return;
     const inputs=[...table.querySelectorAll(rowEditSelector)].filter(canTabTo),index=inputs.indexOf(x);
     const next=index<0?null:inputs[index+(e.shiftKey?-1:1)],bound=purchaseRowInputs.get(next);
@@ -2241,10 +2242,17 @@ function renderPurchases(replay){
           handoff.rebound===null||assetStore.tradeCurrent?.()===false){discard();return;}
         const savedDoc=assetStore.doc,savedRaw=assetStore.leaveSnapshot?.(),savedItem=JSON.stringify(saved);
         // 기본 Tab이 같은 가격 등의 옛 입력에 이미 도착해 다시 그리기가 미뤄진
-        // 경우, 이 저장에서 확인한 행만 갱신한다. 입력값과 초점은 건드리지 않는다.
+        // 경우, 출발·도착 입력의 근거만 갱신한다. 값 변경 없이 돌아와 다시
+        // 정정해도 자기 저장을 외부 변경으로 보지 않는다. 입력값과 초점은 그대로다.
         if(handoff.nativeFocus===next&&table.contains(next)&&purchaseRowInputs.get(next)===bound){
-          const updated=currentPurchaseEditRows(saved).find(r=>r.key===bound.key);
-          if(updated)purchaseRowInputs.set(next,{key:updated.key,record:saved,stamp:purchaseRowStamp(saved,updated),origin:bound.origin??bound.record});
+          const rows=currentPurchaseEditRows(saved);
+          const renew=(input,old,initial)=>{
+            const row=rows.find(r=>r.key===old.key);
+            if(row&&table.contains(input)&&purchaseRowInputs.get(input)===old)
+              purchaseRowInputs.set(input,{key:row.key,record:saved,stamp:purchaseRowStamp(saved,row),origin:old.origin??old.record,initial});
+          };
+          renew(next,bound,bound.initial);
+          renew(x,prior,handoff.value);
         }
         // focusin 및 이미 예정된 redraw가 끝난 다음, 추가 렌더 없이 최신 입력만 찾는다.
         setTimeout(()=>{
@@ -2267,7 +2275,7 @@ function renderPurchases(replay){
   }
   function bindRowInput(x,selector,read,priceEdit=false){
     const id=inputOwner(x),record=activeFound(id)?.it,plan=record?.buyPlan,r=inputRow(id,x);
-    const key=r?.key,initial=numIn(x.value),prior=plan&&key?{key,record,stamp:purchaseRowStamp(record,r)}:null;
+    const key=r?.key,prior=plan&&key?{key,record,stamp:purchaseRowStamp(record,r),initial:numIn(x.value)}:null;
     if(prior)purchaseRowInputs.set(x,prior);
     bindPurchaseInput(x,read,value=>{
       const latest=purchaseRowInputs.get(x);
@@ -2276,7 +2284,7 @@ function renderPurchases(replay){
       return priceEdit?repriceFill(x,id,value):fillShares(id,r,value);
     });
     if(x.closest?.("#purchaseTable.btc"))return;
-    x.onkeydown=e=>rememberRowTab(x,e,initial);
+    x.onkeydown=e=>rememberRowTab(x,e);
     let pressedEdit=null;
     x.onpointerdown=e=>{
       const active=focusedPurchaseEdit();

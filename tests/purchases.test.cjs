@@ -8755,3 +8755,15 @@ for(const moved of [false,true])test(`실제 캡처 focusin은 ${moved?'나중 �
   assert.equal(await saving,true);await k.settle();
   assert.equal(k.document.activeElement,moved?k.document.body:k.r.inputs('[data-purchase-exec]').find(x=>x.dataset.key===key));
 });
+
+test('저장 뒤 바뀌지 않은 체결가를 Tab으로 지나 원래 수량 칸에 돌아와도 연속 정정된다',async()=>{
+  const k=keyboardPurchaseSetup(),[first]=k.fields(),key=first.dataset.key;
+  await k.tab(first);await k.settle();
+  const price=k.r.inputs('[data-purchase-exec]').find(x=>x.dataset.key===key),qty=k.same(key);
+  assert.equal(await k.tab(qty,{value:2,shiftKey:true,native:price}),true);
+  await k.settle();
+  k.tab(price,{changed:false,native:qty});await k.settle();
+  assert.equal(k.document.activeElement,qty);
+  assert.equal(await k.tab(qty,{value:3}),true,'현재 문서의 이전 자기 저장을 바탕으로 정정');
+  assert.equal(k.qty(key),3);
+});
