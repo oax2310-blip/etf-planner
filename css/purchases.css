@@ -623,6 +623,17 @@
 :where(#buysView) .bp #purchaseTable:not(.btc) .purchase-fold-fill{border-radius:inherit}
 /* 휴대폰 달러 회차: 가격 칸에 함께 들어가지 않을 때만 원화 환산 전체를 다음 줄로 보낸다. 열 최소 폭은 유지한다. */
 @media(max-width:700px){
+  /* 수량 글자가 가격 칸으로 밀려들지 않도록 수량 열에 실제 글자 폭과 기존 하한을 함께 반영한다. */
+  :where(#buysView) .bp #purchaseTable:not(.btc) .purchase-row:has(>.stage-price>.krw){
+    --purchase-qty-min:50px;
+    grid-template-columns:minmax(var(--check-round),1fr) minmax(0,1.25fr) minmax(auto,.65fr) minmax(38px,.65fr) 32px minmax(44px,.65fr)
+  }
+  :where(#buysView) .bp #purchaseTable.no-alert:not(.btc) .purchase-row:has(>.stage-price>.krw){
+    --purchase-qty-min:58px;
+    grid-template-columns:minmax(var(--check-round),1fr) minmax(0,1.3fr) minmax(auto,.7fr) minmax(84px,.6fr)
+  }
+  :where(#buysView) .bp #purchaseTable:not(.btc) .purchase-row:has(>.stage-price>.krw)>.purchase-fill{min-width:var(--purchase-qty-min)}
+  :where(#buysView) .bp #purchaseTable:not(.btc) .purchase-row:has(>.stage-price>.krw)>.purchase-qty{min-width:auto}
   :where(#buysView) .bp #purchaseTable:not(.btc) .stage-price:has(>.krw){flex-wrap:wrap}
   :where(#buysView) .bp #purchaseTable:not(.btc) .stage-price:has(>.krw)>.price{font-size:12px}
   :where(#buysView) .bp #purchaseTable:not(.btc) .stage-price>.krw{font-size:10px}
