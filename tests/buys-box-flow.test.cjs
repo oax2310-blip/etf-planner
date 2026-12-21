@@ -56,6 +56,13 @@ test('제목 줄·상자 색 블록은 좌우 여백과 배경만 바꾼다',()=
   assert.equal(rules(block).filter(([sel])=>sel===heading).length,2);
 });
 
+test('BTC 회차표만 제목 왼쪽에 기존 행 여백 2px을 더한다',()=>{
+  const heading=scope+':has(>#purchaseTable.btc)>.section-heading>h2';
+  const headingRules=rules(block).filter(([selector])=>selector.includes('.section-heading'));
+  assert.deepEqual(headingRules.filter(([selector])=>selector!==scope+'>.section-heading'),
+    [[heading,[['margin-left','2px']]]]);
+});
+
 test('체크 상자는 민트 빛 없이 테마별 지정 단색을 한 번씩 적용한다',()=>{
   assert.doesNotMatch(table,/radial-gradient/i);
   assert.deepEqual(tableColors,['#f8f9fa','#0c0f16']);
