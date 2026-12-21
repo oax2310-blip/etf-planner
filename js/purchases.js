@@ -12,7 +12,7 @@ const setNum=(obj,key,v)=>{const n=numIn(v);if(n===null)delete obj[key];else obj
 const setText=(obj,key,v)=>{const t=String(v??"").trim();if(t)obj[key]=t;else delete obj[key];};
 let doc=assetStore.doc,prices=assetStore.prices,redrawLater=false,initialized=false,selectedPurchaseId=null,purchasePointerDown=false,purchaseEditRejected=false,purchaseAccountDeletingId=null,purchasePlansOpen=false,purchasePlanQuery="",purchasePlotW=325,purchasePlotFixing=false; // purchasePlotW: 곡선 그래프의 실제 폭(px, 렌더 뒤 잰 값) // purchasePlansOpen: 모바일 제목 ▾로 연 저장된 계획 목록(화면 상태)
 // 완료 회차는 기본 접기하되 새 체결의 가격 확인이 남은 줄만 보인다. execPending은 회차 기록이며 펼침 상태는 저장하지 않는다.
-let purchaseHandoff=null; // 저장을 기다리는 회차표 첫 터치(화면 상태)
+let purchaseHandoff=null; // 회차표에서 저장을 기다리는 포커스 이동(화면 상태)
 const purchaseRowInputs=new WeakMap(); // 그릴 때의 회차 근거. 다른 탭의 기록이 오면 새 입력과 대조한다.
 let purchasePendingSave=null,purchaseActionRequest=null,purchaseActions=new Map();
 function trackPurchaseSave(result){
@@ -22,7 +22,14 @@ function trackPurchaseSave(result){
   result.then(clear,clear);
   return result;
 }
-const rememberPurchaseSave=(x,result)=>{if(purchaseHandoff?.edit===x)purchaseHandoff.result=result;return trackPurchaseSave(result);};
+function rememberPurchaseSave(x,result){
+  const handoff=purchaseHandoff;
+  if(handoff?.edit===x){
+    handoff.result=result;
+    handoff.afterTabSave?.(result);
+  }
+  return trackPurchaseSave(result);
+}
 // blur로 확정한 값은 같은 탭의 앞선 저장 뒤에 실행한다. 기다리는 중 새로 쓴
 // 값이나 브라우저 조합 문자열을 읽지 않도록 값은 change 이벤트에서 복사한다.
 function bindPurchaseInput(x,read,commit){
@@ -2041,7 +2048,7 @@ function renderPurchases(replay){
         if(!next||line===undefined&&!stage||!preparePurchaseTrade(live,key,ids)||
           live.buyPlan!==next||JSON.stringify(next)!==expected||orderAction&&!checkPurchaseOrder(live,key,orderAction,expectedRow))return false;
         edit(next,stage);written=live;
-        if(atomic&&handoff&&purchaseHandoff===handoff)handoff.committedPlan=live;
+        if(handoff&&(atomic||handoff.afterTabSave)&&purchaseHandoff===handoff)handoff.committedPlan=live;
         return key;
       };
     }
@@ -2158,6 +2165,9 @@ function renderPurchases(replay){
   const quantityInputSelector="[data-purchase-shares], [data-purchase-buy-shares]";
   const execInputSelector="[data-purchase-exec]";
   const inputOwner=x=>x.dataset.purchaseShares??x.dataset.purchaseBuyShares??x.dataset.purchaseExec;
+  const rowEditSelector=`${quantityInputSelector}, ${execInputSelector}`;
+  const canTabTo=x=>x&&!x.disabled&&x.tabIndex>=0&&x.getClientRects().length&&!x.closest("[inert]")&&x.checkVisibility?.({visibilityProperty:true})!==false;
+  const matchingRecords=id=>(assetStore.doc.allocation?.groups||[]).flatMap(g=>g.items||[]).filter(it=>it.id===id);
   // 회차표에서 다른 입력을 직접 누르면 저장을 마친 뒤 같은 회차 키의 최신 입력으로 옮긴다.
   const planStamp=it=>JSON.stringify([it.ticker,it.tradeTicker,it.buyPlan]);
   const findRowInput=(selector,id,key)=>[...all(selector)].find(y=>inputOwner(y)===id&&!y.disabled&&purchaseRowInputs.get(y)?.key===key);
@@ -2176,7 +2186,7 @@ function renderPurchases(replay){
       if(!live)return;
       live.focus({preventScroll:true});
     };
-    const currentRows=()=>(assetStore.doc.allocation?.groups||[]).flatMap(g=>g.items||[]).filter(it=>it.id===record.id);
+    const currentRows=()=>matchingRecords(record.id);
     const saved=handoff.result;
     if(saved?.then){
       const stamp=planStamp(handoff.rebound??record),noInput=()=>!document.activeElement||document.activeElement===document.body;
@@ -2196,6 +2206,38 @@ function renderPurchases(replay){
       else discard();
     }
   }
+  // Tab 기본 이동은 브라우저에 둔다. 값의 저장으로 회차표가 교체되어 BODY에 남았을 때만 복구한다.
+  function rememberRowTab(x,e,record){
+    if(e.key!=="Tab"||e.defaultPrevented||e.isComposing||e.altKey||e.ctrlKey||e.metaKey||!record?.buyPlan||state.tab!=="buys")return;
+    const table=x.closest("#purchaseTable:not(.btc)");if(!table)return;
+    const inputs=[...table.querySelectorAll(rowEditSelector)].filter(canTabTo),index=inputs.indexOf(x);
+    const next=index<0?null:inputs[index+(e.shiftKey?-1:1)],target=purchaseRowInputs.get(next);
+    if(!target||target.record!==record)return;
+    const id=record.id,selector=next.dataset.purchaseExec!==undefined?execInputSelector:quantityInputSelector;
+    const liveInput=()=>findRowInput(selector,id,target.key);
+    const original=planStamp(record);
+    purchaseEditRejected=false;
+    const handoff={edit:x,target,table,destination:()=>purchaseRowInputs.get(liveInput()),afterTabSave(result){
+      Promise.resolve(result).then(ok=>{
+        if(ok!==true||purchaseHandoff!==handoff){discard();return;}
+        const expected=handoff.committedPlan?planStamp(handoff.committedPlan):handoff.rebound?planStamp(handoff.rebound):original;
+        // focusin 및 이미 예정된 redraw가 끝난 다음, 추가 렌더 없이 최신 입력만 찾는다.
+        setTimeout(()=>{
+          if(purchaseHandoff!==handoff)return;
+          discard();
+          if(purchaseEditRejected||handoff.rebound===null||state.tab!=="buys"||
+            document.activeElement!==document.body||document.hasFocus?.()===false||document.querySelector("dialog[open]"))return;
+          const [fresh,...duplicates]=matchingRecords(id),live=liveInput();
+          if(duplicates.length||!fresh?.buyPlan||planStamp(fresh)!==expected||!canTabTo(live)||
+            purchaseRowInputs.get(live)?.record!==fresh)return;
+          live.focus({preventScroll:true});
+        },0);
+      },()=>discard());
+    }};
+    const discard=()=>{if(purchaseHandoff===handoff)purchaseHandoff=null;};
+    purchaseHandoff=handoff;
+    setTimeout(()=>{if(!("result" in handoff))discard();},0);
+  }
   function bindRowInput(x,selector,read,priceEdit=false){
     const id=inputOwner(x),record=activeFound(id)?.it,plan=record?.buyPlan,r=inputRow(id,x);
     const key=r?.key,prior=plan&&key?{key,record,stamp:purchaseRowStamp(record,r)}:null;
@@ -2206,6 +2248,7 @@ function renderPurchases(replay){
       return priceEdit?repriceFill(x,id,value):fillShares(id,r,value);
     });
     if(x.closest?.("#purchaseTable.btc"))return;
+    x.onkeydown=e=>rememberRowTab(x,e,record);
     let pressedEdit=null;
     x.onpointerdown=e=>{
       const active=focusedPurchaseEdit();
@@ -2260,7 +2303,9 @@ function renderPurchases(replay){
   all(execInputSelector).forEach(x=>{
     const original=x.value;
     bindRowInput(x,execInputSelector,()=>readExecPrice(x),true);
+    const tabKeydown=x.onkeydown;
     x.onkeydown=e=>{
+      if(e.key==="Tab")return tabKeydown?.(e);
       if(e.isComposing||e.defaultPrevented||!["Escape","Enter"].includes(e.key))return;
       e.preventDefault();
       if(e.key==="Escape"){
@@ -2649,7 +2694,14 @@ function initialize(){
     renderDraft();});
   f.manualCurrency.onchange=()=>{if(f.manualCurrency.value==="USD")purchaseDraft.currency="USD";else delete purchaseDraft.currency;renderPurchaseDraft();};
   // 늦게 끝난 저장이 다음 터치나 키보드 이동에서 얻은 초점을 되찾지 않는다.
-  for(const event of ["pointerdown","keydown","focusin"])document.addEventListener(event,()=>{purchaseHandoff=null;if(event!=="focusin")purchaseActionRequest=null;},true);
+  for(const event of ["pointerdown","keydown","focusin"])document.addEventListener(event,e=>{
+    const handoff=purchaseHandoff;
+    // 같은 Tab의 기본 초점만 예외로 둔다. 다음 입력 조작과 터치 경로는 기존대로 취소한다.
+    if(event==="focusin"&&handoff?.afterTabSave&&!handoff.nativeFocus&&e.relatedTarget===handoff.edit&&handoff.table.contains(e.target))
+      handoff.nativeFocus=e.target;
+    else purchaseHandoff=null;
+    if(event!=="focusin")purchaseActionRequest=null;
+  },true);
   document.addEventListener("focusout",()=>setTimeout(()=>{if(redrawLater)redrawIdle();},0));
   const releasePurchasePointer=()=>{if(!purchasePointerDown)return;purchasePointerDown=false;if(redrawLater)redrawIdle();};
   document.addEventListener("pointerup",()=>{if(purchasePointerDown)setTimeout(releasePurchasePointer,0);});

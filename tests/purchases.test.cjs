@@ -8581,3 +8581,98 @@ test('모바일 달러 가격 탭은 기존 편집을 저장하되 보정된 수
     assert.equal(r.ctx.document.activeElement,null,'보정된 수량 칸으로 포커스하지 않음');
   }
 });
+
+function keyboardPurchaseSetup({fail=false,bitcoin=false}={}){
+  let held=false,resume;
+  const key='etf-planner-assets-v1',timers=[];
+  const r=setup({realStore:true,cachedPrices:true,interactiveFocus:true,bitcoin,price:9400,end:16000,ma:{'25선':10000,'32일선':13000},
+    budget:40,names:['25선','32일선'],snapshotWrites(name){if(fail&&name===key)throw Error('synthetic write failure');},locks:{
+      request(_name,options,fn){
+        if(!held)return Promise.resolve().then(()=>fn({}));
+        if(options.ifAvailable)return Promise.resolve().then(()=>fn(null));
+        return new Promise(resolve=>{resume=()=>resolve(fn({}));});
+      }
+    }});
+  const {document}=r.ctx;
+  const table={querySelectorAll:sel=>document.querySelectorAll(sel),contains:x=>r.element('buysView').contains(x)};
+  const query=document.querySelectorAll.bind(document);
+  document.querySelectorAll=sel=>query(sel).map(x=>{
+    if(x.dataset.purchaseShares===undefined&&x.dataset.purchaseBuyShares===undefined&&x.dataset.purchaseExec===undefined)return x;
+    if(!x.getClientRects){
+      x.tabIndex=0;x.getClientRects=()=>x.hiddenForTest?[]:[{}];
+      x.closest=sel=>sel==='#purchaseTable.btc'?bitcoin?table:null:sel==='#purchaseTable:not(.btc)'&&!bitcoin?table:null;
+      x.focus=opts=>{x.focuses=(x.focuses||0)+1;x.focusOptions=opts;document.activeElement=x;};
+    }
+    return x;
+  });
+  r.ctx.setTimeout=(fn,delay)=>{if(!delay)timers.push(fn);return 1;};
+  r.initialize();
+  const fields=()=>r.inputs('[data-purchase-buy-shares]'),same=k=>fields().find(x=>x.dataset.key===k);
+  const stored=()=>JSON.parse(r.storage.get(key)).allocation.groups[0].items[0];
+  const qty=k=>stored().buyPlan.buys?.[k]?.shares;
+  const settle=async()=>{await new Promise(resolve=>setImmediate(resolve));while(timers.length)timers.shift()();};
+  function tab(field,{value=1,shiftKey=false,isComposing=false,changed=true}={}){
+    field.focus();
+    if(changed)field.value=String(value);
+    const e={key:'Tab',shiftKey,isComposing,preventDefault(){assert.fail('Tab 기본 동작을 막지 않는다');}};
+    r.dispatch('keydown');field.onkeydown?.(e);
+    document.activeElement=document.body;
+    return changed?field.onchange():undefined;
+  }
+  return {r,document,fields,same,stored,qty,settle,tab,hold(){held=true;},release(){held=false;assert.equal(typeof resume,'function');resume();},setExternalTarget(){const x=JSON.parse(r.storage.get(key));x.allocation.groups[0].items[0].target=19;r.storage.set(key,JSON.stringify(x));}};
+}
+
+test('돌파 회차 수량 저장 후 Tab·Shift+Tab은 같은 키의 새 입력을 한 번만 포커스한다',async()=>{
+  const k=keyboardPurchaseSetup(),[first,next]=k.fields(),a=first.dataset.key,b=next.dataset.key;
+  const saving=k.tab(first);assert.equal(k.qty(a),undefined);assert.equal(k.document.activeElement,k.document.body);
+  assert.equal(await saving,true);const live=k.same(b);assert.notEqual(live,next);
+  const rendered=k.r.htmlWrites();await k.settle();
+  assert.equal(k.qty(a),1);assert.equal(k.document.activeElement,live);assert.equal(live.focuses,1);assert.equal(live.focusOptions.preventScroll,true);
+  assert.equal(k.r.htmlWrites(),rendered,'포커스를 위해 추가로 그리지 않는다');
+  const prev=k.same(a);assert.equal(await k.tab(live,{shiftKey:true}),true);await k.settle();
+  assert.equal(k.qty(b),1);assert.notEqual(k.same(a),prev);assert.equal(k.document.activeElement,k.same(a));assert.equal(k.same(a).focuses,1);
+});
+
+test('회차 Tab 저장 실패 때는 목적 입력을 포커스하지 않는다',async()=>{
+  const k=keyboardPurchaseSetup({fail:true}),[first,next]=k.fields();
+  assert.equal(await k.tab(first),false);await k.settle();
+  assert.equal(k.qty(first.dataset.key),undefined);assert.equal(k.document.activeElement,k.document.body);
+  assert.equal(next.focuses,undefined,'저장 성공 확인 전 옛 입력을 포커스하지 않음');
+});
+
+for(const reason of ['다른 탭 기록','새 포커스','포인터 조작','모달','다른 탭 화면','목적지 비활성'])test(`회차 Tab 저장 대기 뒤 ${reason}이면 포커스를 되찾지 않는다`,async()=>{
+  const k=keyboardPurchaseSetup(),[first,next]=k.fields(),key=next.dataset.key;
+  k.hold();const saving=k.tab(first);await k.settle();
+  assert.equal(k.document.activeElement,k.document.body);assert.equal(next.focuses,undefined);
+  assert.equal(k.qty(first.dataset.key),undefined);
+  const other=k.r.element('purchaseSaveStatus');
+  if(reason==='다른 탭 기록')k.setExternalTarget();
+  if(reason==='새 포커스')other.focus();
+  if(reason==='포인터 조작')k.r.dispatch('pointerdown');
+  if(reason==='모달')k.r.element('purchaseDialog').showModal();
+  if(reason==='다른 탭 화면')k.r.ctx.state.tab='plans';
+  k.release();
+  assert.equal(await saving,reason!=='다른 탭 기록');
+  if(reason==='목적지 비활성')k.same(key).disabled=true;
+  await k.settle();
+  if(reason==='다른 탭 기록'){assert.equal(k.stored().target,19);assert.equal(k.qty(first.dataset.key),undefined);}
+  assert.equal(k.document.activeElement,reason==='새 포커스'?other:k.document.body);
+});
+
+for(const mode of ['목적지 없음','값 그대로','한글 조합','BTC'])test(`회차 Tab: ${mode}이면 원래 순서를 건드리지 않는다`,async()=>{
+  const k=keyboardPurchaseSetup({bitcoin:mode==='BTC'}),fields=k.fields();
+  const field=mode==='목적지 없음'?fields.at(-1):fields[0];
+  const saved=k.tab(field,{changed:mode!=='값 그대로',isComposing:mode==='한글 조합'});
+  await saved;await k.settle();
+  assert.equal(k.document.activeElement,k.document.body,'새 포커스를 만들지 않음');
+});
+
+for(const reason of ['계획 변경','중복 ID','목적지 숨김'])test(`회차 Tab 저장 성공 직후라도 ${reason}이면 포커스를 복구하지 않는다`,async()=>{
+  const k=keyboardPurchaseSetup(),[first,next]=k.fields(),key=next.dataset.key;
+  assert.equal(await k.tab(first),true);assert.equal(k.qty(first.dataset.key),1);
+  const items=k.r.store.doc.allocation.groups[0].items;
+  if(reason==='계획 변경')items[0].buyPlan.note='동시에 변경된 합성 계획';
+  if(reason==='중복 ID')items.push(structuredClone(items[0]));
+  if(reason==='목적지 숨김')k.same(key).hiddenForTest=true;
+  await k.settle();assert.equal(k.document.activeElement,k.document.body);
+});
