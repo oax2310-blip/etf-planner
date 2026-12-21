@@ -608,6 +608,9 @@
 .purchase-link-status{margin:0;font-size:13px;color:var(--text-2)}
 .purchase-link-status:not(:empty){margin-top:10px}
 
+/* 분할매수 휴대폰 상자 안 좌우 여백 15px: 시작 */
+@media(max-width:700px){:where(#buysView) .bp .card:is(.bp-sum,.bp-chart),:where(#buysView) .card.buy-track.buy-wait{padding-left:14px;padding-right:14px}}
+/* 분할매수 휴대폰 상자 안 좌우 여백 15px: 끝 */
 /* 분할매수 테두리 연하게·카드 외곽선 없앰: 시작 */
 :where(#buysView,#purchaseDialog,#purchaseAccountDialog,#purchaseLinkDialog,#purchaseNoteDialog){--buys-hairline:rgba(15,23,41,.06);--buys-row-line:rgba(15,23,41,.05);--buys-box-accent:color-mix(in srgb,var(--accent) 22%,transparent)}
 @media screen{:root[data-theme=dark] :where(#buysView,#purchaseDialog,#purchaseAccountDialog,#purchaseLinkDialog,#purchaseNoteDialog){--buys-hairline:rgba(255,255,255,.05);--buys-row-line:rgba(255,255,255,.04)}}
