@@ -8586,7 +8586,7 @@ function keyboardPurchaseSetup({fail=false,bitcoin=false}={}){
   let held=false,resume;
   const key='etf-planner-assets-v1',timers=[];
   const r=setup({realStore:true,cachedPrices:true,interactiveFocus:true,bitcoin,price:9400,end:16000,ma:{'25선':10000,'32일선':13000},
-    budget:40,names:['25선','32일선'],snapshotWrites(name){if(fail&&name===key)throw Error('synthetic write failure');},locks:{
+    budget:40,names:['25선','32일선'],snapshotWrites(name){if(name===key&&(typeof fail==='function'?fail():fail))throw Error('synthetic write failure');},locks:{
       request(_name,options,fn){
         if(!held)return Promise.resolve().then(()=>fn({}));
         if(options.ifAvailable)return Promise.resolve().then(()=>fn(null));
@@ -8766,4 +8766,39 @@ test('저장 뒤 바뀌지 않은 체결가를 Tab으로 지나 원래 수량 �
   assert.equal(k.document.activeElement,qty);
   assert.equal(await k.tab(qty,{value:3}),true,'현재 문서의 이전 자기 저장을 바탕으로 정정');
   assert.equal(k.qty(key),3);
+});
+
+for(const scenario of ['같은 탭 성공','다른 탭 변경','쓰기 실패'])test(`잠금 해제 전 수량→체결가→수량의 세 정정: ${scenario}`,async()=>{
+  let fail=false,writes=0;
+  const key='etf-planner-assets-v1',k=keyboardPurchaseSetup({fail:()=>{writes++;return fail;}});
+  const [first]=k.fields(),row=first.dataset.key,ledgerKey='buy:a:'+row,holding=k.stored().shares;
+  assert.equal(await k.tab(first),true);await k.settle();
+  const [qty,after]=k.fields(),price=k.r.inputs('[data-purchase-exec]').find(x=>x.dataset.key===row);
+  const before=writes,priceFocuses=price.focuses??0,qtyFocuses=qty.focuses??0;
+  k.hold();
+  const a=k.tab(qty,{value:2,shiftKey:true,native:price});
+  await k.settle(); // 첫 요청이 실제 저장 잠금에서 기다린다.
+  assert.equal(k.document.activeElement,price);
+  const b=k.tab(price,{value:'11200',native:qty});
+  assert.equal(k.document.activeElement,qty);
+  const c=k.tab(qty,{value:3,native:after});
+  assert.equal(k.document.activeElement,after);
+  await k.settle();
+  assert.equal(writes,before,'잠금 해제 전에 세 변경이 모두 대기');
+  assert.equal(k.qty(row),1);
+  if(scenario==='다른 탭 변경')k.setExternalTarget();
+  if(scenario==='쓰기 실패')fail=true;
+  k.release();
+  const success=scenario==='같은 탭 성공';
+  assert.deepEqual(await Promise.all([a,b,c]),[success,success,success]);
+  await k.settle();
+  const allocation=JSON.parse(k.r.storage.get(key)).allocation;
+  assert.equal(k.qty(row),success?3:1);
+  assert.equal(k.stored().buyPlan.buys[row].execPrice,success?11200:undefined);
+  assert.equal(allocation.trades[ledgerKey].qty,success?3:1);
+  assert.equal(k.stored().shares,holding+(success?3:1));
+  assert.equal(writes-before,success?3:scenario==='쓰기 실패'?1:0);
+  if(scenario==='다른 탭 변경')assert.equal(k.stored().target,19);
+  assert.equal(price.focuses,priceFocuses+1,'편집을 시작한 포커스 외에 뒤늦게 돌아가지 않음');
+  assert.equal(qty.focuses,qtyFocuses+2,'두 수량 편집 외의 초점 이동 없음');
 });

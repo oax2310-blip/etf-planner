@@ -43,7 +43,7 @@ function bindPurchaseInput(x,read,commit){
       if(!tab)return commit(value);
       // 잠금을 기다리는 중 후속 키가 와도 이 저장의 출처를 다음 Tab과 혼동하지 않는다.
       const previous=purchaseSavingTab;purchaseSavingTab=tab;
-      try{return commit(value);}finally{purchaseSavingTab=previous;}
+      try{tab.beforeTabSave();return commit(value);}finally{purchaseSavingTab=previous;}
     };
     const next=ok=>{
       if(ok===false)return false;
@@ -1671,7 +1671,7 @@ function purchaseRowStamp(record,r){
     r.price,r.shares,r.plannedShares,r.actual,r.targetId,r.line?.next,r.fill,r.amount,doc.allocation?.trades?.[r.key]]);
 }
 function refreshPurchaseHandoff(edit,rows,record){
-  const handoff=purchaseHandoff;
+  const handoff=purchaseSavingTab??purchaseHandoff;
   if(handoff?.edit!==edit)return;
   const item=record??uniqueItem(handoff.target?.record?.id)?.it;
   if(!item?.buyPlan||!handoff.target){handoff.rebound=null;return;}
@@ -2233,26 +2233,41 @@ function renderPurchases(replay){
     if(bound.record!==record&&!row)return;
     const target=row?{key:row.key,record,stamp:purchaseRowStamp(record,row)}:bound;
     purchaseEditRejected=false;
-    const handoff={edit:x,target,table,destination:()=>purchaseRowInputs.get(liveInput()),afterTabSave(result){
-      Promise.resolve(result).then(ok=>{
+    let bindings;
+    const handoff={edit:x,target,table,destination:()=>purchaseRowInputs.get(liveInput()),beforeTabSave(){
+      // 앞선 저장이 이미 끝난 시점에만, 같은 DOM·회차와 그 저장이 남긴 근거를 이어받는다.
+      const [latest,...duplicates]=matchingRecords(id);
+      if(!latest?.buyPlan||duplicates.length||assetStore.tradeCurrent?.()===false)return;
+      const continued=(input,captured)=>{
+        const binding=purchaseRowInputs.get(input);
+        if(binding===captured)return captured;
+        if(binding?.record===latest&&binding.key===captured.key&&binding.origin===(captured.origin??captured.record))return binding;
+      };
+      const source=continued(x,prior),destination=continued(next,bound);
+      if(!source||!destination||latest!==record&&source.record!==latest&&destination.record!==latest)return;
+      bindings={source,destination};
+      if(destination!==bound)handoff.target=destination;
+    },afterTabSave(result){
+      const settled=ok=>{
         // 직접 저장한 사본과 전체 종목을 대조한다. 계획이 같더라도 다른 탭의
         // 이름·계좌 원본 변경을 같은 탭에서 저장한 DOM 교체로 보지 않는다.
         const [saved,...duplicates]=matchingRecords(id),written=handoff.committedPlan;
-        if(ok!==true||!written||duplicates.length||!saved||JSON.stringify(saved)!==JSON.stringify(written)||
+        if(ok!==true||!bindings||!written||duplicates.length||!saved||JSON.stringify(saved)!==JSON.stringify(written)||
           handoff.rebound===null||assetStore.tradeCurrent?.()===false){discard();return;}
         const savedDoc=assetStore.doc,savedRaw=assetStore.leaveSnapshot?.(),savedItem=JSON.stringify(saved);
         // 기본 Tab이 같은 가격 등의 옛 입력에 이미 도착해 다시 그리기가 미뤄진
         // 경우, 출발·도착 입력의 근거만 갱신한다. 값 변경 없이 돌아와 다시
         // 정정해도 자기 저장을 외부 변경으로 보지 않는다. 입력값과 초점은 그대로다.
-        if(handoff.nativeFocus===next&&table.contains(next)&&purchaseRowInputs.get(next)===bound){
+        const {source,destination}=bindings;
+        if(handoff.nativeFocus===next&&table.contains(next)&&purchaseRowInputs.get(next)===destination){
           const rows=currentPurchaseEditRows(saved);
           const renew=(input,old,initial)=>{
             const row=rows.find(r=>r.key===old.key);
             if(row&&table.contains(input)&&purchaseRowInputs.get(input)===old)
               purchaseRowInputs.set(input,{key:row.key,record:saved,stamp:purchaseRowStamp(saved,row),origin:old.origin??old.record,initial});
           };
-          renew(next,bound,bound.initial);
-          renew(x,prior,handoff.value);
+          renew(next,destination,destination.initial);
+          renew(x,source,handoff.value);
         }
         // focusin 및 이미 예정된 redraw가 끝난 다음, 추가 렌더 없이 최신 입력만 찾는다.
         setTimeout(()=>{
@@ -2267,7 +2282,9 @@ function renderPurchases(replay){
           live.focus({preventScroll:true});
           if(document.activeElement===live)live.select?.();
         },0);
-      },()=>discard());
+      };
+      // 같은 저장의 결과에 직접 연결해 뒤에 줄 선 change보다 먼저 근거를 갱신한다.
+      (result?.then?result:Promise.resolve(result)).then(settled,discard);
     }};
     const discard=()=>{if(purchaseHandoff===handoff)purchaseHandoff=null;};
     purchaseHandoff=handoff;
