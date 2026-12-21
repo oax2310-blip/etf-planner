@@ -621,16 +621,16 @@
 :where(#buysView) .bp #purchaseTable:not(.btc) :is(.completed-fold-bar,.purchase-fold-wait){margin-left:-8px;margin-right:-8px;width:calc(100% + 16px);border-color:transparent;border-radius:16px;background:var(--bp-inset);box-shadow:inset 0 1px 2px rgba(15,23,41,.06),inset 0 -1px 0 rgba(255,255,255,.7)}
 @media screen{:root[data-theme=dark] :where(#buysView) .bp #purchaseTable:not(.btc) :is(.completed-fold-bar,.purchase-fold-wait){box-shadow:inset 0 2px 5px rgba(0,0,0,.5),inset 0 1px 1px rgba(0,0,0,.55),inset 0 -1px 0 rgba(255,255,255,.03),0 1px 0 rgba(255,255,255,.04)}}
 :where(#buysView) .bp #purchaseTable:not(.btc) .purchase-fold-fill{border-radius:inherit}
-/* 휴대폰 달러 회차: 가격 칸에 함께 들어가지 않을 때만 원화 환산 전체를 다음 줄로 보낸다. 열 최소 폭은 유지한다. */
+/* 휴대폰 달러 회차: 가격·수량 글자 폭을 먼저 확보하고, 환산만 공간이 부족할 때 줄을 바꾼다. */
 @media(max-width:700px){
-  /* 수량 글자가 가격 칸으로 밀려들지 않도록 수량 열에 실제 글자 폭과 기존 하한을 함께 반영한다. */
   :where(#buysView) .bp #purchaseTable:not(.btc) .purchase-row:has(>.stage-price>.krw){
     --purchase-qty-min:50px;
-    grid-template-columns:minmax(var(--check-round),1fr) minmax(0,1.25fr) minmax(auto,.65fr) minmax(38px,.65fr) 32px minmax(44px,.65fr)
+    grid-template-columns:minmax(var(--check-round),1fr) minmax(min-content,1.25fr) minmax(auto,.65fr) minmax(38px,.65fr) 32px minmax(44px,.65fr)
   }
+  /* 상태는 자기 글자보다 좁아지지 않는다. 기존 84px 또는 열 비율(.6/3.6)에 필요한 폭을 먼저 배정하되, 가격·수량이 길면 빈 상태 여백만 양보한다. */
   :where(#buysView) .bp #purchaseTable.no-alert:not(.btc) .purchase-row:has(>.stage-price>.krw){
     --purchase-qty-min:58px;
-    grid-template-columns:minmax(var(--check-round),1fr) minmax(0,1.3fr) minmax(auto,.7fr) minmax(84px,.6fr)
+    grid-template-columns:minmax(var(--check-round),1fr) minmax(min-content,1.3fr) minmax(auto,.7fr) minmax(min-content,max(84px,calc((100% - 18px)/6)))
   }
   :where(#buysView) .bp #purchaseTable:not(.btc) .purchase-row:has(>.stage-price>.krw)>.purchase-fill{min-width:var(--purchase-qty-min)}
   :where(#buysView) .bp #purchaseTable:not(.btc) .purchase-row:has(>.stage-price>.krw)>.purchase-qty{min-width:auto}

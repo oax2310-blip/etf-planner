@@ -2213,6 +2213,16 @@ function renderPurchases(replay){
       if(pressedEdit){purchasePointerDown=true;e.preventDefault();}
     };
     x.onpointercancel=()=>{pressedEdit=null;};
+    if(!priceEdit)x.ontouchend=e=>{
+      if(!e.cancelable||e.touches.length||e.changedTouches.length!==1||
+        !globalThis.matchMedia?.("(max-width:700px)")?.matches)return;
+      // 가까운 입력으로 보정된 터치라도 원래 좌표가 이 행의 달러 가격 칸이면 수량 입력을 열지 않는다.
+      const price=x.closest?.(".purchase-row")?.querySelector(".stage-price:has(>.krw)");
+      const {clientX,clientY}=e.changedTouches[0];
+      if(price?.contains(document.elementFromPoint(clientX,clientY))){
+        pressedEdit=null;e.preventDefault();
+      }
+    };
     x.onclick=()=>{
       const edit=pressedEdit;pressedEdit=null;if(!edit||edit!==focusedPurchaseEdit())return;
       purchasePointerDown=false;purchaseEditRejected=false;

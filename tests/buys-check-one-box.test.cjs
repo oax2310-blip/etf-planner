@@ -52,14 +52,14 @@ test('체크 상자에서 정한 글자 크기는 10px 이상이다',()=>{
   }
 });
 
-test('휴대폰의 비BTC 달러 환산은 수량 글자 폭과 기존 열 하한을 반영해 줄바꿈한다',()=>{
+test('휴대폰의 비BTC 달러 환산은 가격·수량·상태 글자 폭과 수량 열 하한을 반영해 줄바꿈한다',()=>{
   const table=':where(#buysView) .bp #purchaseTable';
   const scope=table+':not(.btc)';
   const withConversion=scope+' .stage-price:has(>.krw)';
   const row=' .purchase-row:has(>.stage-price>.krw)';
   const mobileRule=`@media(max-width:700px){
-    ${scope+row}{--purchase-qty-min:50px;grid-template-columns:minmax(var(--check-round),1fr) minmax(0,1.25fr) minmax(auto,.65fr) minmax(38px,.65fr) 32px minmax(44px,.65fr)}
-    ${table+'.no-alert:not(.btc)'+row}{--purchase-qty-min:58px;grid-template-columns:minmax(var(--check-round),1fr) minmax(0,1.3fr) minmax(auto,.7fr) minmax(84px,.6fr)}
+    ${scope+row}{--purchase-qty-min:50px;grid-template-columns:minmax(var(--check-round),1fr) minmax(min-content,1.25fr) minmax(auto,.65fr) minmax(38px,.65fr) 32px minmax(44px,.65fr)}
+    ${table+'.no-alert:not(.btc)'+row}{--purchase-qty-min:58px;grid-template-columns:minmax(var(--check-round),1fr) minmax(min-content,1.3fr) minmax(auto,.7fr) minmax(min-content,max(84px,calc((100% - 18px)/6)))}
     ${scope+row}>.purchase-fill{min-width:var(--purchase-qty-min)}
     ${scope+row}>.purchase-qty{min-width:auto}
     ${withConversion}{flex-wrap:wrap}
