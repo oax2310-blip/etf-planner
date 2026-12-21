@@ -608,11 +608,24 @@
 .purchase-link-status{margin:0;font-size:13px;color:var(--text-2)}
 .purchase-link-status:not(:empty){margin-top:10px}
 
+/* 분할매수 제목 줄·상자 색 흐름: 시작 */
+/* 제목 줄(분할매수 체크·알림)을 상자 안 글자 열에 맞춘다: 상자 안 좌우 여백과 같은 18px, 휴대폰 14px */
+:where(#buysView) .bp>.section-heading{margin-left:18px;margin-right:18px}
+@media(max-width:700px){:where(#buysView) .bp>.section-heading{margin-left:14px;margin-right:14px}}
+/* 상자 색 흐름: 요약 → 곡선(또는 매수 완료 가격 차트) → 분할매수 체크로 내려갈수록 한 단계씩 어둡게. 라이트 요약은 흰색 그대로 */
+:where(#buysView) .bp .bp-chart{--bpc-bg:#fbfbfc}
+:where(#buysView) .bp .card.purchase-price-chart{background:#fbfbfc}
+@media screen{
+:root[data-theme=dark] :where(#buysView) .bp .card.bp-sum{background:#111520}
+:root[data-theme=dark] :where(#buysView) .bp .bp-chart{--bpc-bg:#0e121b}
+:root[data-theme=dark] :where(#buysView) .bp .card.purchase-price-chart{background:#0e121b}
+}
+/* 분할매수 제목 줄·상자 색 흐름: 끝 */
 /* 분할매수 체크 한 상자: 시작 */
-:where(#buysView) .bp #purchaseTable{background:radial-gradient(120% 70% at 50% 0%,rgba(19,163,107,.07),rgba(19,163,107,0) 70%),var(--bp-card);border:1px solid transparent;border-radius:22px;box-shadow:var(--shadow);padding:15px 18px 14px;margin-bottom:14px}
+:where(#buysView) .bp #purchaseTable{background:#f8f9fa;border:1px solid transparent;border-radius:22px;box-shadow:var(--shadow);padding:15px 18px 14px;margin-bottom:14px}
 @media(max-width:700px){:where(#buysView) .bp #purchaseTable{padding-left:14px;padding-right:14px}}
-/* 다크: 상자가 길어 요약 상자의 그라데이션을 쓰면 밝은 윗부분이 넓게 보이므로, 바탕은 바로 위 곡선 상자(--bpc-bg)와 같은 단색. 위쪽 가운데만 매수 완료 색(민트) 빛이 은은하게 */
-@media screen{:root[data-theme=dark] :where(#buysView) .bp #purchaseTable{background:radial-gradient(120% 70% at 50% 0%,rgba(70,219,160,.09),rgba(70,219,160,0) 70%),#111520}}
+/* 상자 색 흐름의 마지막 단계: 요약·곡선 상자보다 한 단계 더 어두운 단색(빛 효과 없음) */
+@media screen{:root[data-theme=dark] :where(#buysView) .bp #purchaseTable{background:#0c0f16}}
 /* 한 줄 유지: 상자 안에서는 줄 좌우 여백을 상자 여백이 대신하고, 도달·부분 체결 줄 배경은 원래만큼 밖으로 */
 :where(#buysView) #purchaseTable:not(.btc) .purchase-row,:where(#buysView) #purchaseTable.no-alert:not(.btc) .purchase-row{padding-left:0;padding-right:0}
 :where(#buysView) #purchaseTable:not(.btc) .purchase-row:is(.due,.partial){margin-left:-8px;margin-right:-8px;padding-left:8px;padding-right:8px}
