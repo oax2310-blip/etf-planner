@@ -2221,6 +2221,8 @@ function renderPurchases(replay){
       const {clientX,clientY}=e.changedTouches[0];
       if(price?.contains(document.elementFromPoint(clientX,clientY))){
         pressedEdit=null;e.preventDefault();
+        // 잘못 보정된 클릭만 취소하고, 바깥 탭의 기존 change·저장 경로는 유지한다.
+        focusedPurchaseEdit()?.blur();
       }
     };
     x.onclick=()=>{

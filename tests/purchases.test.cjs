@@ -8552,3 +8552,32 @@ test('모바일 추종 ETF 달러 가격의 실제 터치만 수량 입력 보�
   conversion=true;touch({touches:[{}]});touch({changedTouches:[{},{}]});touch({cancelable:false});
   assert.deepEqual([hits,cancels],[2,1],'멀티터치와 취소 불가 제스처는 건드리지 않음');
 });
+
+test('모바일 달러 가격 탭은 기존 편집을 저장하되 보정된 수량 칸은 열지 않는다',async()=>{
+  for(const field of ['수량','목표 비중']){
+    const r=setup({currency:'USD',tracking:true,trackingPrice:400,fx:1350,price:10500,
+      ma:{'125개월선':10862.19},names:['125개월선'],end:11000.99,budget:990000,realStore:true,cachedPrices:true,interactiveFocus:true});
+    const [first,goal]=r.inputs('[data-purchase-buy-shares]');
+    const edit=field==='수량'?first:r.input('[data-purchase-target]');
+    const priceNode={},qtyNode={};
+    let rawHit=qtyNode,blurCount=0,prevented=0,result;
+    const stored=()=>JSON.parse(r.storage.get('etf-planner-assets-v1')).allocation.groups[0].items[0];
+    const value=field==='수량'?'1':'33';
+    const saved=it=>field==='수량'?it.buyPlan.buys?.['125개월선:0']?.shares:it.target;
+    r.ctx.matchMedia=()=>({matches:true});
+    r.ctx.document.elementFromPoint=()=>rawHit;
+    goal.closest=sel=>sel==='.purchase-row'?{querySelector:()=>({contains:hit=>hit===priceNode})}:null;
+    edit.focus();edit.value=value;
+    edit.blur=()=>{blurCount++;assert.equal(prevented,1,'저장은 보정 클릭을 취소한 뒤');r.ctx.document.activeElement=null;result=edit.onchange();};
+    const end=()=>goal.ontouchend({cancelable:true,touches:[],changedTouches:[{clientX:185,clientY:660}],preventDefault:()=>prevented++});
+    end();assert.equal(blurCount,0,'수량 쪽 직접 터치는 별도 경로');
+    assert.notEqual(saved(stored()),Number(value));
+    goal.onpointerdown({button:0,preventDefault(){}});
+    rawHit=priceNode;end();
+    await result;
+    assert.equal(saved(stored()),Number(value),field+' 변경값을 실제 저장 경로로 한 번 확정');
+    goal.onclick();
+    assert.equal(blurCount,1);assert.equal(prevented,1);
+    assert.equal(r.ctx.document.activeElement,null,'보정된 수량 칸으로 포커스하지 않음');
+  }
+});
