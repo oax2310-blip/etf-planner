@@ -51,3 +51,11 @@ test('체크 상자에서 정한 글자 크기는 10px 이상이다',()=>{
     assert.ok(parseFloat(value)>=10,value);
   }
 });
+
+test('휴대폰의 비BTC 달러 가격과 환산만 줄여 열 최소 폭을 보존한다',()=>{
+  const price=':where(#buysView) .bp #purchaseTable:not(.btc) .stage-price:has(>.krw)>.price';
+  const converted=':where(#buysView) .bp #purchaseTable:not(.btc) .stage-price>.krw';
+  const mobileRule='@media(max-width:700px){'+price+'{font-size:12px}'+converted+'{font-size:10px}}';
+  assert.equal(block.replace(/\s/g,'').split(mobileRule.replace(/\s/g,'')).length,2);
+  assert.doesNotMatch(block,/grid-template-columns\s*:/);
+});
