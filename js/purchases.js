@@ -2222,7 +2222,8 @@ function renderPurchases(replay){
     if(e.key!=="Tab"||e.defaultPrevented||e.isComposing||e.altKey||e.ctrlKey||e.metaKey||
       state.tab!=="buys"||assetStore.tradeCurrent?.()===false)return;
     const prior=purchaseRowInputs.get(x),record=prior?.record;
-    if(!record?.buyPlan||numIn(x.value)===prior.initial||uniqueItem(record.id)?.it!==record)return;
+    // 대기 중에는 앞 저장이 이 입력의 숫자 기준을 바꿀 수 있다. 그때는 저장 순서에서 다시 비교한다.
+    if(!record?.buyPlan||!purchasePendingSave&&numIn(x.value)===prior.initial||uniqueItem(record.id)?.it!==record)return;
     const table=x.closest("#purchaseTable:not(.btc)");if(!table)return;
     const inputs=[...table.querySelectorAll(rowEditSelector)].filter(canTabTo),index=inputs.indexOf(x);
     const next=index<0?null:inputs[index+(e.shiftKey?-1:1)],bound=purchaseRowInputs.get(next);
@@ -2269,6 +2270,8 @@ function renderPurchases(replay){
           renew(next,destination,destination.initial);
           renew(x,source,handoff.value);
         }
+        // 대기 중 앞선 저장과 같은 숫자가 됐다면 기존 저장만 끝내고 초점은 복구하지 않는다.
+        if(handoff.value===source.initial){discard();return;}
         // focusin 및 이미 예정된 redraw가 끝난 다음, 추가 렌더 없이 최신 입력만 찾는다.
         setTimeout(()=>{
           if(purchaseHandoff!==handoff)return;

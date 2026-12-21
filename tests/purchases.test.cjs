@@ -8802,3 +8802,21 @@ for(const scenario of ['같은 탭 성공','다른 탭 변경','쓰기 실패'])
   assert.equal(price.focuses,priceFocuses+1,'편집을 시작한 포커스 외에 뒤늦게 돌아가지 않음');
   assert.equal(qty.focuses,qtyFocuses+2,'두 수량 편집 외의 초점 이동 없음');
 });
+
+for(const [input,same] of [['02',true],['1',false]])test(`잠금 중 재입력: ${same?'저장할 수량과 같은 표기는 이동하지 않음':'화면 최초 수량과 같아도 대기한 저장과 다르면 이동'}`,async()=>{
+  const k=keyboardPurchaseSetup(),[first]=k.fields(),row=first.dataset.key;
+  assert.equal(await k.tab(first),true);await k.settle();
+  const [qty,after]=k.fields(),price=k.r.inputs('[data-purchase-exec]').find(x=>x.dataset.key===row);
+  k.hold();
+  const a=k.tab(qty,{value:2,shiftKey:true,native:price});
+  await k.settle();
+  k.tab(price,{changed:false,native:qty});
+  const b=k.tab(qty,{value:input,native:after});
+  assert.equal(k.qty(row),1,'두 입력 모두 앞서 기록한 값이 바뀌기 전에 끝남');
+  k.release();
+  assert.deepEqual(await Promise.all([a,b]),[true,true],'같은 숫자 표기의 기존 저장은 유지');
+  k.document.activeElement=k.document.body;
+  await k.settle();
+  assert.equal(k.qty(row),same?2:1);
+  assert.equal(k.document.activeElement,same?k.document.body:k.same(after.dataset.key),'화면 최초값 대신 실제 직전 저장 수량으로 판단');
+});
