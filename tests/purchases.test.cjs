@@ -8593,7 +8593,9 @@ function keyboardPurchaseSetup({fail=false,bitcoin=false}={}){
         return new Promise(resolve=>{resume=()=>resolve(fn({}));});
       }
     }});
-  const {document}=r.ctx,focusin=[];
+  const {document}=r.ctx,focusin=[],find=document.querySelector.bind(document);
+  document.querySelector=sel=>sel==='dialog[open]'
+    ?['purchaseDialog','linkDialog'].map(id=>r.element(id)).find(dialog=>dialog.open):find(sel);
   const listen=document.addEventListener.bind(document);
   document.addEventListener=(type,fn,options)=>{if(type==='focusin')focusin.push(fn);listen(type,fn,options);};
   const nativeFocus=(x,relatedTarget)=>{
@@ -8819,4 +8821,57 @@ for(const [input,same] of [['02',true],['1',false]])test(`잠금 중 재입력: 
   await k.settle();
   assert.equal(k.qty(row),same?2:1);
   assert.equal(k.document.activeElement,same?k.document.body:k.same(after.dataset.key),'화면 최초값 대신 실제 직전 저장 수량으로 판단');
+});
+
+for(const reason of ['같은 탭 성공','외부 기록','쓰기 실패'])test(`잠금 대기 중 다음 회차 체크박스를 거쳐 돌아온 체결가: ${reason}`,async()=>{
+  let fail=false,writes=0;
+  const key='etf-planner-assets-v1',k=keyboardPurchaseSetup({fail:()=>{writes++;return fail;}});
+  const [first]=k.fields(),row=first.dataset.key,holding=k.stored().shares;
+  assert.equal(await k.tab(first),true);await k.settle();
+  const [qty,next]=k.fields(),price=k.r.inputs('[data-purchase-exec]').find(x=>x.dataset.key===row);
+  const check=k.r.inputs('[data-purchase-buy]').find(x=>x.dataset.key===next.dataset.key);
+  const before=writes,nextFocuses=next.focuses;
+  k.hold();
+  const a=k.tab(qty,{value:2,native:check});
+  await k.settle();
+  assert.equal(k.document.activeElement,check,'Tab의 기본 목적지는 예정된 수량 입력이 아닌 체크박스');
+  k.tab(check,{changed:false,shiftKey:true,native:qty});
+  k.tab(qty,{changed:false,shiftKey:true,native:price});
+  assert.equal(k.document.activeElement,price);
+  const b=k.tab(price,{value:'11200',native:qty});
+  assert.equal(writes,before);
+  assert.equal(k.qty(row),1);
+  if(reason==='외부 기록')k.setExternalTarget();
+  if(reason==='쓰기 실패')fail=true;
+  k.release();
+  const ok=reason==='같은 탭 성공';
+  assert.deepEqual(await Promise.all([a,b]),[ok,ok]);
+  await k.settle();
+  const allocation=JSON.parse(k.r.storage.get(key)).allocation;
+  assert.equal(k.qty(row),ok?2:1);
+  assert.equal(k.stored().buyPlan.buys[row].execPrice,ok?11200:undefined);
+  assert.equal(allocation.trades['buy:a:'+row].qty,ok?2:1);
+  assert.equal(k.stored().shares,holding+(ok?2:1));
+  assert.equal(writes-before,ok?2:reason==='쓰기 실패'?1:0);
+  assert.equal(next.focuses,nextFocuses,'다른 회차에 초점을 되살리지 않음');
+});
+
+test('자기 회차 저장은 그사이 기준가가 바뀐 다른 회차의 옛 입력을 승인하지 않는다',async()=>{
+  const k=keyboardPurchaseSetup(),[first]=k.fields(),row=first.dataset.key;
+  assert.equal(await k.tab(first),true);await k.settle();
+  const [qty,native]=k.fields(),other='32일선:0',next=k.same(other),after=k.same('end');
+  k.hold();
+  const a=k.tab(qty,{value:2,native});
+  await k.settle();
+  const b=k.tab(next,{value:1,native:after});
+  Object.assign(k.r.store.prices.stocks['111111'].ma,{'32선':14600,'32일선':14600});
+  Object.assign(k.r.prices.stocks['111111'].ma,{'32선':14600,'32일선':14600});
+  k.release();
+  assert.deepEqual(await Promise.all([a,b]),[true,false]);
+  await k.settle();
+  assert.equal(k.qty(row),2);
+  assert.equal(k.qty(other),undefined);
+  const ledger=JSON.parse(k.r.storage.get('etf-planner-assets-v1')).allocation.trades;
+  assert.equal(ledger['buy:a:'+row].qty,2);
+  assert.equal(ledger['buy:a:'+other],undefined);
 });

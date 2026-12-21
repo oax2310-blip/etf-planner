@@ -14,7 +14,7 @@ let doc=assetStore.doc,prices=assetStore.prices,redrawLater=false,initialized=fa
 // 완료 회차는 기본 접기하되 새 체결의 가격 확인이 남은 줄만 보인다. execPending은 회차 기록이며 펼침 상태는 저장하지 않는다.
 let purchaseHandoff=null; // 회차표에서 저장을 기다리는 포커스 이동(화면 상태)
 const purchaseRowInputs=new WeakMap(); // 그릴 때의 회차 근거. 다른 탭의 기록이 오면 새 입력과 대조한다.
-let purchaseSavingTab=null,purchasePendingSave=null,purchaseActionRequest=null,purchaseActions=new Map();
+let purchaseSavingTab=null,purchaseWritingRow=null,purchasePendingSave=null,purchaseActionRequest=null,purchaseActions=new Map();
 function trackPurchaseSave(result){
   if(!result?.then)return result;
   purchasePendingSave=result;
@@ -2048,6 +2048,7 @@ function renderPurchases(replay){
   }
   function purchaseEditSource(item,key,index,line,ids,atomic,orderAction,expectedRow){
     const plan=item.buyPlan,expected=JSON.stringify(plan),handoff=purchaseSavingTab??purchaseHandoff;
+    const rowSave=purchaseWritingRow?.key===key&&purchaseWritingRow.id===item.id?purchaseWritingRow:null;
     const currentAtRequest=atomic?JSON.stringify(assetStore.doc):null;
     let written,deferred=false;
     const options=atomic?{onDeferred:()=>{deferred=true;alert(tradeStorage.deferred);}}:false;
@@ -2058,6 +2059,12 @@ function renderPurchases(replay){
         // 같은 id가 다시 쓰였거나 계획 또는 회차가 바뀌었으면 옛 입력을 쓰지 않는다.
         if(!next||line===undefined&&!stage||!preparePurchaseTrade(live,key,ids)||
           live.buyPlan!==next||JSON.stringify(next)!==expected||orderAction&&!checkPurchaseOrder(live,key,orderAction,expectedRow))return false;
+        if(rowSave){
+          // 기존 잠금·출처 검사를 통과한 이 쓰기의 직전 행 서명만 받는다.
+          const stamps=new Map(currentPurchaseEditRows(live).map(row=>[row.key,purchaseRowStamp(live,row)]));
+          rowSave.inputs=rowSave.inputs.filter(([,basis])=>basis.stamp===stamps.get(basis.key));
+          rowSave.written=live;
+        }
         edit(next,stage);written=live;
         if(handoff?.afterTabSave||atomic&&handoff&&purchaseHandoff===handoff)handoff.committedPlan=live;
         return key;
@@ -2234,44 +2241,20 @@ function renderPurchases(replay){
     if(bound.record!==record&&!row)return;
     const target=row?{key:row.key,record,stamp:purchaseRowStamp(record,row)}:bound;
     purchaseEditRejected=false;
-    let bindings;
+    let sourceAtSave;
     const handoff={edit:x,target,table,destination:()=>purchaseRowInputs.get(liveInput()),beforeTabSave(){
-      // 앞선 저장이 이미 끝난 시점에만, 같은 DOM·회차와 그 저장이 남긴 근거를 이어받는다.
-      const [latest,...duplicates]=matchingRecords(id);
-      if(!latest?.buyPlan||duplicates.length||assetStore.tradeCurrent?.()===false)return;
-      const continued=(input,captured)=>{
-        const binding=purchaseRowInputs.get(input);
-        if(binding===captured)return captured;
-        if(binding?.record===latest&&binding.key===captured.key&&binding.origin===(captured.origin??captured.record))return binding;
-      };
-      const source=continued(x,prior),destination=continued(next,bound);
-      if(!source||!destination||latest!==record&&source.record!==latest&&destination.record!==latest)return;
-      bindings={source,destination};
-      if(destination!==bound)handoff.target=destination;
+      // 이 값은 초점 복구에만 쓰며, 저장의 회차 검증은 입력 자체의 근거를 사용한다.
+      const [latest,...duplicates]=matchingRecords(id),source=purchaseRowInputs.get(x),destination=purchaseRowInputs.get(next);
+      if(duplicates.length||!latest?.buyPlan||source?.key!==prior.key||destination?.key!==bound.key||
+        source.record!==latest&&destination.record!==latest)return;
+      sourceAtSave=source;
+      if(destination.record===latest)handoff.target=destination;
     },afterTabSave(result){
       const settled=ok=>{
-        // 직접 저장한 사본과 전체 종목을 대조한다. 계획이 같더라도 다른 탭의
-        // 이름·계좌 원본 변경을 같은 탭에서 저장한 DOM 교체로 보지 않는다.
         const [saved,...duplicates]=matchingRecords(id),written=handoff.committedPlan;
-        if(ok!==true||!bindings||!written||duplicates.length||!saved||JSON.stringify(saved)!==JSON.stringify(written)||
-          handoff.rebound===null||assetStore.tradeCurrent?.()===false){discard();return;}
+        if(ok!==true||!sourceAtSave||!written||duplicates.length||!saved||JSON.stringify(saved)!==JSON.stringify(written)||
+          handoff.rebound===null||assetStore.tradeCurrent?.()===false||handoff.value===sourceAtSave.initial){discard();return;}
         const savedDoc=assetStore.doc,savedRaw=assetStore.leaveSnapshot?.(),savedItem=JSON.stringify(saved);
-        // 기본 Tab이 같은 가격 등의 옛 입력에 이미 도착해 다시 그리기가 미뤄진
-        // 경우, 출발·도착 입력의 근거만 갱신한다. 값 변경 없이 돌아와 다시
-        // 정정해도 자기 저장을 외부 변경으로 보지 않는다. 입력값과 초점은 그대로다.
-        const {source,destination}=bindings;
-        if(handoff.nativeFocus===next&&table.contains(next)&&purchaseRowInputs.get(next)===destination){
-          const rows=currentPurchaseEditRows(saved);
-          const renew=(input,old,initial)=>{
-            const row=rows.find(r=>r.key===old.key);
-            if(row&&table.contains(input)&&purchaseRowInputs.get(input)===old)
-              purchaseRowInputs.set(input,{key:row.key,record:saved,stamp:purchaseRowStamp(saved,row),origin:old.origin??old.record,initial});
-          };
-          renew(next,destination,destination.initial);
-          renew(x,source,handoff.value);
-        }
-        // 대기 중 앞선 저장과 같은 숫자가 됐다면 기존 저장만 끝내고 초점은 복구하지 않는다.
-        if(handoff.value===source.initial){discard();return;}
         // focusin 및 이미 예정된 redraw가 끝난 다음, 추가 렌더 없이 최신 입력만 찾는다.
         setTimeout(()=>{
           if(purchaseHandoff!==handoff)return;
@@ -2286,7 +2269,6 @@ function renderPurchases(replay){
           if(document.activeElement===live)live.select?.();
         },0);
       };
-      // 같은 저장의 결과에 직접 연결해 뒤에 줄 선 change보다 먼저 근거를 갱신한다.
       (result?.then?result:Promise.resolve(result)).then(settled,discard);
     }};
     const discard=()=>{if(purchaseHandoff===handoff)purchaseHandoff=null;};
@@ -2299,9 +2281,37 @@ function renderPurchases(replay){
     if(prior)purchaseRowInputs.set(x,prior);
     bindPurchaseInput(x,read,value=>{
       const latest=purchaseRowInputs.get(x);
-      if(record&&(latest!==prior||!findItemByRef(record)||doc!==assetStore.doc))
-        return renderPurchases({field:x,id,prior:latest,value,priceEdit});
-      return priceEdit?repriceFill(x,id,value):fillShares(id,r,value);
+      const commit=()=>record&&(latest!==prior||!findItemByRef(record)||doc!==assetStore.doc)
+        ?renderPurchases({field:x,id,prior:latest,value,priceEdit})
+        :priceEdit?repriceFill(x,id,value):fillShares(id,r,value);
+      const table=x.closest?.("#purchaseTable:not(.btc)");
+      if(!table||!latest)return commit();
+      const inputs=[...table.querySelectorAll(rowEditSelector)].flatMap(input=>{
+        const basis=purchaseRowInputs.get(input);
+        return basis?.record.id===id?[[input,basis]]:[];
+      });
+      const rowSave={id,key:latest.key,inputs},previous=purchaseWritingRow;
+      purchaseWritingRow=rowSave;
+      let result;
+      try{result=commit();}finally{purchaseWritingRow=previous;}
+      const publish=ok=>{
+        // 초점과 별도로, 성공한 자기 저장과 최신 원본이 같은 경우만 그 행의 근거를 넘긴다.
+        const [saved,...duplicates]=matchingRecords(id);
+        if(ok!==true||!rowSave.written||duplicates.length||!saved?.buyPlan||assetStore.tradeCurrent?.()===false||
+          JSON.stringify(saved)!==JSON.stringify(rowSave.written))return;
+        doc=assetStore.doc;prices=assetStore.prices;
+        const stamps=new Map(currentPurchaseEditRows(saved).map(row=>[row.key,purchaseRowStamp(saved,row)]));
+        for(const [input,basis] of rowSave.inputs){
+          const stamp=stamps.get(basis.key);
+          // 다른 행은 서명이 고스란히 같은 경우에만 최신 문서 참조를 가진다.
+          if(!stamp||purchaseRowInputs.get(input)!==basis||basis.key!==rowSave.key&&stamp!==basis.stamp)continue;
+          purchaseRowInputs.set(input,{...basis,record:saved,stamp,origin:basis.origin??basis.record,initial:input===x?value:basis.initial});
+        }
+      };
+      // 바로 뒤의 change가 시작되기 전에 저장 결과에 직접 이어서 근거를 갱신한다.
+      if(result?.then)result.then(publish,()=>{});
+      else publish(result);
+      return result;
     });
     if(x.closest?.("#purchaseTable.btc"))return;
     x.onkeydown=e=>rememberRowTab(x,e);
