@@ -8593,7 +8593,13 @@ function keyboardPurchaseSetup({fail=false,bitcoin=false}={}){
         return new Promise(resolve=>{resume=()=>resolve(fn({}));});
       }
     }});
-  const {document}=r.ctx;
+  const {document}=r.ctx,focusin=[];
+  const listen=document.addEventListener.bind(document);
+  document.addEventListener=(type,fn,options)=>{if(type==='focusin')focusin.push(fn);listen(type,fn,options);};
+  const nativeFocus=(x,relatedTarget)=>{
+    document.activeElement=x;
+    for(const fn of focusin)fn({type:'focusin',target:x,relatedTarget});
+  };
   const table={querySelectorAll:sel=>document.querySelectorAll(sel),contains:x=>r.element('buysView').contains(x)};
   const query=document.querySelectorAll.bind(document);
   document.querySelectorAll=sel=>query(sel).map(x=>{
@@ -8602,6 +8608,7 @@ function keyboardPurchaseSetup({fail=false,bitcoin=false}={}){
       x.tabIndex=0;x.getClientRects=()=>x.hiddenForTest?[]:[{}];
       x.closest=sel=>sel==='#purchaseTable.btc'?bitcoin?table:null:sel==='#purchaseTable:not(.btc)'&&!bitcoin?table:null;
       x.focus=opts=>{x.focuses=(x.focuses||0)+1;x.focusOptions=opts;document.activeElement=x;};
+      x.select=()=>{x.selectedValue=x.value;};
     }
     return x;
   });
@@ -8611,15 +8618,15 @@ function keyboardPurchaseSetup({fail=false,bitcoin=false}={}){
   const stored=()=>JSON.parse(r.storage.get(key)).allocation.groups[0].items[0];
   const qty=k=>stored().buyPlan.buys?.[k]?.shares;
   const settle=async()=>{await new Promise(resolve=>setImmediate(resolve));while(timers.length)timers.shift()();};
-  function tab(field,{value=1,shiftKey=false,isComposing=false,changed=true}={}){
+  function tab(field,{value=1,shiftKey=false,isComposing=false,changed=true,native=null}={}){
     field.focus();
     if(changed)field.value=String(value);
     const e={key:'Tab',shiftKey,isComposing,preventDefault(){assert.fail('Tab 기본 동작을 막지 않는다');}};
     r.dispatch('keydown');field.onkeydown?.(e);
-    document.activeElement=document.body;
+    if(native)nativeFocus(native,field);else document.activeElement=document.body;
     return changed?field.onchange():undefined;
   }
-  return {r,document,fields,same,stored,qty,settle,tab,hold(){held=true;},release(){held=false;assert.equal(typeof resume,'function');resume();},setExternalTarget(){const x=JSON.parse(r.storage.get(key));x.allocation.groups[0].items[0].target=19;r.storage.set(key,JSON.stringify(x));}};
+  return {r,document,fields,same,stored,qty,settle,tab,nativeFocus,hold(){held=true;},release(){held=false;assert.equal(typeof resume,'function');resume();},setExternalTarget(){const x=JSON.parse(r.storage.get(key));x.allocation.groups[0].items[0].target=19;r.storage.set(key,JSON.stringify(x));}};
 }
 
 test('돌파 회차 수량 저장 후 Tab·Shift+Tab은 같은 키의 새 입력을 한 번만 포커스한다',async()=>{
@@ -8675,4 +8682,76 @@ for(const reason of ['계획 변경','중복 ID','목적지 숨김'])test(`회�
   if(reason==='중복 ID')items.push(structuredClone(items[0]));
   if(reason==='목적지 숨김')k.same(key).hiddenForTest=true;
   await k.settle();assert.equal(k.document.activeElement,k.document.body);
+});
+
+test('복구한 수량은 바로 다음 숫자로 교체하고 원장과 보유에도 그 수량만 더한다',async()=>{
+  const k=keyboardPurchaseSetup(),[a,b]=k.fields(),initial=k.stored().shares;
+  await k.tab(a);await k.settle();
+  const next=k.same(b.dataset.key);
+  assert.equal(k.document.activeElement,next);
+  assert.equal(next.selectedValue,next.value,'숫자 입력 전 기존 수량 전체를 선택');
+  const typed=next.selectedValue===next.value?'1':'1'+next.value;
+  assert.equal(await k.tab(next,{value:typed}),true);await k.settle();
+  assert.equal(k.qty(b.dataset.key),1);
+  const allocation=JSON.parse(k.r.storage.get('etf-planner-assets-v1')).allocation;
+  assert.equal(allocation.trades['buy:a:'+b.dataset.key].qty,1);
+  assert.equal(k.stored().shares,initial+2);
+});
+
+test('Shift+Tab으로 복구한 체결가는 기존 값과 이어 붙지 않는다',async()=>{
+  const k=keyboardPurchaseSetup(),[first]=k.fields(),key=first.dataset.key;
+  assert.equal(await k.tab(first),true);await k.settle();
+  assert.equal(await k.tab(k.same(key),{value:2,shiftKey:true}),true);await k.settle();
+  const price=k.r.inputs('[data-purchase-exec]').find(x=>x.dataset.key===key);
+  assert.equal(k.document.activeElement,price);
+  assert.equal(price.selectedValue,price.value,'숫자 입력 전 기존 체결가 전체를 선택');
+  assert.equal(await k.tab(price,{value:price.selectedValue===price.value?'11200':'11200'+price.value}),true);
+  assert.equal(k.stored().buyPlan.buys[key].execPrice,11200);
+  const allocation=JSON.parse(k.r.storage.get('etf-planner-assets-v1')).allocation;
+  assert.equal(allocation.trades['buy:a:'+key].qty,2);
+});
+
+for(const field of ['수량','체결가'])test(`같은 숫자로 표기만 바꾼 ${field} Tab은 저장해도 초점을 복구하지 않는다`,async()=>{
+  const k=keyboardPurchaseSetup(),[first]=k.fields(),key=first.dataset.key;
+  assert.equal(await k.tab(first),true);await k.settle();
+  const input=field==='수량'?k.same(key):k.r.inputs('[data-purchase-exec]').find(x=>x.dataset.key===key);
+  assert.equal(await k.tab(input,{value:field==='수량'?'01':input.value+'.0'}),true,'기존 저장 경로는 보존');
+  await k.settle();assert.equal(k.document.activeElement,k.document.body);
+});
+
+for(const when of ['Tab 전','저장 뒤 타이머 전'])test(`같은 종목의 외부 이름 변경이 ${when}이면 Tab 초점을 복구하지 않는다`,async()=>{
+  const k=keyboardPurchaseSetup(),[first]=k.fields(),key='etf-planner-assets-v1';
+  const rename=()=>{
+    const d=JSON.parse(k.r.storage.get(key));
+    d.allocation.groups[0].items[0].name='다른 화면에서 변경한 합성 이름';
+    k.r.storage.set(key,JSON.stringify(d));k.r.store.absorbLocal();
+  };
+  if(when==='Tab 전'){first.focus();rename();}
+  assert.equal(await k.tab(first),true); // 이름 변경은 수량 자체의 정정을 막지 않는다.
+  if(when==='저장 뒤 타이머 전')rename();
+  await k.settle();assert.equal(k.document.activeElement,k.document.body);
+  assert.equal(k.stored().name,'다른 화면에서 변경한 합성 이름');
+});
+
+test('자기 저장으로 DOM이 남아도 기본 Shift+Tab으로 도착한 체결가를 바로 정정할 수 있다',async()=>{
+  const k=keyboardPurchaseSetup(),[first]=k.fields(),key=first.dataset.key;
+  await k.tab(first);await k.settle();
+  const price=k.r.inputs('[data-purchase-exec]').find(x=>x.dataset.key===key),qty=k.same(key);
+  assert.equal(await k.tab(qty,{value:2,shiftKey:true,native:price}),true);
+  await k.settle();assert.equal(k.document.activeElement,price);
+  assert.equal(await k.tab(price,{value:'11200'}),true);
+  assert.equal(k.stored().buyPlan.buys[key].execPrice,11200);
+  assert.equal(k.qty(key),2);
+});
+
+for(const moved of [false,true])test(`실제 캡처 focusin은 ${moved?'나중 사용자 이동을 취소':'같은 Shift+Tab의 기본 초점만 허용'}한다`,async()=>{
+  const k=keyboardPurchaseSetup(),[first]=k.fields(),key=first.dataset.key;
+  await k.tab(first);await k.settle();
+  const price=k.r.inputs('[data-purchase-exec]').find(x=>x.dataset.key===key),qty=k.same(key);
+  const saving=k.tab(qty,{value:2,shiftKey:true,native:price});
+  if(moved)k.nativeFocus(k.r.element('purchaseSaveStatus'),price);
+  // 다시 그리며 기본 이동으로 얻었던 입력이 제거되는 브라우저 순서.
+  k.document.activeElement=k.document.body;
+  assert.equal(await saving,true);await k.settle();
+  assert.equal(k.document.activeElement,moved?k.document.body:k.r.inputs('[data-purchase-exec]').find(x=>x.dataset.key===key));
 });

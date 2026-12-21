@@ -14,7 +14,7 @@ let doc=assetStore.doc,prices=assetStore.prices,redrawLater=false,initialized=fa
 // 완료 회차는 기본 접기하되 새 체결의 가격 확인이 남은 줄만 보인다. execPending은 회차 기록이며 펼침 상태는 저장하지 않는다.
 let purchaseHandoff=null; // 회차표에서 저장을 기다리는 포커스 이동(화면 상태)
 const purchaseRowInputs=new WeakMap(); // 그릴 때의 회차 근거. 다른 탭의 기록이 오면 새 입력과 대조한다.
-let purchasePendingSave=null,purchaseActionRequest=null,purchaseActions=new Map();
+let purchaseSavingTab=null,purchasePendingSave=null,purchaseActionRequest=null,purchaseActions=new Map();
 function trackPurchaseSave(result){
   if(!result?.then)return result;
   purchasePendingSave=result;
@@ -22,8 +22,8 @@ function trackPurchaseSave(result){
   result.then(clear,clear);
   return result;
 }
-function rememberPurchaseSave(x,result){
-  const handoff=purchaseHandoff;
+function rememberPurchaseSave(x,result,tab=null){
+  const handoff=tab??purchaseHandoff;
   if(handoff?.edit===x){
     handoff.result=result;
     handoff.afterTabSave?.(result);
@@ -37,13 +37,19 @@ function bindPurchaseInput(x,read,commit){
     if(x.dataset.escaping)return;
     const value=read(),before=purchasePendingSave;
     if(value===undefined)return rejectPurchaseEdit();
-    const apply=()=>commit(value);
+    const tab=purchaseHandoff?.edit===x&&purchaseHandoff.afterTabSave?purchaseHandoff:null;
+    const apply=()=>{
+      if(!tab)return commit(value);
+      // 잠금을 기다리는 중 후속 키가 와도 이 저장의 출처를 다음 Tab과 혼동하지 않는다.
+      const previous=purchaseSavingTab;purchaseSavingTab=tab;
+      try{return commit(value);}finally{purchaseSavingTab=previous;}
+    };
     const next=ok=>{
       if(ok===false)return false;
       if(assetStore.tradeCurrent?.()===false){assetStore.absorbLocal?.();alert("다른 화면에서 기록이 바뀌었습니다. 확인한 뒤 다시 입력해 주세요.");return rejectPurchaseEdit();}
       return apply();
     };
-    return rememberPurchaseSave(x,before?before.then(next,()=>false):apply());
+    return rememberPurchaseSave(x,before?before.then(next,()=>false):apply(),tab);
   };
 }
 let actPurchaseRow=null; // 가장 최근 renderPurchases의 [체결] 실행 함수(그 렌더의 rowData·fills를 쓴다)
@@ -1675,6 +1681,10 @@ function refreshPurchaseHandoff(edit,rows,record){
   const target=rows.find(r=>r.key===handoff.target.key);
   handoff.rebound=target&&purchaseRowStamp(item,target)===handoff.target.stamp?item:null;
 }
+function currentPurchaseEditRows(item,summary=allocationSummary(doc.allocation,prices)){
+  const plan=item.buyPlan,trade=lineOptions(item);
+  return purchaseRowsFor(item,summary,plan.lines?purchaseLineSelection(plan,lineEntry(item),trade):null,trade,planCurrency(plan,item));
+}
 function renderPurchases(replay){
   if(!replay){
     if(typeof goldEstimate==="object")goldEstimate.check();
@@ -1693,7 +1703,7 @@ function renderPurchases(replay){
     // 새 사용자의 입력·한글 조합은 실제 DOM을 한 번도 바꾸지 않아 보존된다.
     const {field,id,prior,value,priceEdit}=replay,it=uniqueItem(id)?.it,plan=it?.buyPlan;
     if(plan&&!plan.wait&&selected?.it===it){
-      const trade=lineOptions(it),rows=purchaseRowsFor(it,s,plan.lines?purchaseLineSelection(plan,lineEntry(it),trade):null,trade,planCurrency(plan,it));
+      const rows=currentPurchaseEditRows(it,s);
       const key=inputKey(id,field,plan),r=rows.find(row=>row.key===key);
       if(r&&key===prior?.key&&purchaseRowStamp(it,r)===prior.stamp){
         refreshPurchaseHandoff(field,rows,it);
@@ -2036,7 +2046,7 @@ function renderPurchases(replay){
     return !reason;
   }
   function purchaseEditSource(item,key,index,line,ids,atomic,orderAction,expectedRow){
-    const plan=item.buyPlan,expected=JSON.stringify(plan),handoff=purchaseHandoff;
+    const plan=item.buyPlan,expected=JSON.stringify(plan),handoff=purchaseSavingTab??purchaseHandoff;
     const currentAtRequest=atomic?JSON.stringify(assetStore.doc):null;
     let written,deferred=false;
     const options=atomic?{onDeferred:()=>{deferred=true;alert(tradeStorage.deferred);}}:false;
@@ -2048,7 +2058,7 @@ function renderPurchases(replay){
         if(!next||line===undefined&&!stage||!preparePurchaseTrade(live,key,ids)||
           live.buyPlan!==next||JSON.stringify(next)!==expected||orderAction&&!checkPurchaseOrder(live,key,orderAction,expectedRow))return false;
         edit(next,stage);written=live;
-        if(handoff&&(atomic||handoff.afterTabSave)&&purchaseHandoff===handoff)handoff.committedPlan=live;
+        if(handoff?.afterTabSave||atomic&&handoff&&purchaseHandoff===handoff)handoff.committedPlan=live;
         return key;
       };
     }
@@ -2206,31 +2216,48 @@ function renderPurchases(replay){
       else discard();
     }
   }
-  // Tab 기본 이동은 브라우저에 둔다. 값의 저장으로 회차표가 교체되어 BODY에 남았을 때만 복구한다.
-  function rememberRowTab(x,e,record){
-    if(e.key!=="Tab"||e.defaultPrevented||e.isComposing||e.altKey||e.ctrlKey||e.metaKey||!record?.buyPlan||state.tab!=="buys")return;
+  // Tab 기본 이동은 브라우저에 둔다. 같은 숫자의 표기 수정도 기존 저장은 그대로 한다.
+  function rememberRowTab(x,e,initial){
+    if(e.key!=="Tab"||e.defaultPrevented||e.isComposing||e.altKey||e.ctrlKey||e.metaKey||
+      numIn(x.value)===initial||state.tab!=="buys"||assetStore.tradeCurrent?.()===false)return;
+    const prior=purchaseRowInputs.get(x),record=prior?.record;
+    if(!record?.buyPlan||uniqueItem(record.id)?.it!==record)return;
     const table=x.closest("#purchaseTable:not(.btc)");if(!table)return;
     const inputs=[...table.querySelectorAll(rowEditSelector)].filter(canTabTo),index=inputs.indexOf(x);
-    const next=index<0?null:inputs[index+(e.shiftKey?-1:1)],target=purchaseRowInputs.get(next);
-    if(!target||target.record!==record)return;
+    const next=index<0?null:inputs[index+(e.shiftKey?-1:1)],bound=purchaseRowInputs.get(next);
+    if(!bound||(bound.origin??bound.record)!==(prior.origin??record))return;
     const id=record.id,selector=next.dataset.purchaseExec!==undefined?execInputSelector:quantityInputSelector;
-    const liveInput=()=>findRowInput(selector,id,target.key);
-    const original=planStamp(record);
+    const liveInput=()=>findRowInput(selector,id,bound.key);
+    const row=bound.record===record?null:currentPurchaseEditRows(record).find(r=>r.key===bound.key);
+    if(bound.record!==record&&!row)return;
+    const target=row?{key:row.key,record,stamp:purchaseRowStamp(record,row)}:bound;
     purchaseEditRejected=false;
     const handoff={edit:x,target,table,destination:()=>purchaseRowInputs.get(liveInput()),afterTabSave(result){
       Promise.resolve(result).then(ok=>{
-        if(ok!==true||purchaseHandoff!==handoff){discard();return;}
-        const expected=handoff.committedPlan?planStamp(handoff.committedPlan):handoff.rebound?planStamp(handoff.rebound):original;
+        // 직접 저장한 사본과 전체 종목을 대조한다. 계획이 같더라도 다른 탭의
+        // 이름·계좌 원본 변경을 같은 탭에서 저장한 DOM 교체로 보지 않는다.
+        const [saved,...duplicates]=matchingRecords(id),written=handoff.committedPlan;
+        if(ok!==true||!written||duplicates.length||!saved||JSON.stringify(saved)!==JSON.stringify(written)||
+          handoff.rebound===null||assetStore.tradeCurrent?.()===false){discard();return;}
+        const savedDoc=assetStore.doc,savedRaw=assetStore.leaveSnapshot?.(),savedItem=JSON.stringify(saved);
+        // 기본 Tab이 같은 가격 등의 옛 입력에 이미 도착해 다시 그리기가 미뤄진
+        // 경우, 이 저장에서 확인한 행만 갱신한다. 입력값과 초점은 건드리지 않는다.
+        if(handoff.nativeFocus===next&&table.contains(next)&&purchaseRowInputs.get(next)===bound){
+          const updated=currentPurchaseEditRows(saved).find(r=>r.key===bound.key);
+          if(updated)purchaseRowInputs.set(next,{key:updated.key,record:saved,stamp:purchaseRowStamp(saved,updated),origin:bound.origin??bound.record});
+        }
         // focusin 및 이미 예정된 redraw가 끝난 다음, 추가 렌더 없이 최신 입력만 찾는다.
         setTimeout(()=>{
           if(purchaseHandoff!==handoff)return;
           discard();
-          if(purchaseEditRejected||handoff.rebound===null||state.tab!=="buys"||
-            document.activeElement!==document.body||document.hasFocus?.()===false||document.querySelector("dialog[open]"))return;
+          if(purchaseEditRejected||state.tab!=="buys"||document.activeElement!==document.body||
+            document.hasFocus?.()===false||document.querySelector("dialog[open]")||assetStore.doc!==savedDoc||
+            assetStore.tradeCurrent?.()===false||assetStore.leaveSnapshot?.()!==savedRaw)return;
           const [fresh,...duplicates]=matchingRecords(id),live=liveInput();
-          if(duplicates.length||!fresh?.buyPlan||planStamp(fresh)!==expected||!canTabTo(live)||
+          if(duplicates.length||!fresh?.buyPlan||JSON.stringify(fresh)!==savedItem||!canTabTo(live)||
             purchaseRowInputs.get(live)?.record!==fresh)return;
           live.focus({preventScroll:true});
+          if(document.activeElement===live)live.select?.();
         },0);
       },()=>discard());
     }};
@@ -2240,15 +2267,16 @@ function renderPurchases(replay){
   }
   function bindRowInput(x,selector,read,priceEdit=false){
     const id=inputOwner(x),record=activeFound(id)?.it,plan=record?.buyPlan,r=inputRow(id,x);
-    const key=r?.key,prior=plan&&key?{key,record,stamp:purchaseRowStamp(record,r)}:null;
+    const key=r?.key,initial=numIn(x.value),prior=plan&&key?{key,record,stamp:purchaseRowStamp(record,r)}:null;
     if(prior)purchaseRowInputs.set(x,prior);
     bindPurchaseInput(x,read,value=>{
-      if(record&&(!findItemByRef(record)||doc!==assetStore.doc))
-        return renderPurchases({field:x,id,prior,value,priceEdit});
+      const latest=purchaseRowInputs.get(x);
+      if(record&&(latest!==prior||!findItemByRef(record)||doc!==assetStore.doc))
+        return renderPurchases({field:x,id,prior:latest,value,priceEdit});
       return priceEdit?repriceFill(x,id,value):fillShares(id,r,value);
     });
     if(x.closest?.("#purchaseTable.btc"))return;
-    x.onkeydown=e=>rememberRowTab(x,e,record);
+    x.onkeydown=e=>rememberRowTab(x,e,initial);
     let pressedEdit=null;
     x.onpointerdown=e=>{
       const active=focusedPurchaseEdit();
