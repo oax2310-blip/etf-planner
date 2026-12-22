@@ -608,26 +608,49 @@
 .purchase-link-status{margin:0;font-size:13px;color:var(--text-2)}
 .purchase-link-status:not(:empty){margin-top:10px}
 
+/* 분할매수 탭 배경 흐름: 시작 */
+/* 분할매수 탭이 열린 동안만 페이지 배경을 위 20% 아래로 조금 어둡게 한다. 끝색은 체크 상자 바닥색(--bp-flow-end)과 같다. :has 미지원 브라우저는 기존 배경 그대로 */
+:root:has(#buysView:not(.hidden)){background:#f1f2f5}
+:root:has(#buysView:not(.hidden)) body{background:linear-gradient(180deg,var(--bg) 0%,var(--bg) 20%,#f1f2f5 100%)}
+@media screen{
+:root[data-theme=dark]:has(#buysView:not(.hidden)){background:#08090d}
+:root[data-theme=dark]:has(#buysView:not(.hidden)) body{background:linear-gradient(180deg,var(--bg) 0%,var(--bg) 20%,#08090d 100%)}
+}
+/* 분할매수 탭 배경 흐름: 끝 */
 /* 분할매수 제목 줄·상자 색 흐름: 시작 */
 /* 제목 줄(분할매수 체크·알림): 상자 안 좌우 여백(PC 18px·휴대폰 14px)에 테두리 1px을 더해 내용 열에 맞춘다. */
 :where(#buysView) .bp>.section-heading{margin-left:calc(18px + 1px);margin-right:calc(18px + 1px)}
 @media(max-width:700px){:where(#buysView) .bp>.section-heading{margin-left:calc(14px + 1px);margin-right:calc(14px + 1px)}}
 /* BTC 행의 기존 2px 안쪽 여백만 제목에 맞춘다. 오른쪽 버튼은 상자 내용 끝에 그대로 둔다. */
 :where(#buysView) .bp:has(>#purchaseTable.btc)>.section-heading>h2{margin-left:2px}
-/* 상자 색 흐름: 요약 → 곡선(또는 매수 완료 가격 차트) → 분할매수 체크로 내려갈수록 한 단계씩 어둡게. 라이트 요약은 흰색 그대로 */
+/* 상자 색 흐름: 요약 위 불빛 구간(94px, 짧은 요약은 60%)은 시작색 그대로 두고, 그 아래부터 요약 → 곡선(또는 매수 완료 가격 차트) → 체크 상자 위 60%까지
+   실제 상자 높이 비율로 한 속도로 어두워진다(상자 사이 여백 제외). 체크 상자 아래 40%는 탭 배경 끝색으로 스며든다.
+   아래 비율은 휴대폰 높이로 어림한 기본값이며 js/purchases.js의 syncPurchaseFlow가 실제 높이로 .bp에 덮어쓴다.
+   color-mix 미지원 브라우저는 바로 아래 단색을 쓴다. */
+:where(#buysView) .bp{--bp-flow-top:#ffffff;--bp-flow-mid:#f6f7f9;--bp-flow-end:#f1f2f5;--bp-flow-hold:25%;--bp-flow-f1:.385;--bp-flow-f2:.635;--bp-flow-a0:.41;--bp-flow-a1:.585}
 :where(#buysView) .bp .bp-chart{--bpc-bg:#fbfbfc}
 :where(#buysView) .bp .card.purchase-price-chart{background:#fbfbfc}
 @media screen{
+:root[data-theme=dark] :where(#buysView) .bp{--bp-flow-top:#111520;--bp-flow-mid:#0b0d14;--bp-flow-end:#08090d}
 :root[data-theme=dark] :where(#buysView) .bp .card.bp-sum{background:#111520}
 :root[data-theme=dark] :where(#buysView) .bp .bp-chart{--bpc-bg:#0e121b}
 :root[data-theme=dark] :where(#buysView) .bp .card.purchase-price-chart{background:#0e121b}
+}
+/* 다크 접두 셀렉터를 함께 두어 위 다크 단색보다 우선하게 한다. border-box: 투명 테두리 1px에 그라데이션이 반복돼 상자 끝에 반대쪽 색 줄이 생기는 것을 막는다. */
+@supports (background:color-mix(in srgb,#000 50%,#fff)){
+:where(#buysView) .bp{--bp-flow-c1:color-mix(in srgb,var(--bp-flow-mid) calc(var(--bp-flow-f1) * 100%),var(--bp-flow-top));--bp-flow-c2:color-mix(in srgb,var(--bp-flow-mid) calc(var(--bp-flow-f2) * 100%),var(--bp-flow-top));--bp-flow-ca0:color-mix(in srgb,var(--bp-flow-mid) calc(var(--bp-flow-a0) * 100%),var(--bp-flow-top));--bp-flow-ca1:color-mix(in srgb,var(--bp-flow-mid) calc(var(--bp-flow-a1) * 100%),var(--bp-flow-top))}
+:where(#buysView) .bp .card.bp-sum,:root[data-theme=dark] :where(#buysView) .bp .card.bp-sum{background:linear-gradient(180deg,var(--bp-flow-top) 0%,var(--bp-flow-top) var(--bp-flow-hold),var(--bp-flow-c1) 100%) border-box}
+:where(#buysView) .bp .card:is(.bp-chart,.purchase-price-chart),:root[data-theme=dark] :where(#buysView) .bp .card:is(.bp-chart,.purchase-price-chart){background:linear-gradient(180deg,var(--bp-flow-c1),var(--bp-flow-c2)) border-box}
+:where(#buysView) .bp .bp-area{background:linear-gradient(180deg,var(--bp-flow-ca0),var(--bp-flow-ca1))}
 }
 /* 분할매수 제목 줄·상자 색 흐름: 끝 */
 /* 분할매수 체크 한 상자: 시작 */
 :where(#buysView) .bp #purchaseTable{background:#f8f9fa;border:1px solid transparent;border-radius:22px;box-shadow:var(--shadow);padding:15px 18px 14px;margin-bottom:14px}
 @media(max-width:700px){:where(#buysView) .bp #purchaseTable{padding-left:14px;padding-right:14px}}
-/* 상자 색 흐름의 마지막 단계: 요약·곡선 상자보다 한 단계 더 어두운 단색(빛 효과 없음) */
+/* color-mix 미지원 브라우저용 단색: 요약·곡선 상자보다 한 단계 더 어둡게(빛 효과 없음) */
 @media screen{:root[data-theme=dark] :where(#buysView) .bp #purchaseTable{background:#0c0f16}}
+/* color-mix 지원 브라우저: 곡선 바닥색에서 이어받아 60%에서 중간색, 바닥에서 탭 배경 끝색이 된다. */
+@supports (background:color-mix(in srgb,#000 50%,#fff)){:where(#buysView) .bp #purchaseTable,:root[data-theme=dark] :where(#buysView) .bp #purchaseTable{background:linear-gradient(180deg,var(--bp-flow-c2) 0%,var(--bp-flow-mid) 60%,var(--bp-flow-end) 100%) border-box}}
 /* 한 줄 유지: 상자 안에서는 줄 좌우 여백을 상자 여백이 대신하고, 도달·부분 체결 줄 배경은 원래만큼 밖으로 */
 :where(#buysView) #purchaseTable:not(.btc) .purchase-row,:where(#buysView) #purchaseTable.no-alert:not(.btc) .purchase-row{padding-left:0;padding-right:0}
 :where(#buysView) #purchaseTable:not(.btc) .purchase-row:is(.due,.partial){margin-left:-8px;margin-right:-8px;padding-left:8px;padding-right:8px}

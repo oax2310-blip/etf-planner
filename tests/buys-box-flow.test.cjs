@@ -47,7 +47,8 @@ test('제목 줄·상자 색 셀렉터는 분할매수 탭 안에만 적용한�
 
 test('제목 줄·상자 색 블록은 좌우 여백과 배경만 바꾼다',()=>{
   assert.doesNotMatch(block,/!/);
-  const allowed=new Set(['margin-left','margin-right','background','--bpc-bg']);
+  const allowed=new Set(['margin-left','margin-right','background','--bpc-bg',
+    ...['top','mid','end','hold','f1','f2','a0','a1','c1','c2','ca0','ca1'].map(name=>'--bp-flow-'+name)]);
   for(const [,decl] of rules(block))for(const [key] of decl)assert.ok(allowed.has(key),key);
   const heading=scope+'>.section-heading';
   const offsets=['18px','14px'].map(px=>'calc('+px+' + 1px)').map(value=>heading+'{margin-left:'+value+';margin-right:'+value+'}');
