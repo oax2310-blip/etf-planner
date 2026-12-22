@@ -19,7 +19,7 @@ function px(source,selector,property){
   return Number(found[0][1]);
 }
 
-test('블록은 탭 배경 흐름 바로 앞에 한 번만 있고 규칙은 네 개뿐이다',()=>{
+test('블록은 탭 배경 흐름 바로 앞에 한 번만 있고 규칙은 세 개뿐이다',()=>{
   assert.equal(css.split(start).length,2);
   assert.equal(css.split(end).length,2);
   assert.ok(css.indexOf(start)<css.indexOf(end));
@@ -27,8 +27,7 @@ test('블록은 탭 배경 흐름 바로 앞에 한 번만 있고 규칙은 네 
   assert.deepEqual(rules(),[
     ':root:has(#buysView:not(.hidden)) main{padding-bottom:calc(max(8px,env(safe-area-inset-bottom,0px) - 14px) + var(--toast-lift,0px))}',
     ':where(#buysView) .bp>.section-heading>.purchase-avg-drop-switch{margin-block:-9px}',
-    ':root:has(#buysView:not(.hidden)) .link-toast{width:max-content}',
-    ':root.toast-down:has(#buysView:not(.hidden)) main{transition:padding-bottom .2s}'
+    ':root:has(#buysView:not(.hidden)) .link-toast{width:max-content}'
   ]);
   assert.doesNotMatch(rules().join(''),/!important/);
 });
@@ -83,13 +82,14 @@ test('결과 알림의 자리와 누르기 통과는 공통 규칙 그대로이�
 
 // 실제 알림 함수 본문을 잘라 실행한다. DOM은 높이·위치·스크롤·시계만 있는 가짜 화면을 연결한다(폰 852px, 안전 영역 34px).
 // 마지막 상자는 문서의 content 지점에서 끝나고 그 아래 34px(간격 14px + 여백 20px)이 있다. 알림 높이 59px이면 상자 끝이 852-34-59-4=755에 와야 한다.
-const link=read('js/alloc-link.js'),from=link.indexOf('let toastEl=null'),to=link.indexOf('// 반영 기록 설명:');
+// 브라우저처럼 프레임은 16ms마다 오고 숨은 탭에서는 오지 않으며, scroll 이벤트는 다음 프레임 맨 앞에 온다.
+const link=read('js/alloc-link.js'),from=link.indexOf('let toastEl=null'),to=link.indexOf('// 반영 기록 설명:'),FRAME=16;
 function screen({buys=true,content=1000,above=0,visible=true,reduced=false}={}){
   const names=()=>{const set=new Set();return {add:(...list)=>list.forEach(name=>set.add(name)),remove:(...list)=>list.forEach(name=>set.delete(name)),contains:name=>set.has(name)};};
-  let now=0,timers=[],frames=[];
-  const scrolls=[],body=[],observed=[],handlers=[],style=new Map(),state={content};
+  let now=0,timers=[],frames=[],moved=false,y=0;
+  const scrolls=[],body=[],observed=[],handlers=[],style=new Map(),state={content,visible};
   const lift=()=>parseFloat(style.get('--toast-lift'))||0,max=()=>Math.max(0,state.content+34+lift()-context.innerHeight);
-  const main={lastElementChild:{getClientRects:()=>visible?[1]:[],getBoundingClientRect:()=>({bottom:state.content-context.scrollY})}};
+  const main={lastElementChild:{getClientRects:()=>state.visible?[1]:[],getBoundingClientRect:()=>({bottom:state.content-context.scrollY})}};
   const root={classList:names(),get scrollHeight(){return Math.max(context.innerHeight,state.content+34+lift());},
     style:{setProperty:(key,value)=>style.set(key,value),getPropertyValue:key=>style.get(key)??'',removeProperty:key=>style.delete(key)}};
   const fire=(type,extra={})=>{
@@ -99,25 +99,35 @@ function screen({buys=true,content=1000,above=0,visible=true,reduced=false}={}){
     assert.equal(event.prevented,event.stopped);
     return event.prevented;
   };
-  const context={innerHeight:852,innerWidth:393,scrollY:0,Infinity,performance:{now:()=>now},addEventListener:(type,run)=>handlers.push({type,run}),
-    scrollTo:move=>{scrolls.push({...move});context.scrollY=Math.min(max(),move.top);fire('scroll');},matchMedia:()=>({matches:reduced}),getComputedStyle:()=>({bottom:'34px'}),
+  const flush=()=>{if(moved){moved=false;fire('scroll');}frames.splice(0).forEach(run=>run(now));};
+  const context={innerHeight:852,innerWidth:393,Infinity,performance:{now:()=>now},addEventListener:(type,run)=>handlers.push({type,run}),
+    get scrollY(){return y=Math.min(max(),y);},set scrollY(value){y=value;}, // 여백이 줄면 브라우저처럼 페이지 끝에 맞춰 내려온다
+    scrollTo:move=>{scrolls.push({...move,at:now});y=Math.max(0,Math.min(max(),move.top));moved=true;},matchMedia:()=>({matches:reduced}),getComputedStyle:()=>({bottom:'34px'}),
     requestAnimationFrame:run=>frames.push(run),clearTimeout:id=>{timers=timers.filter(timer=>timer.id!==id);},
-    setTimeout:(run,ms)=>{const id={};timers.push({id,run,at:now+ms});return id;},
+    setTimeout:(run,ms=0)=>{const id={};timers.push({id,run,at:now+ms});return id;},
     ResizeObserver:class{constructor(run){this.run=run;}observe(node){observed.push({node,run:this.run});}},
     document:{documentElement:root,hidden:false,addEventListener:(type,run)=>handlers.push({type,run}),body:{append:el=>body.push(el)},getElementById:id=>!buys?null:id==='buysView'?{}:id==='purchaseMain'?main:null,
       createElement:()=>({attrs:{},classList:names(),offsetHeight:59,setAttribute(key,value){this.attrs[key]=value;}})}};
-  vm.runInNewContext(link.slice(from,to)+';globalThis.notice=toast;globalThis.held=()=>performance.now()<toastHoldUntil;',context);
-  context.scrollY=Math.max(0,max()-above);
+  vm.runInNewContext(link.slice(from,to)+';globalThis.notice=toast;globalThis.held=()=>!!toastMoved&&performance.now()-toastMoved.at<TOAST_AIM_MS;globalThis.moving=()=>!!toastMotion;',context);
+  y=Math.max(0,max()-above);
   const s={context,root,body,observed,scrolls,state,fire,max,
-    notice(text='알림',height){if(height&&body[0])body[0].offsetHeight=height;context.notice(text);frames.splice(0).forEach(run=>run());},
-    wait(ms){const end=now+ms;for(;;){const next=timers.filter(timer=>timer.at<=end).sort((a,b)=>a.at-b.at)[0];if(!next)break;now=next.at;timers.splice(timers.indexOf(next),1);next.run();}now=end;},
-    scroll(y){context.scrollY=y;fire('scroll');},
-    turn(width,height){context.innerWidth=width;context.innerHeight=height;context.scrollY=Math.min(context.scrollY,max());fire('resize');fire('scroll');},
+    notice(text='알림',height,drawn=true){if(height&&body[0])body[0].offsetHeight=height;context.notice(text);if(drawn)flush();},
+    wait(ms){
+      const end=now+ms;
+      for(;;){
+        const frame=(frames.length||moved)&&!context.document.hidden?(Math.floor(now/FRAME)+1)*FRAME:Infinity,timer=timers.filter(item=>item.at<=end).sort((a,b)=>a.at-b.at)[0];
+        if(timer&&timer.at<=frame){now=timer.at;timers.splice(timers.indexOf(timer),1);timer.run();}else if(frame<=end){now=frame;flush();}else break;
+      }
+      now=end;
+    },
+    scroll(to){y=Math.max(0,Math.min(max(),to));moved=false;fire('scroll');}, // 사용자가 직접 한 스크롤
+    turn(width,height){context.innerWidth=width;context.innerHeight=height;fire('resize');fire('scroll');},
     press:()=>fire('pointerdown'),click:extra=>{const event={detail:1,...extra};return [fire('mousedown',event),fire('click',event)].some(Boolean);}, // 버려졌으면 true
+    tap(){s.press();return s.click();},
     leave(){context.document.hidden=true;fire('visibilitychange');},back(){context.document.hidden=false;fire('visibilitychange');},
     grow(px){state.content+=px;},resized(){observed.forEach(entry=>entry.run());},
-    lift:()=>style.get('--toast-lift'),held:()=>context.held(),down:()=>root.classList.contains('toast-down'),
-    end:()=>state.content-context.scrollY};
+    lift:()=>style.get('--toast-lift'),held:()=>context.held(),moving:()=>context.moving(),end:()=>state.content-context.scrollY,
+    last:()=>scrolls.at(-1)?.at};
   return s;
 }
 
@@ -130,95 +140,114 @@ test('알림은 4.5초 동안 떠 있고, 그동안만 알림 높이를 분할�
   assert.equal(s.lift(),'63px');
   s.wait(4499);assert.equal(toast.classList.contains('show'),true);
   s.wait(1);assert.equal(toast.classList.contains('show'),false);
-  assert.equal(s.lift(),undefined,'평상시 여백으로 돌아온다');
+  s.wait(250);assert.equal(s.lift(),undefined,'평상시 여백으로 돌아온다');
 });
 
-test('페이지 끝을 보고 있으면 마지막 상자를 알림 바로 위로 한 번만 올리고, 올리고 내릴 때만 누르기를 막는다',()=>{
-  const s=screen();s.notice();
-  assert.deepEqual(s.scrolls,[{top:s.context.scrollY,behavior:'smooth'}]);
-  assert.equal(s.end(),755);
-  assert.equal(s.held(),true);s.wait(449);assert.equal(s.held(),true);s.wait(1);assert.equal(s.held(),false);
-  s.notice('이어진 알림');
-  assert.equal(s.scrolls.length,1,'이미 올라와 있으면 다시 움직이지 않는다');
-  assert.equal(s.held(),false,'움직이지 않으면 막지 않는다');
-  s.wait(4500);assert.deepEqual([s.held(),s.down()],[true,true]);
-  s.wait(249);assert.equal(s.down(),true,'0.2초 전환이 끝날 때까지');s.wait(201);assert.deepEqual([s.held(),s.down()],[false,false]);
-  const still=screen({reduced:true});still.notice();assert.equal(still.scrolls[0].behavior,'auto');
+test('페이지 끝을 보고 있으면 마지막 상자를 알림 바로 위로 부드럽게 한 번만 올리고, 사라지면 되돌린다',()=>{
+  const s=screen(),y=s.context.scrollY;s.notice();s.wait(100);
+  assert.ok(s.end()>755&&s.end()<818,'조금씩 올라감');s.wait(150);
+  assert.deepEqual([s.end(),s.moving()],[755,false]);
+  assert.ok(s.scrolls.every((move,i)=>move.behavior==='auto'&&(!i||move.top>=s.scrolls[i-1].top)),'코드가 직접 옮긴다');
+  const count=s.scrolls.length;s.notice('이어진 알림');s.wait(300);
+  assert.equal(s.scrolls.length,count,'이미 올라와 있으면 다시 움직이지 않는다');
+  s.wait(4200);assert.equal(s.lift(),'63px');s.wait(100);assert.ok(s.context.scrollY>y&&s.end()>755,'조금씩 내려옴');
+  s.wait(150);assert.deepEqual([s.lift(),s.context.scrollY,s.moving()],[undefined,y,false]);
+  const still=screen({reduced:true});still.notice();assert.deepEqual([still.scrolls.length,still.end()],[1,755],'동작 줄이기에서는 한 번에');
+  still.wait(4500);assert.deepEqual([still.scrolls.length,still.lift(),still.context.scrollY],[2,undefined,y]);
 });
 
-test('움직이는 동안 새 알림이 와도 먼저 시작한 보호를 앞당겨 풀지 않는다',()=>{
+test('누르기는 코드가 마지막으로 옮긴 때부터 0.25초 동안만 버린다',()=>{
+  const s=screen();s.notice();assert.equal(s.held(),false,'아직 움직이지 않았다');
+  s.wait(300);const up=s.last();
+  s.wait(up+249-300);assert.equal(s.tap(),true,'올린 뒤 249ms');s.wait(1);assert.equal(s.tap(),false,'250ms');
+  s.wait(4500-up-250+300);const down=s.last();assert.ok(down>4500);
+  s.wait(down+249-4800);assert.equal(s.tap(),true,'내린 뒤 249ms');s.wait(1);assert.equal(s.tap(),false,'250ms');
   for(const [name,height,at] of [['같은 높이',59,150],['더 짧은 알림',40,210],['더 긴 알림',79,120]]){
-    const s=screen();s.notice();s.wait(at);assert.equal(s.held(),true);
-    s.notice('두 번째',height);assert.equal(s.held(),true,name+' 직후');
-    s.wait(449-at);assert.equal(s.held(),true,name+' 첫 움직임의 보호');
-    if(height>59){s.wait(at);assert.equal(s.held(),true,'더 올라간 만큼 다시 보호');}
-    s.wait(1);assert.equal(s.held(),false,name+' 보호가 끝나면 누를 수 있다');
+    const next=screen();next.notice();next.wait(at);next.notice('두 번째',height);assert.equal(next.tap(),true,name+' 직후');
+    next.wait(400);const last=next.last();next.wait(last+249-at-400);assert.equal(next.tap(),true,name+' 249ms');next.wait(1);assert.equal(next.tap(),false,name+' 250ms');
   }
-  const s=screen();s.notice();s.wait(4500);s.scroll(s.max());s.wait(100);
-  s.notice('내려오는 중 새 알림');
-  assert.deepEqual([s.held(),s.down(),s.end()],[true,false,755]);
-  s.wait(449);assert.equal(s.held(),true);s.wait(1);assert.equal(s.held(),false);
+  const again=screen();again.notice();again.wait(4600);again.notice('내려오는 중 새 알림');assert.equal(again.tap(),true);
+  again.wait(300);assert.deepEqual([again.end(),again.lift(),again.moving()],[755,'63px',false],'다시 올라온다');
+  const late=screen();late.notice();late.wait(4702);late.notice('다 내려온 순간 새 알림');late.wait(300);assert.deepEqual([late.end(),late.lift()],[755,'63px'],'되돌리기가 새 알림의 여백을 지우지 않는다');
+  const busy=screen();busy.notice();busy.wait(600);busy.fire('pointerdown',{timeStamp:300});assert.equal(busy.click(),true,'움직인 직후 눌렀지만 화면이 바빠 늦게 전해짐');
 });
 
-test('보호는 화면이 실제로 멈추면 풀리고, 떼는 신호가 오지 않아도 남지 않는다',()=>{
-  const slow=screen();slow.notice();slow.wait(400);slow.fire('scroll');
-  slow.wait(249);assert.equal(slow.held(),true,'늦게까지 움직임');slow.wait(1);assert.equal(slow.held(),false);
-  // 누른 채 다른 탭·창으로 옮겨 그곳에서 떼면 pointerup·pointercancel·click이 모두 오지 않는다.
-  for(const when of ['움직이기 전','움직이는 중']){
-    const s=screen();if(when==='움직이기 전')s.press();s.notice();if(when==='움직이는 중'){s.wait(200);s.press();s.wait(250);}else s.wait(450);
-    assert.equal(s.held(),false,when);
-    s.wait(5000);assert.deepEqual([s.held(),s.down()],[false,false]);
-    s.press();assert.equal(s.click(),false,when+' 누른 뒤 돌아와 처음 누른 클릭');
-  }
+test('사용자가 직접 한 스크롤은 막는 시간을 늘리지 않고, 알림이 옮긴 만큼 이상 올리면 바로 끝낸다',()=>{
+  const s=screen({content:2000});s.notice();s.wait(70);
+  const y=s.context.scrollY;assert.equal(s.held(),true);
+  s.scroll(y-100);assert.equal(s.tap(),false,'크게 올린 뒤의 누르기는 새로 겨눈 것');
+  const count=s.scrolls.length;
+  for(let i=0;i<10;i++){s.wait(100);s.scroll(s.context.scrollY+(i%2?20:-20));}s.wait(100);s.scroll(s.context.scrollY+80);
+  s.wait(145);assert.equal(s.tap(),false,'위아래로 스크롤한 뒤 145ms');
+  assert.deepEqual([s.scrolls.length,s.moving(),s.context.scrollY],[count,false,y-20],'사용자가 옮긴 자리를 되돌리지 않는다');
+  const small=screen({content:2000});small.notice();small.wait(200);small.wait(100);const last=small.last();
+  for(let t=300;t<last+249;t+=10){small.scroll(small.context.scrollY+(t%20?3:-3));small.wait(Math.min(10,last+249-t));}
+  assert.equal(small.tap(),true,'조금 움직인 것으로는 앞당겨 풀지 않는다');small.wait(1);assert.equal(small.tap(),false,'늘어나지도 않는다');
+  const down=screen({content:2000});down.notice();down.wait(20);down.scroll(down.context.scrollY+30);assert.equal(down.held(),true,'알림이 늘린 자리로 내려간 것은 겨눈 자리를 바꾼 것이 아니다');
+  down.wait(250);assert.equal(down.end(),755,'아래로 굴려도 나머지를 마저 올린다');
+  const lower=screen({content:2000});lower.notice();lower.wait(4550);lower.scroll(lower.context.scrollY-200);const n=lower.scrolls.length,at=lower.context.scrollY;
+  assert.equal(lower.tap(),false);lower.wait(300);assert.deepEqual([lower.scrolls.length,lower.context.scrollY,lower.lift()],[n,at,undefined],'내려올 때 올린 자리도 그대로');
 });
 
-test('움직이기 전이나 움직이는 중에 시작한 누르기는 보호가 풀린 뒤에 떼도 그 클릭만 버린다',()=>{
-  for(const [name,before,wait] of [['움직이기 전에 누름',true,700],['움직이는 중에 누름',false,200],['오래 누름',true,3000]]){
-    const s=screen();if(before)s.press();s.notice();if(!before){s.wait(400);s.press();}
+test('움직이기 전이나 움직이는 중에 시작한 누르기는 나중에 떼도 그 클릭만 버리고, 떼는 신호가 오지 않아도 남지 않는다',()=>{
+  for(const [name,before,wait] of [['움직이기 전에 누름',true,700],['움직이는 중에 누름',false,600],['오래 누름',true,3000]]){
+    const s=screen();if(before)s.press();s.notice();if(!before){s.wait(100);s.press();}
     s.wait(wait);assert.equal(s.held(),false);
     assert.equal(s.fire('mousedown',{detail:1}),true,name+': 다른 입력 칸으로 초점을 옮기지 않는다');
     assert.equal(s.click({outside:true}),false,name+': 회차표 밖은 막지 않는다');
-    s.press();assert.equal(s.click(),false,name+': 다음 누르기');
+    assert.equal(s.tap(),false,name+': 다음 누르기');
+    // 누른 채 다른 탭·창으로 옮겨 그곳에서 떼면 pointerup·pointercancel·click이 모두 오지 않는다.
+    const away=screen();if(before)away.press();away.notice();away.wait(100);if(!before)away.press();away.wait(5000);
+    assert.equal(away.tap(),false,name+' → 돌아와 처음 누른 클릭');
   }
   const s=screen();s.press();s.notice();s.wait(700);
   assert.equal(s.click({detail:0}),false,'키보드로 누른 체크');assert.equal(s.click(),true,'키보드 뒤에도 누르고 있던 손가락은 버린다');
   assert.equal(s.click(),false,'버린 표시는 한 번만 쓴다');
   const down=screen();down.notice();down.wait(4400);down.press();down.wait(700);assert.equal(down.click(),true,'내려올 때');
-  const busy=screen();busy.notice();busy.wait(600);busy.fire('pointerdown',{timeStamp:300});assert.equal(busy.click(),true,'움직일 때 눌렀지만 화면이 바빠 늦게 전해짐');
-  const user=screen();user.notice();user.wait(600);user.scroll(user.context.scrollY-40);user.press();assert.equal(user.click(),false,'직접 스크롤한 직후의 클릭');
-  const label=screen();label.press();assert.equal(label.click(),false);label.notice();
+  const label=screen();label.press();assert.equal(label.click(),false);label.notice();label.wait(100);
   assert.equal(label.click(),false,'움직임보다 먼저 끝난 누르기는 어긋난 것이 아니다');
-  const fast=screen();fast.notice();for(let i=0;i<5;i++){fast.wait(100);fast.press();fast.click({outside:true});}
-  assert.equal(fast.held(),false,'빠르게 연달아 눌러도 보호가 늘어나지 않는다');fast.press();assert.equal(fast.click(),false);
 });
 
-test('올리는 도중 탭을 떠나면 남은 만큼을 바로 끝내 돌아온 뒤에는 움직이지 않는다',()=>{
-  const s=screen();s.notice();const goal=s.context.scrollY;s.context.scrollY=goal-40;
-  s.leave();assert.deepEqual(s.scrolls.at(-1),{top:goal,behavior:'auto'});assert.equal(s.context.scrollY,goal);
-  const count=s.scrolls.length;s.back();assert.equal(s.scrolls.length,count,'돌아올 때는 움직이지 않는다');
-  for(const [why,change] of [['스크롤함',s=>s.fire('wheel')],['누름',s=>s.press()],['알림이 사라짐',s=>s.wait(4500)]]){
-    const other=screen();other.notice();change(other);const n=other.scrolls.length;other.leave();assert.equal(other.scrolls.length,n,why);
+test('움직이는 도중 탭을 떠나면 남은 만큼을 바로 끝내 돌아온 뒤에는 움직이지 않는다',()=>{
+  const s=screen();s.notice();s.wait(50);s.leave();assert.deepEqual([s.end(),s.moving()],[755,false]);
+  const count=s.scrolls.length;s.scroll(s.context.scrollY-5);s.leave();assert.equal(s.scrolls.length,count,'이미 맞춘 뒤 사용자가 옮긴 자리는 그대로');s.scroll(s.context.scrollY+5);
+  s.wait(2000);s.back();s.wait(300);assert.equal(s.scrolls.length,count);assert.equal(s.tap(),false);
+  for(const [name,first] of [['뜨자마자 떠남',s=>{s.notice('알림',0,false);s.leave();}],['떠나 있을 때 뜸',s=>{s.leave();s.notice('알림',0,false);}]]){
+    const other=screen();first(other);other.wait(2000);assert.equal(other.end(),755,name);
+    const n=other.scrolls.length;other.back();other.wait(300);assert.deepEqual([other.scrolls.length,other.end()],[n,755],name);assert.equal(other.tap(),false,name);
   }
-  const middle=screen({above:400});middle.notice();middle.leave();assert.equal(middle.scrolls.length,0,'올리지 않았으면 그대로 둔다');
+  const y=screen().context.scrollY;
+  for(const [name,at] of [['내려오는 도중 떠남',4550],['떠나 있는 동안 사라짐',1000]]){
+    const other=screen();other.notice();other.wait(at);other.leave();other.wait(5000);
+    assert.deepEqual([other.context.scrollY,other.lift(),other.moving()],[y,undefined,false],name);
+    const n=other.scrolls.length;other.back();other.wait(300);assert.equal(other.scrolls.length,n,name);assert.equal(other.tap(),false,name);
+  }
+});
+
+test('움직이는 도중 다른 화면 탭으로 옮기면 그 화면은 건드리지 않고 여백만 되돌린다',()=>{
+  for(const at of [50,4550]){
+    const s=screen();s.notice();s.wait(at);s.state.visible=false;if(at>4500)s.context.scrollY=s.max();const n=s.scrolls.length;s.wait(5000);
+    assert.deepEqual([s.scrolls.length,s.lift(),s.moving()],[n,undefined,false]);
+  }
 });
 
 test('체크한 줄에 글이 늘어 마지막 줄이 화면 밖으로 밀려도 끝을 보고 있었으면 올린다',()=>{
   const s=screen();s.fire('pointerdown');s.fire('pointerup');s.grow(80);
   assert.ok(s.end()>852+15,'다시 그린 뒤에는 끝이 화면 밖');
-  s.notice();assert.equal(s.end(),755);
+  s.notice();s.wait(300);assert.equal(s.end(),755);
   for(const [why,change] of [['누른 뒤 스크롤함',s=>{s.scroll(s.context.scrollY-40);s.grow(80);}],['완료 회차를 펼침',s=>s.grow(600)],['누르기 전부터 위쪽',s=>{s.scroll(s.context.scrollY-60);s.fire('pointerdown');}]]){
-    const other=screen();other.fire('pointerdown');change(other);other.notice();assert.equal(other.scrolls.length,0,why);
+    const other=screen();other.fire('pointerdown');change(other);other.notice();other.wait(300);assert.equal(other.scrolls.length,0,why);
   }
 });
 
 test('마지막 상자가 화면 아래에 있거나 알림보다 위에서 끝나면 움직이지 않는다',()=>{
   for(const [state,why] of [[{above:400},'위쪽을 보는 중'],[{content:755},'이미 알림 위'],[{visible:false},'다른 탭'],[{content:700},'짧은 페이지']]){
-    const s=screen(state);s.notice();
+    const s=screen(state);s.notice();s.wait(300);
     assert.equal(s.scrolls.length,0,why);assert.equal(s.held(),false,why);
-    s.wait(4500);assert.deepEqual([s.held(),s.down()],[false,false],why+' 사라질 때');assert.equal(s.lift(),undefined);
+    s.wait(4500);assert.deepEqual([s.scrolls.length,s.held(),s.lift()],[0,false,undefined],why+' 사라질 때');
   }
-  assert.equal((s=>{s.notice();return s.scrolls.length;})(screen({above:49})),1,'마지막 줄이 다 보이면(상자 끝 867px) 올린다');
-  assert.equal((s=>{s.notice();return s.scrolls.length;})(screen({above:50})),0);
+  assert.equal((s=>{s.notice();s.wait(300);return s.end();})(screen({above:49})),755,'마지막 줄이 다 보이면(상자 끝 867px) 올린다');
+  assert.equal((s=>{s.notice();s.wait(300);return s.scrolls.length;})(screen({above:50})),0);
 });
 
 test('화면을 돌리면 끝을 보고 있었을 때만 새 끝에 맞추고, 그래프를 다시 그려 길어져도 따라간다',()=>{
@@ -238,8 +267,10 @@ test('화면을 돌리면 끝을 보고 있었을 때만 새 끝에 맞추고, �
     other.grow(100);other.turn(852,393);other.grow(60);other.resized();
     assert.equal(other.scrolls.length,n,why);
   }
-  const bar=screen();bar.notice();bar.wait(600);bar.context.innerHeight=800;bar.fire('resize');bar.resized();
-  assert.equal(bar.scrolls.length,1,'주소창·키보드로 높이만 바뀌면 움직이지 않는다');
+  const early=screen({content:800});early.notice();early.wait(50);early.state.content=1200;early.turn(852,393);early.resized();const n=early.scrolls.length;early.wait(300);
+  assert.deepEqual([early.scrolls.length,early.moving()],[n,false],'올리는 도중에 돌리면 옛 폭에서 잰 만큼 더 올리지 않는다');
+  const bar=screen();bar.notice();bar.wait(600);const bars=bar.scrolls.length;bar.context.innerHeight=800;bar.fire('resize');bar.resized();
+  assert.equal(bar.scrolls.length,bars,'주소창·키보드로 높이만 바뀌면 움직이지 않는다');
 });
 
 test('줄 수가 늘면 여백을 늘리고, 뒤 알림이 짧아도 떠 있는 동안에는 줄이지 않는다',()=>{
@@ -247,7 +278,7 @@ test('줄 수가 늘면 여백을 늘리고, 뒤 알림이 짧아도 떠 있는 
   assert.equal(s.observed.length,2);
   s.body[0].offsetHeight=79;s.resized();assert.equal(s.lift(),'83px');
   s.notice('짧은 알림',40);assert.equal(s.lift(),'83px');
-  s.wait(4500);s.resized();assert.equal(s.lift(),undefined,'사라진 뒤에는 다시 넣지 않는다');
+  s.wait(4750);s.resized();assert.equal(s.lift(),undefined,'사라진 뒤에는 다시 넣지 않는다');
 });
 
 test('분할매수 화면이 없는 페이지에서는 알림만 띄운다',()=>{
@@ -256,5 +287,5 @@ test('분할매수 화면이 없는 페이지에서는 알림만 띄운다',()=>
   for(const type of ['pointerdown','scroll','resize','visibilitychange'])s.fire(type);assert.equal(s.click(),false);
   s.wait(4500);
   assert.equal(s.body[0].classList.contains('show'),false);
-  assert.deepEqual([s.lift(),s.held(),s.down(),s.scrolls.length,s.observed.length],[undefined,false,false,0,0]);
+  assert.deepEqual([s.lift(),s.held(),s.scrolls.length,s.observed.length],[undefined,false,0,0]);
 });

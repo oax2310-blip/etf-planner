@@ -617,7 +617,6 @@
 :root:has(#buysView:not(.hidden)) main{padding-bottom:calc(max(8px,env(safe-area-inset-bottom,0px) - 14px) + var(--toast-lift,0px))}
 :where(#buysView) .bp>.section-heading>.purchase-avg-drop-switch{margin-block:-9px}
 :root:has(#buysView:not(.hidden)) .link-toast{width:max-content}
-:root.toast-down:has(#buysView:not(.hidden)) main{transition:padding-bottom .2s}
 /* 분할매수 탭 아래 여백·제목 줄 높이: 끝 */
 /* 분할매수 탭 배경 흐름: 시작 */
 /* 분할매수 탭이 열린 동안만 페이지 배경을 위 20% 아래로 조금 어둡게 한다. 끝색은 체크 상자 바닥색(--bp-flow-end)과 같다. :has 미지원 브라우저는 기존 배경 그대로 */
