@@ -275,6 +275,8 @@ test('화면을 돌리면 끝을 보고 있었을 때만 새 끝에 맞추고, �
   assert.deepEqual([early.scrolls.length,early.moving()],[n,false],'올리는 도중에 돌리면 옛 폭에서 잰 만큼 더 올리지 않는다');
   const bar=screen();bar.notice();bar.wait(600);const bars=bar.scrolls.length;bar.context.innerHeight=800;bar.fire('resize');bar.resized();
   assert.equal(bar.scrolls.length,bars,'주소창·키보드로 높이만 바뀌면 움직이지 않는다');
+  const steps=screen({content:2000});steps.notice();steps.wait(300);steps.state.content=1800;steps.turn(852,852);steps.resized();steps.turn(852,393);steps.resized();
+  assert.equal(steps.end(),393-34-59-4,'폭과 높이가 차례로 바뀌어도 마지막 높이에 맞춘다');
 });
 
 // 첫 알림은 체결을 저장하면서 뜨고, 바로 뒤에 회차표가 다시 그려진다. 화면을 돌리면 새 폭으로 한 번 맞춘 뒤 그래프 때문에 0.15초 뒤 또 다시 그린다.
@@ -300,6 +302,46 @@ test('알림이 뜬 뒤 회차표를 다시 그려 안쪽 요소가 바뀌어도
   away.press();away.state.visible=false;away.resized();const n=away.scrolls.length; // 다른 탭을 누름
   away.turn(852,393);away.body[0].offsetHeight=40;away.resized();away.wait(300);assert.equal(away.scrolls.length,n,'돌려도 다른 탭 화면은 건드리지 않는다');
   away.press();away.state.visible=true;away.resized();away.wait(300);assert.equal(away.scrolls.length,n,'돌아와도 그 자리 그대로');
+});
+
+// 저장 → 알림 → 자동으로 올리는 0.2초 → 멈춤까지 어느 순간에 돌려도, 돌리기 전에 끝을 보고 있었으면 새 화면에서도 마지막 회차가 알림 위에 있어야 한다.
+// 자동으로 올리는 동안에는 늘어난 마지막 상자가 아직 화면 아래에 있어, 그때의 위치로 다시 판정하면 끝을 보고 있던 것을 잊는다.
+test('저장한 뒤 자동으로 올리는 도중 어느 순간에 돌려도 마지막 회차를 알림 위에 둔다',()=>{
+  const top=s=>s.context.innerHeight-34-s.body[0].offsetHeight-4;
+  const save=(s,grow)=>{s.press();s.fire('pointerup');s.grow(grow);s.notice();s.redraw();s.resized();};
+  const turn=(s,width,height,content)=>{s.state.content=content;s.turn(width,height);s.resized();s.wait(150);s.grow(60);s.redraw();s.resized();s.wait(300);};
+  for(const [name,content,grow] of [['긴 계획',2000,80],['글이 늘지 않음',2000,0],['30px만 내려 본 계획',848,0],['저장으로 한 화면을 넘긴 계획',800,80]])for(let at=0;at<=400;at+=8){
+    const s=screen({content});save(s,grow);s.wait(at);
+    turn(s,852,393,2300);assert.ok(s.end()<=top(s),`${name} ${at}ms 가로 ${s.end()}`);
+    turn(s,393,852,content);assert.ok(s.end()<=top(s),`${name} ${at}ms 세로 ${s.end()}`);
+  }
+  for(let at=0;at<=300;at+=20){
+    const tap=screen({content:2000});save(tap,80);tap.wait(at);tap.press();tap.click();tap.wait(1000);turn(tap,852,393,2300);assert.ok(tap.end()<=top(tap),`올리는 중 ${at}ms에 화면을 누름 ${tap.end()}`);
+  }
+  const down=screen({content:2000});save(down,80);down.wait(20);down.scroll(down.context.scrollY+5);down.wait(1000);turn(down,852,393,2300);assert.ok(down.end()<=top(down),'올리는 중 아래로 굴림 '+down.end());
+  const small=screen({content:848});small.notice();small.body[0].offsetHeight=79;small.resized();small.notice('긴 알림',79);small.wait(400);small.notice('짧은 알림',40);small.wait(400);
+  turn(small,852,393,2300);assert.ok(small.end()<=top(small),'올릴 필요가 없는 작은 다음 알림 뒤 '+small.end());
+  const wide=screen({content:2000});wide.context.innerWidth=852;wide.context.innerHeight=393;wide.context.scrollY=wide.max();
+  wide.notice();wide.wait(300);turn(wide,393,852,600);turn(wide,852,393,2000);assert.ok(wide.end()<=top(wide),'세로에서는 한 화면에 다 들어온 뒤 다시 가로 '+wide.end());
+});
+
+test('직접 올렸거나 한 화면에 다 들어오는 계획은 자동으로 올리는 도중 돌려도 끝으로 옮기지 않는다',()=>{
+  for(let at=16;at<=200;at+=8){
+    const up=screen({content:2000});up.press();up.grow(80);up.notice();up.redraw();up.resized();up.wait(at);up.scroll(up.context.scrollY-200);up.wait(16);
+    const n=up.scrolls.length;up.state.content=2300;up.turn(852,393);up.resized();up.wait(400);assert.equal(up.scrolls.length,n,`${at}ms에 직접 올림`);
+    if(at<=24){const bit=screen({content:2000});bit.press();bit.grow(80);bit.notice();bit.redraw();bit.resized();bit.wait(at);bit.scroll(bit.context.scrollY-10);bit.wait(16);const k=bit.scrolls.length;bit.state.content=2300;bit.turn(852,393);bit.resized();bit.wait(400);assert.equal(bit.scrolls.length,k,`${at}ms에 조금만 올려 마지막 줄이 안 보임`);}
+    const short=screen({content:780});short.press();short.notice();short.redraw();short.resized();short.wait(at);
+    const m=short.scrolls.length;short.state.content=1500;short.turn(852,393);short.resized();short.wait(400);assert.equal(short.scrolls.length,m,`${at}ms 짧은 페이지`);
+  }
+});
+
+test('알림이 떠 있는 동안 완료 회차를 펼쳐 끝이 멀리 밀렸으면 돌려도 끝으로 옮기지 않고, 조금 늘어난 것은 끝을 보던 것으로 둔다',()=>{
+  for(const [grow,moves] of [[700,false],[80,true]]){
+    const s=screen({content:2000});s.press();s.notice();s.redraw();s.resized();s.wait(700);
+    s.press();s.click();s.grow(grow);s.redraw();s.resized();s.wait(500);
+    const n=s.scrolls.length;s.state.content+=300;s.turn(852,393);s.resized();s.wait(400);
+    assert.equal(s.scrolls.length>n,moves,`${grow}px 늘어남`);
+  }
 });
 
 test('줄 수가 늘면 여백을 늘리고, 뒤 알림이 짧아도 떠 있는 동안에는 줄이지 않는다',()=>{
