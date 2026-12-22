@@ -147,39 +147,68 @@ function holdingProfitLine(it,fx){
   return `<small class="sale-holding-profit">${average} · ${result}</small>`;
 }
 // ---------- 알림 줄 ----------
-let toastEl=null,toastTimer=0,toastMoveTimer=0;
+let toastEl=null,toastTimer=0,toastHoldTimer=0,toastMovedAt=0,toastPressed=false,toastSeen=null,toastTurn=false;
 // 분할매수 탭은 아래 여백이 좁아 페이지 끝의 마지막 회차·안내 글이 알림 자리에 온다. 떠 있는 동안만 알림 높이를 아래 여백에 더하고(--toast-lift, css/purchases.css),
 // 페이지 끝을 보고 있을 때만 그만큼 올렸다가 사라질 때 되돌린다. 알림이 이어지면 올린 채로 두어 다시 움직이지 않는다.
-const TOAST_GAP=4,TOAST_MOVE_MS=450; // 상자와 알림 사이 간격, 움직임(0.2초 안팎)과 그 전에 겨눈 누르기가 끝날 때까지
+const TOAST_GAP=4,TOAST_PAD=15; // 상자와 알림 사이 간격, 상자 안쪽 아래 여백(여기까지는 화면 밖이어도 마지막 줄이 다 보인다)
+const TOAST_HOLD_MS=450,TOAST_SETTLE_MS=250,TOAST_CLICK_MS=100; // 움직이기 시작한 뒤 누르기를 막는 최소 시간, 마지막 움직임 뒤 더 막는 시간, 손가락을 뗀 뒤 클릭이 지나갈 시간
 // 분할매수 화면이 없는 페이지(자산)에서는 알림만 띄운다.
 const toastRoot=()=>document.getElementById?.("buysView")&&document.documentElement||null;
-function toastMoving(name){
-  const names=toastRoot().classList;
-  clearTimeout(toastMoveTimer);names.remove("toast-up","toast-down");
-  if(name){names.add(name);toastMoveTimer=setTimeout(()=>names.remove(name),TOAST_MOVE_MS);}
-}
+const toastShown=()=>!!toastEl?.classList.contains("show");
 const toastLastBox=()=>{const box=document.getElementById("purchaseMain")?.lastElementChild;return box?.getClientRects().length?box:null;};
 const toastLift=()=>parseFloat(toastRoot().style.getPropertyValue("--toast-lift"))||0;
+// 움직이기 전에 겨눈 누르기가 다른 회차에 닿지 않게 막는다. 알림이 아니라 움직임에 딸린 보호라서, 실제로 움직일 때만 시작·연장하고 새 알림이나 사라짐이 앞당겨 풀지 않는다.
+// 대고 있던 손가락을 뗄 때 그 자리의 회차가 눌리므로, 누르고 있는 동안에도 풀지 않는다.
+function toastHold(ms=TOAST_HOLD_MS){
+  toastRoot().classList.add("toast-hold");clearTimeout(toastHoldTimer);
+  toastHoldTimer=setTimeout(()=>{
+    const left=toastMovedAt+TOAST_SETTLE_MS-performance.now();
+    if(toastPressed||left>0)toastHold(Math.max(left,50));else toastRoot().classList.remove("toast-hold","toast-down");
+  },ms);
+}
+// 마지막 줄이 보이는지(end)를 다시 그리기·화면 회전 전에 적어 둔다. 바뀐 뒤에 재면 줄이 늘거나 폭이 바뀐 만큼 밀려 끝을 보던 것을 알 수 없다.
+function toastSee(end=(toastLastBox()?.getBoundingClientRect().bottom??Infinity)<=innerHeight+TOAST_PAD){toastSeen={end,y:scrollY,width:innerWidth};}
 // 뒤 알림이 더 짧아도 떠 있는 동안에는 줄이지 않는다(내용이 다시 내려오지 않게).
-const toastFit=()=>{if(toastEl.classList.contains("show"))toastRoot().style.setProperty("--toast-lift",Math.max(toastLift(),toastEl.offsetHeight+TOAST_GAP)+"px");};
-function toastRaise(){
-  const box=toastLastBox();if(!box||!toastEl.classList.contains("show"))return;
-  // 알림의 제자리(나타나는 움직임 제외)와 마지막 상자 끝을 비교한다. 상자 안쪽 아래 여백(15px)까지는 마지막 줄이 다 보이는 것으로 본다.
-  const end=box.getBoundingClientRect().bottom,top=innerHeight-(parseFloat(getComputedStyle(toastEl).bottom)||0)-toastEl.offsetHeight,by=end+TOAST_GAP-top;
-  if(end>innerHeight+15||by<1)return;
-  toastMoving("toast-up");
-  scrollBy({top:by,behavior:matchMedia("(prefers-reduced-motion:reduce)").matches?"auto":"smooth"});
+const toastFit=()=>{if(toastShown())toastRoot().style.setProperty("--toast-lift",Math.max(toastLift(),toastEl.offsetHeight+TOAST_GAP)+"px");};
+// 알림의 제자리(나타나는 움직임 제외)와 마지막 상자 끝을 비교해 덮이는 만큼만 올린다.
+function toastRaise(behavior){
+  const box=toastLastBox();if(!box||!toastShown())return;
+  const by=box.getBoundingClientRect().bottom+TOAST_GAP-(innerHeight-(parseFloat(getComputedStyle(toastEl).bottom)||0)-toastEl.offsetHeight);
+  toastSee(true);if(by<1)return;
+  toastHold();scrollTo({top:scrollY+by,behavior});
+}
+function toastFollow(){
+  const before=toastSeen,box=toastLastBox();if(!box||!toastShown())return;
+  toastSee();
+  // 체크한 줄에 글이 늘어 마지막 줄이 밀려난 경우: 누르기 직전에 끝이 보였고 그 뒤 스크롤하지 않았다. 화면 반을 넘게 늘었으면(완료 회차 펼침) 체결로 늘어난 것이 아니다.
+  const grown=before?.end&&before.y===scrollY&&before.width===innerWidth&&box.getBoundingClientRect().bottom<innerHeight*1.5;
+  if(toastSeen.end||grown)toastRaise(matchMedia("(prefers-reduced-motion:reduce)").matches?"auto":"smooth");
 }
 function toastLower(){
-  const root=toastRoot();
-  toastMoving(toastLastBox()&&scrollY>0&&root.scrollHeight-innerHeight-scrollY<toastLift()?"toast-down":"");
+  const root=toastRoot();toastTurn=false;
+  if(toastLastBox()&&scrollY>0&&root.scrollHeight-innerHeight-scrollY<toastLift()){root.classList.add("toast-down");toastHold();}
   root.style.removeProperty("--toast-lift");
+}
+if(typeof addEventListener==="function"&&toastRoot()){ // 화면 없이 계산만 불러오는 곳(테스트)에서는 붙이지 않는다
+  const on=(types,run)=>types.forEach(type=>addEventListener(type,run,{capture:true,passive:true}));
+  on(["pointerdown","keydown","wheel"],event=>{toastSee();toastTurn=false;if(event.type==="pointerdown")toastPressed=true;});
+  on(["pointerup","pointercancel"],()=>{toastPressed=false;toastMovedAt=Math.max(toastMovedAt,performance.now()+TOAST_CLICK_MS-TOAST_SETTLE_MS);});
+  addEventListener("scroll",()=>{toastMovedAt=performance.now();if(toastShown()&&toastSeen?.width===innerWidth)toastSee();},{passive:true});
+  // 화면 회전: 끝까지 내려 보고 있었을 때만 새 폭의 끝에 다시 맞춘다. 한 화면에 다 들어와 내리지 않았던 경우(올린 만큼만 내려감)와 중간·맨 위는 그대로 둔다.
+  // 맞추기는 아래 ResizeObserver가 한다. 그래프는 조금 뒤 새 폭으로 다시 그려지므로(purchases.js) 화면을 건드리기 전까지는 높이가 바뀔 때마다 맞춘다(toastTurn).
+  addEventListener("resize",()=>{
+    if(!toastShown()||toastSeen?.width===innerWidth)return;
+    toastTurn=!!toastSeen?.end&&toastSeen.y>toastLift();toastSee(toastTurn);
+  });
 }
 function toast(text){
   if(!toastEl){toastEl=document.createElement("div");toastEl.className="link-toast";toastEl.setAttribute("role","status");document.body.append(toastEl);
-    if(toastRoot()&&typeof ResizeObserver==="function")new ResizeObserver(toastFit).observe(toastEl);} // 탭 이동·화면 회전으로 줄 수가 바뀌어도 여백을 맞춘다
+    if(toastRoot()&&typeof ResizeObserver==="function"){ // 탭 이동·화면 회전으로 줄 수나 표 높이가 바뀌어도 맞춘다
+      const observer=new ResizeObserver(()=>{toastFit();if(toastTurn)toastRaise("auto");});
+      for(const node of [toastEl,document.getElementById("purchaseMain")])if(node)observer.observe(node);
+    }}
   toastEl.textContent=text;toastEl.classList.add("show");clearTimeout(toastTimer);toastTimer=setTimeout(()=>{toastEl.classList.remove("show");if(toastRoot())toastLower();},4500);
-  if(toastRoot()){toastMoving("");toastFit();requestAnimationFrame(toastRaise);} // 체결 뒤 다시 그린 화면으로 잰다
+  if(toastRoot()){toastRoot().classList.remove("toast-down");toastFit();requestAnimationFrame(toastFollow);} // 체결 뒤 다시 그린 화면으로 잰다
 }
 // 반영 기록 설명: 종목 이름 + 바꾼 양(금액 종목은 지금 평가액 기준으로 환산). 셋 이상이면 개수만.
 function describe(rec){
