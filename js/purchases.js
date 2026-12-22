@@ -468,14 +468,19 @@ function focusedPurchaseEdit(){
 // 누른 동작을 실행하지 않는다. 복제 후에는 같은 카드·행이 있는 새 렌더의 동작만 쓴다.
 // 회차표의 버튼은 모두 이 함수로 연결한다. onclick에 바로 붙이면 편집하던 값이 저장되며 버튼이 새로 그려져 누른 동작이 사라질 수 있다.
 // 버튼의 동작은 보기 변경으로 알리고, 체결을 저장하는 버튼만 saves를 켠다(viewAction).
-function bindPurchaseAccountAction(button,action,{checkbox=false,read=()=>undefined,row,saves=false}={}){
-  const owner=purchaseSelection?.record,boundDoc=doc;
-  const key=JSON.stringify([button.id||button.getAttribute?.("id"),button.getAttribute?.("class"),button.dataset,row]);
-  const entry={button,action};
-  if(purchaseActions.has(key))purchaseActions.set(key,null);else purchaseActions.set(key,entry);
+function bindPurchaseAccountAction(button,action,{checkbox=false,...options}={}){
   const press=checkbox?button.closest?.("label")||button:button;
   press.onpointerdown=e=>{if(!button.disabled&&e.button===0){purchasePointerDown=true;if(focusedPurchaseEdit())e.preventDefault();}};
-  button[checkbox?"onchange":"onclick"]=()=>{
+  button[checkbox?"onchange":"onclick"]=purchaseAccountAction(button,action,options);
+}
+// 버튼 하나의 동작을 실행하는 함수를 만든다. 클릭이 아닌 길게 누르기도 이 함수로 실행한다(gesture로 구분). 동작을 바로 부르면 고치던 칸에 초점이 남은 채
+// 창이 열리고, 창을 닫을 때 초점이 그 칸으로 돌아가 저장한 결과가 화면에 그려지지 않는다(redrawIdle).
+function purchaseAccountAction(button,action,{read=()=>undefined,row,saves=false,gesture}={}){
+  const owner=purchaseSelection?.record,boundDoc=doc;
+  const key=JSON.stringify([button.id||button.getAttribute?.("id"),button.getAttribute?.("class"),button.dataset,row,gesture]);
+  const entry={button,action};
+  if(purchaseActions.has(key))purchaseActions.set(key,null);else purchaseActions.set(key,entry);
+  return ()=>{
     if(button.disabled)return;
     purchasePointerDown=false;purchaseEditRejected=false;
     const request={};purchaseActionRequest=request;
@@ -2002,10 +2007,11 @@ function renderPurchases(replay){
   all("[data-purchase-select]").forEach((b,i)=>{
     const item=plans[i]?.it;
     bindPurchaseAccountAction(b,()=>{if(!item||!purchaseItems().some(({it})=>it===item&&it.buyPlan))return;if(typeof clearPushAlertTarget==="function")clearPushAlertTarget();if(typeof leaveAlertCard==="function")leaveAlertCard("buy");selectPurchaseRecord(item);purchasePlansOpen=false;purchasePlanQuery="";render();const next=pickPurchase(),idx=purchaseItems().filter(({it})=>it.buyPlan).findIndex(({it})=>it===next?.it);if(idx>=0)[...all("[data-purchase-select]")][idx]?.focus?.();});
-    let timer=0,opened=false,x=0,y=0;const stop=()=>{clearTimeout(timer);timer=0;},open=()=>{stop();opened=true;openPurchaseName(item||b.dataset.purchaseSelect);};
+    const rename=purchaseAccountAction(b,()=>openPurchaseName(item||b.dataset.purchaseSelect),{gesture:"hold"});
+    let timer=0,opened=false,x=0,y=0;const stop=()=>{clearTimeout(timer);timer=0;},open=()=>{stop();opened=true;rename();};
     b.ontouchstart=e=>{({clientX:x,clientY:y}=e.touches[0]);opened=false;timer=setTimeout(open,500);};
     b.ontouchmove=e=>{const t=e.touches[0];if(opened){if(e.cancelable)e.preventDefault();}else if(timer&&Math.hypot(t.clientX-x,t.clientY-y)>10)stop();};
-    b.ontouchcancel=stop;b.ontouchend=e=>{stop();if(opened){opened=false;e.preventDefault();}};
+    b.ontouchcancel=()=>{stop();if(opened)purchaseActionRequest=null;};b.ontouchend=e=>{stop();if(opened){opened=false;e.preventDefault();}};
     b.oncontextmenu=e=>{if(timer){e.preventDefault();open();}else if(opened)e.preventDefault();};
   });
   all("[data-purchase-rename]").forEach((b,i)=>{const item=plans[i]?.it;bindPurchaseAccountAction(b,()=>openPurchaseName(item||b.dataset.purchaseRename));});

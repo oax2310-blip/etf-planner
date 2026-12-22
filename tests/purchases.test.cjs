@@ -6056,6 +6056,64 @@ for(const [why,run] of [
   const next=view.button(k);next.onpointerdown({button:0,preventDefault(){}});await next.onclick();await flushedCompletion();
   assert.equal(view.done(k),true);assert.equal(k.calls.length,1);
 });
+// 카드 길게 누르기: 500ms 타이머나 contextmenu로 이름 창을 연다. 이름 창을 닫으면 브라우저가 열 때의 초점으로 되돌리므로, 창은 고치던 칸이 확정되고 새로 그린 뒤에 열려야 한다.
+function holdSetup(fresh,extra={}){
+  const k=viewActionSetup({...extra,seed(doc,it){
+    it.shares=1;it.averagePrice=100;it.buyPlan.note='옛 메모';
+    it.buyPlan.stages=[{id:'first',price:100,shares:2,done:true,actual:200},{id:'second',price:130,shares:3},{id:'third',price:140,shares:1}];
+    doc.allocation.groups[0].items.push({...JSON.parse(JSON.stringify(it)),id:'b',name:'다른 계획',ticker:'222222'});
+  }}),{r}=k,timers=new Map(),opens=[];let seq=0;
+  r.ctx.setTimeout=(fn,ms)=>{timers.set(++seq,{fn,ms});return seq;};r.ctx.clearTimeout=id=>timers.delete(id);
+  r.ctx.openNameDialog=(id,options)=>{const active=r.ctx.document.activeElement;opens.push({options,active,html:r.html(),close(){r.ctx.document.activeElement=active;}});};
+  if(fresh)r.storage.set(VIEW_KEY,'{"version":1}'); // 새 브라우저의 첫 플래너 저장
+  const elapse=ms=>{for(const [id,t] of [...timers])if(t.ms===ms&&timers.delete(id))t.fn();},events=[];
+  const card=id=>r.inputs('[data-purchase-select]').find(node=>node.dataset.purchaseSelect===id),e=type=>({touches:[{clientX:5,clientY:5}],cancelable:true,preventDefault(){events.push(type);}});
+  const press=id=>{const b=card(id);r.dispatch('pointerdown');b.onpointerdown({button:0,preventDefault(){}});b.ontouchstart(e('start'));return b;};
+  const lift=b=>{r.dispatch('pointerup');b.ontouchend(e('end'));elapse(0);};
+  return {...k,opens,events,e,card,press,lift,elapse};
+}
+for(const fresh of [true,false])for(const id of ['a','b'])for(const qty of [1,3])for(const by of ['500ms','contextmenu'])test(`수량을 고치던 중 ${id==='a'?'같은':'다른'} 계획 카드를 길게 누르면(${by}) 저장하고 새로 그린 뒤 이름 창을 한 번 연다: ${qty===3?'전량':'부분'} 체결${fresh?'(플래너 원본이 그사이 바뀜)':''}`,async()=>{
+  let writes=0;const h=holdSetup(fresh,{snapshotWrites(key){if(key===completionAssetKey)writes++;}}),{r}=h;writes=0;
+  const edit=focusCompletion(r,1,qty),b=h.press(id);assert.equal(h.opens.length,0);
+  if(by==='500ms')h.elapse(500);else b.oncontextmenu(h.e('menu'));
+  b.oncontextmenu(h.e('menu'));h.elapse(500);assert.ok(h.events.length&&h.events.every(x=>x==='menu'),'휴대폰의 길게 누르기 메뉴는 막는다');
+  assert.equal(h.opens.length,0,'저장이 끝나기 전에는 창을 열지 않는다');
+  await edit.saved();await flushedCompletion();h.lift(b);assert.equal(h.events.at(-1),'end','창을 연 뒤 손을 뗄 때의 클릭은 막는다');await flushedCompletion();
+  assert.equal(h.opens.length,1);assert.deepEqual(h.calls,[{saves:false,qty}]);const [open]=h.opens;
+  assert.notEqual(open.active,edit.field,'창을 닫을 때 돌아갈 초점이 고치던 칸이면 저장한 결과를 그리지 못한다');
+  assert.match(open.html,/class="plan-item active[^>]*data-purchase-select="a"/,'고른 계획은 그대로');if(qty===1)assert.match(open.html,/부분 체결/);
+  open.close();h.elapse(0);assert.equal(r.html(),open.html,'창을 닫은 화면은 창을 열 때 이미 최신이다');r.render();assert.equal(r.html(),open.html,'다시 그려도 같은 화면');
+  const a=h.saved();assert.equal(writes,1);assert.equal(a.groups[0].items[0].shares,1+qty);assert.deepEqual(Object.keys(a.trades),['buy:a:second']);assert.equal(!!a.groups[0].items[0].buyPlan.stages[1].done,qty===3);
+  assert.equal(a.groups[0].items[0].buyPlan.note,'옛 메모');
+  open.options.onSave('새 이름');await flushedCompletion();const items=h.saved().groups[0].items;assert.equal(items.find(x=>x.id===id).buyPlan.cardName,'새 이름');assert.equal(items.find(x=>x.id!==id).buyPlan.cardName,undefined);assert.equal(items[0].shares,1+qty);
+  assert.deepEqual(r.alerts,[]);
+});
+for(const [why,run] of [
+  ['입력 오류',{value:'-3'}],['저장 실패',{fail:true}],['저장을 기다리는 동안 다른 탭으로 옮김',{during:h=>{h.r.ctx.state.tab='sell';},qty:1}],
+  ['저장을 기다리는 동안 창이 열림',{during:h=>{h.r.element('purchaseDialog').open=true;},qty:1}],['저장을 기다리는 동안 다른 곳을 누름',{during:h=>{h.r.dispatch('pointerdown');},qty:1}],
+  ['저장을 기다리는 동안 터치가 취소됨',{during:(h,b)=>{b.ontouchcancel();},qty:1}],['저장을 기다리는 동안 다른 수량 칸으로 옮김',{during:h=>{h.r.input('[data-purchase-shares][data-stage="2"]').focus();},qty:1}],
+  ['500ms 전에 터치가 취소됨',{before:(h,b)=>{b.ontouchcancel();}}],['500ms 전에 화면을 굴림',{before:(h,b)=>{b.ontouchmove({touches:[{clientX:5,clientY:20}],cancelable:true,preventDefault(){assert.fail('스크롤은 막지 않는다');}});}}],
+  ['500ms 전에 손을 뗌',{before:(h,b)=>{b.ontouchend(h.e('end'));assert.deepEqual(h.events,[],'짧은 누르기의 클릭은 막지 않는다');}}]])test(`수량을 고치던 중 카드 길게 누르기: ${why}이면 이름 창을 열지 않고 다음 길게 누르기는 연다`,async()=>{
+  let fail=false;const h=holdSetup(false,{snapshotWrites(key){if(fail&&key===completionAssetKey)throw Error('synthetic write failure');}}),{r}=h;fail=!!run.fail;
+  const edit=focusCompletion(r,1,run.value??1),b=h.press('b');run.before?.(h,b);h.elapse(500);
+  if(run.before){assert.equal(r.ctx.document.activeElement,edit.field,'고치던 값은 그대로');assert.equal(edit.saved(),undefined);edit.field.blur();}
+  run.during?.(h,b);await edit.saved();await flushedCompletion();
+  assert.equal(h.opens.length,0);assert.deepEqual(h.calls,[]);assert.equal(h.saved().trades?.['buy:a:second']?.qty??0,run.qty??(run.before?1:0));
+  fail=false;r.ctx.state.tab='buys';r.element('purchaseDialog').open=false;r.ctx.document.activeElement=r.ctx.document.body;r.dispatch('pointercancel');r.render();
+  h.press('b');h.elapse(500);await flushedCompletion();assert.equal(h.opens.length,1);
+});
+test('카드를 누르는 동안 다른 탭의 기록이 들어오면 길게 누르기는 새 기록으로 그린 뒤 그 기록의 이름 창을 연다',async()=>{
+  const h=holdSetup(false),{r}=h,b=h.press('b'),doc=JSON.parse(r.storage.get(completionAssetKey)||JSON.stringify(r.store.doc)),items=doc.allocation.groups[0].items;
+  items[0].shares=7;items[1].buyPlan.cardName='다른 탭 이름';r.storage.set(completionAssetKey,JSON.stringify(doc));const draws=r.htmlWrites();r.store.absorbLocal();
+  assert.equal(r.htmlWrites(),draws,'누르는 동안에는 그리지 않는다');h.elapse(500);await flushedCompletion();
+  assert.equal(h.opens.length,1);assert.equal(h.opens[0].options.cardName,'다른 탭 이름');assert.match(h.opens[0].html,/다른 탭 이름/);const html=h.opens[0].html;r.render();assert.equal(r.html(),html);
+});
+test('메모를 쓰던 중 카드를 길게 눌러도 초안과 초점을 지키고 이름 창을 연다',async()=>{
+  const h=holdSetup(false),{r}=h;r.element('purchaseMemoEdit').onclick();const memo=r.element('purchaseMemo');memo.tagName='TEXTAREA';r.type(memo,'쓰던 메모');memo.focus();const html=r.html();
+  const b=h.press('b');h.elapse(500);b.oncontextmenu(h.e('menu'));await flushedCompletion();
+  assert.equal(h.opens.length,1,'타이머와 길게 누르기 메뉴가 함께 와도 한 번');assert.equal(h.opens[0].active,memo);assert.equal(r.html(),html,'메모 칸을 새로 그리지 않는다');h.opens[0].close();h.elapse(0);
+  assert.equal(r.ctx.document.activeElement,memo);assert.equal(memo.value,'쓰던 메모');assert.equal(h.saved().groups[0].items[0].buyPlan.note,'옛 메모');
+});
 test('값이 같아 저장 없이 바로 다시 그려진 편집 뒤에도 펼치기는 새 버튼과 표에 함께 반영된다',async()=>{
   const k=viewActionSetup(),{r}=k;r.store.doc.allocation.groups[0].items[0].target=20;r.render();
   const target=r.input('[data-purchase-target]');target.focus();target.value='20.0';target.blur=()=>{r.ctx.document.activeElement=r.ctx.document.body;target.onchange();};
