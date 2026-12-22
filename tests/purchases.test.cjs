@@ -149,7 +149,7 @@ function setup({currency='KRW',budget=8.9,price=10000,end=price,legacy=false,man
   ctx.ResizeObserver=class{observe(){}disconnect(){}};
   const before=JSON.stringify(doc);api.purchasePlanner.render();assert.equal(JSON.stringify(doc),before,'화면을 여는 것만으로 기록을 바꾸지 않음');
   function change(selector,value){const node=document.querySelectorAll(selector)[0];assert.ok(node,selector);if(typeof value==='boolean')node.checked=value;else node.value=String(value);node.onchange();}
-  return {ctx,doc,item,prices,summary:()=>api.purchaseAllocationSummary(api.assetStore.doc.allocation,api.assetStore.prices,api.assetStore.doc.allocation.groups[0].items[0]),valuation:id=>api.allocationSummary(api.assetStore.doc.allocation,api.assetStore.prices).items.get(id)?.value,purchaseLines:()=>api.purchaseLineSelection(item.buyPlan,prices.stocks[ticker]),rebuyAssetBuyFill:api.rebuyAssetBuyFill,split:api.split,at:iso=>{clock=Date.parse(iso);},dispatch:type=>documentEvents.get(type)?.forEach(fn=>fn({type})),store:api.assetStore,link:api.allocLink,storage,htmlWrites:()=>htmlWrites,warningRenders:()=>warningRenders,change,alerts,toasts,names:renameDialogs,form:purchaseForm,edit:()=>document.querySelectorAll('[data-purchase-edit]')[0].onclick(),submit:()=>purchaseForm.onsubmit({preventDefault(){}}),rules:()=>api.purchaseAlertRules(doc,prices),sync:before=>api.syncPurchaseTargets(before,doc.allocation,prices),render:api.purchasePlanner.render,initialize:api.purchasePlanner.initialize,emit:(type='change')=>listeners.forEach(fn=>fn(type)),element:document.getElementById.bind(document),html:()=>document.getElementById('buysView').innerHTML,input:selector=>document.querySelectorAll(selector)[0],inputs:selector=>document.querySelectorAll(selector),type(node,value){node.value=value;inputListeners.forEach(fn=>fn({target:node}));node.oninput?.();},
+  return {ctx,doc,item,prices,planner:api.purchasePlanner,summary:()=>api.purchaseAllocationSummary(api.assetStore.doc.allocation,api.assetStore.prices,api.assetStore.doc.allocation.groups[0].items[0]),valuation:id=>api.allocationSummary(api.assetStore.doc.allocation,api.assetStore.prices).items.get(id)?.value,purchaseLines:()=>api.purchaseLineSelection(item.buyPlan,prices.stocks[ticker]),rebuyAssetBuyFill:api.rebuyAssetBuyFill,split:api.split,at:iso=>{clock=Date.parse(iso);},dispatch:type=>documentEvents.get(type)?.forEach(fn=>fn({type})),store:api.assetStore,link:api.allocLink,storage,htmlWrites:()=>htmlWrites,warningRenders:()=>warningRenders,change,alerts,toasts,names:renameDialogs,form:purchaseForm,edit:()=>document.querySelectorAll('[data-purchase-edit]')[0].onclick(),submit:()=>purchaseForm.onsubmit({preventDefault(){}}),rules:()=>api.purchaseAlertRules(doc,prices),sync:before=>api.syncPurchaseTargets(before,doc.allocation,prices),render:api.purchasePlanner.render,initialize:api.purchasePlanner.initialize,emit:(type='change')=>listeners.forEach(fn=>fn(type)),element:document.getElementById.bind(document),html:()=>document.getElementById('buysView').innerHTML,input:selector=>document.querySelectorAll(selector)[0],inputs:selector=>document.querySelectorAll(selector),type(node,value){node.value=value;inputListeners.forEach(fn=>fn({target:node}));node.oninput?.();},
     chartPart:name=>chartParts.get(name),chartSource(raw){storage.set(chartData.key,JSON.stringify(chartData.extract(raw,chartRepo,'fake-etag',[item.ticker])));}};
 }
 
@@ -1212,7 +1212,7 @@ test('비트코인(BTC-USD) 이동평균선 돌파: 시선 없이 일선·주선
   r.alerts.length=0;r.edit();r.form.lineStartUnit.value='선';r.submit();assert.match(r.alerts[0],/비트코인은 60분봉\(시선\)을 수집하지 않습니다/);assert.equal(JSON.stringify(r.item.buyPlan),before);
   r.alerts.length=0;r.edit();r.form.lineLastUnit.value='선';r.submit();assert.match(r.alerts[0],/비트코인은 60분봉\(시선\)을 수집하지 않습니다/);assert.equal(JSON.stringify(r.item.buyPlan),before);
   r.alerts.length=0;r.edit();r.form.mode.value='wait';r.submit();assert.match(r.alerts[0],/매수대기는 .*비트코인 제외/);assert.equal(JSON.stringify(r.item.buyPlan),before);
-  r.form.mode.value='lines';r.element('addPurchase').onclick();pick('k');
+  r.form.mode.value='lines';r.element('purchaseDialog').close();r.element('addPurchase').onclick();pick('k'); // 저장하지 못한 창은 열려 있어 닫아야 추가를 누를 수 있다
   assert.deepEqual(label(),['all:시선 + 일선 + 주선 + 월선:false','hour:시선 · 60분봉만:false','day:일선만:false','legacy:시선 + 일선:false'],'국내·미국 종목은 시선을 그대로 고른다');
   assert.equal(r.form.lineStartUnit.options[0].disabled,false);
 });
@@ -2069,6 +2069,7 @@ test('공백 계좌명은 안내 후 이름 칸에 포커스를 두고 저장하
 function accountPointerEvents(r){
   const events=new Map(),timers=[],add=r.ctx.document.addEventListener;
   r.ctx.document.addEventListener=(type,fn)=>{add(type,fn);const list=events.get(type)||[];list.push(fn);events.set(type,list);};
+  r.ctx.addEventListener=(type,fn)=>{if(type==='blur')events.set(type,[...events.get(type)||[],fn]);}; // 창의 포커스 상실
   r.ctx.setTimeout=fn=>{timers.push(fn);return timers.length;};r.initialize();
   return {fire:type=>(events.get(type)||[]).forEach(fn=>fn()),flush:()=>{while(timers.length)timers.shift()();}};
 }
@@ -2103,7 +2104,7 @@ for(const accept of [false,true])test(`목표 비중 입력 직후 삭제 버튼
   r.change('[data-purchase-target]',30);assert.match(r.html(),/data-purchase-target="a" value="30"/,'확인창이 닫히면 평소처럼 다시 그림');
 });
 
-for(const event of ['pointerup','pointercancel'])test(`계좌 버튼의 ${event} 뒤 클릭이 없어도 미룬 비중 표시를 복구하고 다음 입력을 그린다`,()=>{
+for(const event of ['pointerup','pointercancel','blur'])test(`계좌 버튼의 ${event} 뒤 클릭이 없어도 미룬 비중 표시를 복구하고 다음 입력을 그린다`,()=>{
   const r=setup(),events=accountPointerEvents(r),button=r.element('purchaseAccountAdd'),before=r.html();
   assert.equal(typeof button.onpointerdown,'function');button.onpointerdown({button:0});r.change('[data-purchase-target]',25);assert.equal(r.html(),before);
   events.fire(event);events.flush();assert.match(r.html(),/data-purchase-target="a" value="25"/);assert.ok(!r.element('purchaseAccountDialog').open);
@@ -6005,6 +6006,151 @@ for(const path of ['memo','due','dialog','alert','checkbox'])test(`단일 탭 �
   assert.deepEqual(r.alerts,[]);
 });
 
+// 회차표 버튼은 공통 경로(bindPurchaseAccountAction)로만 연결한다. onclick에 바로 붙은 버튼은 편집하던 값이 저장되며 새로 그려져 첫 누르기를 잃는다.
+const VIEW_KEY='etf-exit-planner-standalone-v1';
+function viewActionSetup(extra={}){
+  const r=asyncCompletionSetup({seed(doc,it){
+    it.shares=1;it.averagePrice=100;it.buyPlan.note='옛 메모';
+    it.buyPlan.stages=[{id:'first',price:100,shares:2,done:true,actual:200},{id:'second',price:130,shares:1},{id:'third',price:140,shares:1}];
+  },...extra});
+  r.initialize();
+  const calls=[],label={},real=r.link.viewAction;
+  r.link.viewAction=(run,saves)=>{fold();calls.push({saves:!!saves,qty:JSON.parse(r.storage.get(completionAssetKey)).allocation.trades?.['buy:a:second']?.qty??0});return real(run,saves);};
+  const fold=()=>{const b=r.input('[data-purchase-fold]');b.querySelector=()=>label;return b;};
+  return {r,calls,fold,opened:()=>fold().getAttribute('aria-expanded')==='true'&&label.textContent==='접기',saved:()=>JSON.parse(r.storage.get(completionAssetKey)).allocation};
+}
+const viewButtons={
+  펼치기:{button:k=>k.fold(),done:k=>k.opened()},
+  '계좌 상자':{button:k=>k.r.element('purchaseAccountToggle'),done:k=>/id="purchaseAccountDrawer">/.test(k.r.html())},
+  '메모 취소':{before:k=>{k.r.element('purchaseMemoEdit').onclick();k.r.type(k.r.element('purchaseMemo'),'버릴 메모');},button:k=>k.r.element('purchaseMemoCancel'),done:k=>/id="purchaseMemoEditor" hidden>/.test(k.r.html())},
+};
+for(const [name,view] of Object.entries(viewButtons))for(const fresh of [true,false])test(`수량을 고치던 중 처음 누른 ${name}는 저장이 한 번 끝난 뒤 새 화면에서 한 번 실행되고 보기 변경으로 알린다${fresh?'(플래너 원본이 그사이 바뀜)':''}`,async()=>{
+  let writes=0;const k=viewActionSetup({snapshotWrites(key){if(key===completionAssetKey)writes++;}}),{r}=k;
+  view.before?.(k);k.calls.length=0;writes=0;
+  if(fresh)r.storage.set(VIEW_KEY,'{"version":1}'); // 새 브라우저의 첫 플래너 저장. 체결 저장 안에서 합쳐지며 곧바로 다시 그리려 한다
+  const edit=focusCompletion(r,1,1),button=view.button(k),draws=r.htmlWrites();let prevented=0;
+  assert.equal(view.done(k),false);
+  assert.equal(typeof button.onpointerdown,'function');button.onpointerdown({button:0,preventDefault(){prevented++;}});
+  assert.equal(prevented,1,'누르는 동안 초점을 옮기지 않아 저장과 다시 그리기가 버튼을 바꾸지 않는다');
+  r.store.absorbLocal();assert.equal(r.htmlWrites(),draws,'누르는 동안 들어온 기록도 뗀 뒤에 그린다');
+  const first=button.onclick(),again=button.onclick();
+  assert.equal(k.calls.length,0,'저장이 끝나기 전에는 실행하지 않는다');
+  await edit.saved();await first;await again;await flushedCompletion();
+  assert.equal(view.done(k),true);assert.deepEqual(k.calls,[{saves:false,qty:1}],'저장이 끝난 뒤 한 번만, 보기 변경으로');
+  const a=k.saved();assert.equal(writes,1);assert.equal(a.groups[0].items[0].shares,2);assert.deepEqual(Object.keys(a.trades),['buy:a:second']);assert.equal(a.groups[0].items[0].buyPlan.note,'옛 메모');
+  assert.deepEqual(r.alerts,[]);
+});
+for(const [why,run] of [
+  ['입력 오류',{value:'-3'}],['저장 실패',{fail:true}],['저장을 기다리는 동안 다른 탭으로 옮김',{during:r=>{r.ctx.state.tab='sell';},qty:1}],
+  ['저장을 기다리는 동안 창이 열림',{during:r=>{r.element('purchaseDialog').open=true;},qty:1}],['누르기가 취소됨',{cancel:true}]])
+  for(const [name,view] of Object.entries(viewButtons))test(`수량을 고치던 중 누른 ${name}: ${why}이면 실행하지 않고 다음 누르기는 실행한다`,async()=>{
+  let fail=false;const k=viewActionSetup({snapshotWrites(key){if(fail&&key===completionAssetKey)throw Error('synthetic write failure');}}),{r}=k;
+  view.before?.(k);k.calls.length=0;fail=!!run.fail;
+  const edit=focusCompletion(r,1,run.value??1),button=view.button(k);button.onpointerdown({button:0,preventDefault(){}});
+  if(run.cancel){r.dispatch('pointercancel');assert.equal(r.ctx.document.activeElement,edit.field,'고치던 값은 그대로');edit.field.blur();await edit.saved();}
+  else{const action=button.onclick();run.during?.(r);await edit.saved();await action;}
+  await flushedCompletion();
+  assert.equal(view.done(k),false);assert.deepEqual(k.calls,[]);
+  assert.equal(k.saved().trades?.['buy:a:second']?.qty??0,run.qty??(run.cancel?1:0));
+  fail=false;r.ctx.state.tab='buys';r.element('purchaseDialog').open=false;r.ctx.document.activeElement=r.ctx.document.body;r.render();
+  const next=view.button(k);next.onpointerdown({button:0,preventDefault(){}});await next.onclick();await flushedCompletion();
+  assert.equal(view.done(k),true);assert.equal(k.calls.length,1);
+});
+// 카드 길게 누르기: 500ms 타이머나 contextmenu로 이름 창을 연다. 이름 창을 닫으면 브라우저가 열 때의 초점으로 되돌리므로, 창은 고치던 칸이 확정되고 새로 그린 뒤에 열려야 한다.
+function holdSetup(fresh,extra={}){
+  const k=viewActionSetup({...extra,seed(doc,it){
+    it.shares=1;it.averagePrice=100;it.buyPlan.note='옛 메모';
+    it.buyPlan.stages=[{id:'first',price:100,shares:2,done:true,actual:200},{id:'second',price:130,shares:3},{id:'third',price:140,shares:1}];
+    doc.allocation.groups[0].items.push({...JSON.parse(JSON.stringify(it)),id:'b',name:'다른 계획',ticker:'222222'});
+  }}),{r}=k,timers=new Map(),opens=[];let seq=0;
+  r.ctx.setTimeout=(fn,ms)=>{timers.set(++seq,{fn,ms});return seq;};r.ctx.clearTimeout=id=>timers.delete(id);
+  r.ctx.openNameDialog=(id,options)=>{const active=r.ctx.document.activeElement;opens.push({options,active,html:r.html(),close(){r.ctx.document.activeElement=active;}});};
+  if(fresh)r.storage.set(VIEW_KEY,'{"version":1}'); // 새 브라우저의 첫 플래너 저장
+  const elapse=ms=>{for(const [id,t] of [...timers])if(t.ms===ms&&timers.delete(id))t.fn();},events=[];
+  const card=id=>r.inputs('[data-purchase-select]').find(node=>node.dataset.purchaseSelect===id),e=type=>({touches:[{clientX:5,clientY:5}],cancelable:true,preventDefault(){events.push(type);}});
+  const press=id=>{const b=card(id);r.dispatch('pointerdown');b.onpointerdown({button:0,preventDefault(){}});b.ontouchstart(e('start'));return b;};
+  const lift=b=>{r.dispatch('pointerup');b.ontouchend(e('end'));elapse(0);};
+  return {...k,opens,events,e,card,press,lift,elapse};
+}
+for(const fresh of [true,false])for(const id of ['a','b'])for(const qty of [1,3])for(const by of ['500ms','contextmenu'])test(`수량을 고치던 중 ${id==='a'?'같은':'다른'} 계획 카드를 길게 누르면(${by}) 저장하고 새로 그린 뒤 이름 창을 한 번 연다: ${qty===3?'전량':'부분'} 체결${fresh?'(플래너 원본이 그사이 바뀜)':''}`,async()=>{
+  let writes=0;const h=holdSetup(fresh,{snapshotWrites(key){if(key===completionAssetKey)writes++;}}),{r}=h;writes=0;
+  const edit=focusCompletion(r,1,qty),b=h.press(id);assert.equal(h.opens.length,0);
+  if(by==='500ms')h.elapse(500);else b.oncontextmenu(h.e('menu'));
+  b.oncontextmenu(h.e('menu'));h.elapse(500);assert.ok(h.events.length&&h.events.every(x=>x==='menu'),'휴대폰의 길게 누르기 메뉴는 막는다');
+  assert.equal(h.opens.length,0,'저장이 끝나기 전에는 창을 열지 않는다');
+  await edit.saved();await flushedCompletion();h.lift(b);assert.equal(h.events.at(-1),'end','창을 연 뒤 손을 뗄 때의 클릭은 막는다');await flushedCompletion();
+  assert.equal(h.opens.length,1);assert.deepEqual(h.calls,[{saves:false,qty}]);const [open]=h.opens;
+  assert.notEqual(open.active,edit.field,'창을 닫을 때 돌아갈 초점이 고치던 칸이면 저장한 결과를 그리지 못한다');
+  assert.match(open.html,/class="plan-item active[^>]*data-purchase-select="a"/,'고른 계획은 그대로');if(qty===1)assert.match(open.html,/부분 체결/);
+  open.close();h.elapse(0);assert.equal(r.html(),open.html,'창을 닫은 화면은 창을 열 때 이미 최신이다');r.render();assert.equal(r.html(),open.html,'다시 그려도 같은 화면');
+  const a=h.saved();assert.equal(writes,1);assert.equal(a.groups[0].items[0].shares,1+qty);assert.deepEqual(Object.keys(a.trades),['buy:a:second']);assert.equal(!!a.groups[0].items[0].buyPlan.stages[1].done,qty===3);
+  assert.equal(a.groups[0].items[0].buyPlan.note,'옛 메모');
+  open.options.onSave('새 이름');await flushedCompletion();const items=h.saved().groups[0].items;assert.equal(items.find(x=>x.id===id).buyPlan.cardName,'새 이름');assert.equal(items.find(x=>x.id!==id).buyPlan.cardName,undefined);assert.equal(items[0].shares,1+qty);
+  assert.deepEqual(r.alerts,[]);
+});
+for(const [why,run] of [
+  ['입력 오류',{value:'-3'}],['저장 실패',{fail:true}],['저장을 기다리는 동안 다른 탭으로 옮김',{during:h=>{h.r.ctx.state.tab='sell';},qty:1}],
+  ['저장을 기다리는 동안 창이 열림',{during:h=>{h.r.element('purchaseDialog').open=true;},qty:1}],['저장을 기다리는 동안 다른 곳을 누름',{during:h=>{h.r.dispatch('pointerdown');},qty:1}],
+  ['저장을 기다리는 동안 터치가 취소됨',{during:(h,b)=>{b.ontouchcancel();},qty:1}],['저장을 기다리는 동안 다른 수량 칸으로 옮김',{during:h=>{h.r.input('[data-purchase-shares][data-stage="2"]').focus();},qty:1}],
+  ['500ms 전에 터치가 취소됨',{before:(h,b)=>{b.ontouchcancel();}}],['500ms 전에 화면을 굴림',{before:(h,b)=>{b.ontouchmove({touches:[{clientX:5,clientY:20}],cancelable:true,preventDefault(){assert.fail('스크롤은 막지 않는다');}});}}],
+  ['500ms 전에 손을 뗌',{before:(h,b)=>{b.ontouchend(h.e('end'));assert.deepEqual(h.events,[],'짧은 누르기의 클릭은 막지 않는다');}}]])test(`수량을 고치던 중 카드 길게 누르기: ${why}이면 이름 창을 열지 않고 다음 길게 누르기는 연다`,async()=>{
+  let fail=false;const h=holdSetup(false,{snapshotWrites(key){if(fail&&key===completionAssetKey)throw Error('synthetic write failure');}}),{r}=h;fail=!!run.fail;
+  const edit=focusCompletion(r,1,run.value??1),b=h.press('b');run.before?.(h,b);h.elapse(500);
+  if(run.before){assert.equal(r.ctx.document.activeElement,edit.field,'고치던 값은 그대로');assert.equal(edit.saved(),undefined);edit.field.blur();}
+  run.during?.(h,b);await edit.saved();await flushedCompletion();
+  assert.equal(h.opens.length,0);assert.deepEqual(h.calls,[]);assert.equal(h.saved().trades?.['buy:a:second']?.qty??0,run.qty??(run.before?1:0));
+  fail=false;r.ctx.state.tab='buys';r.element('purchaseDialog').open=false;r.ctx.document.activeElement=r.ctx.document.body;r.dispatch('pointercancel');r.render();
+  h.press('b');h.elapse(500);await flushedCompletion();assert.equal(h.opens.length,1);
+});
+test('카드를 누르는 동안 다른 탭의 기록이 들어오면 길게 누르기는 새 기록으로 그린 뒤 그 기록의 이름 창을 연다',async()=>{
+  const h=holdSetup(false),{r}=h,b=h.press('b'),doc=JSON.parse(r.storage.get(completionAssetKey)||JSON.stringify(r.store.doc)),items=doc.allocation.groups[0].items;
+  items[0].shares=7;items[1].buyPlan.cardName='다른 탭 이름';r.storage.set(completionAssetKey,JSON.stringify(doc));const draws=r.htmlWrites();r.store.absorbLocal();
+  assert.equal(r.htmlWrites(),draws,'누르는 동안에는 그리지 않는다');h.elapse(500);await flushedCompletion();
+  assert.equal(h.opens.length,1);assert.equal(h.opens[0].options.cardName,'다른 탭 이름');assert.match(h.opens[0].html,/다른 탭 이름/);const html=h.opens[0].html;r.render();assert.equal(r.html(),html);
+});
+test('메모를 쓰던 중 카드를 길게 눌러도 초안과 초점을 지키고 이름 창을 연다',async()=>{
+  const h=holdSetup(false),{r}=h;r.element('purchaseMemoEdit').onclick();const memo=r.element('purchaseMemo');memo.tagName='TEXTAREA';r.type(memo,'쓰던 메모');memo.focus();const html=r.html();
+  const b=h.press('b');h.elapse(500);b.oncontextmenu(h.e('menu'));await flushedCompletion();
+  assert.equal(h.opens.length,1,'타이머와 길게 누르기 메뉴가 함께 와도 한 번');assert.equal(h.opens[0].active,memo);assert.equal(r.html(),html,'메모 칸을 새로 그리지 않는다');h.opens[0].close();h.elapse(0);
+  assert.equal(r.ctx.document.activeElement,memo);assert.equal(memo.value,'쓰던 메모');assert.equal(h.saved().groups[0].items[0].buyPlan.note,'옛 메모');
+});
+test('값이 같아 저장 없이 바로 다시 그려진 편집 뒤에도 펼치기는 새 버튼과 표에 함께 반영된다',async()=>{
+  const k=viewActionSetup(),{r}=k;r.store.doc.allocation.groups[0].items[0].target=20;r.render();
+  const target=r.input('[data-purchase-target]');target.focus();target.value='20.0';target.blur=()=>{r.ctx.document.activeElement=r.ctx.document.body;target.onchange();};
+  const button=k.fold();button.onpointerdown({button:0,preventDefault(){}});button.onclick();
+  assert.notEqual(r.input('[data-purchase-fold]'),button,'눌러서 새로 그려짐');
+  assert.equal(k.opened(),true);assert.deepEqual(k.calls.map(call=>call.saves),[false]);
+  r.render();assert.equal(k.fold().getAttribute('aria-expanded'),'true');
+});
+test('회차표의 버튼은 모두 공통 경로로 연결하고, 체결을 저장하는 버튼만 저장으로 알린다',()=>{
+  const manual=setup({realStore:true,cachedPrices:true,manual:true,interactiveFocus:true,seed(doc,it){
+    it.shares=5;it.averagePrice=100;it.buyPlan.note='메모';it.buyPlan.stages=[{id:'s1',price:12000,shares:1,done:true,actual:1,execPending:true},{id:'s2',price:11000,shares:1,done:true,actual:1},{id:'s3',price:10500,shares:1},{id:'s4',price:9000,shares:1}];
+    const copy=()=>JSON.parse(JSON.stringify(it));doc.allocation.groups[0].items.push({...copy(),id:'b',name:'다른 계획',ticker:'222222'},{...copy(),id:'c',name:'둘째 계좌',buyPlan:undefined});
+  }}),lines=setup({interactiveFocus:true}),saves=new Set(),views=new Set();
+  manual.initialize();manual.element('purchaseAccountToggle').onclick();manual.element('purchaseMemoEdit').onclick();
+  for(const r of [manual,lines]){
+    const names=attrs=>[...attrs.matchAll(/ (?:id="([^"]+)"|(data-[\w-]+)(?=[=\s]|$))/g)].map(([,id,data])=>id||data),shown=[...r.html().matchAll(/<button\b([^>]*)>/g)].filter(([,attrs])=>!/ disabled(?:[\s=]|$)/.test(attrs)).map(([,attrs])=>names(attrs)[0]);
+    assert.ok(shown.length>=8&&shown.every(Boolean),shown.join());
+    let now;r.link.viewAction=(run,flag)=>{(flag?saves:views).add(now);};
+    for(const name of new Set(shown)){
+      if(name==='purchasePlansBackdrop')continue; // 편집하던 칸이 있으면 목록이 열려 있지 않으므로, 목록 바깥을 눌러 닫는 배경은 예외다
+      const nodes=name.startsWith('data-')?r.inputs(`[${name}]`).filter(node=>node.tagName==='BUTTON'&&!node.disabled):[r.element(name)];assert.ok(nodes.length,name);
+      for(const node of nodes){assert.equal(typeof node.onpointerdown,'function',name+'는 공통 경로로 연결한다');now=name;node.onclick();}
+    }
+    for(const node of r.inputs('[type="checkbox"]'))if(node.onchange){now='체크 '+Object.keys(node.attrs).find(key=>key.startsWith('data-'));node.onchange();}
+  }
+  assert.deepEqual([...saves].sort(),['data-purchase-act','data-purchase-exec-confirm','체크 data-purchase-buy','체크 data-purchase-done']);
+  for(const key of ['data-purchase-fold','data-purchase-select','data-purchase-rename','data-purchase-note','purchaseAccountToggle','purchaseMemoCancel','savePurchaseNote','addPurchase'])assert.ok(views.has(key),key+' '+[...views]);
+});
+test('다른 계획을 그렸을 때만 보던 끝을 잊는다: 목록·알림·동기화로 바뀐 계획',()=>{
+  const r=setup({realStore:true,manual:true,interactiveFocus:true,seed(doc,it){doc.allocation.groups[0].items.push({...JSON.parse(JSON.stringify(it)),id:'b',name:'다른 계획',ticker:'222222'});}});
+  let left=0;r.link.leaveView=()=>{left++;};r.initialize();r.render();assert.equal(left,0,'같은 계획');
+  const pick=id=>r.inputs('[data-purchase-select]').find(node=>node.dataset.purchaseSelect===id).onclick();
+  pick('b');assert.equal(left,1,'목록');pick('b');assert.equal(left,1,'같은 계획을 다시 고름');
+  r.planner.select('a');r.render();assert.equal(left,2,'푸시 알림·편입 이동');
+  r.store.doc.allocation.groups[0].items.splice(0,1);r.render();assert.equal(left,3,'다른 기기에서 삭제됨');
+});
+
 for(const input of ['수량','메모'])test(`이미 켜진 쓰기 실패에서 다시 실패해도 편집 중인 ${input} DOM을 버리지 않고 다음 알림·메모를 저장한다`,async()=>{
   let fail=true;
   const r=asyncCompletionSetup({snapshotWrites(key){if(key===completionAssetKey&&fail)throw Error('synthetic write failure');}});
@@ -8874,4 +9020,24 @@ test('자기 회차 저장은 그사이 기준가가 바뀐 다른 회차의 옛
   const ledger=JSON.parse(k.r.storage.get('etf-planner-assets-v1')).allocation.trades;
   assert.equal(ledger['buy:a:'+row].qty,2);
   assert.equal(ledger['buy:a:'+other],undefined);
+});
+
+test('창에서 확인해 끝나는 계좌·이름·안내·계획 변경도 보기 변경으로 알린다',async()=>{
+  const watch=r=>{const real=r.link.viewAction,seen=[];r.link.viewAction=(run,saves)=>{const before=r.html(),value=real(run,saves);seen.push({saves:!!saves,changed:r.html()!==before});return value;};
+    return async(name,open,confirm)=>{open();seen.length=0;await confirm();await flushedCompletion();assert.ok(seen.some(x=>x.changed),name+' '+JSON.stringify(seen));assert.ok(seen.every(x=>!x.saves),name);return seen.length;};};
+  const event={preventDefault(){}},r=setup(),told=watch(r);r.ctx.confirm=()=>true;
+  await told('안내 닫기',()=>purchaseNote(r,'noKnown').onclick(),()=>r.element('purchaseNoteConfirm').onclick());
+  await told('이름',()=>r.input('[data-purchase-rename]').onclick(),()=>r.names.at(-1).onSave('새 이름'));
+  await told('계좌 추가',()=>r.element('purchaseAccountAdd').onclick(),()=>{r.element('purchaseAccountForm').accountName.value='연금저축';r.element('purchaseAccountForm').onsubmit(event);});
+  await told('계획 저장',()=>{r.edit();r.form.note.value='새 메모';},()=>r.submit());
+  await told('계획 삭제',()=>r.edit(),()=>r.element('purchaseDelete').onclick());
+  // 완료 기록이 있으면 창의 저장·삭제가 잠금 안에서 끝난 뒤 닫힌다.
+  const a=asyncCompletionSetup(),later=watch(a);a.ctx.confirm=()=>true;a.initialize();fillCompletion(a,0,2);await flushedCompletion();
+  await later('잠금 뒤 계획 저장',()=>{a.edit();a.form.note.value='새 메모';},()=>{const saved=a.submit();assert.equal(typeof saved?.then,'function');assert.equal(a.element('purchaseDialog').open,true,'저장을 기다리는 동안 열려 있음');return saved;});
+  await later('잠금 뒤 계획 삭제',()=>a.edit(),()=>a.element('purchaseDelete').onclick());
+  // 대표 계좌를 지우면 저장이 끝난 뒤 접기 상태를 새 대표로 옮기며 한 번 더 그린다.
+  const d=asyncCompletionSetup({foldStorage:{},seed(doc,it){it.shares=1;it.averagePrice=100;it.buyPlan.stages=[{id:'first',price:100,shares:2}];doc.allocation.groups[0].items.push({id:'b',name:'둘째 계좌',ticker:it.ticker,shares:0});}}),moved=watch(d);d.ctx.confirm=()=>true;d.initialize();
+  assert.equal(await moved('계좌 삭제',()=>{d.element('purchaseAccountToggle').onclick();d.element('purchaseAccountDeleteToggle').onclick();},()=>d.inputs('[data-purchase-account-delete]').find(x=>x.dataset.purchaseAccountDelete==='a').onclick()),2);
+  const l=purchaseLinkPage(),linked=watch(l);
+  await linked('계좌 연결',()=>{l.open();l.select();},()=>l.save());
 });
