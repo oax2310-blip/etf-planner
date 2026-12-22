@@ -6083,6 +6083,15 @@ test('수량 저장이 실패하거나 거부되거나 취소되면 같은 줄�
     const kept=['다른 곳','다른 탭'].includes(why);assert.equal(JSON.parse(r.storage.get(completionAssetKey))?.allocation.groups[0].items[0].shares??start,kept?2:start,`${how} ${why}`);
   }
 });
+test('회차 이름을 눌러도 체크를 직접 누른 것과 같은 순서로 실행해 거부된 수량 뒤에 체결하지 않는다',()=>{
+  const code=require('node:fs').readFileSync(require('node:path').join(__dirname,'../js/purchases.js'),'utf8').match(/function bindPurchaseAccountAction\([\s\S]*?\n\}\n/)[0];let edit={};const log=[];
+  const ctx=vm.createContext({focusedPurchaseEdit:()=>edit,purchaseAccountAction:()=>()=>log.push('체크')});vm.runInContext('let purchasePointerDown=false;'+code,ctx);
+  const label={},box={closest:s=>s==='label'?label:null,click(){log.push('체크 칸 누름');label.onclick({target:box,preventDefault(){assert.fail('체크 칸의 누르기는 막지 않는다');}});}};
+  ctx.bindPurchaseAccountAction(box,()=>{},{checkbox:true});let stopped=0;const name=()=>label.onclick({target:{},preventDefault(){stopped++;}});
+  name();assert.deepEqual([log.splice(0),stopped],[['체크 칸 누름'],1],'초점을 옮기는 기본 동작 대신 체크 칸을 누른다');
+  box.disabled=true;name();box.disabled=false;edit=null;name();assert.deepEqual([log,stopped],[[],1],'막혔거나 고치던 칸이 없으면 그대로 둔다');
+  const button={closest(){assert.fail();}};ctx.bindPurchaseAccountAction(button,()=>{},{});button.onclick();assert.deepEqual(log,['체크']);
+});
 for(const locked of [true,false])test(`완료 회차의 수량을 줄이던 중 같은 줄의 체크를 해제하면 고친 수량을 부분 체결로 지킨다${locked?'':'(저장이 바로 끝남)'}`,async()=>{
   const r=asyncCompletionSetup(locked?{}:{locks:undefined});r.initialize();
   const all=focusCompletion(r,0,2);all.field.blur();await all.saved();await flushedCompletion();const saved=()=>JSON.parse(r.storage.get(completionAssetKey)).allocation;assert.equal(saved().groups[0].items[0].shares,3);

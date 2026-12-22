@@ -471,6 +471,8 @@ function focusedPurchaseEdit(){
 function bindPurchaseAccountAction(button,action,{checkbox=false,...options}={}){
   const press=checkbox?button.closest?.("label")||button:button;
   press.onpointerdown=e=>{if(!button.disabled&&e.button===0){purchasePointerDown=true;if(focusedPurchaseEdit())e.preventDefault();}};
+  // 이름을 누르면 브라우저가 체크보다 먼저 초점을 옮겨 고치던 칸을 확정하므로, 거부된 값인지 체크가 알 수 없다. 칸을 고치던 중에는 체크를 직접 누른 것과 같은 순서로 바꾼다.
+  if(press!==button)press.onclick=e=>{if(e.target===button||button.disabled||!focusedPurchaseEdit())return;e.preventDefault();button.click();};
   button[checkbox?"onchange":"onclick"]=purchaseAccountAction(button,action,options);
 }
 // 버튼 하나의 동작을 실행하는 함수를 만든다. 클릭이 아닌 길게 누르기도 이 함수로 실행한다(gesture로 구분). 동작을 바로 부르면 고치던 칸에 초점이 남은 채

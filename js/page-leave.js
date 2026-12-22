@@ -3,6 +3,7 @@ const pageLeave = (()=>{
   const handlers=[];
   let leaving=false,waiting=null,waitId=0,waitingDialog=null,stopDialogWatch=null;
   let internalAssign=false,assignEpoch=0,localSaves=0,savedWaiters=[];
+  const saveWatches=new Set();
   const queueKey="etf-planner-sync-queue-v1",memoryQueue=new Map();
   const scopes=new Set(["planner","assets","scenarios"]);
   function queueId(scope,repo){
@@ -40,7 +41,8 @@ const pageLeave = (()=>{
   // Web Lock 취득을 기다리는 동안에는 성공·실패 어느 쪽도 확정되지 않았다.
   // 동기 반환의 계약을 그대로 두고, 실제 비동기 기기 쓰기만 대기 수에 포함한다.
   function trackLocalSave(result){
-    if(typeof result?.then!=="function")return result;
+    const report=(value,failed=value===false)=>{for(const watch of saveWatches)if(failed)watch.failed++;else if(value)watch.saved++;};
+    if(typeof result?.then!=="function"){report(result);return result;}
     localSaves++;
     notifySyncState();
     const settled=failed=>{
@@ -48,10 +50,14 @@ const pageLeave = (()=>{
       localSaves--;notifySyncState();
       if(!localSaves)for(const done of savedWaiters.splice(0))done();
     };
-    return Promise.resolve(result).then(value=>{settled(value===false);return value;},error=>{settled(true);throw error;});
+    return Promise.resolve(result).then(value=>{report(value);settled(value===false);return value;},error=>{report(null,true);settled(true);throw error;});
   }
-  // 진행 중인 기기 저장이 모두 끝나면 이행한다(성공·실패는 구분하지 않음). 없으면 null.
-  const localSaved=()=>localSaves>0?new Promise(done=>savedWaiters.push(done)):null;
+  // 지금부터 끝나는 기기 저장의 성공·실패 수를 센다(이미 진행 중이던 저장 포함). idle은 진행 중인 저장이 모두 끝나면 이행하고, 없으면 null이다.
+  // 저장은 실패해도 메모리 값이 화면에 남을 수 있어, 화면 값이나 대기 종료만으로는 성공을 알 수 없다.
+  function watchLocalSaves(){
+    const watch={saved:0,failed:0,idle:()=>localSaves>0?new Promise(done=>savedWaiters.push(done)):null,stop:()=>saveWatches.delete(watch)};
+    saveWatches.add(watch);return watch;
+  }
   function assign(url){
     const epoch=++assignEpoch;internalAssign=!localSaves&&!handlers.some(h=>h.unpersisted?.());
     try{location.assign(url);}
@@ -361,6 +367,6 @@ const pageLeave = (()=>{
   addEventListener("pageshow",event=>{if(event.persisted){closeRequest=null;waitId++;clearWaiting();assignEpoch++;internalAssign=false;clearGuard();expiredDialogs=new WeakSet();}});
   return {register:handler=>{handlers.push(handler);notifySyncState();},wait:runWaiting,
     markPending:(scope,repo)=>writePending(scope,repo,true),
-    clearPending:(scope,repo)=>writePending(scope,repo,false),hasPending,notifySyncState,trackLocalSave,localSaved,allowDraftClose,
+    clearPending:(scope,repo)=>writePending(scope,repo,false),hasPending,notifySyncState,trackLocalSave,watchLocalSaves,allowDraftClose,
     blockLocalClose:(event,dialog,replay)=>localSaves>0&&blockClose(event,dialog,replay)};
 })();

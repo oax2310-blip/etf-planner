@@ -17,13 +17,15 @@ const shown = v => Number.isFinite(Number(v)) ? String(Math.round(Number(v)*1e4)
 const onEdit = (sel, set, redraw, persist=()=>save()) => $$(sel).forEach(el => el.onchange = () => { if (set(el.value, el) !== false) persist(); redraw?.(); });
 // 분할매도·재매수·달러선물에서 입력 칸을 고치던 중 누른 체크·버튼(분할매수는 purchases.js purchaseAccountAction). 칸에서 초점이 빠지면 저장하면서
 // 화면을 다시 그려 누른 버튼이 사라지고, 저장이 끝나기 전의 체결은 거부된다. 그래서 누르는 동안 초점을 두고, 클릭되면 고친 값을 저장한 뒤 새로 그린 같은 버튼을 누른다.
-// 값이 거부되거나 저장이 되돌려지면(새 화면의 칸이 입력한 값과 다름) 누르지 않는다. start.js가 한 번 연결한다.
+// 고친 값이 받아들여지고 이 기기에 저장된 것이 확인될 때만 누른다: 실패한 저장이 없고, 새 화면의 칸이 입력한 값과 같고, 값이 달라졌으면 성공한 저장이 있어야 한다.
+// 저장에 실패해도 고친 값은 메모리와 화면에 남으므로(백업 안내) 화면 값만으로 판단하지 않는다. start.js가 한 번 연결한다.
 function bindEditTaps(roots){
   const inputs="input:not([type=checkbox]):not([type=radio]),textarea,select";
   const keyOf=el=>{const data=Object.entries(el.dataset).filter(([name])=>!name.endsWith("Partial"));return el.id||data.length?JSON.stringify([el.tagName,el.id,data]):null;}; // 부분 체결 표시(data-…-partial)는 저장하면 바뀐다
   const twin=(root,el)=>{const key=keyOf(el),same=key?[...root.querySelectorAll(el.tagName)].filter(other=>keyOf(other)===key):[];return same.length===1?same[0]:null;};
-  const number=value=>Number(String(value).replace(/,/g,""));
+  const number=value=>String(value).trim()===""?NaN:Number(String(value).replace(/,/g,"")); // 빈칸은 0이 아니다
   const same=(a,b)=>a===b||number(a)===number(b);
+  const cleared=(input,typed,value)=>input.type==="number"&&number(typed)===0&&String(value).trim()===""; // 수량 0은 기록을 비워 빈칸으로 보이는 칸이 있다
   const picked=()=>{const record=state.tab==="rebuy"?rebuyPick():state.tab==="plans"?selected():null;return {tab:state.tab,id:record?.id,ticker:record?.ticker};};
   const samePick=(a,b)=>a.tab===b.tab&&a.ticker===b.ticker&&(!a.id||a.id===b.id); // 옛 기록은 저장하면서 id가 생길 수 있다
   const find=event=>{
@@ -32,7 +34,9 @@ function bindEditTaps(roots){
     const el=target.closest("button,input[type=checkbox]")||target.closest("label")?.querySelector("input[type=checkbox]");
     return el&&!el.disabled&&twin(root,el)&&twin(root,input)?{root,input,el}:null;
   };
-  let request=null;
+  let request=null,origin=null; // origin: 고치기 시작할 때(또는 마지막으로 확정했을 때)의 값
+  document.addEventListener("focusin",event=>{origin={input:event.target,value:event.target.value};},true);
+  document.addEventListener("change",event=>{if(request?.input===event.target)request.edited=true;else if(origin?.input===event.target)origin.value=event.target.value;},true);
   for(const type of ["pointerdown","keydown"])document.addEventListener(type,event=>{
     request=null; // 저장을 기다리는 동안 다른 곳을 누르면 앞서 누른 것은 버린다
     if(type==="pointerdown"&&event.button===0&&find(event))event.preventDefault();
@@ -42,13 +46,16 @@ function bindEditTaps(roots){
     const {root,input,el}=found,typed=input.value,before=picked();
     const want=el.type==="checkbox"?(event.target===el)===el.checked:null; // 체크 칸을 직접 누르면 이 시점에 이미 바뀌어 있고, 이름을 누르면 아직 그대로다
     event.preventDefault();event.stopImmediatePropagation();
-    const current=request={};
+    const start=origin?.input===input?origin.value:input.defaultValue,commits=!!input.onchange; // 초점이 빠질 때 저장하지 않는 칸(따로 저장 단추가 있는 메모)은 확인할 저장이 없다
+    const saves=pageLeave.watchLocalSaves(),current=request={input,edited:false};
+    const accepted=field=>!saves.failed&&(!current.edited||!commits||
+      (same(field.value,typed)||cleared(field,typed,field.value))&&(saves.saved>0||same(start,typed)||cleared(field,typed,start)));
     const press=()=>{
-      if(request!==current)return;
-      const saving=pageLeave.localSaved();if(saving){saving.then(()=>setTimeout(press,0));return;} // 저장 뒤 화면을 다시 그린 다음에 이어 간다
-      request=null;
+      if(request!==current){saves.stop();return;}
+      const saving=saves.idle();if(saving){saving.then(()=>setTimeout(press,0));return;} // 저장 뒤 화면을 다시 그린 다음에 이어 간다
+      request=null;saves.stop();
       const field=twin(root,input),next=twin(root,el);
-      if(!samePick(before,picked())||document.querySelector("dialog[open]")||!field||!same(field.value,typed)||!next||next.disabled||next.checked===want)return;
+      if(!samePick(before,picked())||document.querySelector("dialog[open]")||!field||!accepted(field)||!next||next.disabled||next.checked===want)return;
       next.click();
     };
     input.blur();setTimeout(press,0); // 취소한 클릭의 체크를 브라우저가 되돌린 다음에 누른다

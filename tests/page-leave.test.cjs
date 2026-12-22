@@ -600,16 +600,17 @@ test('기기 저장 대기는 연결 없이 이탈과 내부 이동을 보호하
   const a=deferred(),b=deferred();
   assert.equal(h.leave.trackLocalSave(false),false);
   assert.equal(h.dispatch('beforeunload').defaultPrevented,false);
-  assert.equal(h.leave.localSaved(),null,'저장 중이 아니면 기다리지 않는다');
-  const first=h.leave.trackLocalSave(a.promise),second=h.leave.trackLocalSave(b.promise);let saved=0;h.leave.localSaved().then(()=>saved++);
+  const watch=h.leave.watchLocalSaves(),counts=w=>[w.saved,w.failed];assert.equal(watch.idle(),null,'저장 중이 아니면 기다리지 않는다');
+  h.leave.trackLocalSave(true);h.leave.trackLocalSave(false);h.leave.trackLocalSave(undefined);assert.deepEqual(counts(watch),[1,1],'바로 끝난 저장도 세고, 결과가 없으면 세지 않는다');watch.stop();
+  const first=h.leave.trackLocalSave(a.promise),second=h.leave.trackLocalSave(b.promise);let saved=0;const late=h.leave.watchLocalSaves();late.idle().then(()=>saved++);
   assert.equal(h.dispatch('beforeunload').defaultPrevented,true);
   h.leave.register({pending:()=>true,dirty:()=>false,flush:()=>{}});
   h.click();await turn();assert.equal(internal,true,'내부 assign도 실제 쓰기 전에는 우회하지 않는다');
   a.resolve(true);assert.equal(await first,true);
-  await turn();assert.equal(saved,0,'모든 쓰기가 끝나야 알린다');
+  await turn();assert.equal(saved,0,'모든 쓰기가 끝나야 알린다');assert.deepEqual(counts(late),[1,0],'먼저 시작한 저장의 결과도 센다');
   assert.equal(h.dispatch('beforeunload').defaultPrevented,true,'다른 쓰기가 남아 있으면 해제하지 않는다');
   b.reject(Error('synthetic failure'));await assert.rejects(second,/synthetic failure/);
-  await turn();assert.equal(saved,1);assert.equal(h.leave.localSaved(),null);
+  await turn();assert.equal(saved,1);assert.equal(late.idle(),null);assert.deepEqual(counts(late),[1,1],'예외로 끝난 저장은 실패');assert.deepEqual(counts(watch),[1,1],'그만둔 뒤에는 세지 않는다');
   assert.equal(h.dispatch('beforeunload').defaultPrevented,false);
 });
 

@@ -89,7 +89,13 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
   }
   const ref = 'js/stock-names.js', from = `"${ref}?v=${current}"`;
   for (const to of [`"${ref}?v="`, `"./${ref}?v=${current}"`, `"/${ref}"`, `'${ref}?v=${current}'`, `\`${ref}\``]) fails('push-sw.js', contents['push-sw.js'].replace(from, to), ref);
-  for (const to of [`'${ref}?v=${current}'`, `${ref}?v=${current}`, `"${ref}?v=${current}&mode=1"`]) fails('index.html', contents['index.html'].replace(from, to), ref);
+  for (const to of [`'${ref}?v=${current}'`, `${ref}?v=${current}`, `"${ref}?v=${current}&mode=1"`, `"${ref}#cached?v=${current}"`, `"${ref}?v=${current}#cached"`, `"${ref}?mode=1&v=${current}"`, `" ${ref}?v=${current}"`, `"./${ref}?v=${current}"`, `"js/../${ref}?v=${current}"`]) fails('index.html', contents['index.html'].replace(from, to), ref);
+  for (const name of files.slice(0, 3)) for (const attr of ['src = ', 'src= ', 'src\n=', 'SRC=', 'Src='])
+    fails(name, contents[name].replace(`src="js/theme.js?v=${current}"`, `${attr}"js/theme.js?v=${current}"`), 'js/theme.js');
+  fails('index.html', contents['index.html'].replace(`href="css/app.css?v=${current}"`, `HREF="css/app.css?v=${current}"`), 'css/app.css');
+  fails('index.html', contents['index.html'].replace('</body>', '<SCRIPT defer title="a > b" src="js/later.js"></SCRIPT></body>'), 'js/later.js');
+  fails('push-sw.js', contents['push-sw.js'].replace(from, `"${ref}#cached?v=${current}"`), ref);
+  fails('push-sw.js', contents['push-sw.js'] + '\nimportScripts(laterUrl);\n', 'laterUrl');
   fails('push-sw.js', contents['push-sw.js'] + '\nimportScripts(\n  "js/later.js"\n);\n', 'js/later.js');
 });
 
@@ -103,11 +109,18 @@ test('Pretendard·외부 URL·대상 밖의 참조와 다른 숫자는 그대로
 <img src="images/icon.svg?v=${current}">
 <div data-src="js/deferred.js?v=${current}" data-href="css/deferred.css?v=998" data-year="2026"></div>
 <a href="js/example.js?v=${current}&mode=1">2026</a>
-<!-- <script src="js/old.js"></script> -->
+<!-- <script src="js/old.js"></script> <script src="js/core.js?v=1"></script> src="js/core.js?v=1" -->
+<!--
+<link rel="stylesheet" href="css/app.css?v=${current}">
+-->
+<script title='<script src="js/quoted.js">' data-src="js/deferred.js" src="https://cdn.example.test/js/vendor.js?v=1"></script>
 `;
   const worker = `
 importScripts("https://cdn.example.test/js/vendor.js?v=${current}", "//cdn.example.test/js/vendor.js?v=999");
-const year = 2026, stylesheet = "css/app.css?v=${current}", icon = "images/icon.svg?v=${current}";
+// importScripts("js/old.js?v=1");
+/* importScripts("js/old.js",
+  "js/core.js?v=${current}"); */
+const link = "https://example.test/", note = "// importScripts('js/old.js')", year = 2026, stylesheet = "css/app.css?v=${current}", icon = "images/icon.svg?v=${current}";
 `;
   for (const name of files) fs.appendFileSync(path.join(root, name), name === 'push-sw.js' ? worker : html);
   const result = run(script, ['--root', root]);
