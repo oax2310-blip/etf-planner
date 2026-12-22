@@ -96,7 +96,7 @@ function screen({buys=true,content=1000,above=0,visible=true,reduced=false}={}){
   const root={classList:names(),get scrollHeight(){return Math.max(context.innerHeight,state.content+34+lift());},
     style:{setProperty:(key,value)=>style.set(key,value),getPropertyValue:key=>style.get(key)??'',removeProperty:key=>style.delete(key)}};
   const fire=(type,extra={})=>{
-    const event={type,detail:0,timeStamp:now,target:{closest:selector=>selector==='button'?extra.button?{hasAttribute:name=>name==='aria-controls'&&extra.button==='panel'}:null:extra.outside||selector!=='#purchaseMain'?null:main},prevented:false,stopped:false,
+    const event={type,detail:0,timeStamp:now,target:{closest:selector=>extra.outside||selector!=='#purchaseMain'?null:main},prevented:false,stopped:false,
       preventDefault(){this.prevented=true;},stopImmediatePropagation(){this.stopped=true;},...extra};
     handlers.filter(handler=>handler.type===type).forEach(handler=>handler.run(event));
     assert.equal(event.prevented,event.stopped);
@@ -111,7 +111,7 @@ function screen({buys=true,content=1000,above=0,visible=true,reduced=false}={}){
     ResizeObserver:class{constructor(run){this.run=run;}observe(node){observed.push({node,run:this.run,size:null});}},
     document:{documentElement:root,hidden:false,addEventListener:(type,run)=>handlers.push({type,run}),body:{append:el=>body.push(el)},getElementById:id=>!buys?null:id==='buysView'?view:id==='purchaseMain'?main:null,
       createElement:()=>({attrs:{},classList:names(),offsetHeight:59,size(){return String(this.offsetHeight);},setAttribute(key,value){this.attrs[key]=value;}})}};
-  vm.runInNewContext(link.slice(from,to)+';globalThis.notice=toast;globalThis.held=()=>!!toastMoved&&performance.now()-toastMoved.at<TOAST_AIM_MS;globalThis.moving=()=>!!toastMotion;',context);
+  vm.runInNewContext(link.slice(from,to)+';globalThis.notice=toast;globalThis.held=()=>!!toastMoved&&performance.now()-toastMoved.at<TOAST_AIM_MS;globalThis.moving=()=>!!toastMotion;globalThis.view=toastAct;globalThis.leaveView=toastLeave;',context);
   y=Math.max(0,max()-above);if(buys)fire('scroll'); // 사용자가 그 자리까지 내려 둔 화면
   const s={context,root,body,observed,scrolls,state,fire,max,
     notice(text='알림',height,drawn=true){if(height&&body[0])body[0].offsetHeight=height;context.notice(text);if(drawn)flush();},
@@ -127,6 +127,7 @@ function screen({buys=true,content=1000,above=0,visible=true,reduced=false}={}){
     turn(width,height){context.innerWidth=width;context.innerHeight=height;fire('resize');fire('scroll');},
     press:()=>fire('pointerdown'),click:extra=>{const event={detail:1,...extra};return [fire('mousedown',event),fire('click',event)].some(Boolean);}, // 버려졌으면 true
     tap(){s.press();return s.click();},
+    act(run,saves){return context.view(run,saves);}, // 회차표 버튼의 동작(purchases.js viewAction). saves는 체결을 저장하는 버튼
     leave(){context.document.hidden=true;fire('visibilitychange');},back(){context.document.hidden=false;fire('visibilitychange');},
     grow(px){state.content+=px;},redraw(){main=section();},
     resized(){const due=new Set();for(const entry of observed){const size=entry.node.size();if(size!==entry.size){entry.size=size;due.add(entry.run);}}due.forEach(run=>run());},
@@ -239,7 +240,7 @@ test('체크한 줄에 글이 늘어 마지막 줄이 화면 밖으로 밀려도
   const s=screen();s.fire('pointerdown');s.fire('pointerup');s.grow(80);
   assert.ok(s.end()>852+15,'다시 그린 뒤에는 끝이 화면 밖');
   s.notice();s.wait(300);assert.equal(s.end(),755);
-  for(const [why,change] of [['누른 뒤 스크롤함',s=>{s.scroll(s.context.scrollY-40);s.grow(80);}],['완료 회차를 펼침',s=>{s.resized();s.click({button:'panel'});s.grow(600);s.resized();}],['누르기 전부터 위쪽',s=>{s.scroll(s.context.scrollY-60);s.fire('pointerdown');}]]){
+  for(const [why,change] of [['누른 뒤 스크롤함',s=>{s.scroll(s.context.scrollY-40);s.grow(80);}],['완료 회차를 펼침',s=>{s.resized();s.click();s.act(()=>s.grow(600));s.resized();}],['누르기 전부터 위쪽',s=>{s.scroll(s.context.scrollY-60);s.fire('pointerdown');}]]){
     const other=screen();other.fire('pointerdown');change(other);other.notice();other.wait(300);assert.equal(other.scrolls.length,0,why);
     other.resized();assert.equal(rotate(other),false,why+' → 회전');
   }
@@ -336,11 +337,12 @@ test('직접 올렸거나 한 화면에 다 들어오는 계획은 자동으로 
   }
 });
 
-// 누가 배치를 바꿨는지로 정한다. 사용자가 버튼으로 바꾼 것(펼치기·접기·계좌 상자)은 크기와 관계없이 따라가지 않고, 저장·그래프처럼 프로그램이 바꾼 것은 따라간다.
+// 누가 배치를 바꿨는지로 정한다. 사용자가 바꾼 보기(펼치기·접기·계좌 상자·메모)는 실행하는 쪽이 viewAction으로 알려 주므로 크기와 관계없이 따라가지 않고,
+// 그 밖에 바뀐 높이(저장·가격 확인·동기화·그래프)는 모두 프로그램이 바꾼 것이라 따라간다. 버튼마다 어느 쪽인지는 tests/purchases.test.cjs가 실제 버튼으로 확인한다.
 const top=s=>s.context.innerHeight-34-s.body[0].offsetHeight-4;
 const rotate=(s,extra=300)=>{const n=s.scrolls.length;s.state.content+=extra;s.turn(852,393);s.resized();s.wait(150);s.grow(60);s.redraw();s.resized();s.wait(300);return s.scrolls.length>n;};
-const ways=[['탭',s=>{s.press();s.fire('pointerup');s.click({button:'panel'});}],['키보드',s=>{s.fire('keydown');s.click({detail:0,button:'panel'});}]];
-const opened=(s,push,px)=>{push(s);s.grow(px);s.resized();s.wait(250);};
+const ways=[['탭',s=>{s.press();s.fire('pointerup');s.click();}],['키보드',s=>{s.fire('keydown');s.click({detail:0});}]];
+const opened=(s,push,px)=>{push(s);s.act(()=>{s.grow(px);s.redraw();});s.resized();s.wait(250);};
 const shown=(content=2000)=>{const s=screen({content});s.resized();s.press();s.notice();s.redraw();s.resized();s.wait(700);return s;};
 test('알림이 떠 있는 동안 버튼으로 펼치거나 접으면 크기와 관계없이 돌려도 끝으로 옮기지 않는다',()=>{
   for(const [how,push] of ways)for(const px of [700,120,40,5,-5,-40,-120,-700]){
@@ -350,39 +352,67 @@ test('알림이 떠 있는 동안 버튼으로 펼치거나 접으면 크기와 
     const before=screen({content:2000});before.resized();opened(before,push,px);before.notice();before.wait(400);assert.equal(rotate(before),px<0,name+' 뒤 첫 알림: 접어서 이미 맨 끝이면 끝을 보던 것이다');
     const saved=screen({content:2000});saved.resized();saved.press();saved.click();saved.grow(43);saved.notice();saved.redraw();saved.resized();saved.wait(700);opened(saved,push,px);assert.equal(rotate(saved),false,'저장 → '+name);
   }
-  // 여닫는 버튼이 아니어도(메모 취소·회차 칩 등) 저장 알림 없이 높이가 바뀌면 그만둔다.
-  for(const px of [120,-120]){const s=shown();s.press();s.click({button:true});s.grow(px);s.redraw();s.resized();s.wait(250);assert.equal(rotate(s),false,'다른 버튼 '+px);}
   // 접으며 페이지가 짧아져 브라우저가 끝으로 당긴 것은 사용자가 끝까지 내린 것이 아니다. 접는 처리 중에 당겨져 크기 감시보다 scroll이 먼저 오기도 한다.
   for(const early of [true,false]){
-    const s=shown();ways[0][1](s);s.grow(-300);s.context.scrollY;if(early)s.fire('scroll');s.resized();s.fire('scroll');s.wait(250);assert.equal(rotate(s),false,'접은 뒤 당겨짐 '+early);
+    const s=shown();ways[0][1](s);s.act(()=>s.grow(-300));s.context.scrollY;if(early)s.fire('scroll');s.resized();s.fire('scroll');s.wait(250);assert.equal(rotate(s),false,'접은 뒤 당겨짐 '+early);
   }
+  // 높이가 그대로인 동작(이름 바꾸기 창·알림 스위치·곡선 칩)은 보기를 바꾼 것이 아니다. 알림이 없을 때와 회차표가 없는 페이지에서도 동작의 결과·오류를 그대로 돌려준다.
+  const same=shown();same.press();same.click();same.act(()=>{});same.body[0].offsetHeight=79;same.resized();same.wait(250);assert.ok(rotate(same)&&same.end()<=top(same),'높이가 그대로인 버튼');
+  for(const s of [shown(),screen(),screen({buys:false})])for(const saves of [false,true]){assert.equal(s.act(()=>7,saves),7);assert.throws(()=>s.act(()=>{throw Error('동작 오류');},saves),/동작 오류/);}
+  // 다른 계획을 그리면 높이가 같아도 그만둔다.
+  const other=shown();other.press();other.click();other.context.leaveView();other.redraw();other.resized();assert.equal(rotate(other),false,'다른 계획');
+  // 알림이 없을 때 높이가 같은 계획으로 바뀌면 크기 감시가 울리지 않는다. 그래도 맨 끝에 닿아 있으면 끝을 보는 것이고, 중간이면 아니다.
+  for(const [where,follow] of [['끝',true],['중간',false]]){
+    const s=screen({content:2000});s.resized();if(!follow)s.scroll(s.max()-300);s.press();s.click();s.context.leaveView();s.redraw();s.wait(20);s.notice('누르지 않은 알림');s.wait(400);
+    assert.equal(rotate(s),follow,'높이가 같은 계획의 '+where);if(follow)assert.ok(s.end()<=top(s),'높이가 같은 계획의 끝을 가림');
+  }
+  // 떠 있는 알림이 있거나 그사이 다른 화면 탭으로 옮겼으면 다시 보지 않는다.
+  const kept=shown();kept.context.leaveView();kept.redraw();kept.wait(100);assert.equal(rotate(kept),false,'알림이 떠 있을 때 높이가 같은 계획');
+  const gone=screen({content:2000});gone.resized();gone.context.leaveView();gone.state.visible=false;gone.wait(20);gone.notice('다른 탭 알림');gone.state.visible=true;gone.resized();gone.wait(300);assert.equal(rotate(gone),false,'계획을 바꾸고 다른 탭으로');
+  // 돌려서 끝에 맞추던 중 푸시 알림·동기화로 다른 계획이 그려져도 그 계획의 끝으로 옮기지 않는다.
+  const turned=shown();assert.ok(rotate(turned));const n=turned.scrolls.length;turned.context.leaveView();turned.grow(700);turned.redraw();turned.resized();turned.wait(300);assert.equal(turned.scrolls.length,n,'돌린 뒤 다른 계획');
 });
 
-// 수량을 입력하던 중 계좌 상자나 펼치기를 누르면 그 값의 저장 알림과 보기 변경이 한 프레임에 겹친다.
-test('입력하던 값의 저장과 겹쳐도 여닫는 버튼을 눌렀으면 보던 자리를 지키고, 저장하는 버튼이면 새 끝을 따라간다',()=>{
-  for(const [how,push] of ways)for(const [name,run] of [
-    ['저장과 펼치기가 한 프레임',s=>{s.grow(37);s.notice('저장',0,false);s.redraw();s.grow(205);s.wait(20);s.resized();}],
-    ['펼친 뒤 늦게 끝난 저장',s=>{s.grow(205);s.resized();s.wait(20);s.grow(37);s.notice('저장',0,false);s.redraw();s.wait(20);s.resized();}],
-    ['저장한 뒤 늦게 펼침',s=>{s.grow(37);s.notice('저장',0,false);s.redraw();s.wait(20);s.resized();s.grow(205);s.redraw();s.resized();}]]){
-    for(const first of [true,false]){ // 처음 뜨는 알림, 이어진 알림
-      const s=first?screen({content:2000}):shown();s.resized();push(s);const n=s.scrolls.length,y=s.context.scrollY;run(s);s.wait(400);
-      // 알림이 뜰 때 아직 펼쳐지지 않아 마지막 줄이 보였으면 가려지는 만큼만 올린다. 펼친 줄까지 따라가지는 않는다.
-      if(name==='저장한 뒤 늦게 펼침')assert.equal(s.context.scrollY-y,37+(first?63:0),`${how} ${name} ${first}`);
-      else assert.deepEqual([s.scrolls.length,s.context.scrollY],[n,y],`${how} ${name} ${first}`);
-      assert.equal(rotate(s),false,`${how} ${name} ${first} → 회전`);
-    }
+// 수량을 입력하던 중 펼치기·메모 취소·계좌 상자를 누르면 그 값의 저장 알림과 보기 변경이 한 프레임에 겹친다.
+test('입력하던 값의 저장과 겹쳐도 보기를 바꿨으면 보던 자리를 지키고, 저장만 했으면 새 끝을 따라간다',()=>{
+  for(const [how,push] of ways)for(const px of [205,75,-75])for(const first of [true,false]){ // 처음 뜨는 알림, 이어진 알림
+    const name=`${how} ${px}px ${first}`,s=first?screen({content:2000}):shown();s.resized();push(s);const n=s.scrolls.length,y=s.context.scrollY;
+    s.grow(37);s.notice('저장',0,false);s.redraw();s.act(()=>{s.grow(px);s.redraw();});s.wait(20);s.resized();s.wait(400);
+    if(px===205)assert.deepEqual([s.scrolls.length,s.context.scrollY],[n,y],name);
+    else assert.ok(s.end()<=top(s)||s.end()>852,name+' 보이는 마지막 줄은 알림 위로 올린다');
+    assert.equal(rotate(s),false,name+' → 회전');
+    const only=first?screen({content:2000}):shown();only.resized();push(only);only.grow(37);only.notice('저장',0,false);only.redraw();only.wait(20);only.resized();only.wait(400);
+    assert.ok(only.end()<=top(only)&&rotate(only)&&only.end()<=top(only),name+' 저장만');
   }
-  // 실제 버튼 표시: 화면을 여닫거나 바꾸는 버튼에는 aria-controls가 있고, 저장하는 버튼에는 없다.
-  const source=read('js/purchases.js'),tags=[...source.matchAll(/<button [^<]*/g)].map(tag=>tag[0]);
-  const opens=tags.filter(tag=>/aria-expanded=|data-purchase-select=/.test(tag));assert.equal(opens.length,5,'계획 목록·메모·계좌 상자·완료 회차·계획 선택');
-  for(const tag of opens)assert.ok(tag.includes(' aria-controls="'),tag.slice(0,120));
-  for(const name of ['data-purchase-act=','data-purchase-exec-confirm=']){const saves=tags.filter(tag=>tag.includes(name));assert.equal(saves.length,1,name);assert.ok(!saves[0].includes('aria-controls'),name);}
+  // 알림이 올리는 도중에 보기가 바뀌면 옛 화면에서 잰 만큼 더 올리지 않는다. 바뀐 화면에서도 마지막 줄이 보이면 가려지지 않게만 올린다.
+  for(const change of [s=>s.act(()=>s.grow(700)),s=>{s.context.leaveView();s.grow(700);}]){
+    const s=screen({content:2000});s.resized();s.fire('keydown');s.notice();s.redraw();s.wait(50);const y=s.context.scrollY;assert.equal(s.moving(),true);
+    change(s);s.redraw();s.resized();s.wait(400);assert.deepEqual([s.context.scrollY,s.moving()],[y,false]);assert.equal(rotate(s),false);
+  }
+  const small=screen({content:2000});small.resized();small.fire('keydown');small.notice();small.redraw();small.wait(50);small.act(()=>small.grow(5));small.resized();small.wait(400);
+  assert.equal(small.end(),top(small),'조금 펼침');assert.equal(rotate(small),false);
+});
+
+// 가격 확인처럼 알림이 뜨지 않는 저장은 확인 버튼이 사라져 줄이 줄어든다. 보기를 바꾼 것이 아니므로 앞 체결 알림이 떠 있는 동안 돌려도 마지막 회차를 따라간다.
+test('알림 없는 저장으로 줄이 늘거나 줄어도 화면을 돌리면 마지막 회차를 따라간다',()=>{
+  for(const [how,push] of ways)for(const px of [-22,43]){
+    const save=s=>{push(s);s.act(()=>{s.grow(px);s.redraw();},true);s.resized();s.wait(250);};
+    const follows=(s,name)=>{assert.ok(rotate(s)&&s.end()<=top(s),name);s.state.content-=360;s.turn(393,852);s.resized();s.wait(300);assert.ok(s.end()<=top(s),name+' → 되돌림');};
+    const s=shown();save(s);follows(s,`${how} ${px}px`);
+    // 조금 펼쳐 마지막 줄이 아직 보일 때 저장하면 다시 끝을 따라간다. 위로 올려 마지막 줄이 안 보이면 따라가지 않는다.
+    const near=shown();opened(near,push,40);assert.equal(near.end(),795);save(near);follows(near,`펼친 뒤 ${how} ${px}px`);
+    const far=shown();far.press();far.scroll(far.context.scrollY-300);far.wait(300);save(far);assert.equal(rotate(far),false,`올려 둔 뒤 ${how} ${px}px`);
+    // 한 화면에 다 들어와 내리지 않은 계획은 끝을 보러 간 것이 아니다.
+    const short=screen({content:780});short.resized();short.press();short.notice();short.redraw();short.resized();short.wait(700);save(short);assert.equal(rotate(short,900),false,`짧은 계획 ${how} ${px}px`);
+  }
+  // 저장이 거부돼 아무것도 바뀌지 않아도 그대로 따라간다.
+  const none=shown();none.press();none.click();none.act(()=>false,true);none.wait(250);assert.ok(rotate(none));
 });
 
 test('펼친 뒤에도 직접 끝까지 내리거나 마지막 회차를 저장하면 다시 끝을 따라간다',()=>{
   for(const [how,push] of ways)for(const px of [700,120,40]){
     const down=shown();opened(down,push,px);down.press();down.scroll(down.max());down.wait(100);assert.ok(rotate(down)&&down.end()<=top(down),`${how} ${px}px 직접 내림`);
-    const save=shown();opened(save,push,px);save.press();save.scroll(save.max());save.wait(300);save.press();save.click();save.grow(43);save.notice('저장');save.redraw();save.resized();save.wait(400);
+    const save=shown();opened(save,push,px);save.press();save.scroll(save.max());save.wait(300);save.press();save.click();save.act(()=>{save.grow(43);save.notice('저장',0,false);save.redraw();},true);save.resized();save.wait(400);
     assert.ok(save.end()<=top(save),`${how} ${px}px 저장`);assert.ok(rotate(save)&&save.end()<=top(save),`${how} ${px}px 저장 → 회전`);
   }
   // 조금 펼쳐 마지막 회차가 아직 보이면 스크롤하지 않고 바로 저장할 수 있다.
@@ -390,17 +420,15 @@ test('펼친 뒤에도 직접 끝까지 내리거나 마지막 회차를 저장�
   assert.ok(near.end()<=top(near));assert.ok(rotate(near)&&near.end()<=top(near));
 });
 
-test('누른 것이 버튼이 아니면 알림 없이 바뀐 높이도, 버튼으로 저장해 늘어난 줄도 끝을 보던 것으로 둔다',()=>{
+test('프로그램이 바꾼 높이는 알림이 있든 없든 끝을 보던 것으로 둔다',()=>{
   for(const px of [700,43,-43]){
     const s=shown();s.press();s.click();s.grow(px);s.redraw();s.resized();s.wait(250);assert.ok(rotate(s)&&s.end()<=top(s),`알림 없는 저장·동기화 ${px}px`);
   }
-  const link=screen({content:2000});link.resized();link.press();link.click({button:true});link.grow(80);link.notice('계좌 창에서 저장');link.redraw();link.resized();link.wait(400);
+  const link=screen({content:2000});link.resized();link.press();link.click();link.grow(80);link.notice('계좌 창에서 저장');link.redraw();link.resized();link.wait(400);
   assert.ok(link.end()<=top(link),'버튼으로 저장');assert.ok(rotate(link)&&link.end()<=top(link));
   // 돌린 직후 화면을 누르고 그 뒤 그래프가 다시 그려져도, 되돌리면 끝을 보여 준다.
   const graph=shown();graph.state.content=2300;graph.turn(852,393);graph.resized();graph.wait(60);graph.press();graph.click();graph.wait(90);graph.grow(60);graph.redraw();graph.resized();graph.wait(300);
   graph.state.content=2000;graph.turn(393,852);graph.resized();graph.wait(300);assert.ok(graph.end()<=top(graph),'그래프가 늦게 다시 그려짐');
-  // 알림만 커지거나 버튼이 높이를 바꾸지 않았으면 그대로다.
-  const same=shown();same.press();same.click({button:true});same.body[0].offsetHeight=79;same.resized();same.wait(250);assert.ok(rotate(same)&&same.end()<=top(same),'높이가 그대로인 버튼');
 });
 
 test('끝에서 밀려났거나 돌린 뒤 바뀐 자리에서는 앞서 끝을 보던 것을 이어 쓰지 않는다',()=>{
@@ -417,12 +445,14 @@ test('끝에서 밀려났거나 돌린 뒤 바뀐 자리에서는 앞서 끝을 
   }
   // 돌리거나 다른 계획을 골라 페이지가 짧아져 이미 맨 끝이면, 더 스크롤하지 않았어도 끝을 보는 것이다. 한 화면에 다 들어오면 아니다.
   for(const content of [1500,700]){
-    const s=screen({content:2000});s.resized();s.press();s.click({button:'panel'});s.state.content=content;s.redraw();s.context.scrollY;s.resized();s.fire('scroll');s.notice();s.wait(400);assert.equal(rotate(s),content===1500,'계획 고름 '+content);
+    const s=screen({content:2000});s.resized();s.press();s.click();s.act(()=>{s.state.content=content;s.redraw();});s.context.scrollY;s.resized();s.fire('scroll');s.notice();s.wait(400);assert.equal(rotate(s),content===1500,'계획 고름 '+content);
     const wide=screen({content:2300});wide.resized();wide.turn(852,393);wide.resized();wide.scroll(wide.max());wide.state.content=content;wide.context.scrollY;wide.turn(393,852);wide.resized();wide.notice();wide.wait(400);assert.equal(rotate(wide),content===1500,'돌려서 짧아짐 '+content);
   }
   // 다른 탭의 맨 끝은 회차표의 끝이 아니다.
   const tab=screen({content:2000});tab.resized();tab.state.visible=false;tab.resized();tab.notice('다른 탭 알림');tab.wait(100);tab.turn(852,393);tab.state.visible=true;tab.resized();tab.wait(300);
   assert.equal(tab.scrolls.length,0,'다른 탭에서 돌린 뒤 돌아옴');
+  // 알림이 떠 있는 동안 다른 화면 탭에 다녀온 뒤에도 이어 가지 않는다.
+  const away=shown();away.press();away.click();away.state.visible=false;away.resized();away.state.visible=true;away.resized();assert.equal(rotate(away),false,'다른 탭에 다녀옴');
   // 한 화면에 다 들어오는 계획은 알림이 늘린 만큼 안에서 직접 움직여도 끝을 보러 간 것이 아니다.
   const short=screen({content:800});short.resized();short.notice();short.wait(400);short.press();short.scroll(short.context.scrollY-20);short.scroll(short.max());assert.equal(rotate(short),false,'짧은 페이지');
   // 돌린 뒤 높이만 또 바뀌고(주소창) 화면을 눌러도, 끝이 보이면 다시 돌릴 때 이어 간다.
