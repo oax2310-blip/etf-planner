@@ -1,4 +1,4 @@
-// 분할매수 탭 아래 여백·제목 줄 높이: css/purchases.css 블록과 css/app.css(main 여백·평단알림 스위치), js/purchases.js 제목 줄, js/assets-store.js purchaseAvgDropButton을 함께 본다.
+// 분할매수 탭 아래 여백·제목 줄 높이: css/purchases.css 블록과 css/app.css(main 여백·평단알림 스위치), js/purchases.js 제목 줄, js/assets-store.js purchaseAvgDropButton, js/alloc-link.js toast(결과 알림)를 함께 본다.
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {readFileSync}=require('node:fs');
@@ -19,14 +19,16 @@ function px(source,selector,property){
   return Number(found[0][1]);
 }
 
-test('블록은 탭 배경 흐름 바로 앞에 한 번만 있고 규칙은 두 개뿐이다',()=>{
+test('블록은 탭 배경 흐름 바로 앞에 한 번만 있고 규칙은 네 개뿐이다',()=>{
   assert.equal(css.split(start).length,2);
   assert.equal(css.split(end).length,2);
   assert.ok(css.indexOf(start)<css.indexOf(end));
   assert.ok(css.includes(end+'\n/* 분할매수 탭 배경 흐름: 시작 */'));
   assert.deepEqual(rules(),[
     ':root:has(#buysView:not(.hidden)) main{padding-bottom:max(8px,env(safe-area-inset-bottom,0px) - 14px)}',
-    ':where(#buysView) .bp>.section-heading>.purchase-avg-drop-switch{margin-block:-9px}'
+    ':where(#buysView) .bp>.section-heading>.purchase-avg-drop-switch{margin-block:-9px}',
+    ':root:has(#buysView:not(.hidden)) .link-toast{top:calc(env(safe-area-inset-top,0px) + 2px);bottom:auto;width:max-content}',
+    ':root:has(#buysView:not(.hidden)) .link-toast:not(.show){transform:translate(-50%,-12px)}'
   ]);
   assert.doesNotMatch(rules().join(''),/!important/);
 });
@@ -67,4 +69,32 @@ test('분할매수 제목 줄은 이 규칙이 고르는 평단알림 스위치�
   vm.runInNewContext(store.slice(from,to)+';globalThis.button=purchaseAvgDropButton;',context);
   assert.ok(context.button({},'row',null).startsWith('<button class="purchase-avg-drop-switch" type="button" role="switch"'));
   assert.ok(!context.button({},'row',null,true).includes('purchase-avg-drop-switch'));
+});
+
+// 아래에 고정하면 줄인 여백 탓에 페이지 끝의 마지막 회차·안내 글을 가리고, 더 내려 피할 수도 없다.
+test('결과 알림은 분할매수 탭에서만 위로 옮기고 다른 탭의 자리와 표시 동작은 그대로다',()=>{
+  const common=/(?:^|\})\s*\.link-toast\{([^{}]*)\}\.link-toast\.show\{([^{}]*)\}/.exec(plain(app));
+  assert.ok(common);
+  for(const part of ['position:fixed','bottom:max(20px,env(safe-area-inset-bottom))','max-width:min(560px,calc(100vw - 32px))','pointer-events:none','transform:translate(-50%,12px)'])
+    assert.ok(common[1].split(';').includes(part),part);
+  assert.equal(common[2],'opacity:1;transform:translate(-50%,0)');
+  assert.equal(plain(app).split('.link-toast{').length,2);
+  assert.equal(plain(css).split('.link-toast').length,3,'purchases.css는 분할매수 탭 규칙 두 개만');
+  // 실제 toast 본문을 실행해 위 규칙이 고르는 요소와 4.5초 표시를 확인한다.
+  const link=read('js/alloc-link.js'),from=link.indexOf('let toastEl=null'),to=link.indexOf('// 반영 기록 설명:');
+  assert.ok(from>0&&to>from);
+  assert.ok(link.includes('return {prepareTrade,notice:toast,'));
+  const timers=[],body=[],attrs={};
+  const context={clearTimeout(){},setTimeout:(run,ms)=>timers.push({run,ms}),document:{body:{append:el=>body.push(el)},createElement:()=>{
+    const names=new Set();
+    return {setAttribute:(key,value)=>{attrs[key]=value;},set className(value){names.add(value);},classList:{add:name=>names.add(name),remove:name=>names.delete(name)},names};}}};
+  vm.runInNewContext(link.slice(from,to)+';globalThis.notice=toast;',context);
+  context.notice('첫 알림');context.notice('다음 알림');
+  assert.equal(body.length,1);
+  assert.equal(body[0].textContent,'다음 알림');
+  assert.equal(attrs.role,'status');
+  assert.deepEqual([...body[0].names],['link-toast','show']);
+  assert.equal(timers.at(-1).ms,4500);
+  timers.at(-1).run();
+  assert.deepEqual([...body[0].names],['link-toast']);
 });
