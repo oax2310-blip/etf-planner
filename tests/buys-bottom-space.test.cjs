@@ -1,0 +1,61 @@
+// 분할매수 탭 아래 여백·제목 줄 높이: css/purchases.css 블록과 css/app.css(main 여백·평단알림 스위치), js/purchases.js 제목 줄, js/assets-store.js purchaseAvgDropButton을 함께 본다.
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {readFileSync}=require('node:fs');
+const {join}=require('node:path');
+const vm=require('node:vm');
+
+const read=file=>readFileSync(join(__dirname,'..',file),'utf8').replace(/\r\n/g,'\n');
+const app=read('css/app.css'),css=read('css/purchases.css');
+const LABEL='분할매수 탭 아래 여백·제목 줄 높이';
+const start=`/* ${LABEL}: 시작 */`,end=`/* ${LABEL}: 끝 */`;
+const plain=source=>source.replace(/\/\*[\s\S]*?\*\//g,'');
+const rules=()=>plain(css.slice(css.indexOf(start),css.indexOf(end))).split('\n').map(line=>line.trim()).filter(Boolean);
+// 선택자가 정확히 같은 규칙 하나의 px 값
+function px(source,selector,property){
+  const found=[...plain(source).matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(rule=>rule[1].trim()===selector);
+  assert.equal(found.length,1,selector);
+  const value=new RegExp(`(?:^|;)\\s*${property}:(-?\\d+)px\\s*(?:;|$)`).exec(found[0][2]);
+  assert.ok(value,`${selector} ${property}`);
+  return Number(value[1]);
+}
+
+test('블록은 탭 배경 흐름 바로 앞에 한 번만 있고 규칙은 두 개뿐이다',()=>{
+  assert.equal(css.split(start).length,2);
+  assert.equal(css.split(end).length,2);
+  assert.ok(css.indexOf(start)<css.indexOf(end));
+  assert.ok(css.includes(end+'\n/* 분할매수 탭 배경 흐름: 시작 */'));
+  assert.deepEqual(rules(),[
+    ':root:has(#buysView:not(.hidden)) main{padding-bottom:max(40px,env(safe-area-inset-bottom,0px))}',
+    ':where(#buysView) .bp>.section-heading>.purchase-avg-drop-switch{margin-block:-9px}'
+  ]);
+  assert.doesNotMatch(rules().join(''),/!important/);
+});
+
+test('다른 탭과 자산 화면이 쓰는 공통 아래 여백 80px은 그대로다',()=>{
+  const common=[...plain(app).matchAll(/(?:^|\})\s*main\{([^{}]*)\}/g)].map(rule=>rule[1]).filter(body=>body.includes('padding:'));
+  assert.equal(common.length,1);
+  assert.ok(common[0].includes(' max(80px,env(safe-area-inset-bottom,0px)) '));
+});
+
+test('겹침은 두 스위치 높이 차이의 절반이고 평단알림의 누르는 영역은 44px이다',()=>{
+  const average=px(app,'.purchase-avg-drop-switch','min-height'),alert=px(css,'.purchase-alert-switch','min-height');
+  assert.equal(average,44);
+  assert.equal(alert,26);
+  const overlap=/margin-block:(-?\d+)px/.exec(rules()[1]);
+  assert.ok(overlap);
+  assert.equal(-Number(overlap[1]),(average-alert)/2);
+});
+
+test('분할매수 제목 줄은 이 규칙이 고르는 평단알림 스위치를 쓴다',()=>{
+  const heading=read('js/purchases.js').split('\n').filter(line=>line.includes('<div class="section-heading"><h2 id="purchaseCheckTitle">'));
+  assert.equal(heading.length,1);
+  assert.ok(heading[0].includes('purchaseAvgDropButton(doc.allocation,it.id,prices)'));
+  // 실제 함수 본문을 잘라 실행하고, 켤 수 있는 계획의 판정 결과만 연결한다.
+  const store=read('js/assets-store.js'),from=store.indexOf('const escapeAvgDrop='),to=store.indexOf('// 소분류 토글은 일괄 변경이 아니라');
+  assert.ok(from>0&&to>from);
+  const context={purchaseAvgDropControl:()=>({setting:null}),purchaseAvgDropHint:()=>''};
+  vm.runInNewContext(store.slice(from,to)+';globalThis.button=purchaseAvgDropButton;',context);
+  assert.ok(context.button({},'row',null).startsWith('<button class="purchase-avg-drop-switch" type="button" role="switch"'));
+  assert.ok(!context.button({},'row',null,true).includes('purchase-avg-drop-switch'));
+});

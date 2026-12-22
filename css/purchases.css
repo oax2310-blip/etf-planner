@@ -608,6 +608,13 @@
 .purchase-link-status{margin:0;font-size:13px;color:var(--text-2)}
 .purchase-link-status:not(:empty){margin-top:10px}
 
+/* 분할매수 탭 아래 여백·제목 줄 높이: 시작 */
+/* 체크 상자 끝이 탭 배경으로 스며들어 그 아래 페이지 여백까지 한 덩어리 빈 공간으로 보인다. 이 탭에서만 페이지 아래 여백을 80px → 40px로 줄이되
+   홈 막대 안전 영역보다 작아지지 않게 한다. 다른 탭과 :has 미지원 브라우저는 app.css의 80px 그대로다.
+   평단알림 스위치는 누르는 영역 44px을 그대로 두고, 알림 스위치(26px)와의 높이 차이 절반(9px)씩 위아래로 겹쳐 제목 줄 높이를 같게 한다. */
+:root:has(#buysView:not(.hidden)) main{padding-bottom:max(40px,env(safe-area-inset-bottom,0px))}
+:where(#buysView) .bp>.section-heading>.purchase-avg-drop-switch{margin-block:-9px}
+/* 분할매수 탭 아래 여백·제목 줄 높이: 끝 */
 /* 분할매수 탭 배경 흐름: 시작 */
 /* 분할매수 탭이 열린 동안만 페이지 배경을 위 20% 아래로 조금 어둡게 한다. 끝색은 체크 상자 바닥색(--bp-flow-end)과 같다. :has 미지원 브라우저는 기존 배경 그대로 */
 :root:has(#buysView:not(.hidden)){background:#f1f2f5}
