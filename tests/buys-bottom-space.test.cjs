@@ -11,13 +11,12 @@ const LABEL='분할매수 탭 아래 여백·제목 줄 높이';
 const start=`/* ${LABEL}: 시작 */`,end=`/* ${LABEL}: 끝 */`;
 const plain=source=>source.replace(/\/\*[\s\S]*?\*\//g,'');
 const rules=()=>plain(css.slice(css.indexOf(start),css.indexOf(end))).split('\n').map(line=>line.trim()).filter(Boolean);
-// 선택자가 정확히 같은 규칙 하나의 px 값
+// 선택자가 정확히 같고 그 속성을 정하는 규칙은 하나여야 하며, 그 px 값을 돌려준다.
 function px(source,selector,property){
-  const found=[...plain(source).matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(rule=>rule[1].trim()===selector);
-  assert.equal(found.length,1,selector);
-  const value=new RegExp(`(?:^|;)\\s*${property}:(-?\\d+)px\\s*(?:;|$)`).exec(found[0][2]);
-  assert.ok(value,`${selector} ${property}`);
-  return Number(value[1]);
+  const value=new RegExp(`(?:^|;)\\s*${property}:(-?\\d+)px\\s*(?:;|$)`);
+  const found=[...plain(source).matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(rule=>rule[1].trim()===selector).map(rule=>value.exec(rule[2])).filter(Boolean);
+  assert.equal(found.length,1,`${selector} ${property}`);
+  return Number(found[0][1]);
 }
 
 test('블록은 탭 배경 흐름 바로 앞에 한 번만 있고 규칙은 두 개뿐이다',()=>{
@@ -26,10 +25,20 @@ test('블록은 탭 배경 흐름 바로 앞에 한 번만 있고 규칙은 두 
   assert.ok(css.indexOf(start)<css.indexOf(end));
   assert.ok(css.includes(end+'\n/* 분할매수 탭 배경 흐름: 시작 */'));
   assert.deepEqual(rules(),[
-    ':root:has(#buysView:not(.hidden)) main{padding-bottom:max(40px,env(safe-area-inset-bottom,0px))}',
+    ':root:has(#buysView:not(.hidden)) main{padding-bottom:max(8px,env(safe-area-inset-bottom,0px) - 14px)}',
     ':where(#buysView) .bp>.section-heading>.purchase-avg-drop-switch{margin-block:-9px}'
   ]);
   assert.doesNotMatch(rules().join(''),/!important/);
+});
+
+// 회차표 상자와 매수대기 안내 글 아래 간격이 안전 영역에서 뺀 값보다 작아지면 내용이 홈 막대에 걸린다.
+test('안전 영역에서 뺀 값은 마지막 상자·안내 글 아래 간격과 같다',()=>{
+  const minus=/ - (\d+)px\)/.exec(rules()[0]);
+  assert.ok(minus);
+  assert.equal(px(css,':where(#buysView) .bp #purchaseTable','margin-bottom'),Number(minus[1]));
+  const note=/\.footnote\{[^}]*margin:(\d+)px 4px\}/.exec(plain(app));
+  assert.ok(note);
+  assert.equal(Number(note[1]),Number(minus[1]));
 });
 
 test('다른 탭과 자산 화면이 쓰는 공통 아래 여백 80px은 그대로다',()=>{
