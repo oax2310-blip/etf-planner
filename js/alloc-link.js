@@ -147,10 +147,39 @@ function holdingProfitLine(it,fx){
   return `<small class="sale-holding-profit">${average} · ${result}</small>`;
 }
 // ---------- 알림 줄 ----------
-let toastEl=null,toastTimer=0;
+let toastEl=null,toastTimer=0,toastMoveTimer=0;
+// 분할매수 탭은 아래 여백이 좁아 페이지 끝의 마지막 회차·안내 글이 알림 자리에 온다. 떠 있는 동안만 알림 높이를 아래 여백에 더하고(--toast-lift, css/purchases.css),
+// 페이지 끝을 보고 있을 때만 그만큼 올렸다가 사라질 때 되돌린다. 알림이 이어지면 올린 채로 두어 다시 움직이지 않는다.
+const TOAST_GAP=4,TOAST_MOVE_MS=450; // 상자와 알림 사이 간격, 움직임(0.2초 안팎)과 그 전에 겨눈 누르기가 끝날 때까지
+// 분할매수 화면이 없는 페이지(자산)에서는 알림만 띄운다.
+const toastRoot=()=>document.getElementById?.("buysView")&&document.documentElement||null;
+function toastMoving(name){
+  const names=toastRoot().classList;
+  clearTimeout(toastMoveTimer);names.remove("toast-up","toast-down");
+  if(name){names.add(name);toastMoveTimer=setTimeout(()=>names.remove(name),TOAST_MOVE_MS);}
+}
+const toastLastBox=()=>{const box=document.getElementById("purchaseMain")?.lastElementChild;return box?.getClientRects().length?box:null;};
+const toastLift=()=>parseFloat(toastRoot().style.getPropertyValue("--toast-lift"))||0;
+// 뒤 알림이 더 짧아도 떠 있는 동안에는 줄이지 않는다(내용이 다시 내려오지 않게).
+const toastFit=()=>{if(toastEl.classList.contains("show"))toastRoot().style.setProperty("--toast-lift",Math.max(toastLift(),toastEl.offsetHeight+TOAST_GAP)+"px");};
+function toastRaise(){
+  const box=toastLastBox();if(!box||!toastEl.classList.contains("show"))return;
+  // 알림의 제자리(나타나는 움직임 제외)와 마지막 상자 끝을 비교한다. 상자 안쪽 아래 여백(15px)까지는 마지막 줄이 다 보이는 것으로 본다.
+  const end=box.getBoundingClientRect().bottom,top=innerHeight-(parseFloat(getComputedStyle(toastEl).bottom)||0)-toastEl.offsetHeight,by=end+TOAST_GAP-top;
+  if(end>innerHeight+15||by<1)return;
+  toastMoving("toast-up");
+  scrollBy({top:by,behavior:matchMedia("(prefers-reduced-motion:reduce)").matches?"auto":"smooth"});
+}
+function toastLower(){
+  const root=toastRoot();
+  toastMoving(toastLastBox()&&scrollY>0&&root.scrollHeight-innerHeight-scrollY<toastLift()?"toast-down":"");
+  root.style.removeProperty("--toast-lift");
+}
 function toast(text){
-  if(!toastEl){toastEl=document.createElement("div");toastEl.className="link-toast";toastEl.setAttribute("role","status");document.body.append(toastEl);}
-  toastEl.textContent=text;toastEl.classList.add("show");clearTimeout(toastTimer);toastTimer=setTimeout(()=>toastEl.classList.remove("show"),4500);
+  if(!toastEl){toastEl=document.createElement("div");toastEl.className="link-toast";toastEl.setAttribute("role","status");document.body.append(toastEl);
+    if(toastRoot()&&typeof ResizeObserver==="function")new ResizeObserver(toastFit).observe(toastEl);} // 탭 이동·화면 회전으로 줄 수가 바뀌어도 여백을 맞춘다
+  toastEl.textContent=text;toastEl.classList.add("show");clearTimeout(toastTimer);toastTimer=setTimeout(()=>{toastEl.classList.remove("show");if(toastRoot())toastLower();},4500);
+  if(toastRoot()){toastMoving("");toastFit();requestAnimationFrame(toastRaise);} // 체결 뒤 다시 그린 화면으로 잰다
 }
 // 반영 기록 설명: 종목 이름 + 바꾼 양(금액 종목은 지금 평가액 기준으로 환산). 셋 이상이면 개수만.
 function describe(rec){
