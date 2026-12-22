@@ -229,9 +229,9 @@ if(typeof addEventListener==="function"&&toastRoot()){ // 화면 없이 계산�
 }
 function toast(text){
   if(!toastEl){toastEl=document.createElement("div");toastEl.className="link-toast";toastEl.setAttribute("role","status");document.body.append(toastEl);
-    if(toastRoot()&&typeof ResizeObserver==="function"){ // 탭 이동·화면 회전으로 줄 수나 표 높이가 바뀌어도 맞춘다
+    if(toastRoot()&&typeof ResizeObserver==="function"){ // 탭 이동·화면 회전으로 줄 수나 표 높이가 바뀌어도 맞춘다. 화면을 다시 그리면 안쪽(#purchaseMain)은 새 요소로 바뀌므로 그대로 남는 #buysView를 본다.
       const observer=new ResizeObserver(()=>{toastFit();if(toastTurn)toastRaise(true);});
-      for(const node of [toastEl,document.getElementById("purchaseMain")])if(node)observer.observe(node);
+      for(const node of [toastEl,document.getElementById("buysView")])observer.observe(node);
     }}
   if(toastRoot()&&!toastShown())toastMotion=null; // 앞 알림이 사라져 내려오던 중이면 그만둔다
   toastEl.textContent=text;toastEl.classList.add("show");clearTimeout(toastTimer);toastTimer=setTimeout(()=>{toastEl.classList.remove("show");if(toastRoot())toastLower();},4500);

@@ -83,13 +83,16 @@ test('결과 알림의 자리와 누르기 통과는 공통 규칙 그대로이�
 // 실제 알림 함수 본문을 잘라 실행한다. DOM은 높이·위치·스크롤·시계만 있는 가짜 화면을 연결한다(폰 852px, 안전 영역 34px).
 // 마지막 상자는 문서의 content 지점에서 끝나고 그 아래 34px(간격 14px + 여백 20px)이 있다. 알림 높이 59px이면 상자 끝이 852-34-59-4=755에 와야 한다.
 // 브라우저처럼 프레임은 16ms마다 오고 숨은 탭에서는 오지 않으며, scroll 이벤트는 다음 프레임 맨 앞에 온다.
+// 크기 감시(ResizeObserver)는 감시하는 요소의 크기가 바뀐 때만 알린다. 다시 그리면(redraw) #purchaseMain은 새 요소가 되고 떨어져 나간 옛 요소의 크기는 0으로 남는다.
 const link=read('js/alloc-link.js'),from=link.indexOf('let toastEl=null'),to=link.indexOf('// 반영 기록 설명:'),FRAME=16;
 function screen({buys=true,content=1000,above=0,visible=true,reduced=false}={}){
   const names=()=>{const set=new Set();return {add:(...list)=>list.forEach(name=>set.add(name)),remove:(...list)=>list.forEach(name=>set.delete(name)),contains:name=>set.has(name)};};
   let now=0,timers=[],frames=[],moved=false,y=0;
   const scrolls=[],body=[],observed=[],handlers=[],style=new Map(),state={content,visible};
   const lift=()=>parseFloat(style.get('--toast-lift'))||0,max=()=>Math.max(0,state.content+34+lift()-context.innerHeight);
-  const main={lastElementChild:{getClientRects:()=>state.visible?[1]:[],getBoundingClientRect:()=>({bottom:state.content-context.scrollY})}};
+  const view={size:()=>state.visible?`${context.innerWidth}x${state.content}`:'0'};
+  const section=()=>({size(){return this===main?view.size():'0';},lastElementChild:{getClientRects:()=>state.visible?[1]:[],getBoundingClientRect:()=>({bottom:state.content-context.scrollY})}});
+  let main=section();
   const root={classList:names(),get scrollHeight(){return Math.max(context.innerHeight,state.content+34+lift());},
     style:{setProperty:(key,value)=>style.set(key,value),getPropertyValue:key=>style.get(key)??'',removeProperty:key=>style.delete(key)}};
   const fire=(type,extra={})=>{
@@ -105,9 +108,9 @@ function screen({buys=true,content=1000,above=0,visible=true,reduced=false}={}){
     scrollTo:move=>{scrolls.push({...move,at:now});y=Math.max(0,Math.min(max(),move.top));moved=true;},matchMedia:()=>({matches:reduced}),getComputedStyle:()=>({bottom:'34px'}),
     requestAnimationFrame:run=>frames.push(run),clearTimeout:id=>{timers=timers.filter(timer=>timer.id!==id);},
     setTimeout:(run,ms=0)=>{const id={};timers.push({id,run,at:now+ms});return id;},
-    ResizeObserver:class{constructor(run){this.run=run;}observe(node){observed.push({node,run:this.run});}},
-    document:{documentElement:root,hidden:false,addEventListener:(type,run)=>handlers.push({type,run}),body:{append:el=>body.push(el)},getElementById:id=>!buys?null:id==='buysView'?{}:id==='purchaseMain'?main:null,
-      createElement:()=>({attrs:{},classList:names(),offsetHeight:59,setAttribute(key,value){this.attrs[key]=value;}})}};
+    ResizeObserver:class{constructor(run){this.run=run;}observe(node){observed.push({node,run:this.run,size:null});}},
+    document:{documentElement:root,hidden:false,addEventListener:(type,run)=>handlers.push({type,run}),body:{append:el=>body.push(el)},getElementById:id=>!buys?null:id==='buysView'?view:id==='purchaseMain'?main:null,
+      createElement:()=>({attrs:{},classList:names(),offsetHeight:59,size(){return String(this.offsetHeight);},setAttribute(key,value){this.attrs[key]=value;}})}};
   vm.runInNewContext(link.slice(from,to)+';globalThis.notice=toast;globalThis.held=()=>!!toastMoved&&performance.now()-toastMoved.at<TOAST_AIM_MS;globalThis.moving=()=>!!toastMotion;',context);
   y=Math.max(0,max()-above);
   const s={context,root,body,observed,scrolls,state,fire,max,
@@ -125,7 +128,8 @@ function screen({buys=true,content=1000,above=0,visible=true,reduced=false}={}){
     press:()=>fire('pointerdown'),click:extra=>{const event={detail:1,...extra};return [fire('mousedown',event),fire('click',event)].some(Boolean);}, // 버려졌으면 true
     tap(){s.press();return s.click();},
     leave(){context.document.hidden=true;fire('visibilitychange');},back(){context.document.hidden=false;fire('visibilitychange');},
-    grow(px){state.content+=px;},resized(){observed.forEach(entry=>entry.run());},
+    grow(px){state.content+=px;},redraw(){main=section();},
+    resized(){const due=new Set();for(const entry of observed){const size=entry.node.size();if(size!==entry.size){entry.size=size;due.add(entry.run);}}due.forEach(run=>run());},
     lift:()=>style.get('--toast-lift'),held:()=>context.held(),moving:()=>context.moving(),end:()=>state.content-context.scrollY,
     last:()=>scrolls.at(-1)?.at};
   return s;
@@ -271,6 +275,31 @@ test('화면을 돌리면 끝을 보고 있었을 때만 새 끝에 맞추고, �
   assert.deepEqual([early.scrolls.length,early.moving()],[n,false],'올리는 도중에 돌리면 옛 폭에서 잰 만큼 더 올리지 않는다');
   const bar=screen();bar.notice();bar.wait(600);const bars=bar.scrolls.length;bar.context.innerHeight=800;bar.fire('resize');bar.resized();
   assert.equal(bar.scrolls.length,bars,'주소창·키보드로 높이만 바뀌면 움직이지 않는다');
+});
+
+// 첫 알림은 체결을 저장하면서 뜨고, 바로 뒤에 회차표가 다시 그려진다. 화면을 돌리면 새 폭으로 한 번 맞춘 뒤 그래프 때문에 0.15초 뒤 또 다시 그린다.
+test('알림이 뜬 뒤 회차표를 다시 그려 안쪽 요소가 바뀌어도, 화면을 돌릴 때마다 마지막 회차를 알림 위에 둔다',()=>{
+  const purchases=read('js/purchases.js'),html=read('index.html');
+  assert.match(purchases,/const view=el\("buysView"\);/);assert.match(purchases,/\n  view\.innerHTML=`[^`]*(?:`[^`]*`[^`]*)*<section id="purchaseMain">/,'다시 그리면 #purchaseMain이 바뀐다');
+  assert.equal(html.split('id="buysView"').length,2,'#buysView는 처음부터 있는 요소');
+  for(const file of ['js/purchases.js','js/core.js','js/start.js'])assert.doesNotMatch(read(file),/(?:el\("buysView"\)|\bview)\.(?:outerHTML\s*=|replaceWith\(|remove\()/,file);
+  const long={852:393,393:852};
+  for(const [name,second] of [['첫 알림',null],['크기가 같은 다음 알림',59],['더 큰 다음 알림',79],['더 작은 다음 알림',40]])for(const first of [393,852]){
+    const s=screen({content:2000});s.context.innerWidth=first;s.context.innerHeight=long[first];s.context.scrollY=s.max();
+    s.notice();s.redraw();s.resized();s.wait(300);
+    if(second){s.notice('다음',second);s.redraw();s.resized();s.wait(300);}
+    const top=()=>s.context.innerHeight-34-s.body[0].offsetHeight-4;
+    assert.ok(s.end()<=top(),name+' 돌리기 전');
+    let width=first;
+    for(const [turn,content] of [[1,2700],[2,2100],[3,2600],[4,2000]]){
+      width=width===393?852:393;s.state.content=content;s.turn(width,long[width]);s.resized();assert.ok(s.end()<=top(),`${name} ${first} ${turn}번째 돌린 직후 ${s.end()}`);
+      s.wait(150);s.grow(60);s.redraw();s.resized();s.wait(300);assert.ok(s.end()<=top()&&s.end()>top()-60,`${name} ${first} ${turn}번째 다시 그린 뒤 ${s.end()}`);
+    }
+  }
+  const away=screen({content:2000});away.notice();away.redraw();away.resized();away.wait(300);
+  away.press();away.state.visible=false;away.resized();const n=away.scrolls.length; // 다른 탭을 누름
+  away.turn(852,393);away.body[0].offsetHeight=40;away.resized();away.wait(300);assert.equal(away.scrolls.length,n,'돌려도 다른 탭 화면은 건드리지 않는다');
+  away.press();away.state.visible=true;away.resized();away.wait(300);assert.equal(away.scrolls.length,n,'돌아와도 그 자리 그대로');
 });
 
 test('줄 수가 늘면 여백을 늘리고, 뒤 알림이 짧아도 떠 있는 동안에는 줄이지 않는다',()=>{
