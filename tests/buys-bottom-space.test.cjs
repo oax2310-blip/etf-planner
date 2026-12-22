@@ -347,7 +347,7 @@ test('알림이 떠 있는 동안 버튼으로 펼치거나 접으면 크기와 
     const name=`${how} ${px}px`,s=shown();opened(s,push,px);assert.equal(rotate(s),false,name);
     const blank=shown();opened(blank,push,px);blank.press();blank.click();blank.wait(100);assert.equal(rotate(blank),false,name+' 뒤 빈 곳을 누름');
     const again=shown();opened(again,push,px);again.notice('누르지 않은 새 알림');again.wait(400);assert.equal(rotate(again),false,name+' 뒤 누르지 않은 새 알림');
-    const before=screen({content:2000});before.resized();opened(before,push,px);before.notice();before.wait(400);assert.equal(rotate(before),false,name+' 뒤 첫 알림');
+    const before=screen({content:2000});before.resized();opened(before,push,px);before.notice();before.wait(400);assert.equal(rotate(before),px<0,name+' 뒤 첫 알림: 접어서 이미 맨 끝이면 끝을 보던 것이다');
     const saved=screen({content:2000});saved.resized();saved.press();saved.click();saved.grow(43);saved.notice();saved.redraw();saved.resized();saved.wait(700);opened(saved,push,px);assert.equal(rotate(saved),false,'저장 → '+name);
   }
   // 여닫는 버튼이 아니어도(메모 취소·회차 칩 등) 저장 알림 없이 높이가 바뀌면 그만둔다.
@@ -415,6 +415,14 @@ test('끝에서 밀려났거나 돌린 뒤 바뀐 자리에서는 앞서 끝을 
     const s=screen({content:2000});s.resized();if(press){s.press();s.click();}
     s.state.content+=300;s.turn(852,393);s.resized();s.notice('늦은 저장');s.wait(300);assert.equal(s.scrolls.length,0,'돌린 뒤 뜬 알림 '+press);assert.equal(rotate(s),false);
   }
+  // 돌리거나 다른 계획을 골라 페이지가 짧아져 이미 맨 끝이면, 더 스크롤하지 않았어도 끝을 보는 것이다. 한 화면에 다 들어오면 아니다.
+  for(const content of [1500,700]){
+    const s=screen({content:2000});s.resized();s.press();s.click({button:'panel'});s.state.content=content;s.redraw();s.context.scrollY;s.resized();s.fire('scroll');s.notice();s.wait(400);assert.equal(rotate(s),content===1500,'계획 고름 '+content);
+    const wide=screen({content:2300});wide.resized();wide.turn(852,393);wide.resized();wide.scroll(wide.max());wide.state.content=content;wide.context.scrollY;wide.turn(393,852);wide.resized();wide.notice();wide.wait(400);assert.equal(rotate(wide),content===1500,'돌려서 짧아짐 '+content);
+  }
+  // 다른 탭의 맨 끝은 회차표의 끝이 아니다.
+  const tab=screen({content:2000});tab.resized();tab.state.visible=false;tab.resized();tab.notice('다른 탭 알림');tab.wait(100);tab.turn(852,393);tab.state.visible=true;tab.resized();tab.wait(300);
+  assert.equal(tab.scrolls.length,0,'다른 탭에서 돌린 뒤 돌아옴');
   // 한 화면에 다 들어오는 계획은 알림이 늘린 만큼 안에서 직접 움직여도 끝을 보러 간 것이 아니다.
   const short=screen({content:800});short.resized();short.notice();short.wait(400);short.press();short.scroll(short.context.scrollY-20);short.scroll(short.max());assert.equal(rotate(short),false,'짧은 페이지');
   // 돌린 뒤 높이만 또 바뀌고(주소창) 화면을 눌러도, 끝이 보이면 다시 돌릴 때 이어 간다.

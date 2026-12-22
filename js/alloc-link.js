@@ -177,11 +177,13 @@ function toastMove(step,instant){
 // 끝(마지막 회차)을 보고 있는지는 위치만으로 추측하지 않고, 배치를 바꾼 것이 누구인지로 정한다. 돌릴 때는 toastEnd만 본다.
 // - 사용자가 스크롤함: 그 자리에서 다시 잰다. 한 화면에 다 들어와 내리지 않은 것(알림 높이만큼만 올라감)은 끝을 보러 간 것이 아니다.
 // - 사용자가 버튼을 눌러 내용 높이가 바뀜(완료 회차 펼치기·접기, 계좌 상자, 계획 바꾸기): 그만둔다. 직접 스크롤하거나 저장하기 전에는 다시 켜지 않는다.
+//   알림이 없을 때는 끌려갈 일이 없으므로, 바뀐 화면에서도 페이지 맨 끝에 닿아 있는지만 다시 본다(접거나 계획을 골라 짧아진 경우).
 // - 프로그램이 바꿈(저장 뒤 다시 그리기, 그래프, 알림이 옮긴 것, 회전): 보고 있던 것이 그대로다. 저장이면 새 끝에 다시 맞춘다.
 // toastHeld는 누르기 직전에 마지막 줄이 보였고 그 뒤 스크롤하거나 펼치지 않았는지다. 저장으로 줄이 늘어 밀려나도 올리려고 따로 적는다.
 // toastView는 마지막으로 누른 버튼이다(없으면 빈칸). aria-controls가 있으면("panel") 화면을 여닫거나 바꾸는 버튼이라, 입력하던 값의 저장과 겹쳐도 보기를 바꾼 것으로 본다.
 // 그 밖의 버튼("button")은 저장 알림이 함께 오면 저장으로 본다([체결]·가격 확인·계좌 창). toastSeen은 누가 바꿨는지 가리려고 적어 둔 위치·폭·내용 높이다.
 const toastVisible=()=>(toastLastBox()?.getBoundingClientRect().bottom??Infinity)<=innerHeight+TOAST_PAD;
+const toastBottom=()=>Math.max(0,toastRoot().scrollHeight-innerHeight-toastLift()); // 알림이 늘린 여백을 뺀 페이지 끝
 const toastHeight=()=>document.getElementById("buysView").getBoundingClientRect().height;
 const toastMark=()=>{toastSeen={y:scrollY,width:innerWidth,height:toastHeight()};};
 const toastOpened=()=>{if(toastView&&toastSeen.height!==toastHeight())toastEnd=toastHeld=false;};
@@ -206,11 +208,11 @@ function toastFollow(){
   if(toastHeld||toastTurn||toastVisible())toastRaise(toastTurn,toastHeld||toastEnd);else toastEnd=false;
 }
 function toastLower(){
-  const root=toastRoot(),bottom=()=>Math.max(0,root.scrollHeight-innerHeight-toastLift()),reset=()=>root.style.removeProperty("--toast-lift");
-  const by=toastLastBox()?scrollY-bottom():0;toastTurn=false;
+  const reset=()=>toastRoot().style.removeProperty("--toast-lift");
+  const by=toastLastBox()?scrollY-toastBottom():0;toastTurn=false;
   if(by<1){reset();return;} // 늘린 여백에 걸치지 않았으면 되돌려도 움직이지 않는다
   toastMove(k=>{
-    const y=bottom()+by*(1-k);if(toastLastBox()&&scrollY>y)scrollTo({top:y,behavior:"auto"}); // 그사이 사용자가 더 올렸으면 건드리지 않는다
+    const y=toastBottom()+by*(1-k);if(toastLastBox()&&scrollY>y)scrollTo({top:y,behavior:"auto"}); // 그사이 사용자가 더 올렸으면 건드리지 않는다
     if(k===1)reset();
   });
 }
@@ -248,7 +250,7 @@ if(typeof addEventListener==="function"&&toastRoot()){ // 화면 없이 계산�
     toastSizes=new ResizeObserver(()=>{
       toastFit();
       if(toastTurn)toastRaise(true,true);
-      else toastOpened();
+      else{toastOpened();if(!toastShown())toastEnd=!!toastLastBox()&&scrollY>=toastBottom()-1;}
       toastMark();
     });
     toastSizes.observe(document.getElementById("buysView"));
