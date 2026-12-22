@@ -68,6 +68,31 @@ test('어느 파일에서든 버전이 섞이면 일반 실행·--check 모두 �
   }
 });
 
+test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 실행·--check 모두 코드 1로 끝나고 파일을 보존한다', t => {
+  const root = fixture(t), contents = readFiles(root), current = versionOf(contents);
+  const fails = (name, text, ref) => {
+    fs.writeFileSync(path.join(root, name), text);
+    for (const args of [[], ['--check']]) {
+      const result = run(script, ['--root', root, ...args]);
+      assert.equal(result.status, 1, `${name} ${ref}: ${result.stdout}`);
+      assert.ok(result.stderr.includes(name) && result.stderr.includes(ref), `빠진 파일과 참조를 출력한다: ${result.stderr}`);
+      assert.deepEqual(readFiles(root), {...contents, [name]: text}, `${name}: 어느 파일도 바꾸지 않는다`);
+    }
+    fs.writeFileSync(path.join(root, name), contents[name]);
+  };
+  // 네 파일마다 처음·가운데·마지막 참조, 서비스 워커는 모든 참조
+  for (const name of files) {
+    const refs = [...contents[name].matchAll(/"((?:css|js)\/[^"?]+)\?v=\d+"/g)].map(match => match[1]);
+    assert.ok(refs.length >= 4, name);
+    for (const ref of name === 'push-sw.js' ? refs : [refs[0], refs[refs.length >> 1], refs.at(-1)])
+      fails(name, contents[name].replace(`"${ref}?v=${current}"`, `"${ref}"`), ref);
+  }
+  const ref = 'js/stock-names.js', from = `"${ref}?v=${current}"`;
+  for (const to of [`"${ref}?v="`, `"./${ref}?v=${current}"`, `"/${ref}"`, `'${ref}?v=${current}'`, `\`${ref}\``]) fails('push-sw.js', contents['push-sw.js'].replace(from, to), ref);
+  for (const to of [`'${ref}?v=${current}'`, `${ref}?v=${current}`, `"${ref}?v=${current}&mode=1"`]) fails('index.html', contents['index.html'].replace(from, to), ref);
+  fails('push-sw.js', contents['push-sw.js'] + '\nimportScripts(\n  "js/later.js"\n);\n', 'js/later.js');
+});
+
 test('Pretendard·외부 URL·대상 밖의 참조와 다른 숫자는 그대로 둔다', t => {
   const root = fixture(t), before = readFiles(root), current = versionOf(before);
   const next = String(BigInt(current) + 1n);
@@ -78,6 +103,7 @@ test('Pretendard·외부 URL·대상 밖의 참조와 다른 숫자는 그대로
 <img src="images/icon.svg?v=${current}">
 <div data-src="js/deferred.js?v=${current}" data-href="css/deferred.css?v=998" data-year="2026"></div>
 <a href="js/example.js?v=${current}&mode=1">2026</a>
+<!-- <script src="js/old.js"></script> -->
 `;
   const worker = `
 importScripts("https://cdn.example.test/js/vendor.js?v=${current}", "//cdn.example.test/js/vendor.js?v=999");

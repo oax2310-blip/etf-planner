@@ -2,7 +2,7 @@
 const pageLeave = (()=>{
   const handlers=[];
   let leaving=false,waiting=null,waitId=0,waitingDialog=null,stopDialogWatch=null;
-  let internalAssign=false,assignEpoch=0,localSaves=0;
+  let internalAssign=false,assignEpoch=0,localSaves=0,savedWaiters=[];
   const queueKey="etf-planner-sync-queue-v1",memoryQueue=new Map();
   const scopes=new Set(["planner","assets","scenarios"]);
   function queueId(scope,repo){
@@ -46,9 +46,12 @@ const pageLeave = (()=>{
     const settled=failed=>{
       if(failed&&closeRequest)closeRequest.failure="local";
       localSaves--;notifySyncState();
+      if(!localSaves)for(const done of savedWaiters.splice(0))done();
     };
     return Promise.resolve(result).then(value=>{settled(value===false);return value;},error=>{settled(true);throw error;});
   }
+  // 진행 중인 기기 저장이 모두 끝나면 이행한다(성공·실패는 구분하지 않음). 없으면 null.
+  const localSaved=()=>localSaves>0?new Promise(done=>savedWaiters.push(done)):null;
   function assign(url){
     const epoch=++assignEpoch;internalAssign=!localSaves&&!handlers.some(h=>h.unpersisted?.());
     try{location.assign(url);}
@@ -358,6 +361,6 @@ const pageLeave = (()=>{
   addEventListener("pageshow",event=>{if(event.persisted){closeRequest=null;waitId++;clearWaiting();assignEpoch++;internalAssign=false;clearGuard();expiredDialogs=new WeakSet();}});
   return {register:handler=>{handlers.push(handler);notifySyncState();},wait:runWaiting,
     markPending:(scope,repo)=>writePending(scope,repo,true),
-    clearPending:(scope,repo)=>writePending(scope,repo,false),hasPending,notifySyncState,trackLocalSave,allowDraftClose,
+    clearPending:(scope,repo)=>writePending(scope,repo,false),hasPending,notifySyncState,trackLocalSave,localSaved,allowDraftClose,
     blockLocalClose:(event,dialog,replay)=>localSaves>0&&blockClose(event,dialog,replay)};
 })();

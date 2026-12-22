@@ -475,10 +475,12 @@ function bindPurchaseAccountAction(button,action,{checkbox=false,...options}={})
 }
 // 버튼 하나의 동작을 실행하는 함수를 만든다. 클릭이 아닌 길게 누르기도 이 함수로 실행한다(gesture로 구분). 동작을 바로 부르면 고치던 칸에 초점이 남은 채
 // 창이 열리고, 창을 닫을 때 초점이 그 칸으로 돌아가 저장한 결과가 화면에 그려지지 않는다(redrawIdle).
-function purchaseAccountAction(button,action,{read=()=>undefined,row,saves=false,gesture}={}){
+// 고치던 바로 그 줄의 버튼은 수량을 저장하면 사라지거나(도달 상자의 [체결]) 표시가 달라진다(체크의 부분 체결). 그때는 새 렌더에서 같은 동작(does)을 하는 버튼으로 이어서 체결한다.
+// 체크 해제는 잇지 않는다. 완료 회차의 수량을 줄인 직후 해제했으면 고친 수량(부분 체결)을 지킨다.
+function purchaseAccountAction(button,action,{read=()=>undefined,row,saves=false,gesture,does}={}){
   const owner=purchaseSelection?.record,boundDoc=doc;
   const key=JSON.stringify([button.id||button.getAttribute?.("id"),button.getAttribute?.("class"),button.dataset,row,gesture]);
-  const entry={button,action};
+  const entry={button,action,does};
   if(purchaseActions.has(key))purchaseActions.set(key,null);else purchaseActions.set(key,entry);
   return ()=>{
     if(button.disabled)return;
@@ -495,7 +497,7 @@ function purchaseAccountAction(button,action,{read=()=>undefined,row,saves=false
           const live=pickPurchase()?.it;
           if(live!==owner&&(!owner?.id||!live||owner.id!==live.id||purchaseCardTicker(owner)!==purchaseCardTicker(live)||uniqueItem(owner.id)?.it!==live))return false;
           render();
-          const next=purchaseActions.get(key);
+          const next=purchaseActions.has(key)||!does||!value?purchaseActions.get(key):[...purchaseActions.values()].find(other=>other?.does===does);
           if(!next||next.button.disabled)return false;
           return trackPurchaseSave(viewAction(()=>next.action(value),saves));
         }
@@ -2228,7 +2230,7 @@ function renderPurchases(replay){
       if(!checked)return clearFill(id,current);
       if(current.plannedShares!==null)return fillShares(id,current,current.plannedShares);
       return render();
-    },{checkbox:true,read:()=>x.checked,row:r?.key,saves:true});
+    },{checkbox:true,read:()=>x.checked,row:r?.key,saves:true,does:r&&`fill:${r.key}`});
   });
   const quantityInputSelector="[data-purchase-shares], [data-purchase-buy-shares]";
   const execInputSelector="[data-purchase-exec]";
@@ -2399,8 +2401,8 @@ function renderPurchases(replay){
     const r=rowData.get(key!==undefined?`buy:${id}:${key}`:stage?`buy:${id}:${stage.id||`#${stageIndex}`}`:"");if(!r||r.done||r.plannedShares===null)return render();
     return fillShares(id,r,r.plannedShares);
   };
-  all("[data-purchase-act]").forEach(b=>bindPurchaseAccountAction(b,()=>actPurchaseRow?.(b.dataset.purchaseAct,b.dataset.key,b.dataset.stage),
-    {row:inputKey(b.dataset.purchaseAct,b,planOf(b.dataset.purchaseAct)),saves:true}));
+  all("[data-purchase-act]").forEach(b=>{const rowKey=inputKey(b.dataset.purchaseAct,b,planOf(b.dataset.purchaseAct));bindPurchaseAccountAction(b,()=>actPurchaseRow?.(b.dataset.purchaseAct,b.dataset.key,b.dataset.stage),
+    {read:()=>true,row:rowKey,saves:true,does:`fill:${rowKey}`});});
   // 체결가는 당시 실제 매수 종목(tradeTicker, 없으면 계획 종목) 1주·1 BTC의 회차 평균이며 통화는 tradeCurrency → 계획 통화다.
   // 표시는 execPrice → tradePrice → price. 입력 때만 양수를 execPrice에 저장하고 빈칸·기본값(tradePrice → price)은 delete한다.
   // 기준가·수량·배분용 금액·자산 보유는 재계산하지 않고 평균매수가만 allocLink.reprice로 맞춘다. 수량 정정은 기존 execPrice를 유지한다(fillShares의 old 복사).

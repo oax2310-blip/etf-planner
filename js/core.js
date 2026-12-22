@@ -15,6 +15,45 @@ const shown = v => Number.isFinite(Number(v)) ? String(Math.round(Number(v)*1e4)
 // 입력칸 공통 처리: 값이 바뀌면 set(입력값, 칸)을 부르고 저장한 뒤 redraw로 다시 그린다.
 // set이 false를 돌려주면(잘못된 값) 저장하지 않고 다시 그려 원래 값으로 되돌린다. redraw가 없으면 다시 그리지 않는다.
 const onEdit = (sel, set, redraw, persist=()=>save()) => $$(sel).forEach(el => el.onchange = () => { if (set(el.value, el) !== false) persist(); redraw?.(); });
+// 분할매도·재매수·달러선물에서 입력 칸을 고치던 중 누른 체크·버튼(분할매수는 purchases.js purchaseAccountAction). 칸에서 초점이 빠지면 저장하면서
+// 화면을 다시 그려 누른 버튼이 사라지고, 저장이 끝나기 전의 체결은 거부된다. 그래서 누르는 동안 초점을 두고, 클릭되면 고친 값을 저장한 뒤 새로 그린 같은 버튼을 누른다.
+// 값이 거부되거나 저장이 되돌려지면(새 화면의 칸이 입력한 값과 다름) 누르지 않는다. start.js가 한 번 연결한다.
+function bindEditTaps(roots){
+  const inputs="input:not([type=checkbox]):not([type=radio]),textarea,select";
+  const keyOf=el=>{const data=Object.entries(el.dataset).filter(([name])=>!name.endsWith("Partial"));return el.id||data.length?JSON.stringify([el.tagName,el.id,data]):null;}; // 부분 체결 표시(data-…-partial)는 저장하면 바뀐다
+  const twin=(root,el)=>{const key=keyOf(el),same=key?[...root.querySelectorAll(el.tagName)].filter(other=>keyOf(other)===key):[];return same.length===1?same[0]:null;};
+  const number=value=>Number(String(value).replace(/,/g,""));
+  const same=(a,b)=>a===b||number(a)===number(b);
+  const picked=()=>{const record=state.tab==="rebuy"?rebuyPick():state.tab==="plans"?selected():null;return {tab:state.tab,id:record?.id,ticker:record?.ticker};};
+  const samePick=(a,b)=>a.tab===b.tab&&a.ticker===b.ticker&&(!a.id||a.id===b.id); // 옛 기록은 저장하면서 id가 생길 수 있다
+  const find=event=>{
+    const target=event.target,root=roots.map($).find(el=>el?.contains(target)),input=document.activeElement;
+    if(!root||input===target||!root.contains(input)||!input.matches(inputs))return null;
+    const el=target.closest("button,input[type=checkbox]")||target.closest("label")?.querySelector("input[type=checkbox]");
+    return el&&!el.disabled&&twin(root,el)&&twin(root,input)?{root,input,el}:null;
+  };
+  let request=null;
+  for(const type of ["pointerdown","keydown"])document.addEventListener(type,event=>{
+    request=null; // 저장을 기다리는 동안 다른 곳을 누르면 앞서 누른 것은 버린다
+    if(type==="pointerdown"&&event.button===0&&find(event))event.preventDefault();
+  },true);
+  document.addEventListener("click",event=>{
+    const found=find(event);if(!found)return;
+    const {root,input,el}=found,typed=input.value,before=picked();
+    const want=el.type==="checkbox"?(event.target===el)===el.checked:null; // 체크 칸을 직접 누르면 이 시점에 이미 바뀌어 있고, 이름을 누르면 아직 그대로다
+    event.preventDefault();event.stopImmediatePropagation();
+    const current=request={};
+    const press=()=>{
+      if(request!==current)return;
+      const saving=pageLeave.localSaved();if(saving){saving.then(()=>setTimeout(press,0));return;} // 저장 뒤 화면을 다시 그린 다음에 이어 간다
+      request=null;
+      const field=twin(root,input),next=twin(root,el);
+      if(!samePick(before,picked())||document.querySelector("dialog[open]")||!field||!same(field.value,typed)||!next||next.disabled||next.checked===want)return;
+      next.click();
+    };
+    input.blur();setTimeout(press,0); // 취소한 클릭의 체크를 브라우저가 되돌린 다음에 누른다
+  },true);
+}
 const id = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
 const defaultFutures = () => ({targetPrice:1480,baselinePnl:0,positions:[],levels:MA_LINES.map(name=>({days:parseInt(name),unit:movingLineUnit(name),price:0,confirmed:false,contracts:0,tranches:[]})),note:""});
 const seeded = {plans:[],futures:defaultFutures(),actions:{},selectedPlan:null,tab:"plans"}; // actions는 옛 기록 호환용이며 새 기기는 {}만 둔다.

@@ -6056,6 +6056,42 @@ for(const [why,run] of [
   const next=view.button(k);next.onpointerdown({button:0,preventDefault(){}});await next.onclick();await flushedCompletion();
   assert.equal(view.done(k),true);assert.equal(k.calls.length,1);
 });
+// 고치던 바로 그 줄의 [체결]·체크는 잔량까지 체결한다(위 '미체결 회차에 수량을 입력한 직후'와 같은 규칙). 수량을 저장하면 줄이 부분 체결로 바뀌어 [체결]이 사라지고 체크의 표시도 달라진다.
+for(const mode of ['직접 입력','이동평균선'])for(const how of ['체결','체크'])for(const [prior,qty] of how==='체결'?[[0,2],[0,'전량']]:[[0,2],[2,3],[0,'전량']])for(const locked of [true,false])test(`${mode} 회차의 수량을 고치던 중(${prior} → ${qty}) 같은 줄의 ${how==='체결'?'[체결]을':'체크를'} 누르면 수량을 저장한 뒤 잔량까지 한 번만 체결한다${locked?'':'(저장이 바로 끝남)'}`,async()=>{
+  const line=mode==='이동평균선',writes=[]; // 부분 체결 줄에는 [체결] 버튼이 없다
+  const r=asyncCompletionSetup({...(locked?{}:{locks:undefined}),...(line?{manual:false,currency:'KRW',price:10000}:{}),snapshotWrites(key,value){if(key===completionAssetKey)writes.push(JSON.parse(value));},seed(doc,it){
+    it.shares=1;it.averagePrice=100;if(!line)it.buyPlan.stages=[{id:'first',price:140,shares:4},{id:'second',price:130,shares:1}];
+  }});
+  r.initialize();const shares=line?'[data-purchase-buy-shares]':'[data-purchase-shares]',done=line?'[data-purchase-buy]':'[data-purchase-done]';
+  const planned=Number(r.input(shares).attrs.max);assert.ok(planned>=4,`계획 ${planned}`);
+  let saved;const edit=value=>{const field=r.input(shares);field.focus();field.value=String(value);field.blur=()=>{r.ctx.document.activeElement=r.ctx.document.body;saved=field.onchange();};return field;};
+  if(prior){edit(prior).blur();await saved;await flushedCompletion();}
+  edit(qty==='전량'?planned:qty);
+  const button=how==='체결'?r.input('[data-purchase-act]'):r.input(done);assert.ok(button);writes.length=0;
+  button.onpointerdown({button:0,preventDefault(){}});if(how==='체크')button.checked=true;
+  const action=how==='체크'?button.onchange():button.onclick();await saved;await action;await flushedCompletion();
+  const a=JSON.parse(r.storage.get(completionAssetKey)).allocation;assert.equal(a.groups[0].items[0].shares,1+planned);
+  assert.deepEqual(Object.values(a.trades).map(x=>x.qty),[planned],'원장은 한 건, 계획 수량 한 번');assert.equal(r.input(done).checked,true);
+  assert.deepEqual(writes.map(doc=>doc.allocation.groups[0].items[0].shares),qty==='전량'?[1+planned]:[1+qty,1+planned],'수량 저장 뒤 잔량');assert.deepEqual(r.alerts,[]);
+});
+test('수량 저장이 실패하거나 거부되거나 취소되면 같은 줄의 [체결]·체크도 실행하지 않는다',async()=>{
+  for(const how of ['체결','체크'])for(const why of ['실패','초과','다른 곳','다른 탭']){
+    let fail=false;const r=asyncCompletionSetup({snapshotWrites(key){if(fail&&key===completionAssetKey)throw Error('synthetic write failure');}});r.initialize();fail=why==='실패';
+    const first=focusCompletion(r,0,why==='초과'?3:1),button=how==='체결'?r.input('[data-purchase-act]'):r.input('[data-purchase-done]'),start=1;
+    const action=tapCompletionAction(button,how==='체크');if(why==='다른 곳')r.dispatch('pointerdown');if(why==='다른 탭')r.ctx.state.tab='sell';
+    await first.saved();await action;await flushedCompletion();
+    const kept=['다른 곳','다른 탭'].includes(why);assert.equal(JSON.parse(r.storage.get(completionAssetKey))?.allocation.groups[0].items[0].shares??start,kept?2:start,`${how} ${why}`);
+  }
+});
+for(const locked of [true,false])test(`완료 회차의 수량을 줄이던 중 같은 줄의 체크를 해제하면 고친 수량을 부분 체결로 지킨다${locked?'':'(저장이 바로 끝남)'}`,async()=>{
+  const r=asyncCompletionSetup(locked?{}:{locks:undefined});r.initialize();
+  const all=focusCompletion(r,0,2);all.field.blur();await all.saved();await flushedCompletion();const saved=()=>JSON.parse(r.storage.get(completionAssetKey)).allocation;assert.equal(saved().groups[0].items[0].shares,3);
+  const edit=focusCompletion(r,0,1),box=r.input('[data-purchase-done]');assert.equal(box.checked,true);box.onpointerdown({button:0,preventDefault(){}});box.checked=false;
+  const action=box.onchange();await edit.saved();await action;await flushedCompletion();
+  assert.equal(saved().groups[0].items[0].shares,2);assert.equal(saved().trades['buy:a:first'].qty,1);assert.equal(saved().groups[0].items[0].buyPlan.stages[0].partial,true);
+  const off=r.input('[data-purchase-done]');off.checked=true;await off.onchange();await flushedCompletion();const clear=r.input('[data-purchase-done]');clear.checked=false;await clear.onchange();await flushedCompletion();
+  assert.equal(saved().groups[0].items[0].shares,1,'완료 회차의 해제는 그대로 전체 취소');assert.equal(saved().trades?.['buy:a:first'],undefined);
+});
 // 카드 길게 누르기: 500ms 타이머나 contextmenu로 이름 창을 연다. 이름 창을 닫으면 브라우저가 열 때의 초점으로 되돌리므로, 창은 고치던 칸이 확정되고 새로 그린 뒤에 열려야 한다.
 function holdSetup(fresh,extra={}){
   const k=viewActionSetup({...extra,seed(doc,it){
