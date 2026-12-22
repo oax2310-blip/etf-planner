@@ -149,3 +149,19 @@ test('확대·축소·끌기는 받은 봉 경계와 최소·최대 봉 수에�
   assert.deepEqual(plain(chart.zoomRange(2,{start:0,count:2},10,.5,.5)),{start:0,count:2});
   assert.deepEqual(plain(chart.zoomRange(300,{start:40,count:80},2,.25,.75)),{start:30,count:40},'두 손가락 중심의 봉을 유지한다');
 });
+
+test('차트를 끌다 다른 탭에서 떼어 떼는 신호가 오지 않아도 버튼 없이 움직이면 끌기를 끝낸다',()=>{
+  const view=fs.readFileSync(path.join(__dirname,'../js/price-chart-view.js'),'utf8');
+  const from=view.indexOf('  function bindPlot('),bind=view.slice(from,view.indexOf('\n  }\n',from)+5);
+  const captured=new Set(),counts={start:0,finish:0};let range={start:215,count:85};
+  const plot={addEventListener(){},getBoundingClientRect:()=>({left:0,width:300}),
+    setPointerCapture:id=>captured.add(id),hasPointerCapture:id=>captured.has(id),releasePointerCapture:id=>captured.delete(id)};
+  vm.runInNewContext(`(({fitRange,zoomRange})=>{${bind};return bindPlot;})`)(chart)(plot,()=>range,run=>{range=plain(run(300));},()=>{counts.start++;return()=>counts.finish++;});
+  const at=(clientX,buttons)=>({pointerType:'mouse',pointerId:1,button:0,buttons,clientX,clientY:10,preventDefault(){}});
+  plot.onpointerdown(at(100,1));plot.onpointermove(at(160,1));
+  assert.deepEqual([range.start,counts],[198,{start:1,finish:0}],'누르고 있으면 끌린다');
+  plot.onpointermove(at(120,0));
+  assert.deepEqual([range.start,counts,captured.size],[198,{start:1,finish:1},0],'미룬 다시 그리기를 풀고 캡처도 놓는다');
+  plot.onpointermove(at(20,0));plot.onpointermove(at(20,1));
+  assert.deepEqual([range.start,counts.start],[198,1],'새로 누르기 전에는 따라 움직이지 않는다');
+});

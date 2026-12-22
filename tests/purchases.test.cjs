@@ -2069,6 +2069,7 @@ test('공백 계좌명은 안내 후 이름 칸에 포커스를 두고 저장하
 function accountPointerEvents(r){
   const events=new Map(),timers=[],add=r.ctx.document.addEventListener;
   r.ctx.document.addEventListener=(type,fn)=>{add(type,fn);const list=events.get(type)||[];list.push(fn);events.set(type,list);};
+  r.ctx.addEventListener=(type,fn)=>{if(type==='blur')events.set(type,[...events.get(type)||[],fn]);}; // 창의 포커스 상실
   r.ctx.setTimeout=fn=>{timers.push(fn);return timers.length;};r.initialize();
   return {fire:type=>(events.get(type)||[]).forEach(fn=>fn()),flush:()=>{while(timers.length)timers.shift()();}};
 }
@@ -2103,7 +2104,7 @@ for(const accept of [false,true])test(`목표 비중 입력 직후 삭제 버튼
   r.change('[data-purchase-target]',30);assert.match(r.html(),/data-purchase-target="a" value="30"/,'확인창이 닫히면 평소처럼 다시 그림');
 });
 
-for(const event of ['pointerup','pointercancel'])test(`계좌 버튼의 ${event} 뒤 클릭이 없어도 미룬 비중 표시를 복구하고 다음 입력을 그린다`,()=>{
+for(const event of ['pointerup','pointercancel','blur'])test(`계좌 버튼의 ${event} 뒤 클릭이 없어도 미룬 비중 표시를 복구하고 다음 입력을 그린다`,()=>{
   const r=setup(),events=accountPointerEvents(r),button=r.element('purchaseAccountAdd'),before=r.html();
   assert.equal(typeof button.onpointerdown,'function');button.onpointerdown({button:0});r.change('[data-purchase-target]',25);assert.equal(r.html(),before);
   events.fire(event);events.flush();assert.match(r.html(),/data-purchase-target="a" value="25"/);assert.ok(!r.element('purchaseAccountDialog').open);

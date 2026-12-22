@@ -613,12 +613,11 @@
    마지막 상자·안내 글 아래에는 이미 14px 간격이 있어, 안전 영역에서 그만큼을 뺀 값을 하한으로 두면 내용이 홈 막대에 걸리지 않는다. 다른 탭과 :has 미지원 브라우저는 app.css의 80px 그대로다.
    평단알림 스위치는 누르는 영역 44px을 그대로 두고, 알림 스위치(26px)와의 높이 차이 절반(9px)씩 위아래로 겹쳐 제목 줄 높이를 같게 한다.
    결과 알림(js/alloc-link.js toast)이 떠 있는 동안만 알림 높이(--toast-lift)를 아래 여백에 더해, 페이지 끝의 마지막 회차·안내 글이 알림 위로 올라오게 한다.
-   알림 폭은 글자만큼(max-content, 최대 폭은 app.css) 써서 줄 수를 줄인다. 내용이 오르내리는 짧은 동안(toast-hold)은 다른 회차가 눌리지 않게 계획 영역의 누르기를 받지 않는다. */
+   알림 폭은 글자만큼(max-content, 최대 폭은 app.css) 써서 줄 수를 줄인다. 내용이 오르내리는 동안의 누르기는 alloc-link.js가 버린다. */
 :root:has(#buysView:not(.hidden)) main{padding-bottom:calc(max(8px,env(safe-area-inset-bottom,0px) - 14px) + var(--toast-lift,0px))}
 :where(#buysView) .bp>.section-heading>.purchase-avg-drop-switch{margin-block:-9px}
 :root:has(#buysView:not(.hidden)) .link-toast{width:max-content}
 :root.toast-down:has(#buysView:not(.hidden)) main{transition:padding-bottom .2s}
-:root.toast-hold #purchaseMain{pointer-events:none}
 /* 분할매수 탭 아래 여백·제목 줄 높이: 끝 */
 /* 분할매수 탭 배경 흐름: 시작 */
 /* 분할매수 탭이 열린 동안만 페이지 배경을 위 20% 아래로 조금 어둡게 한다. 끝색은 체크 상자 바닥색(--bp-flow-end)과 같다. :has 미지원 브라우저는 기존 배경 그대로 */

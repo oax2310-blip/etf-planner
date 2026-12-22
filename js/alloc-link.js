@@ -147,25 +147,20 @@ function holdingProfitLine(it,fx){
   return `<small class="sale-holding-profit">${average} · ${result}</small>`;
 }
 // ---------- 알림 줄 ----------
-let toastEl=null,toastTimer=0,toastHoldTimer=0,toastMovedAt=0,toastPressed=false,toastSeen=null,toastTurn=false;
+let toastEl=null,toastTimer=0,toastHoldUntil=0,toastPress=null,toastGoal=null,toastSeen=null,toastTurn=false;
 // 분할매수 탭은 아래 여백이 좁아 페이지 끝의 마지막 회차·안내 글이 알림 자리에 온다. 떠 있는 동안만 알림 높이를 아래 여백에 더하고(--toast-lift, css/purchases.css),
 // 페이지 끝을 보고 있을 때만 그만큼 올렸다가 사라질 때 되돌린다. 알림이 이어지면 올린 채로 두어 다시 움직이지 않는다.
 const TOAST_GAP=4,TOAST_PAD=15; // 상자와 알림 사이 간격, 상자 안쪽 아래 여백(여기까지는 화면 밖이어도 마지막 줄이 다 보인다)
-const TOAST_HOLD_MS=450,TOAST_SETTLE_MS=250,TOAST_CLICK_MS=100; // 움직이기 시작한 뒤 누르기를 막는 최소 시간, 마지막 움직임 뒤 더 막는 시간, 손가락을 뗀 뒤 클릭이 지나갈 시간
+const TOAST_HOLD_MS=450,TOAST_SETTLE_MS=250; // 움직이기 시작한 뒤 어긋난 것으로 보는 최소 시간, 마지막 움직임 뒤 더 보는 시간
 // 분할매수 화면이 없는 페이지(자산)에서는 알림만 띄운다.
 const toastRoot=()=>document.getElementById?.("buysView")&&document.documentElement||null;
 const toastShown=()=>!!toastEl?.classList.contains("show");
 const toastLastBox=()=>{const box=document.getElementById("purchaseMain")?.lastElementChild;return box?.getClientRects().length?box:null;};
 const toastLift=()=>parseFloat(toastRoot().style.getPropertyValue("--toast-lift"))||0;
-// 움직이기 전에 겨눈 누르기가 다른 회차에 닿지 않게 막는다. 알림이 아니라 움직임에 딸린 보호라서, 실제로 움직일 때만 시작·연장하고 새 알림이나 사라짐이 앞당겨 풀지 않는다.
-// 대고 있던 손가락을 뗄 때 그 자리의 회차가 눌리므로, 누르고 있는 동안에도 풀지 않는다.
-function toastHold(ms=TOAST_HOLD_MS){
-  toastRoot().classList.add("toast-hold");clearTimeout(toastHoldTimer);
-  toastHoldTimer=setTimeout(()=>{
-    const left=toastMovedAt+TOAST_SETTLE_MS-performance.now();
-    if(toastPressed||left>0)toastHold(Math.max(left,50));else toastRoot().classList.remove("toast-hold","toast-down");
-  },ms);
-}
+// 움직이기 전에 겨눈 누르기가 다른 회차에 닿지 않게 그 클릭을 버린다. 알림이 아니라 실제 움직임에 딸린 보호라서 움직일 때만 시작·연장한다.
+// 화면을 막아 두지 않고 누르기마다(toastPress) 판정한다: 움직이기 전에 시작했거나 toastHoldUntil 전에 시작했으면 어긋난 누르기(stale)다.
+// 떼는 신호(pointerup)는 다른 탭·창에서 떼면 오지 않으므로 쓰지 않는다. 다음 누르기는 새로 판정하므로 앞 누르기나 알림의 상태가 남지 않는다.
+function toastMove(){toastHoldUntil=performance.now()+TOAST_HOLD_MS;if(toastPress)toastPress.stale=true;}
 // 마지막 줄이 보이는지(end)를 다시 그리기·화면 회전 전에 적어 둔다. 바뀐 뒤에 재면 줄이 늘거나 폭이 바뀐 만큼 밀려 끝을 보던 것을 알 수 없다.
 function toastSee(end=(toastLastBox()?.getBoundingClientRect().bottom??Infinity)<=innerHeight+TOAST_PAD){toastSeen={end,y:scrollY,width:innerWidth};}
 // 뒤 알림이 더 짧아도 떠 있는 동안에는 줄이지 않는다(내용이 다시 내려오지 않게).
@@ -175,7 +170,7 @@ function toastRaise(behavior){
   const box=toastLastBox();if(!box||!toastShown())return;
   const by=box.getBoundingClientRect().bottom+TOAST_GAP-(innerHeight-(parseFloat(getComputedStyle(toastEl).bottom)||0)-toastEl.offsetHeight);
   toastSee(true);if(by<1)return;
-  toastHold();scrollTo({top:scrollY+by,behavior});
+  toastMove();toastGoal=scrollY+by;scrollTo({top:toastGoal,behavior});
 }
 function toastFollow(){
   const before=toastSeen,box=toastLastBox();if(!box||!toastShown())return;
@@ -185,15 +180,27 @@ function toastFollow(){
   if(toastSeen.end||grown)toastRaise(matchMedia("(prefers-reduced-motion:reduce)").matches?"auto":"smooth");
 }
 function toastLower(){
-  const root=toastRoot();toastTurn=false;
-  if(toastLastBox()&&scrollY>0&&root.scrollHeight-innerHeight-scrollY<toastLift()){root.classList.add("toast-down");toastHold();}
+  const root=toastRoot();toastTurn=false;toastGoal=null;
+  if(toastLastBox()&&scrollY>0&&root.scrollHeight-innerHeight-scrollY<toastLift()){
+    toastMove();root.classList.add("toast-down");setTimeout(()=>root.classList.remove("toast-down"),TOAST_SETTLE_MS); // 내려오는 0.2초 동안만 쓰는 전환
+  }
   root.style.removeProperty("--toast-lift");
 }
 if(typeof addEventListener==="function"&&toastRoot()){ // 화면 없이 계산만 불러오는 곳(테스트)에서는 붙이지 않는다
   const on=(types,run)=>types.forEach(type=>addEventListener(type,run,{capture:true,passive:true}));
-  on(["pointerdown","keydown","wheel"],event=>{toastSee();toastTurn=false;if(event.type==="pointerdown")toastPressed=true;});
-  on(["pointerup","pointercancel"],()=>{toastPressed=false;toastMovedAt=Math.max(toastMovedAt,performance.now()+TOAST_CLICK_MS-TOAST_SETTLE_MS);});
-  addEventListener("scroll",()=>{toastMovedAt=performance.now();if(toastShown()&&toastSeen?.width===innerWidth)toastSee();},{passive:true});
+  on(["pointerdown","keydown","wheel"],event=>{toastSee();toastTurn=false;toastGoal=null;if(event.type==="pointerdown")toastPress={stale:event.timeStamp<toastHoldUntil};}); // 화면이 바빠 늦게 전해져도 누른 때로 판정
+  // 터치는 뗄 때 mousedown(입력 칸 초점)과 click이 뗀 자리로 온다. 키보드·보조 기기의 클릭(detail 0)은 자리를 겨눈 것이 아니라 그대로 둔다.
+  for(const type of ["mousedown","click"])addEventListener(type,event=>{
+    if(!event.detail)return;
+    const press=toastPress;if(type==="click")toastPress=null;
+    if(press?.stale&&event.target.closest?.("#purchaseMain")){event.preventDefault();event.stopImmediatePropagation();}
+  },true);
+  addEventListener("scroll",()=>{
+    const now=performance.now();if(now<toastHoldUntil)toastHoldUntil=Math.max(toastHoldUntil,now+TOAST_SETTLE_MS);
+    if(toastShown()&&toastSeen?.width===innerWidth)toastSee();
+  },{passive:true});
+  // 숨은 탭에서는 스크롤이 멈췄다가 돌아온 순간 이어지는데 그때는 toastHoldUntil이 지나 있다. 떠날 때 남은 만큼을 바로 끝내 돌아온 뒤에는 움직이지 않게 한다.
+  document.addEventListener("visibilitychange",()=>{if(document.hidden&&toastGoal!==null)scrollTo({top:toastGoal,behavior:"auto"});});
   // 화면 회전: 끝까지 내려 보고 있었을 때만 새 폭의 끝에 다시 맞춘다. 한 화면에 다 들어와 내리지 않았던 경우(올린 만큼만 내려감)와 중간·맨 위는 그대로 둔다.
   // 맞추기는 아래 ResizeObserver가 한다. 그래프는 조금 뒤 새 폭으로 다시 그려지므로(purchases.js) 화면을 건드리기 전까지는 높이가 바뀔 때마다 맞춘다(toastTurn).
   addEventListener("resize",()=>{

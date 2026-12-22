@@ -179,7 +179,12 @@ const purchaseChartView = (()=>{
     plot.addEventListener("touchend",e=>begin(points(e)));
     plot.addEventListener("touchcancel",end);
     plot.onpointerdown=e=>{if(e.pointerType==="mouse"&&e.button===0){e.preventDefault();plot.setPointerCapture(e.pointerId);begin([e]);}};
-    plot.onpointermove=e=>{if(e.pointerType==="mouse")move([e],e);};
+    plot.onpointermove=e=>{
+      if(e.pointerType!=="mouse")return;
+      if(e.buttons!==0){move([e],e);return;}
+      // 다른 탭·창에서 떼면 떼는 신호가 오지 않는다. 버튼 없이 움직이면 끌기를 끝내고, 캡처도 놓아 다음 누르기가 차트로 가지 않게 한다.
+      end();if(plot.hasPointerCapture(e.pointerId))plot.releasePointerCapture(e.pointerId);
+    };
     plot.onlostpointercapture=e=>{if(e.pointerType==="mouse")end();};
     return end;
   }
