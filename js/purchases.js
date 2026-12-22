@@ -1646,6 +1646,43 @@ function purchaseCurveCard({id,rows,lines,focus,complete,rowPt,cur,now,avg,past,
   </div>`;
   return `<section class="card bp-chart" aria-label="회차 기준가 곡선"><button class="bp-chart-reset" type="button" data-curve-reset="${escA(id)}" aria-label="현재가 보기"></button>${lines?"":'<h2 class="bp-chart-title">회차 기준가</h2>'}<div class="bp-plot">${tip}${areaFill}<svg class="bp-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${n}개 지점의 기준가 곡선${avgD?`과 보유 포함 평단`:""}"><defs><linearGradient id="bpStroke" gradientUnits="userSpaceOnUse" x1="${L}" x2="${W-R}" y1="0" y2="0">${stroke}</linearGradient><clipPath id="bpAreaClip" clipPathUnits="objectBoundingBox"><path transform="scale(${1/W} ${1/H})" d="${area}"/></clipPath></defs>${avgD?`<path d="${avgD}" class="bp-avg"/>`:""}<path d="${mainD}" class="bp-line" stroke="url(#bpStroke)"/>${marks}</svg></div><div class="bp-xaxis">${ticks}</div>${avgCaption}${fallback}</section>`;
 }
+// 상자 색 흐름(css/purchases.css "분할매수 제목 줄·상자 색 흐름"·"분할매수 체크 한 상자"). 요약 위 불빛 구간(hold, 짧은 요약은 60%) 아래부터
+// 체크 상자 60% 지점까지를 1로 보고, 상자 경계(f1·f2)와 곡선 면 위·아래(a0·a1)의 위치를 실제 높이 비율로 구한다. 상자 사이 여백은 넣지 않는다.
+// areaTop·areaBottom은 곡선 상자 안의 위치 비율(0~1). 잴 수 없는 높이(숨은 탭의 0 등)는 null이며 화면 값을 바꾸지 않는다.
+function purchaseFlowStops({sum,mid=0,table,areaTop=null,areaBottom=null,hold=94}){
+  if(!(sum>0&&table>0&&mid>=0))return null;
+  const round=v=>Math.round(v*1e4)/1e4,keep=Math.min(hold,sum*.6),span=sum-keep+mid+table*.6;
+  const f1=(sum-keep)/span,f2=(sum-keep+mid)/span;
+  const at=(y,edge)=>mid>0&&Number.isFinite(y)?f1+(f2-f1)*Math.min(1,Math.max(0,y)):edge;
+  return {hold:round(keep/sum*100),f1:round(f1),f2:round(f2),a0:round(at(areaTop,f1)),a1:round(at(areaBottom,f2))};
+}
+let purchaseFlowObserver=null;
+function purchaseFlowBoxes(){
+  const bp=el("buysView")?.querySelector?.(".bp"),boxes=[...(bp?.children??[])],find=sel=>boxes.find(x=>x.matches?.(sel))??null;
+  const sum=find(".card.bp-sum"),mid=find(".card.bp-chart,.card.purchase-price-chart"),table=find("#purchaseTable");
+  return sum&&table?{bp,sum,mid,table,area:mid?.querySelector?.(".bp-area")??null}:null;
+}
+function syncPurchaseFlow(){
+  const boxes=purchaseFlowBoxes();if(!boxes)return;
+  const rect=x=>x.getBoundingClientRect(),mid=boxes.mid?rect(boxes.mid):null,area=mid?.height>0&&boxes.area?rect(boxes.area):null;
+  const inMid=y=>area?(y-mid.top)/mid.height:null;
+  const stops=purchaseFlowStops({sum:rect(boxes.sum).height,mid:mid?.height??0,table:rect(boxes.table).height,areaTop:inMid(area?.top),areaBottom:inMid(area?.bottom)});
+  if(!stops)return;
+  const style=boxes.bp.style;
+  for(const [key,value] of Object.entries({...stops,hold:`${stops.hold}%`})){
+    const name=`--bp-flow-${key}`;
+    if(style.getPropertyValue(name)!==String(value))style.setProperty(name,String(value));
+  }
+}
+// 그릴 때마다 새 상자를 다시 관찰한다. 펼치기·글꼴 로드·폭 변경·탭 표시로 높이가 바뀌면 비율을 다시 잰다.
+function watchPurchaseFlow(){
+  syncPurchaseFlow();
+  if(typeof ResizeObserver!=="function")return;
+  purchaseFlowObserver??=new ResizeObserver(()=>syncPurchaseFlow());
+  purchaseFlowObserver.disconnect();
+  const boxes=purchaseFlowBoxes();
+  if(boxes)for(const box of [boxes.sum,boxes.mid,boxes.table,boxes.area])if(box)purchaseFlowObserver.observe(box);
+}
 // 행 계산은 화면과 잠금 대기 뒤 실행할 확정 입력이 같이 쓴다. 이 함수는 DOM을 건드리지 않는다.
 function purchaseRowsFor(it,s,selection,trade,cur){
   const plan=it.buyPlan,lines=plan.lines,target=targetsOf(it,plan,s)[0];
@@ -1921,6 +1958,7 @@ function renderPurchases(replay){
   if(chartOptions){const host=view.querySelector("[data-purchase-price-chart]");if(host)unmountPriceChart=purchaseChartView.mount(host,chartOptions,bindPurchaseAccountAction,startPurchaseChartInteraction);}
   const plotNow=view.querySelector?.(".bp-plot")?.clientWidth; // 곡선 그래프 실제 폭이 그린 폭과 다르면(첫 렌더·화면 폭 변경) 그 폭으로 한 번 다시 그린다
   if(plotNow>0&&Math.abs(plotNow-purchasePlotW)>1&&!purchasePlotFixing){purchasePlotW=plotNow;purchasePlotFixing=true;try{return renderPurchases();}finally{purchasePlotFixing=false;}}
+  watchPurchaseFlow();
   if(selected&&purchaseSelection?.confirmed&&typeof visitAlertCard==="function")visitAlertCard("buy",selected.it.ticker);
   updateStatus();if(typeof keepPlanListView==="function")keepPlanListView(el("purchaseList"),activeId); // 새로 만든 목록도 보던 위치 유지(core.js)
   el("addPurchase").onclick=()=>{if(items.length)openPurchase(null);else location.href="assets.html#alloc";};
