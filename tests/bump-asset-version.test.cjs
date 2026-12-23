@@ -69,6 +69,41 @@ test('어느 파일에서든 버전이 섞이면 일반 실행·--check 모두 �
   }
 });
 
+test('닫는 태그가 없으면 여는 줄만, 모양이 틀리면 어긋난 줄까지 알리고 네 파일을 보존한다', t => {
+  const root = fixture(t), contents = readFiles(root);
+  for (const end of ['\n', '\r\n', '\r']) {
+    const fails = (name, html, shown) => {
+      const input = html.replace(/\r\n?|\n/g, end);
+      fs.writeFileSync(path.join(root, name), input);
+      for (const args of [[], ['--check']]) {
+        const result = run(script, ['--root', root, ...args]);
+        assert.equal(result.status, 1, result.stderr);
+        assert.equal(result.stderr, `${name}: ?v=숫자가 없거나 정해진 형식이 아닌 참조가 있습니다(허용 형식은 이 스크립트의 머리 주석):\n${shown}\n`);
+        assert.deepEqual(readFiles(root), {...contents, [name]: input});
+      }
+      fs.writeFileSync(path.join(root, name), contents[name]);
+    };
+    for (const [name, tag] of [['valuation.html', 'title'], ['index.html', 'textarea']]) {
+      const html = contents[name].replace(`</${tag}>`, '');
+      const rows = html.split(/\r\n?|\n/), i = rows.findIndex(row => row.includes(`<${tag}`));
+      fails(name, html, `${i + 1}행 ${rows[i].slice(rows[i].indexOf(`<${tag}`))} (닫는 태그가 없습니다)`);
+    }
+    const index = contents['index.html'], line = index.split(/\r\n?|\n/).findIndex(row => row.includes('</body>')) + 1;
+    for (const tag of ['template', 'svg', 'select'])
+      fails('index.html', index.replace('</body>', `<${tag}>\n</body>`), `${line}행 <${tag}> (닫지 않은 ${tag}이 있습니다)`);
+    for (const [html, shown] of [
+      ['<template>\n<template id="inner">\n<p>글</p>', '2행 <template id="inner"> (닫지 않은 template이 있습니다)'],
+      ['<template>\n<template id="inner">\n</template>', '1행 <template> (닫지 않은 template이 있습니다)'],
+      ['<template>\n<svg>\n<path/>', '2행 <svg> (닫지 않은 svg이 있습니다)'],
+      ['<div>\n<select>\n<option>값', '2행 <select> (닫지 않은 select이 있습니다)'],
+      ['<svg>\n<div>내용</div>\n</svg>', '2행 <div>내용</div> (svg 안에 둘 수 없는 요소입니다)'],
+      ['<noscript>\n<p>글</p>', '1행 <noscript> (닫는 태그가 없습니다)'],
+      ['<title>제목\n</title x = "1">\n<p>다음 문단</p>', '1행 <title>제목\n2행 </title x = "1"> (닫는 태그가 허용한 모양이 아닙니다)'],
+      ['<title>제목\n</title\n  x = "1">\n<p>다음 문단</p>', '1행 <title>제목\n2행 </title\n3행 x = "1"> (닫는 태그가 허용한 모양이 아닙니다)'],
+    ]) fails('index.html', html + '\n', shown);
+  }
+});
+
 test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 실행·--check 모두 코드 1로 끝나고 파일을 보존한다', t => {
   const root = fixture(t), contents = readFiles(root), current = versionOf(contents);
   const fails = (name, text, ref) => {
@@ -182,8 +217,6 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
       [['<base  href="js/">  <i></i>  '], ['4행 <base href="js/"> <i></i> (쓸 수 없는 요소입니다)']],
       [[`<script src="js/theme.js?v=${current}"`, `src="js/core.js?v=${current}"></script>`], [`4행 <script src="js/theme.js?v=${current}"`, `5행 src="js/core.js?v=${current}"></script> (src가 하나만 있어야 합니다)`]],
       [[`<script src="js/theme.js?v=${current}">`, '1 < 2', '</script>'], [`4행 <script src="js/theme.js?v=${current}">`, '5행 1 < 2 (안에 < 를 쓸 수 없습니다)']],
-      [['<title>제목', '</title x = "1">'], ['4행 <title>제목', '5행 </title x = "1"> (닫는 태그가 허용한 모양이 아닙니다)']],
-      [['<title>제목', '</title', '  x = "1">'], ['4행 <title>제목', '5행 </title', '6행 x = "1"> (닫는 태그가 허용한 모양이 아닙니다)']],
       [['<template', '  shadowrootmode="open">'], ['4행 <template', '5행 shadowrootmode="open"> (바로 화면에 붙는 template입니다)']],
       [['<script src="js/later.js', '?v=1"></script>'], ['4행 src="js/later.js', '5행 ?v=1"']],
       [['<script src="js/later.js"></script><script src="js/last.js"></script>'], ['4행 src="js/later.js"', '4행 src="js/last.js"']]])
