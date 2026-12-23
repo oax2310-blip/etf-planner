@@ -126,9 +126,20 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
     fails('push-sw.js', contents['push-sw.js'] + `\n${code} importScripts("js/later.js"); /* 끝 */\n`, 'js/later.js'); // 정규식·문자열 속의 글자는 주석이 아니다
   // 나눗셈·정규식·문자열·줄 구분자가 섞여도 실제 호출이면 검사한다.
   for (const code of ['const size = 6 / 2; const path = "dir/a//"; importScripts("js/later.js");', 'const n = 6 / 2; const rx = /[/*]/; importScripts("js/later.js"); /* end */', '// note\u2028importScripts("js/later.js");', '// note\u2029importScripts("js/later.js");', '// note\rimportScripts("js/later.js");',
-    'const t = `${importScripts("js/later.js")}`;', 'const f = () => { if (0) importScripts("js/later.js"); };', 'let i = 1; i++ / 2; "//"; importScripts("js/later.js");', 'importScripts /* */ ("js/later.js");', 'const load = importScripts; load("js/later.js");', 'import\\u0053cripts("js/later.js");', 'eval(\'importScripts("js/later.js")\');', 'Function(\'importScripts("js/later.js")\')();'])
+    'const t = `${importScripts("js/later.js")}`;', 'const f = () => { if (0) importScripts("js/later.js"); };', 'let i = 1; i++ / 2; "//"; importScripts("js/later.js");', 'importScripts /* */ ("js/later.js");', 'const load = importScripts; load("js/later.js");', 'import\\u0053cripts("js/later.js");', 'eval(\'importScripts("js/later.js")\');', 'Function(\'importScripts("js/later.js")\')();', 'if (self.never === 1) eval(\'importScripts("js/later.js")\');', 'if (self.never === 1) new Function(\'importScripts("js/later.js")\')();'])
     fails('push-sw.js', contents['push-sw.js'] + `\n${code}\n`, 'js/later.js');
   fails('push-sw.js', contents['push-sw.js'] + '\nconst broken = ;\n', 'JS 문법 오류');
+  // 이름을 이스케이프·줄 이음으로 적은 호출은 실행되지 않는 분기에 있어도 막는다.
+  for (const name of ['import\\u0053cripts', 'import\\x53cripts', 'import\\u{0053}cripts', 'i\\x6Dport\\123cripts', 'import\\Scripts', 'import\\\nScripts'])
+    for (const code of [`self["${name}"]("js/later.js");`, `self["${name}"]("${ref}?v=${current}");`, `if (self.never === 1) self['${name}']("js/later.js");`])
+      fails('push-sw.js', contents['push-sw.js'].replace(from, '"js/alert-target.js?v=' + current + '"') + `\n${code}\n`, name.split('\n')[0].slice(-9));
+  // 조립한 이름처럼 글자로 찾을 수 없는 호출은 시험 실행으로 찾는다.
+  const hidden = 'self["import" + "Scripts"]("js/later.js")';
+  for (const code of [hidden, 'const {["import" + "Scripts"]: load} = globalThis; load("js/later.js")', 'Reflect.get(self, ["import", "Scripts"].join("")).call(self, "js/later.js")', 'self[atob("aW1wb3J0U2NyaXB0cw==")]("js/later.js")',
+    `self.addEventListener("install", () => ${hidden})`, `self.addEventListener("install", {handleEvent() { ${hidden}; }})`, `self.oninstall = () => ${hidden}`, `oninstall = event => event.waitUntil((async () => { await 0; ${hidden}; })())`, `Promise.resolve().then(() => ${hidden})`, `setTimeout(() => queueMicrotask(() => ${hidden}), 0)`])
+    fails('push-sw.js', contents['push-sw.js'] + `\n${code};\n`, 'js/later.js');
+  fails('push-sw.js', contents['push-sw.js'] + `\nsetTimeout("import" + "Scripts('js/later.js')", 0);\n`, '정해진 모양이 아닌 importScripts');
+  for (const code of ['throw Error("시작 실패");', 'for (;;) {}']) fails('push-sw.js', contents['push-sw.js'] + `\n${code}\n`, '시험 실행 실패');
   fails('push-sw.js', contents['push-sw.js'].replace(from, `"${ref}#cached?v=${current}"`), ref);
   fails('push-sw.js', contents['push-sw.js'] + '\nimportScripts(laterUrl);\n', 'laterUrl');
   fails('push-sw.js', contents['push-sw.js'] + '\nimportScripts(\n  "js/later.js"\n);\n', 'js/later.js');
@@ -158,6 +169,10 @@ test('Pretendard·외부 URL·대상 밖의 참조와 다른 숫자는 그대로
   const worker = `
 importScripts("https://cdn.example.test/js/vendor.js?v=${current}", "//cdn.example.test/js/vendor.js?v=999");
 // importScripts("js/old.js?v=1");
+// self["importScripts"]("js/stock-names.js?v=1"); self["import\\u0053cripts"]("js/old.js");
+/* self['importScripts']("js/old.js"); */
+const wait = self["skip" + "Waiting"], label = "보기 import\\x53cripts('js/old.js')"; wait.call(self); setInterval(() => undeclared.value++, 1000);
+self.addEventListener("fetch", async event => { const cache = await caches.open("x"); for (const key of await cache.keys()) key.url.split("/"); throw Error("처리 실패"); });
 /* importScripts("js/old.js",
   "js/core.js?v=${current}"); */
 const link = "https://example.test/", note = "/* 글자 */", // importScripts('js/old.js')
