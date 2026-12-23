@@ -69,7 +69,7 @@ test('어느 파일에서든 버전이 섞이면 일반 실행·--check 모두 �
   }
 });
 
-test('닫는 태그가 없으면 여는 줄만, 모양이 틀리면 어긋난 줄까지 알리고 네 파일을 보존한다', t => {
+test('닫는 태그가 없으면 여는 줄을, 열린 요소 안에서 어긋나면 여는 태그와 그 자리를 알리고 네 파일을 보존한다', t => {
   const root = fixture(t), contents = readFiles(root);
   for (const end of ['\n', '\r\n', '\r']) {
     const fails = (name, html, shown) => {
@@ -91,12 +91,25 @@ test('닫는 태그가 없으면 여는 줄만, 모양이 틀리면 어긋난 �
     const index = contents['index.html'], line = index.split(/\r\n?|\n/).findIndex(row => row.includes('</body>')) + 1;
     for (const tag of ['template', 'svg', 'select'])
       fails('index.html', index.replace('</body>', `<${tag}>\n</body>`), `${line}행 <${tag}> (닫지 않은 ${tag}이 있습니다)`);
+    // 실제 문서 중간의 닫는 태그를 지운다. 여는 태그와, 뒤에서 걸린 원문을 함께 보여 준다.
+    for (const [name, tag, open] of [['valuation.html', 'svg', '<svg id="cpChart"'], ['index.html', 'svg', '<svg '], ['index.html', 'select', '<select name="group"'], ['assets.html', 'select', '<select name="group"']]) {
+      const from = contents[name].indexOf(open), at = contents[name].indexOf(`</${tag}>`, from), html = contents[name].slice(0, at) + contents[name].slice(at + tag.length + 3);
+      const opening = html.slice(from, html.indexOf('>', from) + 1), next = html.indexOf('<', at);
+      const row = index => html.slice(0, index).split(/\r\n?|\n/).length;
+      fails(name, html, `${row(from)}행 ${opening.length > 100 ? `${opening.slice(0, 40)} … ${opening.slice(-50)}` : opening} (여기서 연 ${tag})\n${row(next)}행 ${html.slice(next).split(/\r\n?|\n/)[0]} (${tag} 안에 둘 수 없는 요소입니다)`);
+    }
     for (const [html, shown] of [
       ['<template>\n<template id="inner">\n<p>글</p>', '2행 <template id="inner"> (닫지 않은 template이 있습니다)'],
       ['<template>\n<template id="inner">\n</template>', '1행 <template> (닫지 않은 template이 있습니다)'],
       ['<template>\n<svg>\n<path/>', '2행 <svg> (닫지 않은 svg이 있습니다)'],
       ['<div>\n<select>\n<option>값', '2행 <select> (닫지 않은 select이 있습니다)'],
-      ['<svg>\n<div>내용</div>\n</svg>', '2행 <div>내용</div> (svg 안에 둘 수 없는 요소입니다)'],
+      ['<svg>\n<div>내용</div>\n</svg>', '1행 <svg> (여기서 연 svg)\n2행 <div>내용</div> (svg 안에 둘 수 없는 요소입니다)'],
+      ['<svg></svg>\n<i></i><svg\n  id="b"><path/>\n<path/>\n<path/>\n<path/>\n<path/>\n<svg id="c"></svg>', '2행 <svg\n3행 id="b"> (여기서 연 svg)\n8행 <svg id="c"></svg> (svg 안에 둘 수 없는 요소입니다)'],
+      ['<select>\n<path d = "x">', '2행 <path d = "x"> (허용한 태그 모양이 아닙니다)'],
+      ['<svg>\n<style></style>', '2행 <style></style> (쓸 수 없는 요소입니다)'],
+      // title·textarea 안의 <는 template 안에서만 막으므로, 닫지 않은 template 때문일 수도 있다.
+      ['<template></template><template>\n<template id="b">\n<p>\n<textarea>1 < 2</textarea>', '2행 <template id="b"> (여기서 연 template)\n4행 <textarea>1 < 2</textarea> (안에 < 를 쓸 수 없습니다)'],
+      ['<template>\n<script>1 < 2</script>', '2행 <script>1 < 2</script> (안에 < 를 쓸 수 없습니다)'],
       ['<noscript>\n<p>글</p>', '1행 <noscript> (닫는 태그가 없습니다)'],
       ['<title>제목\n</title x = "1">\n<p>다음 문단</p>', '1행 <title>제목\n2행 </title x = "1"> (닫는 태그가 허용한 모양이 아닙니다)'],
       ['<title>제목\n</title\n  x = "1">\n<p>다음 문단</p>', '1행 <title>제목\n2행 </title\n3행 x = "1"> (닫는 태그가 허용한 모양이 아닙니다)'],
