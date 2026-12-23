@@ -14,7 +14,8 @@ const files = ['index.html', 'assets.html', 'valuation.html', 'push-sw.js'];
 // 서비스 워커(push-sw.js)는 실행하지 않고 읽기만 하므로, importScripts("…", "…")에 그대로 적은 것만 참조로 인정한다. 이름을 적지 않고 그 함수에 닿거나 글자를 코드로 바꿀 수 있는 아래 문법은 쓸 수 없다(js/ 파일에는 적용하지 않는다).
 // 4. 쓸 수 없는 이름: eval, Function, constructor, Object, Reflect, Proxy, prototype, __proto__, __lookupGetter__, __lookupSetter__, __defineGetter__, __defineSetter__, WebAssembly, setTimeout, setInterval(타이머는 글자를 코드로 실행할 수 있다).
 //    코드(정규식의 그룹 이름 포함)에도, 이름만 든 문자열("Object")에도 쓸 수 없다. 주석과, 다른 글자가 함께 든 문자열에는 쓸 수 있다.
-// 5. 쓸 수 없는 접근: 계산한 이름으로 속성을 꺼내는 x[k], {[k]: v}. 배열과 숫자 위치(x[0])는 된다.
+// 5. 쓸 수 없는 접근: 계산한 이름으로 속성을 꺼내는 x[k], {[k]: v}. 배열 [a, b]는 된다.
+//    숫자 위치는 x[0], x[12], {[0]: v}처럼 대괄호 안에 숫자 0~9만 붙여 적은 것만 된다. 공백·줄바꿈·주석·부호·소수점·밑줄·16진수가 들어간 x[ 0 ], x[/* 첫째 */0], x[-1], x[0x1]은 쓸 수 없다.
 // 이 제한은 실수로 빠뜨린 참조를 찾기 위한 것이다. 이름을 막는 방식이므로 일부러 숨긴 호출까지 모두 막는다고 보장하지 않는다.
 const siteHost = 'oax2310-blip.github.io';
 const local = {src: /^(js(?:\/[\w-][\w.-]*)*\/[\w-][\w.-]*\.js\?v=)(\d+)$/, href: /^(css(?:\/[\w-][\w.-]*)*\/[\w-][\w.-]*\.css\?v=)(\d+)$/};
@@ -30,6 +31,9 @@ function refOf(attr, value, at, source, icons) {
   return external(value) || icons && asset.test(value) ? null : {source};
 }
 
+// 오류에 적는 줄 번호. HTML의 줄 끝은 LF·CRLF·CR이고, JS는 U+2028·U+2029에서도 줄이 바뀐다.
+const lines = {html: /\r\n?|\n/, js: /\r\n?|[\n\u2028\u2029]/};
+
 // HTML은 모든 <가 아래 문법에 맞아야 한다. 맞지 않는 자리는 건너뛰지 않고 오류로 멈춘다(건너뛴 자리에 실제 참조가 숨을 수 있다). 공백은 HTML처럼 ASCII만 인정한다.
 const sp = '[ \\t\\r\\n]';
 const token = new RegExp(`<!--(?!-?>)[^]*?--!?>|<!doctype html>|<(/?)([a-z][a-z\\d-]*)((?:${sp}+[a-z_:@][\\w:.@-]*(?:="[^"]*"|='[^']*')?)*)${sp}*/?>`, 'iy');
@@ -41,7 +45,7 @@ const banned = new Set(['base', 'math', 'style', 'iframe', 'object', 'embed', 'f
 function htmlRefs(html) {
   const refs = [];
   let templates = 0, box = '';
-  const stop = (at, why) => [...refs, {source: `${html.slice(0, at).split('\n').length}행 ${html.slice(at, at + 120).replace(/\s+/g, ' ')} (${why})`}];
+  const stop = (at, why) => [...refs, {source: `${html.slice(0, at).split(lines.html).length}행 ${html.slice(at, at + 120).replace(/\s+/g, ' ')} (${why})`}];
   for (let at = html.indexOf('<'); at >= 0; at = html.indexOf('<', token.lastIndex)) {
     token.lastIndex = at;
     const tag = token.exec(html);
@@ -107,10 +111,10 @@ function workerRefs(source) {
     const end = index + word.length;
     // 코드·문자열·주석·정규식을 직접 나누지 않고, 그 자리를 바꿔도 문법에 맞는지로 가른다. ' #0'은 코드에서만 문법 오류가 된다.
     const as = (text, from = index, to = end) => parses(source.slice(0, from) + text + source.slice(to));
-    const refuse = why => refs.push({source: `${source.slice(0, index).split('\n').length}행 ${source.slice(index).split(/[\r\n]/)[0].slice(0, 120)} (${why})`});
+    const refuse = why => refs.push({source: `${source.slice(0, index).split(lines.js).length}행 ${source.slice(index).split(lines.js)[0].slice(0, 120)} (${why})`});
     if (word === '[') {
       // '[,'는 배열이면 빈 칸이 되지만 속성 접근이면 오류다. 뒤의 둘은 코드에서 늘 오류이고, 쉼표를 넣을 수 없는 정규식 집합 연산([[a-z]--[b]])을 가려낸다.
-      if (!['[,', '[^', ' #0['].some(text => as(text))) refuse('계산한 이름의 속성 접근은 쓸 수 없습니다');
+      if (!['[,', '[^', ' #0['].some(text => as(text))) refuse('계산한 이름의 속성 접근은 쓸 수 없습니다. 숫자 위치는 x[0]처럼 숫자만 붙여 적습니다');
       continue;
     }
     const isCode = !as(' #0');

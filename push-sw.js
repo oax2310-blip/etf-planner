@@ -1,6 +1,6 @@
 // 수신 알림의 당시 내용을 로컬 수신함에 저장한다. 토큰·매매 기록을 캐시하거나 네트워크로 보내지 않는다.
 // scripts/bump-asset-version.cjs가 이 파일을 실행하지 않고 읽어 아래 참조의 버전을 확인하고 올린다. 참조가 글자 그대로 보여야 하므로 이 파일에서는 다음을 쓰지 않는다(이유와 한계는 그 스크립트의 머리 주석):
-// eval, Function, constructor, Object, Reflect, Proxy, prototype, __proto__, __lookupGetter__, __lookupSetter__, __defineGetter__, __defineSetter__, WebAssembly, setTimeout, setInterval, 계산한 이름의 속성 접근(x[k], {[k]: v}).
+// eval, Function, constructor, Object, Reflect, Proxy, prototype, __proto__, __lookupGetter__, __lookupSetter__, __defineGetter__, __defineSetter__, WebAssembly, setTimeout, setInterval, 계산한 이름의 속성 접근(x[k], {[k]: v}). 숫자 위치는 x[0]처럼 대괄호 안에 숫자만 붙여 적는다(x[ 0 ], x[/* 첫째 */0]은 쓸 수 없다).
 importScripts("js/alert-target.js?v=907","js/alert-history-store.js?v=907","js/stock-names.js?v=907","js/push-notification-icon.js?v=907");
 self.addEventListener("install",event=>event.waitUntil(self.skipWaiting()));
 self.addEventListener("activate",event=>event.waitUntil(self.clients.claim()));

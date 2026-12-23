@@ -151,6 +151,19 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
     fails('push-sw.js', contents['push-sw.js'] + `\nif (self.never === 1) { const text = ""; ${code}; }\n`, '워커에서 쓸 수 없는 이름입니다');
   for (const code of ['self[name]("js/later.js")', 'self\n[name]("js/later.js")', 'self?.[name]("js/later.js")', 'self/* [ */[name]("js/later.js")', 'self[`import${"Scripts"}`]("js/later.js")', 'const {[name]: load} = self', '(class { static [name] = 1; })', '`${self[name]}`', 'const {[name]: v} = self', 'const re = /[[a-z]--[aeiou]]/v, y = self[name]', 'const y = "\\\\"[name]', '[[name], [self[name]]]'])
     fails('push-sw.js', contents['push-sw.js'] + `\nif (self.never === 1) { const name = ""; ${code}; }\n`, '계산한 이름의 속성 접근은 쓸 수 없습니다');
+  // 숫자 위치는 대괄호 안에 숫자 0~9만 붙여 적은 것만 된다(허용하는 쪽은 '그대로 둔다' 테스트).
+  for (const code of [' 0', '0 ', '\n0', '/* 첫째 */0', '0/* 첫째 */', '0// 첫째\n', '-1', '+0', '0.5', '1e3', '1_0', '0x0', '0n', '"0"', '0, name', '(0)'].flatMap(at => at === ' 0' || at === '/* 첫째 */0' ? [`self[${at}]`, `const {[${at}]: v} = self`] : [`self[${at}]`]))
+    fails('push-sw.js', contents['push-sw.js'] + `\nif (self.never === 1) { const name = ""; ${code}; }\n`, '숫자 위치는 x[0]처럼 숫자만 붙여 적습니다');
+  // 오류의 줄 번호와 발췌는 줄 끝 형식과 관계없이 실제 줄과 맞는다.
+  const line = contents['push-sw.js'].split('\n').length;
+  for (const end of ['\n', '\r\n', '\r', '\u2028', '\u2029']) {
+    const put = code => contents['push-sw.js'] + `// 첫 줄${end}// 둘째 줄${end}${code}${end}const next = 1;`;
+    fails('push-sw.js', put('const {"eval": run} = self;'), `: ${line + 2}행 eval": run} = self; (워커에서 쓸 수 없는 이름입니다)\n`);
+    fails('push-sw.js', put('eval("1");'), `: ${line + 2}행 eval("1"); (워커에서 쓸 수 없는 이름입니다)\n`);
+    fails('push-sw.js', put('self[next];'), `: ${line + 2}행 [next]; (계산한 이름의 속성 접근은 쓸 수 없습니다. `);
+    fails('push-sw.js', put(`const {"\\${end}eval": run} = self;`), `: ${line + 3}행 eval": run} = self; (워커에서 쓸 수 없는 이름입니다)\n`); // 줄 이음 뒤의 이름은 다음 줄에 있다
+  }
+  for (const end of ['\n', '\r\n', '\r']) fails('index.html', `<!doctype html>${end}${end}<i></i>${end}<base href="js/">`, ': 4행 <base href="js/"> (쓸 수 없는 요소입니다)\n');
   // 이름만 든 문자열은 속성 이름으로 쓸 수 있어 막는다.
   for (const code of ['self["importScripts"]', 'self[`importScripts`]', "const {'importScripts': load} = self", "const {'import\\x53cripts': load} = self", '`${self["importScripts"]}`'])
     fails('push-sw.js', contents['push-sw.js'] + `\n${code};\n`, '정해진 모양이 아닙니다');
@@ -205,7 +218,7 @@ const link = "https://example.test/", note = "/* 글자 */", // importScripts('j
 s", // importScripts\\
   open = [ // \\
   ], // eval\\
-  rows = JSON.parse(JSON.stringify([[1]])),
+  rows = JSON.parse(JSON.stringify([[1]])), cells = [rows[0][0], rows[12], rows?.[0], {[0]: 1}, [ 0 ], [/* 첫째 */0], [-1]],
   year = 2026, stylesheet = "css/app.css?v=${current}", icon = "images/icon.svg?v=${current}";
 `;
   for (const name of files) fs.appendFileSync(path.join(root, name), name === 'push-sw.js' ? worker : html);
@@ -269,6 +282,6 @@ test('서비스 워커에서 쓸 수 없는 문법을 스크립트와 push-sw.js
   for (const [file, text] of [['스크립트', source.slice(0, source.indexOf('\nconst siteHost'))], ['push-sw.js', fs.readFileSync(path.join(repo, 'push-sw.js'), 'utf8').split('\nimportScripts(')[0]]]) {
     const words = new Set(text.match(/[\w$]+/g));
     assert.deepEqual(names.filter(name => !words.has(name)), [], file);
-    assert.ok(text.includes('x[k]') && text.includes('{[k]: v}'), file);
+    for (const form of ['x[k]', '{[k]: v}', 'x[0]', 'x[ 0 ]', 'x[/* 첫째 */0]']) assert.ok(text.includes(form), `${file}: ${form}`);
   }
 });
