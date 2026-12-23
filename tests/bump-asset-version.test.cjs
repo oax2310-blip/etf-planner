@@ -68,11 +68,12 @@ const inBody = (html, added) => {
   return html.slice(0, at) + added + html.slice(at);
 };
 // 서비스 워커 끝에 시험 코드를 더한다. 새 줄에서 시작해 마지막 줄의 주석과 섞이지 않고, 블록 안에 두어 실제 파일의 이름과 겹치지 않는다.
-const atEnd = (worker, code, end = '\n') => `${worker}${end}{${end}${code}${end}}${end}`;
-// atEnd로 더한 코드가 시작하는 줄. 실제 파일의 마지막 줄 끝(없거나 CR일 수도 있다)과 이어진 뒤에 센다.
-const lineAtEnd = (worker, end) => atEnd(worker, '\0', end).split('\0')[0].split(/\r\n|[\n\r\u2028\u2029]/).length;
-// 8진수 이스케이프(\123)는 엄격 모드에서 문법 오류다. 앞에 빈 문장을 두면 실제 파일이 "use strict"로 시작해도 그 표기를 시험할 수 있다.
-const sloppy = worker => `;${worker}`;
+const openBlock = (worker, end) => `${worker}${end}{${end}`;
+const atEnd = (worker, code, end = '\n') => `${openBlock(worker, end)}${code}${end}}${end}`;
+// atEnd로 더한 코드가 시작하는 줄. 마지막 줄 끝(없거나 CR일 수도 있다)과 이어진 뒤에 센다.
+const lineAtEnd = (worker, end) => openBlock(worker, end).split(/\r\n|[\n\r\u2028\u2029]/).length;
+// 시험이 만든 작은 워커. 줄 끝·엄격 모드·이름처럼 파일 전체에 걸리는 조건은 실제 push-sw.js를 바꾸지 않고 여기에 붙인다.
+const smallWorker = version => `importScripts("js/alert-target.js?v=${version}");\n`;
 
 test('시험이 읽는 참조는 검사기가 갱신하는 참조와 같고, 주석·문자열·외부 주소는 그대로 남는다', t => {
   const root = fixture(t), before = readFiles(root), current = versionOf(before), next = String(BigInt(current) + 1n), v = current;
@@ -109,32 +110,38 @@ const myimportScripts = () => {}, $importScripts = myimportScripts; myimportScri
       fs.writeFileSync(path.join(root, name), before[name] + added);
       after[name] = withVersion(before[name], own, next) + marked.replace(/«([^»]*)»/g, (_, source) => source.replace(`?v=${v}`, `?v=${next}`));
     }
-    for (const [args, shown] of [[['--check'], `${current} (일치)`], [[], `${current} → ${next}`]]) {
+    const written = readFiles(root);
+    for (const [args, shown, expected] of [[['--check'], `${current} (일치)`, written], [[], `${current} → ${next}`, after]]) {
       const result = run(script, [...args, '--root', root]);
       assert.equal(result.status, 0, result.stderr);
       assert.equal(result.stdout.trim(), shown);
+      assert.deepEqual(readFiles(root), expected);
     }
-    assert.deepEqual(readFiles(root), after);
   }
 });
 
-test('서비스 워커에 더한 시험 코드는 실제 파일의 이름·마지막 줄·줄 끝 형식과 섞이지 않는다', t => {
-  const root = fixture(t), worker = readFiles(root)['push-sw.js'];
-  let taken = 'taken'; // 실제 파일에 없는 이름을 하나 골라 실제 파일과 시험 코드에 모두 선언한다.
-  while (worker.includes(taken)) taken += '_';
-  const names = `const ${taken} = 1;\n`;
-  for (const own of [names + worker, `${worker}// 끝 안내`, `${names}"use strict";\n${worker}/* 끝 */`.replaceAll('\n', '\r\n'), `${worker}// 끝 안내\n`.replaceAll('\n', '\r'), `"use strict";\n${worker}`])
+test('서비스 워커에 더한 시험 코드는 그 파일의 이름·문법·줄 끝과 섞이지 않고, --check는 파일을 바꾸지 않는다', t => {
+  const root = fixture(t), contents = readFiles(root), small = smallWorker(versionOf(contents));
+  const check = text => {
+    const before = {...contents, 'push-sw.js': text};
+    fs.writeFileSync(path.join(root, 'push-sw.js'), text);
+    const result = run(script, ['--root', root, '--check']);
+    assert.deepEqual(readFiles(root), before, '--check는 네 파일을 바꾸지 않는다');
+    return result;
+  };
+  for (const own of [contents['push-sw.js'], `const rx = 1, quoted = 1;\n${small}`, `${small}const r\\u0078 = 1;`, `${small}// 끝 안내`, `${small}/* 끝 */`.replaceAll('\n', '\r\n'), `${small}// 끝 안내\n`.replaceAll('\n', '\r'), `${small}// 끝 안내\u2028`,
+    `${small}const text = "abc\\\r\ndef";`, `"use strict";\n${small}`, `${small}const text = "\\123";`, `#!/usr/bin/env node\n${small}`, `${small}// A\0B\n`]) {
+    assert.equal(check(own).status, 0, JSON.stringify(own));
     for (const end of ['\n', '\r\n', '\r']) {
-      const check = text => { fs.writeFileSync(path.join(root, 'push-sw.js'), text); return run(script, ['--root', root, '--check']); };
-      assert.equal(check(own).status, 0);
-      const passed = check(atEnd(own, `const ${taken} = 2;`, end));
+      const passed = check(atEnd(own, 'const rx = 2, quoted = 2;', end));
       assert.equal(passed.status, 0, passed.stderr);
-      const text = atEnd(sloppy(own), `const ${taken} = "\\123";${end}eval("1");`, end), failed = check(text), line = lineAtEnd(own, end) + 1;
-      assert.ok(text.startsWith(`;${own}`));
+      const text = atEnd(own, `const rx = 2, quoted = 2;${end}eval("1");`, end), failed = check(text), line = lineAtEnd(own, end) + 1;
+      assert.ok(text.startsWith(own));
       assert.equal(text.split(/\r\n|[\n\r\u2028\u2029]/)[line - 1], 'eval("1");');
       assert.equal(failed.status, 1);
       assert.ok(failed.stderr.endsWith(`\n${line}행 eval("1"); (워커에서 쓸 수 없는 이름입니다)\n`), failed.stderr);
     }
+  }
 });
 
 test('기본 루트와 --root에서 네 파일의 모든 로컬 ?v=를 함께 +1 한다', t => {
@@ -279,6 +286,7 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
       const result = run(script, ['--root', root, ...args]);
       assert.equal(result.status, 1, `${name} ${ref}: ${result.stdout}`);
       assert.ok(result.stderr.includes(name) && result.stderr.includes(ref), `빠진 파일과 참조를 출력한다: ${result.stderr}`);
+      assert.equal(result.stderr.includes('JS 문법 오류'), ref === 'JS 문법 오류', `의도한 이유로 거부한다: ${result.stderr}`);
       assert.deepEqual(readFiles(root), {...contents, [name]: text}, `${name}: 어느 파일도 바꾸지 않는다`);
     }
     fs.writeFileSync(path.join(root, name), contents[name]);
@@ -286,7 +294,8 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
   // 네 파일마다 처음·가운데·마지막 참조, 서비스 워커는 모든 참조
   for (const name of files) {
     const refs = refsOf(name, contents[name]).map(ref => ref.path);
-    assert.ok(refs.length >= 4, name);
+    const least = name === 'push-sw.js' ? 1 : 3;
+    assert.ok(refs.length >= least, `${name}: 시험할 참조가 ${least}개 이상 있어야 한다(지금 ${refs.length}개)`);
     for (const ref of name === 'push-sw.js' ? refs : [refs[0], refs[refs.length >> 1], refs.at(-1)])
       fails(name, swapRef(name, contents[name], ref, `${name === 'push-sw.js' ? '' : ref.startsWith('js/') ? 'src=' : 'href='}"${ref}"`), ref);
   }
@@ -340,10 +349,10 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
     fails('push-sw.js', atEnd(contents['push-sw.js'], `// 폴더 \\${line}eval("1");`), '워커에서 쓸 수 없는 이름입니다');
     fails('push-sw.js', atEnd(contents['push-sw.js'], `self["\\${line}\\${line}importScripts\\${line}"]("js/later.js");`), '정해진 모양이 아닙니다');
   }
-  // 이름을 이스케이프·줄 이음으로 적은 호출은 실행되지 않는 분기에 있어도 막는다.
+  // 이름을 이스케이프·줄 이음으로 적은 호출은 실행되지 않는 분기에 있어도 막는다. 8진수 이스케이프(\123)는 엄격 모드에서 문법 오류이므로 작은 워커에서 본다.
   for (const name of ['import\\u0053cripts', 'import\\x53cripts', 'import\\u{0053}cripts', 'i\\x6Dport\\123cripts', 'import\\Scripts', 'import\\\nScripts'])
     for (const code of [`self["${name}"]("js/later.js");`, `self["${name}"]("${ref}?v=${current}");`, `if (self.never === 1) { const {'${name}': load} = self; load("js/later.js"); }`])
-      fails('push-sw.js', atEnd(sloppy(inWorker('"js/alert-target.js?v=' + current + '"')), code), name.split('\n')[0].slice(-9));
+      fails('push-sw.js', atEnd(smallWorker(current), code), name.split('\n')[0].slice(-9));
   // 이름을 적지 않고 함수에 닿는 문법은 실행되지 않는 분기에 있어도 쓸 수 없다.
   const hidden = 'self["import" + "Scripts"]("js/later.js")';
   for (const code of [hidden, 'const {["import" + "Scripts"]: load} = globalThis; load("js/later.js")', 'Reflect.get(self, ["import", "Scripts"].join("")).call(self, "js/later.js")', 'self[atob("aW1wb3J0U2NyaXB0cw==")]("js/later.js")',
@@ -352,7 +361,7 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
   for (const code of ['(0, eval)(text)', 'new Function(text)', '(() => {}).constructor(text)()', '(() => {}).con\\u0073tructor(text)()', 'const {"constructor": F} = text', "const {'e\\x76al': run} = self", 'setTimeout(text)', 'self.setInterval(text, 1)', 'Object.values(self)', 'Reflect.ownKeys(self)', 'WorkerGlobalScope.prototype', 'self.__proto__',
     'new Proxy(self, {})', 'self.__lookupGetter__(text)', 'self.__lookupSetter__(text)', 'self.__defineGetter__(text, () => 1)', 'self.__defineSetter__(text, () => 1)', 'new WebAssembly.Module(text)', // 이름마다 그것만으로 걸리는 사례
     'new Pro\\u0078y(self, {})', 'const {"Proxy": P} = self', "const {'__lookup\\x47etter__': get} = self", 'const {"__lookupSetter__": set} = self', 'const {"__define\\107etter__": set} = self', 'const {"\\u{5f}_defineSetter__": set} = self', 'const {"Web\\Assembly": W} = self', 'const {"Object": O} = self', 'text.replace(/(?<Object>a)/, "")'])
-    fails('push-sw.js', atEnd(sloppy(contents['push-sw.js']), `if (self.never === 1) { const text = ""; ${code}; }`), '워커에서 쓸 수 없는 이름입니다');
+    fails('push-sw.js', atEnd(smallWorker(current), `if (self.never === 1) { const text = ""; ${code}; }`), '워커에서 쓸 수 없는 이름입니다');
   for (const code of ['self[name]("js/later.js")', 'self\n[name]("js/later.js")', 'self?.[name]("js/later.js")', 'self/* [ */[name]("js/later.js")', 'self[`import${"Scripts"}`]("js/later.js")', 'const {[name]: load} = self', '(class { static [name] = 1; })', '`${self[name]}`', 'const {[name]: v} = self', 'const re = /[[a-z]--[aeiou]]/v, y = self[name]', 'const y = "\\\\"[name]', '[[name], [self[name]]]'])
     fails('push-sw.js', atEnd(contents['push-sw.js'], `if (self.never === 1) { const name = ""; ${code}; }`), '계산한 이름의 속성 접근은 쓸 수 없습니다');
   // 숫자 위치는 대괄호 안에 숫자 0~9만 붙여 적은 것만 된다(허용하는 쪽은 '그대로 둔다' 테스트).
@@ -469,11 +478,13 @@ test('서비스 워커는 읽기만 하고 실행하지 않는다', t => {
   vm.runInNewContext(escape); // 실행되면 실제로 표시 파일이 생기는 코드인지 먼저 확인한다
   assert.ok(fs.existsSync(marker)); fs.rmSync(marker);
   for (const [code, status] of [[escape, 1], ['throw Error("시작 실패");', 0], ['for (;;) {}', 0], ['self.addEventListener("install", () => { for (;;) {} });', 0]]) for (const args of [['--check'], []]) {
-    for (const name of files) fs.writeFileSync(path.join(root, name), contents[name] + (name === 'push-sw.js' ? `\n${code}\n` : ''));
+    const written = {...contents, 'push-sw.js': atEnd(contents['push-sw.js'], code)};
+    for (const name of files) fs.writeFileSync(path.join(root, name), written[name]);
     const result = run(script, [...args, '--root', root]);
     assert.equal(result.status, status, `${code} ${args}: ${result.stderr}`);
     assert.ok(!fs.existsSync(marker), `실행됨: ${code}`);
-    assert.ok(fs.readFileSync(path.join(root, 'push-sw.js'), 'utf8').endsWith(`\n${code}\n`));
+    const updates = status === 0 && !args.length, next = BigInt(versionOf(contents)) + 1n;
+    assert.deepEqual(readFiles(root), updates ? Object.fromEntries(files.map(name => [name, withVersion(written[name], refsOf(name, written[name]), next)])) : written);
   }
   assert.doesNotMatch(fs.readFileSync(script, 'utf8'), /runIn|compileFunction|createContext|child_process|node:worker/);
 });
