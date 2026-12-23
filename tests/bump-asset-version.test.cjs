@@ -38,10 +38,11 @@ function refsOf(name, text) {
     if (parts) refs.push({path: parts[1], version: parts[2], start, end: start + source.length});
   };
   if (name === 'push-sw.js') {
-    // 코드에 있는 글자만 ' #0'으로 바꾸면 문법 오류가 된다.
+    // 검사기가 허용하는 호출은 importScripts("…", "…") 한 모양뿐이라 그 모양만 읽는다. 따옴표나 괄호의 짝을 세지 않으므로 주석의 따옴표, 주소의 괄호에 어긋나지 않는다.
+    // 주석·문자열·정규식이 아니라 코드에 있는 이름만 ' #0'으로 바꾸면 문법 오류가 된다(워커는 해석만 하고 실행하지 않는다).
     const isCode = (start, end) => { try { new vm.Script(`${text.slice(0, start)} #0${text.slice(end)}`); return false; } catch { return true; } };
-    for (const {0: source, index} of text.matchAll(/"[^"\r\n]*"/g))
-      if (/importScripts\([^()]*$/.test(text.slice(0, index)) && isCode(index, index + source.length)) add(source, index);
+    for (const {0: call, index} of text.matchAll(/(?<![\w$.])importScripts\(\s*"[^"\\\r\n]*"(?:\s*,\s*"[^"\\\r\n]*")*\s*\)/g))
+      if (isCode(index, index + 'importScripts'.length)) for (const found of call.matchAll(/"[^"]*"/g)) add(found[0], index + found.index);
     return refs;
   }
   let templates = 0;
@@ -66,6 +67,50 @@ const inBody = (html, added) => {
   const at = tagsOf(html).findLast(tag => tag.closing && tag.name === 'body')?.start ?? html.length;
   return html.slice(0, at) + added + html.slice(at);
 };
+
+test('시험이 읽는 참조는 검사기가 갱신하는 참조와 같고, 주석·문자열·외부 주소는 그대로 남는다', t => {
+  const root = fixture(t), before = readFiles(root), current = versionOf(before), next = String(BigInt(current) + 1n), v = current;
+  // «»로 표시한 자리만 실제 참조다.
+  const html = `
+<script «src="js/a.js?v=${v}"» defer></script><SCRIPT title='<script src="js/no.js?v=${v}">' data-src="js/no.js?v=${v}"
+  «src="js/b.js?v=${v}"»></SCRIPT
+><LINK rel="stylesheet" «href="css/a.css?v=${v}"»/>
+<!-- <script src="js/no.js?v=${v}"></script> --><link «href="css/b.css?v=${v}"»><!-- <link href="css/no.css?v=${v}"> --!><script «src="js/c.js?v=${v}"»></script><!-- 끝 --->
+<template><script src="js/no.js?v=${v}"></script><template></template><link href="css/no.css?v=${v}"></TEMPLATE ><script «src="js/d.js?v=${v}"»></script>
+<title><!-- src="js/no.js?v=${v}"</TITLE><textarea title="a > b"><script src="js/no.js?v=${v}"></textarea ><script «src="js/e.js?v=${v}"»></script>
+<script src="https://cdn.example.test/js/no.js?v=${v}"></script><p title="<!--">src="js/no.js?v=${v}"</p><script «src="js/f.js?v=${v}"»></script>
+`;
+  const worker = `
+importScripts("https://cdn.example.test/lib(1).js", «"js/a.js?v=${v}"», "https://cdn.example.test/a)b(.js?v=${v}", «"js/b.js?v=${v}"»);
+/* quote " */ importScripts(«"js/c.js?v=${v}"»); /* ' \` ( importScripts( */ importScripts(
+  «"js/d.js?v=${v}"»
+  , "https://cdn.example.test/importScripts(1).js?v=${v}"); // don't "
+const rx1 = /["'(]/; if (rx1) importScripts( «"js/e.js?v=${v}"» ); const rx2 = /importScripts("js", "no")/;
+// importScripts("js/no.js?v=${v}",
+/*
+importScripts("js/no.js?v=${v}", "js/no.js?v=${v}"); */ importScripts(«"js/f.js?v=${v}"»);
+const quoted = ' importScripts("js/no.js?v=${v}") ', tick = \` importScripts("js/no.js?v=${v}") \${importScripts(«"js/g.js?v=${v}"»)}\`, icon = "js/no.js?v=${v}";
+const myimportScripts = () => {}, $importScripts = myimportScripts; myimportScripts("js/no.js?v=${v}"); $importScripts("js/no.js?v=${v}");
+`;
+  for (const end of ['\n', '\r\n']) {
+    const after = {};
+    for (const name of files) {
+      const marked = (name === 'push-sw.js' ? worker : html).replaceAll('\n', end), added = marked.replace(/[«»]/g, ''), expected = [];
+      marked.replace(/«([^»]*)»/g, (_, source, at) => { const start = at - expected.length * 2; expected.push([start, start + source.length, source.match(/"([^?]*)/)[1], v]); });
+      assert.deepEqual(refsOf(name, added).map(ref => [ref.start, ref.end, ref.path, ref.version]), expected, name);
+      const own = refsOf(name, before[name]);
+      assert.deepEqual(refsOf(name, before[name] + added).slice(0, own.length), own, name);
+      fs.writeFileSync(path.join(root, name), before[name] + added);
+      after[name] = withVersion(before[name], own, next) + marked.replace(/«([^»]*)»/g, (_, source) => source.replace(`?v=${v}`, `?v=${next}`));
+    }
+    for (const [args, shown] of [[['--check'], `${current} (일치)`], [[], `${current} → ${next}`]]) {
+      const result = run(script, [...args, '--root', root]);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout.trim(), shown);
+    }
+    assert.deepEqual(readFiles(root), after);
+  }
+});
 
 test('기본 루트와 --root에서 네 파일의 모든 로컬 ?v=를 함께 +1 한다', t => {
   for (const useRoot of [false, true]) {
