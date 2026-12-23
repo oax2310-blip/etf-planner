@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-22T03:22:52.859Z",
+  "generatedAt": "2026-12-23T02:37:00.783Z",
   "series": {
     "usGdp": {
       "code": "GDPC1",
@@ -251,8 +251,8 @@
       "sourceUpdatedAt": "2026-11-25 07:57:22-06",
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-22T03:22:52.859Z",
-      "lastAttemptAt": "2026-12-22T03:22:52.859Z",
+      "fetchedAt": "2026-12-23T02:37:00.783Z",
+      "lastAttemptAt": "2026-12-23T02:37:00.783Z",
       "revisedPeriods": [],
       "lastRevisionAt": "2026-11-26T04:12:21.742Z"
     },
@@ -949,7 +949,7 @@
         },
         {
           "period": "2026-05",
-          "value": 22980.8,
+          "value": 22980.7,
           "firstSeenAt": "2026-10-12"
         },
         {
@@ -974,17 +974,25 @@
         },
         {
           "period": "2026-10",
-          "value": 23532.8,
+          "value": 23532.1,
           "firstSeenAt": "2026-11-25T04:56:14.662Z"
+        },
+        {
+          "period": "2026-11",
+          "value": 23623.4,
+          "firstSeenAt": "2026-12-23T02:37:00.783Z"
         }
       ],
-      "sourceUpdatedAt": "2026-11-24 12:02:08-06",
+      "sourceUpdatedAt": "2026-12-22 12:02:04-06",
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-22T03:22:52.859Z",
-      "lastAttemptAt": "2026-12-22T03:22:52.859Z",
-      "revisedPeriods": [],
-      "lastRevisionAt": "2026-11-25T04:56:14.662Z"
+      "fetchedAt": "2026-12-23T02:37:00.783Z",
+      "lastAttemptAt": "2026-12-23T02:37:00.783Z",
+      "revisedPeriods": [
+        "2026-05",
+        "2026-10"
+      ],
+      "lastRevisionAt": "2026-12-23T02:37:00.783Z"
     },
     "fx": {
       "code": "EXKOUS",
@@ -1716,11 +1724,9 @@
       "sourceUpdatedAt": "2026-12-21 15:16:52-06",
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-22T03:22:52.859Z",
-      "lastAttemptAt": "2026-12-22T03:22:52.859Z",
-      "revisedPeriods": [
-        "2026-11"
-      ],
+      "fetchedAt": "2026-12-23T02:37:00.783Z",
+      "lastAttemptAt": "2026-12-23T02:37:00.783Z",
+      "revisedPeriods": [],
       "lastRevisionAt": "2026-12-22T03:22:52.859Z"
     },
     "usRate": {
@@ -2453,8 +2459,8 @@
       "sourceUpdatedAt": "2026-12-01 15:16:55-06",
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-22T03:22:52.859Z",
-      "lastAttemptAt": "2026-12-22T03:22:52.859Z",
+      "fetchedAt": "2026-12-23T02:37:00.783Z",
+      "lastAttemptAt": "2026-12-23T02:37:00.783Z",
       "revisedPeriods": [],
       "lastRevisionAt": null
     },
@@ -3190,8 +3196,8 @@
       "sourceUpdatedAt": null,
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-22T03:22:52.859Z",
-      "lastAttemptAt": "2026-12-22T03:22:52.859Z",
+      "fetchedAt": "2026-12-23T02:37:00.783Z",
+      "lastAttemptAt": "2026-12-23T02:37:00.783Z",
       "revisedPeriods": [],
       "lastRevisionAt": "2026-12-15T16:04:26.543Z"
     },
@@ -3931,8 +3937,8 @@
       "sourceUpdatedAt": null,
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-22T03:22:52.859Z",
-      "lastAttemptAt": "2026-12-22T03:22:52.859Z",
+      "fetchedAt": "2026-12-23T02:37:00.783Z",
+      "lastAttemptAt": "2026-12-23T02:37:00.783Z",
       "revisedPeriods": [],
       "lastRevisionAt": null
     },
@@ -4191,8 +4197,8 @@
       "sourceUpdatedAt": null,
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-22T03:22:52.859Z",
-      "lastAttemptAt": "2026-12-22T03:22:52.859Z",
+      "fetchedAt": "2026-12-23T02:37:00.783Z",
+      "lastAttemptAt": "2026-12-23T02:37:00.783Z",
       "revisedPeriods": [],
       "lastRevisionAt": "2026-12-09T06:50:23.103Z"
     }
