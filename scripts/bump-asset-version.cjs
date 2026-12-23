@@ -82,79 +82,47 @@ function htmlRefs(html) {
   return templates || box ? stop(html.length, `닫지 않은 ${box || 'template'}이 있습니다`) : refs;
 }
 
-// 이름을 이스케이프(\u0053, \x53, \123, \S)나 줄 이음과 섞어 적은 것까지 찾는 정규식. \r·\t는 다른 글자라 뺀다.
+// 서비스 워커는 실행하지 않고 읽기만 한다(vm.Script는 문법만 해석한다. 검사 대상의 코드를 돌리는 vm·eval 함수는 쓰지 않는다).
+// 참조는 importScripts("…", "…")에 적힌 것만 인정한다. 이름을 적지 않고 그 함수에 닿거나 글자를 코드로 바꿀 수 있는 문법은 워커에서 쓸 수 없으므로, 여기서 찾지 못한 호출은 없다:
+// 1. 아래 이름은 코드에도, 이름만 든 문자열(속성 이름으로 쓸 수 있다)에도 쓸 수 없다. 타이머는 글자를 코드로 실행할 수 있다.
+const forbidden = ['eval', 'Function', 'constructor', 'Object', 'Reflect', 'prototype', '__proto__', 'setTimeout', 'setInterval'];
+// 2. 계산한 이름으로 속성을 꺼내는 x[k]·{[k]: v}는 쓸 수 없다. 배열과 숫자 위치(x[0])는 된다.
+// 이름은 이스케이프(\u0053, \x53, \123, \S)나 줄 이음을 섞어 적은 것까지 찾는다. \n·\t처럼 다른 글자가 되는 것은 뺀다.
 const spelled = name => {
   const join = '(?:\\\\(?:\\r\\n|[\\r\\n\\u2028\\u2029]))*';
   return join + [...name].map(char => {
     const hex = char.charCodeAt(0).toString(16).replace(/[a-f]/, digit => `[${digit}${digit.toUpperCase()}]`), octal = char.charCodeAt(0).toString(8);
-    return `(?:${char}|\\\\(?:${/[rt]/.test(char) ? '' : `${char}|`}x${hex}|u00${hex}|u\\{0*${hex}\\}|${octal}))${join}`;
+    return `(?:${char}|\\\\(?:${/[bfnrtv]/.test(char) ? '' : `${char}|`}x${hex}|u00${hex}|u\\{0*${hex}\\}|${octal}))${join}`;
   }).join('');
 };
-const loaderName = new RegExp(`${spelled('importScripts')}|\\beval\\b|\\bFunction\\b`, 'g'); // eval·Function은 글자를 호출로 바꾸므로 코드에 쓸 수 없다
-// 서비스 워커의 importScripts("…", "…"). 코드·문자열·주석을 직접 나누지 않고 JS 해석기에 맡긴다: 그 자리를 ##로 바꾸면 코드에서만, 잘못된 이스케이프로 바꾸면 코드와 문자열에서 문법 오류가 된다.
-// 호출은 정해진 모양만 인정하고, 이름만 든 문자열(self["importScripts"])은 오류다. 글자로 찾을 수 없는 호출은 hiddenCall이 시험 실행으로 찾는다.
+const suspect = new RegExp(`(${spelled('importScripts')})|(?<![\\w$])(?:${forbidden.map(spelled).join('|')})(?![\\w$])|\\[(?!\\d+\\])`, 'g');
 function workerRefs(source) {
   const refs = [];
-  let visible = source; // 정해진 모양의 호출을 뺀 코드
   const parses = code => { try { new vm.Script(code); return true; } catch { return false; } };
   if (!parses(source)) return [{source: 'JS 문법 오류'}];
-  for (const {0: word, index} of source.matchAll(loaderName)) {
-    const rest = source.slice(index), end = index + word.length;
+  for (const {0: word, 1: loader, index} of source.matchAll(suspect)) {
+    const end = index + word.length;
+    // 코드·문자열·주석을 직접 나누지 않고, 그 자리를 바꿔도 문법에 맞는지로 가른다: ##는 코드에서만, 잘못된 이스케이프는 코드와 문자열에서 문법 오류가 된다.
     const as = text => parses(source.slice(0, index) + text + source.slice(end));
-    const isCode = !as('##');
-    const isName = /["'`]/.test(source[end] || '') && source[index - 1] === source[end] && !/^(?:eval|Function)$/.test(word) && !as('\\xZZ');
-    if (!isCode && !isName) continue;
-    const call = isCode && /^importScripts\(\s*("[^"\\\r\n]*"(?:\s*,\s*"[^"\\\r\n]*")*)\s*\)/.exec(rest);
-    if (!call || /[\w$.]/.test(source[index - 1] || '')) {
-      refs.push({source: rest.split(/[\r\n]/)[0].slice(0, 120)});
+    const refuse = why => refs.push({source: `${source.slice(0, index).split('\n').length}행 ${source.slice(index).split(/[\r\n]/)[0].slice(0, 120)} (${why})`});
+    if (word === '[') {
+      if (!as('[,')) refuse('계산한 이름의 속성 접근은 쓸 수 없습니다'); // 배열은 빈 칸이 되지만 속성 접근은 문법 오류가 된다
       continue;
     }
-    visible = visible.slice(0, index) + 'loadedAsUsual' + visible.slice(end); // 같은 길이
+    const isCode = !as('##');
+    if (!isCode && !(/["'`]/.test(source[end] || '') && source[index - 1] === source[end] && !as('\\xZZ'))) continue;
+    const call = isCode && loader && /^importScripts\(\s*("[^"\\\r\n]*"(?:\s*,\s*"[^"\\\r\n]*")*)\s*\)/.exec(source.slice(index));
+    if (!call || /[\w$.]/.test(source[index - 1] || '')) {
+      refuse(loader ? 'importScripts("…")의 정해진 모양이 아닙니다' : '워커에서 쓸 수 없는 이름입니다');
+      continue;
+    }
     const from = index + call[0].indexOf(call[1]);
     for (const part of call[1].matchAll(/"([^"]*)"/g)) {
       const ref = refOf('src', part[1], from + part.index + 1, part[0], false);
       if (ref) refs.push(ref);
     }
   }
-  const hidden = refs.some(ref => !ref.version) ? '' : hiddenCall(visible);
-  return hidden ? [...refs, {source: hidden}] : refs;
-}
-
-// 정해진 모양의 호출을 뺀 코드를 분리된 문맥에서 돌려, 이름을 조립하는 등 어떤 방법으로든 importScripts에 닿으면 그 자리를 알려 준다.
-// 최상위 코드, 타이머, 등록한 이벤트 처리기를 돌린다. 네트워크·저장소 같은 기능은 무엇을 불러도 자기 자신을 돌려주는 빈 값(any)이다. 빈 값으로 만든 이름으로 전역에 접근하면 무엇인지 알 수 없으므로 닿은 것으로 본다. 조건이 맞지 않아 지나가지 않은 분기는 볼 수 없다.
-function hiddenCall(code) {
-  const context = vm.createContext({}, {microtaskMode: 'afterEvaluate'});
-  const run = (text, filename = 'trial') => vm.runInContext(text, context, {timeout: 1000, filename});
-  process.on('unhandledRejection', () => {}); // 빈 값으로 돌린 처리기의 실패는 결과와 관계없다
-  try {
-    run(`{
-      const jobs = [], found = [], global = globalThis;
-      const any = new Proxy(function () {}, {
-        get: (_, key) => key === 'then' ? undefined : key === Symbol.toPrimitive ? () => '(모름)' : key === Symbol.iterator ? () => [][Symbol.iterator]() : any,
-        apply: () => any, construct: () => any});
-      const later = (job, ...args) => { jobs.push(() => typeof job === 'function' ? job(...args) : (0, eval)(String(job))); return any; };
-      const reach = () => { found.push(new Error().stack); return any; };
-      Object.defineProperty(global, 'importScripts', {get: reach, set: reach, enumerable: true});
-      const outer = new Proxy(global, {get: (_, key) => key in global ? global[key] : String(key).includes('(모름)') ? reach() : any});
-      Object.assign(global, {
-        self: outer, globalThis: outer,
-        addEventListener: (type, listener) => later(event => typeof listener === 'function' ? listener.call(outer, event) : listener.handleEvent(event), any),
-        setTimeout: (job, wait, ...args) => later(job, ...args), setInterval: (job, wait, ...args) => later(job, ...args), queueMicrotask: job => later(job)});
-      Object.defineProperty(global, 'trial', {value: {found,
-        scope: new Proxy({}, {has: (_, key) => typeof key === 'string' && !(key in global), get: (_, key) => key === Symbol.unscopables ? undefined : any, set: (_, key, value) => { global[key] = value; return true; }}),
-        handlers: () => { for (const key of Object.keys(global)) if (/^on/.test(key) && typeof global[key] === 'function') later(global[key], any); },
-        step: () => { for (const job of jobs.splice(0)) try { Promise.resolve(job()).catch(() => {}); } catch {} return jobs.length; }}});
-    }`);
-    run(`with (trial.scope) (function () {${code}\n}).call(self)`, 'push-sw.js');
-    run('trial.handlers()');
-    for (let round = 0; round < 20; round++) if (!run('trial.step()') && !run('trial.step()')) break;
-  } catch (error) {
-    if (!run('trial.found.length')) return `시험 실행 실패: ${error?.message}`;
-  }
-  const [stack] = run('trial.found');
-  if (!stack) return '';
-  const line = Number(/push-sw\.js:(\d+)/.exec(stack.split('\n').slice(2).join('\n'))?.[1]);
-  return `${line ? `${line}행 ${(code.split('\n')[line - 1] || '').trim().slice(0, 120)} ` : ''}(정해진 모양이 아닌 importScripts 호출이거나 이름을 알 수 없는 전역 접근)`;
+  return refs;
 }
 
 // 검사와 갱신이 이 목록 하나를 함께 쓴다. version이 없는 항목은 형식 오류다.

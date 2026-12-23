@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
 const {spawnSync} = require('node:child_process');
 
 const repo = path.resolve(__dirname, '..');
@@ -18,7 +19,7 @@ function fixture(t) {
 }
 const readFiles = root => Object.fromEntries(files.map(name => [name, fs.readFileSync(path.join(root, name), 'utf8')]));
 const versionOf = contents => contents['index.html'].match(/src="js\/theme\.js\?v=(\d+)"/)[1];
-const run = (entry, args) => spawnSync(process.execPath, [entry, ...args], {cwd: os.tmpdir(), encoding: 'utf8'});
+const run = (entry, args) => spawnSync(process.execPath, [entry, ...args], {cwd: os.tmpdir(), encoding: 'utf8', timeout: 20000});
 
 test('기본 루트와 --root에서 네 파일의 모든 로컬 ?v=를 함께 +1 한다', t => {
   for (const useRoot of [false, true]) {
@@ -131,15 +132,17 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
   fails('push-sw.js', contents['push-sw.js'] + '\nconst broken = ;\n', 'JS 문법 오류');
   // 이름을 이스케이프·줄 이음으로 적은 호출은 실행되지 않는 분기에 있어도 막는다.
   for (const name of ['import\\u0053cripts', 'import\\x53cripts', 'import\\u{0053}cripts', 'i\\x6Dport\\123cripts', 'import\\Scripts', 'import\\\nScripts'])
-    for (const code of [`self["${name}"]("js/later.js");`, `self["${name}"]("${ref}?v=${current}");`, `if (self.never === 1) self['${name}']("js/later.js");`])
+    for (const code of [`self["${name}"]("js/later.js");`, `self["${name}"]("${ref}?v=${current}");`, `if (self.never === 1) { const {'${name}': load} = self; load("js/later.js"); }`])
       fails('push-sw.js', contents['push-sw.js'].replace(from, '"js/alert-target.js?v=' + current + '"') + `\n${code}\n`, name.split('\n')[0].slice(-9));
-  // 조립한 이름처럼 글자로 찾을 수 없는 호출은 시험 실행으로 찾는다.
+  // 이름을 적지 않고 함수에 닿는 문법은 실행되지 않는 분기에 있어도 쓸 수 없다.
   const hidden = 'self["import" + "Scripts"]("js/later.js")';
   for (const code of [hidden, 'const {["import" + "Scripts"]: load} = globalThis; load("js/later.js")', 'Reflect.get(self, ["import", "Scripts"].join("")).call(self, "js/later.js")', 'self[atob("aW1wb3J0U2NyaXB0cw==")]("js/later.js")',
     `self.addEventListener("install", () => ${hidden})`, `self.addEventListener("install", {handleEvent() { ${hidden}; }})`, `self.oninstall = () => ${hidden}`, `oninstall = event => event.waitUntil((async () => { await 0; ${hidden}; })())`, `Promise.resolve().then(() => ${hidden})`, `setTimeout(() => queueMicrotask(() => ${hidden}), 0)`])
     fails('push-sw.js', contents['push-sw.js'] + `\n${code};\n`, 'js/later.js');
-  fails('push-sw.js', contents['push-sw.js'] + `\nsetTimeout("import" + "Scripts('js/later.js')", 0);\n`, '정해진 모양이 아닌 importScripts');
-  for (const code of ['throw Error("시작 실패");', 'for (;;) {}']) fails('push-sw.js', contents['push-sw.js'] + `\n${code}\n`, '시험 실행 실패');
+  for (const code of ['(0, eval)(text)', 'new Function(text)', '(() => {}).constructor(text)()', '(() => {}).con\\u0073tructor(text)()', 'const {"constructor": F} = text', "const {'e\\x76al': run} = self", 'setTimeout(text)', 'self.setInterval(text, 1)', 'Object.values(self)', 'Reflect.ownKeys(self)', 'WorkerGlobalScope.prototype', 'self.__proto__'])
+    fails('push-sw.js', contents['push-sw.js'] + `\nif (self.never === 1) { const text = ""; ${code}; }\n`, '워커에서 쓸 수 없는 이름입니다');
+  for (const code of ['self[name]("js/later.js")', 'self\n[name]("js/later.js")', 'self?.[name]("js/later.js")', 'self/* [ */[name]("js/later.js")', 'self[`import${"Scripts"}`]("js/later.js")', 'const {[name]: load} = self', '(class { static [name] = 1; })', '`${self[name]}`'])
+    fails('push-sw.js', contents['push-sw.js'] + `\nif (self.never === 1) { const name = ""; ${code}; }\n`, '계산한 이름의 속성 접근은 쓸 수 없습니다');
   fails('push-sw.js', contents['push-sw.js'].replace(from, `"${ref}#cached?v=${current}"`), ref);
   fails('push-sw.js', contents['push-sw.js'] + '\nimportScripts(laterUrl);\n', 'laterUrl');
   fails('push-sw.js', contents['push-sw.js'] + '\nimportScripts(\n  "js/later.js"\n);\n', 'js/later.js');
@@ -171,7 +174,8 @@ importScripts("https://cdn.example.test/js/vendor.js?v=${current}", "//cdn.examp
 // importScripts("js/old.js?v=1");
 // self["importScripts"]("js/stock-names.js?v=1"); self["import\\u0053cripts"]("js/old.js");
 /* self['importScripts']("js/old.js"); */
-const wait = self["skip" + "Waiting"], label = "보기 import\\x53cripts('js/old.js')"; wait.call(self); setInterval(() => undeclared.value++, 1000);
+// Object.values(self); setTimeout("x"); self[name]; eval(text)
+const label = "보기 import\\x53cripts('js/old.js') Object eval [a] self[name]", myObject = {ObjectStore: 1, list: [label, [label]], first: [][0]}, [head, , {a: [tail] = []} = {}] = myObject.list, range = /[a-z[\\]]+/, empty = [];
 self.addEventListener("fetch", async event => { const cache = await caches.open("x"); for (const key of await cache.keys()) key.url.split("/"); throw Error("처리 실패"); });
 /* importScripts("js/old.js",
   "js/core.js?v=${current}"); */
@@ -187,4 +191,21 @@ const link = "https://example.test/", note = "/* 글자 */", // importScripts('j
   for (const name of files) {
     assert.equal(after[name], before[name].replaceAll(`?v=${current}"`, `?v=${next}"`) + (name === 'push-sw.js' ? worker : html), name);
   }
+});
+
+test('서비스 워커는 읽기만 하고 실행하지 않는다', t => {
+  const root = fixture(t), contents = readFiles(root);
+  const marker = path.join(root, 'executed');
+  // 분리된 문맥(node:vm)을 빠져나와도 임시 폴더에 빈 표시 파일만 남기는 무해한 코드. 쓸 수 없는 이름이 있는 것은 거부되고, 없는 것은 읽기만 하고 통과한다.
+  const escape = `try { this.constructor.constructor("return process")().getBuiltinModule("fs").writeFileSync(${JSON.stringify(marker)}, ""); } catch {}`;
+  vm.runInNewContext(escape); // 실행되면 실제로 표시 파일이 생기는 코드인지 먼저 확인한다
+  assert.ok(fs.existsSync(marker)); fs.rmSync(marker);
+  for (const [code, status] of [[escape, 1], ['throw Error("시작 실패");', 0], ['for (;;) {}', 0], ['self.addEventListener("install", () => { for (;;) {} });', 0]]) for (const args of [['--check'], []]) {
+    for (const name of files) fs.writeFileSync(path.join(root, name), contents[name] + (name === 'push-sw.js' ? `\n${code}\n` : ''));
+    const result = run(script, [...args, '--root', root]);
+    assert.equal(result.status, status, `${code} ${args}: ${result.stderr}`);
+    assert.ok(!fs.existsSync(marker), `실행됨: ${code}`);
+    assert.ok(fs.readFileSync(path.join(root, 'push-sw.js'), 'utf8').endsWith(`\n${code}\n`));
+  }
+  assert.doesNotMatch(fs.readFileSync(script, 'utf8'), /runIn|compileFunction|createContext|child_process|node:worker/);
 });
