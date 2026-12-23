@@ -29,6 +29,12 @@ function moneyInputValidate(input){
   input.setCustomValidity(message);
   return !message;
 }
+// 고친 글자가 입력 검증에서 거부된 상태인지. 숫자로 바꾼 값이나 change 여부로는 알 수 없다:
+// 1.35e3은 Number로는 1350이고, 빈 숫자 칸의 e는 값이 빈칸 그대로여서 change가 나지 않는다. 저장된 값이 원래 검증에 맞지 않아도 고치지 않았으면(처음 그린 값) 거부로 보지 않는다.
+function inputRefused(input){
+  const validity=input?.validity;
+  return !!(validity&&(validity.badInput||validity.customError&&input.value!==input.defaultValue));
+}
 // 대상 칸의 계산·미리보기 처리기보다 먼저 표시와 검증을 맞춘다. 쉼표를 제외한 위치로 선택 범위를 보존한다.
 document.addEventListener("input",e=>{
   const input=e.target;if(!input.matches?.("input[data-money]"))return;

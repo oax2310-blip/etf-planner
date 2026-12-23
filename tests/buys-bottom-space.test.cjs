@@ -125,7 +125,10 @@ function screen({buys=true,content=1000,above=0,visible=true,reduced=false}={}){
     },
     scroll(to){y=Math.max(0,Math.min(max(),to));moved=false;fire('scroll');}, // 사용자가 직접 한 스크롤
     turn(width,height){context.innerWidth=width;context.innerHeight=height;fire('resize');fire('scroll');},
-    press:()=>fire('pointerdown'),click:extra=>{const event={detail:1,...extra};return [fire('mousedown',event),fire('click',event)].some(Boolean);}, // 버려졌으면 true
+    press:()=>fire('pointerdown'),click(extra){ // 버려졌으면 true. mousedown(수량 칸 초점)과 click(체크)은 따로 막아야 하며, 한쪽만 막히면 실패한다.
+      const event={detail:1,...extra},down=fire('mousedown',event),click=fire('click',event);
+      assert.equal(click,down,`mousedown은 ${down?'막고':'두고'} click은 ${click?'막음':'둠'}`);return click;
+    },
     tap(){s.press();return s.click();},
     act(run,saves){return context.view(run,saves);}, // 회차표 버튼의 동작(purchases.js viewAction). saves는 체결을 저장하는 버튼
     leave(){context.document.hidden=true;fire('visibilitychange');},back(){context.document.hidden=false;fire('visibilitychange');},

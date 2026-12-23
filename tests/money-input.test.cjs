@@ -55,3 +55,10 @@ test('금액 형식·최솟값·최댓값·간격 오류를 막고 유효한 값
   offset.value='2';assert.equal(c.moneyInputValidate(offset),false);
   const any=field('-1234.567',{'data-money-step':'any'});assert.equal(c.moneyInputValidate(any),true);
 });
+
+test('거부된 입력은 숫자로 같거나 빈칸이어도 구분하고, 고치지 않은 값은 거부로 보지 않는다',()=>{
+  const {context:c}=page(),run=(value,defaultValue,validity)=>c.inputRefused({value,defaultValue,validity});
+  assert.equal(run('','',{badInput:true}),true);assert.equal(run('1.35e3','1350',{customError:true}),true);
+  assert.equal(run('-1','-1',{customError:true}),false,'저장된 값이 원래 검증에 맞지 않음');assert.equal(run('04','4',{}),false);
+  assert.equal(c.inputRefused(null),false);assert.equal(c.inputRefused({value:'1',defaultValue:'2'}),false);
+});
