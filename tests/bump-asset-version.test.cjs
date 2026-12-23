@@ -67,6 +67,12 @@ const inBody = (html, added) => {
   const at = tagsOf(html).findLast(tag => tag.closing && tag.name === 'body')?.start ?? html.length;
   return html.slice(0, at) + added + html.slice(at);
 };
+// 서비스 워커 끝에 시험 코드를 더한다. 새 줄에서 시작해 마지막 줄의 주석과 섞이지 않고, 블록 안에 두어 실제 파일의 이름과 겹치지 않는다.
+const atEnd = (worker, code, end = '\n') => `${worker}${end}{${end}${code}${end}}${end}`;
+// atEnd로 더한 코드가 시작하는 줄. 실제 파일의 마지막 줄 끝(없거나 CR일 수도 있다)과 이어진 뒤에 센다.
+const lineAtEnd = (worker, end) => atEnd(worker, '\0', end).split('\0')[0].split(/\r\n|[\n\r\u2028\u2029]/).length;
+// 8진수 이스케이프(\123)는 엄격 모드에서 문법 오류다. 앞에 빈 문장을 두면 실제 파일이 "use strict"로 시작해도 그 표기를 시험할 수 있다.
+const sloppy = worker => `;${worker}`;
 
 test('시험이 읽는 참조는 검사기가 갱신하는 참조와 같고, 주석·문자열·외부 주소는 그대로 남는다', t => {
   const root = fixture(t), before = readFiles(root), current = versionOf(before), next = String(BigInt(current) + 1n), v = current;
@@ -110,6 +116,22 @@ const myimportScripts = () => {}, $importScripts = myimportScripts; myimportScri
     }
     assert.deepEqual(readFiles(root), after);
   }
+});
+
+test('서비스 워커에 더한 시험 코드는 실제 파일의 이름·마지막 줄·줄 끝 형식과 섞이지 않는다', t => {
+  const root = fixture(t), worker = readFiles(root)['push-sw.js'], names = 'const rx = 1, quoted = 1, load = 1;\n';
+  for (const own of [names + worker, `${worker}// 끝 안내`, `${names}"use strict";\n${worker}/* 끝 */`.replaceAll('\n', '\r\n'), `${worker}// 끝 안내\n`.replaceAll('\n', '\r'), `"use strict";\n${worker}`])
+    for (const end of ['\n', '\r\n', '\r']) {
+      const check = text => { fs.writeFileSync(path.join(root, 'push-sw.js'), text); return run(script, ['--root', root, '--check']); };
+      assert.equal(check(own).status, 0);
+      const passed = check(atEnd(own, 'const rx = /a/, quoted = "b", load = [rx];', end));
+      assert.equal(passed.status, 0, passed.stderr);
+      const text = atEnd(sloppy(own), `const rx = "\\123";${end}eval("1");`, end), failed = check(text), line = lineAtEnd(own, end) + 1;
+      assert.ok(text.startsWith(`;${own}`));
+      assert.equal(text.split(/\r\n|[\n\r\u2028\u2029]/)[line - 1], 'eval("1");');
+      assert.equal(failed.status, 1);
+      assert.ok(failed.stderr.endsWith(`\n${line}행 eval("1"); (워커에서 쓸 수 없는 이름입니다)\n`), failed.stderr);
+    }
 });
 
 test('기본 루트와 --root에서 네 파일의 모든 로컬 ?v=를 함께 +1 한다', t => {
@@ -301,42 +323,41 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
   fails('index.html', inBody(contents['index.html'], '<i title="<!--"></i><script src="js/later.js"></script>'), 'js/later.js');
   for (const value of ['js\\x2fstock-names.js', '\\u006as/stock-names\\u002ejs', 'js\\/stock-names.js', '\\u{6a}s/stock-names.js']) fails('push-sw.js', inWorker(`"${value}?v=${current}"`), value);
   for (const call of ['importScripts(`${base}later`);', 'self.importScripts("js/later.js?v=1");', "importScripts('https://cdn.example.test/later.js');", 'self["importScripts"]("js/later.js");', 'importScripts("https://oax2310-blip.github.io/etf-planner/js/later.js");'])
-    fails('push-sw.js', contents['push-sw.js'] + `\n${call}\n`, call.includes('oax') ? 'js/later.js' : 'importScripts');
+    fails('push-sw.js', atEnd(contents['push-sw.js'], call), call.includes('oax') ? 'js/later.js' : 'importScripts');
   for (const code of ['const slash = /\\/*/;', 'const slash = /[//*]/;', 'const slash = /:\\/\\//;', 'const slash = "/*";', "const slash = '//';", 'const slash = `/*`;'])
-    fails('push-sw.js', contents['push-sw.js'] + `\n${code} importScripts("js/later.js"); /* 끝 */\n`, 'js/later.js'); // 정규식·문자열 속의 글자는 주석이 아니다
+    fails('push-sw.js', atEnd(contents['push-sw.js'], `${code} importScripts("js/later.js"); /* 끝 */`), 'js/later.js'); // 정규식·문자열 속의 글자는 주석이 아니다
   // 나눗셈·정규식·문자열·줄 구분자가 섞여도 실제 호출이면 검사한다.
   for (const code of ['const size = 6 / 2; const path = "dir/a//"; importScripts("js/later.js");', 'const n = 6 / 2; const rx = /[/*]/; importScripts("js/later.js"); /* end */', '// note\u2028importScripts("js/later.js");', '// note\u2029importScripts("js/later.js");', '// note\rimportScripts("js/later.js");',
     'const t = `${importScripts("js/later.js")}`;', 'const f = () => { if (0) importScripts("js/later.js"); };', 'let i = 1; i++ / 2; "//"; importScripts("js/later.js");', 'importScripts /* */ ("js/later.js");', 'const load = importScripts; load("js/later.js");', 'import\\u0053cripts("js/later.js");', 'eval(\'importScripts("js/later.js")\');', 'Function(\'importScripts("js/later.js")\')();', 'if (self.never === 1) eval(\'importScripts("js/later.js")\');', 'if (self.never === 1) new Function(\'importScripts("js/later.js")\')();'])
-    fails('push-sw.js', contents['push-sw.js'] + `\n${code}\n`, 'js/later.js');
-  fails('push-sw.js', contents['push-sw.js'] + '\nconst broken = ;\n', 'JS 문법 오류');
+    fails('push-sw.js', atEnd(contents['push-sw.js'], code), 'js/later.js');
+  fails('push-sw.js', atEnd(contents['push-sw.js'], 'const broken = ;'), 'JS 문법 오류');
   // 주석 끝의 \\는 줄 이음이 아니다. 다음 줄은 실제 코드다.
   for (const line of ['\n', '\r\n', '\u2028']) {
-    fails('push-sw.js', contents['push-sw.js'] + `\n// 폴더 js \\${line}importScripts("js/later.js");\n`, 'js/later.js');
-    fails('push-sw.js', contents['push-sw.js'] + `\n// 폴더 \\${line}eval("1");\n`, '워커에서 쓸 수 없는 이름입니다');
-    fails('push-sw.js', contents['push-sw.js'] + `\nself["\\${line}\\${line}importScripts\\${line}"]("js/later.js");\n`, '정해진 모양이 아닙니다');
+    fails('push-sw.js', atEnd(contents['push-sw.js'], `// 폴더 js \\${line}importScripts("js/later.js");`), 'js/later.js');
+    fails('push-sw.js', atEnd(contents['push-sw.js'], `// 폴더 \\${line}eval("1");`), '워커에서 쓸 수 없는 이름입니다');
+    fails('push-sw.js', atEnd(contents['push-sw.js'], `self["\\${line}\\${line}importScripts\\${line}"]("js/later.js");`), '정해진 모양이 아닙니다');
   }
   // 이름을 이스케이프·줄 이음으로 적은 호출은 실행되지 않는 분기에 있어도 막는다.
   for (const name of ['import\\u0053cripts', 'import\\x53cripts', 'import\\u{0053}cripts', 'i\\x6Dport\\123cripts', 'import\\Scripts', 'import\\\nScripts'])
     for (const code of [`self["${name}"]("js/later.js");`, `self["${name}"]("${ref}?v=${current}");`, `if (self.never === 1) { const {'${name}': load} = self; load("js/later.js"); }`])
-      fails('push-sw.js', inWorker('"js/alert-target.js?v=' + current + '"') + `\n${code}\n`, name.split('\n')[0].slice(-9));
+      fails('push-sw.js', atEnd(sloppy(inWorker('"js/alert-target.js?v=' + current + '"')), code), name.split('\n')[0].slice(-9));
   // 이름을 적지 않고 함수에 닿는 문법은 실행되지 않는 분기에 있어도 쓸 수 없다.
   const hidden = 'self["import" + "Scripts"]("js/later.js")';
   for (const code of [hidden, 'const {["import" + "Scripts"]: load} = globalThis; load("js/later.js")', 'Reflect.get(self, ["import", "Scripts"].join("")).call(self, "js/later.js")', 'self[atob("aW1wb3J0U2NyaXB0cw==")]("js/later.js")',
     `self.addEventListener("install", () => ${hidden})`, `self.addEventListener("install", {handleEvent() { ${hidden}; }})`, `self.oninstall = () => ${hidden}`, `oninstall = event => event.waitUntil((async () => { await 0; ${hidden}; })())`, `Promise.resolve().then(() => ${hidden})`, `setTimeout(() => queueMicrotask(() => ${hidden}), 0)`])
-    fails('push-sw.js', contents['push-sw.js'] + `\n${code};\n`, 'js/later.js');
+    fails('push-sw.js', atEnd(contents['push-sw.js'], `${code};`), 'js/later.js');
   for (const code of ['(0, eval)(text)', 'new Function(text)', '(() => {}).constructor(text)()', '(() => {}).con\\u0073tructor(text)()', 'const {"constructor": F} = text', "const {'e\\x76al': run} = self", 'setTimeout(text)', 'self.setInterval(text, 1)', 'Object.values(self)', 'Reflect.ownKeys(self)', 'WorkerGlobalScope.prototype', 'self.__proto__',
     'new Proxy(self, {})', 'self.__lookupGetter__(text)', 'self.__lookupSetter__(text)', 'self.__defineGetter__(text, () => 1)', 'self.__defineSetter__(text, () => 1)', 'new WebAssembly.Module(text)', // 이름마다 그것만으로 걸리는 사례
     'new Pro\\u0078y(self, {})', 'const {"Proxy": P} = self', "const {'__lookup\\x47etter__': get} = self", 'const {"__lookupSetter__": set} = self', 'const {"__define\\107etter__": set} = self', 'const {"\\u{5f}_defineSetter__": set} = self', 'const {"Web\\Assembly": W} = self', 'const {"Object": O} = self', 'text.replace(/(?<Object>a)/, "")'])
-    fails('push-sw.js', contents['push-sw.js'] + `\nif (self.never === 1) { const text = ""; ${code}; }\n`, '워커에서 쓸 수 없는 이름입니다');
+    fails('push-sw.js', atEnd(sloppy(contents['push-sw.js']), `if (self.never === 1) { const text = ""; ${code}; }`), '워커에서 쓸 수 없는 이름입니다');
   for (const code of ['self[name]("js/later.js")', 'self\n[name]("js/later.js")', 'self?.[name]("js/later.js")', 'self/* [ */[name]("js/later.js")', 'self[`import${"Scripts"}`]("js/later.js")', 'const {[name]: load} = self', '(class { static [name] = 1; })', '`${self[name]}`', 'const {[name]: v} = self', 'const re = /[[a-z]--[aeiou]]/v, y = self[name]', 'const y = "\\\\"[name]', '[[name], [self[name]]]'])
-    fails('push-sw.js', contents['push-sw.js'] + `\nif (self.never === 1) { const name = ""; ${code}; }\n`, '계산한 이름의 속성 접근은 쓸 수 없습니다');
+    fails('push-sw.js', atEnd(contents['push-sw.js'], `if (self.never === 1) { const name = ""; ${code}; }`), '계산한 이름의 속성 접근은 쓸 수 없습니다');
   // 숫자 위치는 대괄호 안에 숫자 0~9만 붙여 적은 것만 된다(허용하는 쪽은 '그대로 둔다' 테스트).
   for (const code of [' 0', '0 ', '\n0', '/* 첫째 */0', '0/* 첫째 */', '0// 첫째\n', '-1', '+0', '0.5', '1e3', '1_0', '0x0', '0n', '"0"', '0, name', '(0)'].flatMap(at => at === ' 0' || at === '/* 첫째 */0' ? [`self[${at}]`, `const {[${at}]: v} = self`] : [`self[${at}]`]))
-    fails('push-sw.js', contents['push-sw.js'] + `\nif (self.never === 1) { const name = ""; ${code}; }\n`, '숫자 위치는 x[0]처럼 숫자만 붙여 적습니다');
+    fails('push-sw.js', atEnd(contents['push-sw.js'], `if (self.never === 1) { const name = ""; ${code}; }`), '숫자 위치는 x[0]처럼 숫자만 붙여 적습니다');
   // 오류의 줄 번호와 발췌는 줄 끝 형식과 관계없이 실제 줄과 맞는다.
-  const line = contents['push-sw.js'].split('\n').length;
   for (const end of ['\n', '\r\n', '\r', '\u2028', '\u2029']) {
-    const put = code => contents['push-sw.js'] + `// 첫 줄${end}// 둘째 줄${end}${code}${end}const next = 1;`;
+    const line = lineAtEnd(contents['push-sw.js'], end), put = code => atEnd(contents['push-sw.js'], ['// 첫 줄', '// 둘째 줄', code, 'const next = 1;'].join(end), end);
     fails('push-sw.js', put('const {"eval": run} = self;'), `\n${line + 2}행 eval": run} = self; (워커에서 쓸 수 없는 이름입니다)\n`);
     fails('push-sw.js', put('eval("1");'), `\n${line + 2}행 eval("1"); (워커에서 쓸 수 없는 이름입니다)\n`);
     fails('push-sw.js', put('self[next];'), `\n${line + 2}행 [next]; (계산한 이름의 속성 접근은 쓸 수 없습니다. `);
@@ -345,6 +366,7 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
   // 오류는 태그가 시작한 줄부터 어긋난 자리가 있는 줄까지, 원문 한 줄마다 실제 줄 번호를 붙여 보여 준다. 다음 줄의 문단은 섞이지 않는다.
   const shape = '(허용한 태그 모양이 아닙니다)', long = '가'.repeat(300);
   for (const end of ['\n', '\r\n', '\r']) {
+    const line = lineAtEnd(contents['push-sw.js'], end), put = (...rows) => atEnd(contents['push-sw.js'], rows.join(end), end);
     for (const [html, shown] of [
       [['<div title="1 > 0"', '  class = "x">'], ['4행 <div title="1 > 0"', `5행 class = "x"> ${shape}`]],
       [["<div title='1 < 2'", '  class = "x">'], ["4행 <div title='1 < 2'", `5행 class = "x"> ${shape}`]],
@@ -365,22 +387,22 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
       [['<script src="js/later.js', '?v=1"></script>'], ['4행 src="js/later.js', '5행 ?v=1"']],
       [['<script src="js/later.js"></script><script src="js/last.js"></script>'], ['4행 src="js/later.js"', '4행 src="js/last.js"']]])
       fails('index.html', ['<!doctype html>', '<i', 'title="y"></i>', ...html, '<p>다음 문단</p>', ''].join(end), `머리 주석):\n${shown.join('\n')}\n`);
-    fails('push-sw.js', contents['push-sw.js'] + ['importScripts("js/later.js?v=1",', '  later);', 'const next = 1;'].join(end), `머리 주석):\n${line}행 importScripts("js/later.js?v=1",\n${line + 1}행 later); (importScripts("…")의 정해진 모양이 아닙니다)\n`);
-    fails('push-sw.js', contents['push-sw.js'] + ['const x = 1;self.importScripts("js/later.js?v=1");', ''].join(end), `머리 주석):\n${line}행 self.importScripts("js/later.js?v=1"); (importScripts("…")의 정해진 모양이 아닙니다)\n`);
-    fails('push-sw.js', contents['push-sw.js'] + ['importScripts(', '  "js/later.js");', ''].join(end), `머리 주석):\n${line + 1}행 "js/later.js"\n`);
+    fails('push-sw.js', put('importScripts("js/later.js?v=1",', '  later);', 'const next = 1;'), `머리 주석):\n${line}행 importScripts("js/later.js?v=1",\n${line + 1}행 later); (importScripts("…")의 정해진 모양이 아닙니다)\n`);
+    fails('push-sw.js', put('const x = 1;self.importScripts("js/later.js?v=1");'), `머리 주석):\n${line}행 self.importScripts("js/later.js?v=1"); (importScripts("…")의 정해진 모양이 아닙니다)\n`);
+    fails('push-sw.js', put('importScripts(', '  "js/later.js");'), `머리 주석):\n${line + 1}행 "js/later.js"\n`);
   }
   // 이름만 든 문자열은 속성 이름으로 쓸 수 있어 막는다.
   for (const code of ['self["importScripts"]', 'self[`importScripts`]', "const {'importScripts': load} = self", "const {'import\\x53cripts': load} = self", '`${self["importScripts"]}`'])
-    fails('push-sw.js', contents['push-sw.js'] + `\n${code};\n`, '정해진 모양이 아닙니다');
+    fails('push-sw.js', atEnd(contents['push-sw.js'], `${code};`), '정해진 모양이 아닙니다');
   // 위 이름을 섞어 실제 서비스 워커에서 js/later.js를 요청하던 우회
   const hook = (name, body) => `{const get=self.__lookupGetter__("__pro"+"to__"),fp=get.call(()=>{});fp.toJSON=function(){try{${body}}catch{}};JSON.stringify(self,[${name}]);delete fp.toJSON;}`;
   for (const code of [hook('"import"+"Scripts"', 'this.call(self,"js/later.js")'), hook('"ev"+"al"', `this('import'+'Scripts("js/later.js")')`), hook('"Func"+"tion"', `this('import'+'Scripts("js/later.js")')()`),
     '{const set=self.__lookupSetter__("__pro"+"to__"),t={};set.call(t,self);const {...all}=new Proxy(t,{ownKeys:()=>["import"+"Scripts"],getOwnPropertyDescriptor:()=>({enumerable:true,configurable:true,value:1})});JSON.stringify(all,(k,v)=>{if(typeof v==="function")v.call(self,"js/later.js");return v;});}',
     'new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,1,111,0,2,19,1,1,101,13,105,109,112,111,114,116,83,99,114,105,112,116,115,0,0,7,5,1,1,102,0,0])),{e:self}).exports.f("js/later.js");'])
-    fails('push-sw.js', contents['push-sw.js'] + `\n${code}\n`, '워커에서 쓸 수 없는 이름입니다');
+    fails('push-sw.js', atEnd(contents['push-sw.js'], code), '워커에서 쓸 수 없는 이름입니다');
   fails('push-sw.js', inWorker(`"${ref}#cached?v=${current}"`), ref);
-  fails('push-sw.js', contents['push-sw.js'] + '\nimportScripts(laterUrl);\n', 'laterUrl');
-  fails('push-sw.js', contents['push-sw.js'] + '\nimportScripts(\n  "js/later.js"\n);\n', 'js/later.js');
+  fails('push-sw.js', atEnd(contents['push-sw.js'], 'importScripts(laterUrl);'), 'laterUrl');
+  fails('push-sw.js', atEnd(contents['push-sw.js'], 'importScripts(\n  "js/later.js"\n);'), 'js/later.js');
 });
 
 test('Pretendard·외부 URL·대상 밖의 참조와 다른 숫자는 그대로 둔다', t => {
@@ -406,8 +428,7 @@ test('Pretendard·외부 URL·대상 밖의 참조와 다른 숫자는 그대로
 <textarea><script src="js/text.js"></script></textarea><title><script src="js/text.js"></title>
 <script title='<script src="js/quoted.js">' data-src="js/deferred.js" src="https://cdn.example.test/js/vendor.js?v=1"></script>
 `;
-  const worker = `
-importScripts("https://cdn.example.test/js/vendor.js?v=${current}", "//cdn.example.test/js/vendor.js?v=999");
+  const worker = atEnd('', `importScripts("https://cdn.example.test/js/vendor.js?v=${current}", "//cdn.example.test/js/vendor.js?v=999");
 // importScripts("js/old.js?v=1");
 // self["importScripts"]("js/stock-names.js?v=1"); self["import\\u0053cripts"]("js/old.js");
 /* self['importScripts']("js/old.js"); */
@@ -426,8 +447,7 @@ s", // importScripts\\
   open = [ // \\
   ], // eval\\
   rows = JSON.parse(JSON.stringify([[1]])), cells = [rows[0][0], rows[12], rows?.[0], {[0]: 1}, [ 0 ], [/* 첫째 */0], [-1]],
-  year = 2026, stylesheet = "css/app.css?v=${current}", icon = "images/icon.svg?v=${current}";
-`;
+  year = 2026, stylesheet = "css/app.css?v=${current}", icon = "images/icon.svg?v=${current}";`);
   for (const name of files) fs.appendFileSync(path.join(root, name), name === 'push-sw.js' ? worker : html);
   const result = run(script, ['--root', root]);
   assert.equal(result.status, 0, result.stderr);
@@ -486,7 +506,8 @@ fs.writeFileSync = (file, data) => {
 test('서비스 워커에서 쓸 수 없는 문법을 스크립트와 push-sw.js의 머리 주석에 모두 적는다', () => {
   const source = fs.readFileSync(script, 'utf8'), names = [...source.match(/^const forbidden = \[(.*)\];$/m)[1].matchAll(/'([^']+)'/g)].map(match => match[1]);
   assert.ok(names.length >= 15);
-  for (const [file, text] of [['스크립트', source.slice(0, source.indexOf('\nconst siteHost'))], ['push-sw.js', fs.readFileSync(path.join(repo, 'push-sw.js'), 'utf8').split('\nimportScripts(')[0]]]) {
+  const worker = fs.readFileSync(path.join(repo, 'push-sw.js'), 'utf8');
+  for (const [file, text] of [['스크립트', source.slice(0, source.indexOf('\nconst siteHost'))], ['push-sw.js', worker.slice(0, refsOf('push-sw.js', worker)[0].start)]]) {
     const words = new Set(text.match(/[\w$]+/g));
     assert.deepEqual(names.filter(name => !words.has(name)), [], file);
     for (const form of ['x[k]', '{[k]: v}', 'x[0]', 'x[ 0 ]', 'x[/* 첫째 */0]']) assert.ok(text.includes(form), `${file}: ${form}`);
