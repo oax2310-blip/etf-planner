@@ -6092,6 +6092,20 @@ test('회차 이름을 눌러도 체크를 직접 누른 것과 같은 순서로
   box.disabled=true;name();box.disabled=false;edit=null;name();assert.deepEqual([log,stopped],[[],1],'막혔거나 고치던 칸이 없으면 그대로 둔다');
   const button={closest(){assert.fail();}};ctx.bindPurchaseAccountAction(button,()=>{},{});button.onclick();assert.deepEqual(log,['체크']);
 });
+for(const [name,bad] of [['숫자가 아닌 글자(change가 나지 않음)',{badInput:true}],['검증 안내가 뜬 값',{customError:true}]])for(const partial of [false,true])test(`${name} 뒤에 누른 체크는 체결하지 않고 표시도 되돌린다${partial?'(부분 체결)':''}`,async()=>{
+  const r=asyncCompletionSetup();r.initialize();const saved=()=>r.storage.get(completionAssetKey);
+  if(partial){const edit=focusCompletion(r,0,1);edit.field.blur();await edit.saved();await flushedCompletion();}
+  const before=saved(),box=r.input('[data-purchase-done][data-stage="0"]'),field=r.input('[data-purchase-shares][data-stage="1"]');
+  field.defaultValue=field.value;
+  for(let n=0;n<2;n++){
+    field.focus();if(bad.customError)field.value='1.0e2';field.validity={...bad};
+    field.blur=()=>{r.ctx.document.activeElement=field;}; // 안내를 띄우며 초점이 칸으로 돌아와 다시 그리기가 미뤄진 상태
+    box.type='checkbox';box.isConnected=true;box.indeterminate=false;await tapCompletionAction(box,true);await flushedCompletion();
+    assert.equal(saved(),before);assert.equal(box.checked,false);assert.equal(box.indeterminate,partial);
+  }
+  field.blur=()=>{r.ctx.document.activeElement=r.ctx.document.body;};field.value=field.defaultValue;field.validity={badInput:false,customError:!!bad.customError};
+  await tapCompletionAction(r.input('[data-purchase-done][data-stage="0"]'),true);await flushedCompletion();assert.notEqual(saved(),before,'고치지 않은 칸 뒤의 체크는 그대로 체결한다');
+});
 for(const locked of [true,false])test(`완료 회차의 수량을 줄이던 중 같은 줄의 체크를 해제하면 고친 수량을 부분 체결로 지킨다${locked?'':'(저장이 바로 끝남)'}`,async()=>{
   const r=asyncCompletionSetup(locked?{}:{locks:undefined});r.initialize();
   const all=focusCompletion(r,0,2);all.field.blur();await all.saved();await flushedCompletion();const saved=()=>JSON.parse(r.storage.get(completionAssetKey)).allocation;assert.equal(saved().groups[0].items[0].shares,3);

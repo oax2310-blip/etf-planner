@@ -14,10 +14,12 @@ const PENCIL = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/>
 const shown = v => Number.isFinite(Number(v)) ? String(Math.round(Number(v)*1e4)/1e4) : "";
 // 입력칸 공통 처리: 값이 바뀌면 set(입력값, 칸)을 부르고 저장한 뒤 redraw로 다시 그린다.
 // set이 false를 돌려주면(잘못된 값) 저장하지 않고 다시 그려 원래 값으로 되돌린다. redraw가 없으면 다시 그리지 않는다.
-const onEdit = (sel, set, redraw, persist=()=>save()) => $$(sel).forEach(el => el.onchange = () => { if (set(el.value, el) !== false) persist(); redraw?.(); });
+// 숫자 칸에 숫자가 아닌 글자(예: 4e)가 있으면 브라우저가 값을 빈칸으로 알려 준다. 지운 것으로 잘못 처리하지 않게 거부한다.
+const onEdit = (sel, set, redraw, persist=()=>save()) => $$(sel).forEach(el => el.onchange = () => { if (!el.validity?.badInput && set(el.value, el) !== false) persist(); redraw?.(); });
 // 분할매도·재매수·달러선물에서 입력 칸을 고치던 중 누른 체크·버튼(분할매수는 purchases.js purchaseAccountAction). 칸에서 초점이 빠지면 저장하면서
 // 화면을 다시 그려 누른 버튼이 사라지고, 저장이 끝나기 전의 체결은 거부된다. 그래서 누르는 동안 초점을 두고, 클릭되면 고친 값을 저장한 뒤 새로 그린 같은 버튼을 누른다.
 // 고친 값이 받아들여지고 이 기기에 저장된 것이 확인될 때만 누른다: 실패한 저장이 없고, 새 화면의 칸이 입력한 값과 같고, 값이 달라졌으면 성공한 저장이 있어야 한다.
+// 입력 검증이 거부한 값(money-input.js inputRefused)은 값 비교보다 먼저 막고, 고칠 수 있게 칸에 그대로 둔 채 이유를 보여 준다.
 // 저장에 실패해도 고친 값은 메모리와 화면에 남으므로(백업 안내) 화면 값만으로 판단하지 않는다. start.js가 한 번 연결한다.
 function bindEditTaps(roots){
   const inputs="input:not([type=checkbox]):not([type=radio]),textarea,select";
@@ -37,6 +39,11 @@ function bindEditTaps(roots){
   let request=null,origin=null; // origin: 고치기 시작할 때(또는 마지막으로 확정했을 때)의 값
   document.addEventListener("focusin",event=>{origin={input:event.target,value:event.target.value};},true);
   document.addEventListener("change",event=>{if(request?.input===event.target)request.edited=true;else if(origin?.input===event.target)origin.value=event.target.value;},true);
+  // 빈칸에 적은 숫자가 아닌 글자는 change가 나지 않아 남는다. 칸을 벗어나면 다른 거부된 값처럼 되돌린다(창 안의 칸은 저장할 때 검증한다).
+  document.addEventListener("focusout",event=>{
+    const input=event.target;
+    if(input.onchange&&input.validity?.badInput&&!input.validity.customError&&origin?.input===input&&origin.value===""&&!input.closest("dialog"))input.value="";
+  },true);
   for(const type of ["pointerdown","keydown"])document.addEventListener(type,event=>{
     request=null; // 저장을 기다리는 동안 다른 곳을 누르면 앞서 누른 것은 버린다
     if(type==="pointerdown"&&event.button===0&&find(event))event.preventDefault();
@@ -47,8 +54,9 @@ function bindEditTaps(roots){
     const want=el.type==="checkbox"?(event.target===el)===el.checked:null; // 체크 칸을 직접 누르면 이 시점에 이미 바뀌어 있고, 이름을 누르면 아직 그대로다
     event.preventDefault();event.stopImmediatePropagation();
     const start=origin?.input===input?origin.value:input.defaultValue,commits=!!input.onchange; // 초점이 빠질 때 저장하지 않는 칸(따로 저장 단추가 있는 메모)은 확인할 저장이 없다
+    if(inputRefused(input)){input.reportValidity();return;}
     const saves=pageLeave.watchLocalSaves(),current=request={input,edited:false};
-    const accepted=field=>!saves.failed&&(!current.edited||!commits||
+    const accepted=field=>!saves.failed&&!inputRefused(input)&&(!current.edited||!commits||
       (same(field.value,typed)||cleared(field,typed,field.value))&&(saves.saved>0||same(start,typed)||cleared(field,typed,start)));
     const press=()=>{
       if(request!==current){saves.stop();return;}

@@ -489,11 +489,13 @@ function purchaseAccountAction(button,action,{read=()=>undefined,row,saves=false
     purchasePointerDown=false;purchaseEditRejected=false;
     const request={};purchaseActionRequest=request;
     const value=read();
+    // 실행하지 않았는데 다시 그리지 않으면(거부된 칸에 초점이 돌아온 경우) 브라우저가 바꾼 체크를 되돌린다.
+    const restore=()=>{if(button.type==="checkbox"&&button.isConnected){button.checked=!value;button.indeterminate=button.dataset.purchasePartial!==undefined;}};
     const allowed=()=>purchaseActionRequest===request&&!purchaseEditRejected&&state.tab==="buys"&&
       !el("linkDialog")?.open&&!el("purchaseDialog")?.open&&!document.querySelector("dialog[open]");
     const finish=(ok,waited)=>{
       try{
-        if(ok===false||!allowed()||waited&&focusedPurchaseEdit())return false;
+        if(ok===false||!allowed()||waited&&focusedPurchaseEdit()){restore();return false;}
         if(waited||boundDoc!==assetStore.doc){
           doc=assetStore.doc;
           const live=pickPurchase()?.it;
@@ -510,7 +512,9 @@ function purchaseAccountAction(button,action,{read=()=>undefined,row,saves=false
         if(redrawLater)redrawIdle();
       }
     };
-    focusedPurchaseEdit()?.blur();
+    const edit=focusedPurchaseEdit(),refused=inputRefused(edit);
+    edit?.blur();
+    if(refused)rejectPurchaseEdit(); // 거부된 글자는 change가 나지 않을 수 있어 여기서도 거부한다
     const pending=purchasePendingSave;
     return pending?pending.then(ok=>finish(ok,true),()=>finish(false,true)):finish(undefined,false);
   };

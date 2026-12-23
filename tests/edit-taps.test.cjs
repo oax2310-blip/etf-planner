@@ -1,5 +1,5 @@
 // 분할매도·재매수·달러선물에서 입력 칸을 고치던 중 누른 체크·버튼(core.js bindEditTaps, 저장 결과는 page-leave.js watchLocalSaves).
-// 실제 bindEditTaps·pageLeave에 최소 DOM만 연결한다. 합성 값만 쓴다.
+// 실제 bindEditTaps·onEdit·pageLeave·money-input.js에 최소 DOM만 연결한다. 합성 값만 쓴다.
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
@@ -7,29 +7,31 @@ const path=require('node:path');
 const vm=require('node:vm');
 const read=f=>fs.readFileSync(path.join(__dirname,'../js',f),'utf8');
 const source=read('core.js').match(/function bindEditTaps\([\s\S]*?\n\}\n/)[0];
+const onEditSource=read('core.js').match(/const onEdit = [\s\S]*?\n(?=\/\/)/)[0];
 const tick=()=>new Promise(resolve=>setTimeout(resolve,2));
 
 // 회차 줄 두 개(수량 칸·체크)와 단추. 수량 칸은 초점이 빠지며 change가 나고, 저장이 끝나면 새 요소로 다시 그린다.
-function screen({tab='plans',names={qty:'saleFilled',box:'stage',partial:'salePartial'},max=10,async:slow=false,zeroBlank=false,type='number'}={}){
+function screen({tab='plans',names={qty:'saleFilled',box:'stage',partial:'salePartial'},max=10,async:slow=false,zeroBlank=false,type='number',money=false}={}){
   let store='성공';const handlers={},log=[],state={tab},record={id:'p1',ticker:'111111'},rows=[0,0],pending=[];
   let nodes=[],dialog=null,active=null;
-  const doc={get activeElement(){return active;},querySelector:s=>s==='dialog[open]'?dialog:null,
+  const doc={get activeElement(){return active;},querySelector:s=>s==='dialog[open]'?dialog:null,querySelectorAll:()=>[],
     addEventListener:(type,fn)=>(handlers[type]??=[]).push(fn)};
   const root={contains:x=>nodes.includes(x)||nodes.some(n=>n===x?.parent),querySelectorAll:tag=>nodes.filter(n=>n.tagName===tag)};
   const leave=vm.createContext({localStorage:{getItem:()=>null},addEventListener(){},document:{addEventListener(){},querySelector:()=>null},setTimeout,clearTimeout});
   vm.runInContext(read('page-leave.js')+';globalThis.leave=pageLeave;',leave);
   function node(tagName,dataset,extra){
     const el={tagName,id:'',dataset,disabled:false,...extra,
-      matches:()=>tagName==='INPUT'&&extra.type!=='checkbox',
+      matches:s=>tagName==='INPUT'&&extra.type!=='checkbox'&&(s!=='input[data-money]'||money),getAttribute:()=>null,
+      validity:{badInput:false,customError:false},setCustomValidity(message){el.validity.customError=!!message;},reportValidity(){log.push('안내');active=el;},
       closest:s=>s==='label'?(extra.type==='checkbox'?label(el):null):extra.type==='checkbox'||tagName==='BUTTON'?el:null,
-      blur(){if(active!==el)return;active=null;if(el.value!==el.drawn){fire('change',{target:el});el.onchange?.();}},click(){return tap(el);}};
+      blur(){if(active!==el)return;active=null;if(el.value!==el.drawn){fire('change',{target:el});el.drawn=el.value;el.onchange?.();}fire('focusout',{target:el});},click(){return tap(el);}};
     return el;
   }
   const label=el=>({parent:el,closest:s=>s==='label'?{querySelector:()=>el}:null});
   const shown=qty=>zeroBlank&&!qty?'':String(qty);
   function draw(){nodes=rows.flatMap((qty,i)=>{
     const input=node('INPUT',{[names.qty]:String(i)},{type,value:shown(qty),drawn:shown(qty),defaultValue:shown(qty)}),part=qty>0&&qty<10;
-    input.onchange=()=>save(()=>{const n=input.value===''?NaN:Number(input.value);log.push(`저장 ${i}:${input.value}`);if(!(n>=0&&n<=max)||n===rows[i])return null;rows[i]=n;return true;});
+    input.onchange=()=>money&&!ctx.moneyInputValidate(input)?(input.reportValidity(),draw()):save(()=>{const n=input.value===''?NaN:Number(input.value);log.push(`저장 ${i}:${input.value}`);if(!(n>=0&&n<=max)||n===rows[i])return null;rows[i]=n;return true;});
     const box=node('INPUT',{[names.box]:String(i),...(part&&names.partial?{[names.partial]:'true'}:{})},{type:'checkbox',checked:qty===10});
     box.onchange=()=>save(()=>{log.push(`체크 ${i}:${box.checked}`);rows[i]=box.checked?10:0;return true;});return [input,box];
   }).concat(node('BUTTON',{},{id:'edit',onclick:()=>log.push('수정 창')}));}
@@ -40,9 +42,8 @@ function screen({tab='plans',names={qty:'saleFilled',box:'stage',partial:'salePa
     const run=new Promise(resolve=>pending.push(resolve)).then(()=>{if(store==='예외')throw Error('synthetic');return change()?finish():undefined;});
     leave.leave.trackLocalSave(run).then(draw,draw);
   }
-  draw();
   const ctx=vm.createContext({document:doc,$:id=>id==='planMain'?root:null,pageLeave:leave.leave,setTimeout,state,selected:()=>record,rebuyPick:()=>record});
-  vm.runInContext(source,ctx);ctx.bindEditTaps(['planMain','rebuyMain']);
+  vm.runInContext(read('money-input.js')+source,ctx);draw();ctx.bindEditTaps(['planMain','rebuyMain']);
   const fire=(type,event)=>{let stopped=false,prevented=false;Object.assign(event,{type,preventDefault(){prevented=true;},stopImmediatePropagation(){stopped=true;}});for(const fn of handlers[type]||[]){fn(event);if(stopped)break;}return {prevented,stopped};};
   // 브라우저와 같이 체크 칸을 직접 누르면 먼저 바뀌고, 취소하면 처리가 끝난 뒤 되돌린다.
   function tap(el,viaLabel=false){
@@ -52,8 +53,8 @@ function screen({tab='plans',names={qty:'saleFilled',box:'stage',partial:'salePa
     if(box){if(viaLabel)el.checked=!was;el.onchange();}else el.onclick();
   }
   const get=(name,i)=>nodes.find(n=>n.dataset[name]===String(i));
-  return {log,rows,state,record,names,get,edit:()=>nodes.find(n=>n.id==='edit'),
-    type(i,value){const x=get(names.qty,i);active=x;fire('focusin',{target:x});x.value=String(value);return x;},store(value){store=value;},
+  return {log,rows,state,record,names,get,active:()=>active,leaveField(){active?.blur();},edit:()=>nodes.find(n=>n.id==='edit'),
+    type(i,value){const x=get(names.qty,i);active=x;fire('focusin',{target:x});const text=String(value),bad=type==='number'&&text!==''&&!Number.isFinite(Number(text));x.validity.badInput=bad;x.value=bad?'':text;fire('input',{target:x});return x;},store(value){store=value;},
     down(el,button=0){const {prevented}=fire('pointerdown',{target:el,button});if(!prevented)active?.blur();return prevented;},key(){fire('keydown',{target:root});},redraw:draw,leave:leave.leave,
     tap,open(){dialog={};},async saved(){pending.splice(0).forEach(done=>done());await tick();await tick();},pending};
 }
@@ -95,6 +96,34 @@ test('거부된 빈칸과 유효한 0을 구분하고, 표기만 다른 숫자�
   assert.equal(await run({},4,'0'),10,'4 → 0은 저장된 뒤 체결');assert.equal(await run({},0,'04'),10);assert.equal(await run({},4,'4.0'),10,'표기만 다름');
   assert.equal(await run({zeroBlank:true},4,'0'),10,'0을 빈칸으로 보여 주는 수량 칸');assert.equal(await run({zeroBlank:true},0,'0'),10);
   assert.equal(await run({zeroBlank:true,type:'text'},0,'0'),0,'가격 칸의 0은 빈칸과 같지 않다');
+});
+
+test('입력 검증이 거부한 글자는 숫자로 같거나 change가 나지 않아도 누르지 않고, 칸에 남겨 이유를 보여 준다',async()=>{
+  for(const [options,row,value] of [[{zeroBlank:true},0,'e'],[{zeroBlank:true},0,'-'],[{},4,'4e'],[{money:true,type:'text'},4,'0.4e1'],[{money:true,type:'text'},4,'4원']])for(const line of [0,1]){
+    const s=screen(options);s.rows[0]=row;s.redraw();const field=s.type(0,value);
+    for(let n=1;n<=2;n++){await press(s,s.get('stage',line));assert.deepEqual(s.log,Array(n).fill('안내'),`${value} ${line}`);assert.deepEqual(s.rows,[row,0]);assert.equal(s.get('stage',line).checked,false);}
+    assert.equal(s.get('saleFilled',0),field,'거부된 글자는 저장·다시 그리기 없이 칸에 남는다');assert.equal(s.active(),field);
+    s.type(0,3);await press(s,s.get('stage',0));assert.equal(s.rows[0],10,'고치면 이어진다');
+  }
+  for(const value of ['04','4.0','4','+4','4.']){const s=screen({money:true,type:'text'});s.rows[0]=4;s.redraw();s.type(0,value);await press(s,s.get('stage',0));assert.equal(s.rows[0],10,value);}
+  const old=screen({money:true,type:'text'}),input=old.get('saleFilled',0);input.setCustomValidity('옛 기록');old.type(0,input.value);input.setCustomValidity('옛 기록');await press(old,old.get('stage',0));
+  assert.equal(old.rows[0],10,'저장된 값이 검증에 맞지 않아도 고치지 않았으면 누른다');
+  const late=screen({money:true,type:'text'}),field=late.type(0,4);field.onchange=()=>{late.rows[0]=4;late.leave.trackLocalSave(true);field.setCustomValidity('범위 밖');};await press(late,late.get('stage',0));
+  assert.deepEqual(late.rows,[4,0],'저장할 때 거부한 값도 누르지 않는다');
+});
+
+test('빈칸에 적은 잘못된 글자는 칸을 벗어나면 지우고, 고치기 전 값이 있거나 창 안이면 그대로 둔다',()=>{
+  const left=(options,row,change=()=>{})=>{const s=screen(options);s.rows[0]=row;s.redraw();const x=s.type(0,'e');let cleared=0;Object.defineProperty(x,'value',{get:()=>'',set(){cleared++;}});change(x);x.drawn='';s.leaveField();return cleared;};
+  assert.equal(left({zeroBlank:true},0),1);assert.equal(left({zeroBlank:true},4),0);
+  assert.equal(left({zeroBlank:true},0,x=>{x.closest=()=>({});}),0,'창 안');assert.equal(left({zeroBlank:true},0,x=>{x.validity.customError=true;}),0,'안내 중');
+  assert.equal(left({zeroBlank:true},0,x=>{x.onchange=null;}),0,'저장하지 않는 칸');
+});
+
+test('숫자가 아닌 글자가 있는 칸은 지운 것으로 저장하지 않고 다시 그린다',()=>{
+  const log=[],el={value:'',validity:{badInput:true}},ctx=vm.createContext({$$:()=>[el],save:()=>log.push('저장')});
+  vm.runInContext(onEditSource+';globalThis.onEdit=onEdit;',ctx);ctx.onEdit('x',value=>{log.push(`값 ${value}`);},()=>log.push('그리기'));
+  el.onchange();assert.deepEqual(log.splice(0),['그리기']);el.validity.badInput=false;el.onchange();assert.deepEqual(log.splice(0),['값 ','저장','그리기']);
+  delete el.validity;el.onchange();assert.deepEqual(log,['값 ','저장','그리기']);
 });
 
 test('기기 저장이 실패하면 화면에 고친 값이 남아 있어도 누르지 않는다',async()=>{

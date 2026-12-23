@@ -94,6 +94,17 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
     fails(name, contents[name].replace(`src="js/theme.js?v=${current}"`, `${attr}"js/theme.js?v=${current}"`), 'js/theme.js');
   fails('index.html', contents['index.html'].replace(`href="css/app.css?v=${current}"`, `HREF="css/app.css?v=${current}"`), 'css/app.css');
   fails('index.html', contents['index.html'].replace('</body>', '<SCRIPT defer title="a > b" src="js/later.js"></SCRIPT></body>'), 'js/later.js');
+  // 문자 참조·퍼센트·이스케이프로 적어도 브라우저는 같은 로컬 파일을 읽는다.
+  const core = `src="js/core.js?v=${current}"`;
+  for (const value of ['js&#47;core.js', 'js&#x2F;core.js', 'js&#X2f;core.js', 'js&#047core.js', 'js&sol;core.js', '&#106;s/core.js', '&#x6A;s/core&period;js', 'js/core&#46js', '&#46;/js/core.js', 'j&Tab;s/core.js', 'js&bsol;core.js', 'js%2Fcore.js', 'j%73/core.j%73'])
+    fails('index.html', contents['index.html'].replace(core, `src="${value}?v=${current}"`), value);
+  for (const query of [`&#63;v=${current}`, `&quest;v=${current}`, `?v&equals;${current}`, `?v=&#57;${current.slice(1)}`]) fails('index.html', contents['index.html'].replace(core, `src="js/core.js${query}"`), 'js/core.js');
+  fails('index.html', contents['index.html'].replace('href="css/app.css?', 'href="css&#47;app.css?'), 'css&#47;app.css');
+  fails('index.html', contents['index.html'].replace(core, `src="js/core.js" ${core}`), 'js/core.js'); // 겹친 속성은 첫 번째만 쓰인다
+  fails('index.html', contents['index.html'].replace('</body>', '<!--><script src="js/later.js"></script> --></body>'), 'js/later.js'); // <!-->는 바로 끝나는 빈 주석이다
+  fails('index.html', contents['index.html'].replace('</body>', '<i title="<!--"></i><script src="js/later.js"></script></body>'), 'js/later.js');
+  for (const value of ['js\\x2fstock-names.js', '\\u006as/stock-names\\u002ejs', 'js\\/stock-names.js', '\\u{6a}s/stock-names.js']) fails('push-sw.js', contents['push-sw.js'].replace(from, `"${value}?v=${current}"`), value);
+  fails('push-sw.js', contents['push-sw.js'] + '\nimportScripts(`${base}later`);\n', '${base}later');
   fails('push-sw.js', contents['push-sw.js'].replace(from, `"${ref}#cached?v=${current}"`), ref);
   fails('push-sw.js', contents['push-sw.js'] + '\nimportScripts(laterUrl);\n', 'laterUrl');
   fails('push-sw.js', contents['push-sw.js'] + '\nimportScripts(\n  "js/later.js"\n);\n', 'js/later.js');
@@ -113,6 +124,10 @@ test('Pretendard·외부 URL·대상 밖의 참조와 다른 숫자는 그대로
 <!--
 <link rel="stylesheet" href="css/app.css?v=${current}">
 -->
+<!-- <script src="js&#47;core.js?v=1"></script> --!>
+<script src="https&colon;//cdn.example.test/js/vendor.js?a=1&amp;v=1"></script><script src="&#47;&#47;cdn.example.test/js/core.js"></script>
+<script data-note="1" src="https://cdn.example.test/a.js" src="js/duplicate.js"></script><script href="js/not-loaded.js"></script><link src="js/not-loaded.js">
+<textarea><script src="js/text.js"></script></textarea><title><script src="js/text.js"></title>
 <script title='<script src="js/quoted.js">' data-src="js/deferred.js" src="https://cdn.example.test/js/vendor.js?v=1"></script>
 `;
   const worker = `
