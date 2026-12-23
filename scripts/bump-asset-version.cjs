@@ -33,6 +33,8 @@ function refOf(attr, value, at, source, icons) {
 
 // 오류에 적는 줄 번호. HTML의 줄 끝은 LF·CRLF·CR이고, JS는 U+2028·U+2029에서도 줄이 바뀐다.
 const lines = {html: /\r\n?|\n/, js: /\r\n?|[\n\u2028\u2029]/};
+// HTML 오류의 발췌는 오류가 난 줄 끝까지다. 태그 자체가 여러 줄이면 그 태그가 끝나는 줄까지 보여 준다(main이 줄바꿈을 ⏎로 적는다).
+const excerpt = /^(?:<[a-z\/!][^<>]*>)?[^\r\n]*/i;
 
 // HTML은 모든 <가 아래 문법에 맞아야 한다. 맞지 않는 자리는 건너뛰지 않고 오류로 멈춘다(건너뛴 자리에 실제 참조가 숨을 수 있다). 공백은 HTML처럼 ASCII만 인정한다.
 const sp = '[ \\t\\r\\n]';
@@ -45,7 +47,7 @@ const banned = new Set(['base', 'math', 'style', 'iframe', 'object', 'embed', 'f
 function htmlRefs(html) {
   const refs = [];
   let templates = 0, box = '';
-  const stop = (at, why) => [...refs, {source: `${html.slice(0, at).split(lines.html).length}행 ${html.slice(at, at + 120).replace(/\s+/g, ' ')} (${why})`}];
+  const stop = (at, why) => [...refs, {source: `${html.slice(0, at).split(lines.html).length}행 ${excerpt.exec(html.slice(at))[0].replace(/[^\S\r\n]+/g, ' ').trim().slice(0, 120)} (${why})`}];
   for (let at = html.indexOf('<'); at >= 0; at = html.indexOf('<', token.lastIndex)) {
     token.lastIndex = at;
     const tag = token.exec(html);
@@ -155,7 +157,10 @@ function main(args) {
     const before = fs.readFileSync(file), text = before.toString();
     const refs = localRefs(name, text);
     const invalid = refs.filter(ref => !ref.version);
-    if (invalid.length) throw Error(`${name}: ?v=숫자가 없거나 정해진 형식이 아닌 참조가 있습니다(허용 형식은 이 스크립트의 머리 주석): ${invalid.map(ref => ref.source).join(', ')}`);
+    if (invalid.length) {
+      const list = invalid.map(ref => ref.source.replace(/\s*(?:\r\n?|[\n\u2028\u2029])\s*/g, ' ⏎ ')).join(', ');
+      throw Error(`${name}: ?v=숫자가 없거나 정해진 형식이 아닌 참조가 있습니다(허용 형식은 이 스크립트의 머리 주석${list.includes('⏎') ? ', ⏎는 줄바꿈' : ''}): ${list}`);
+    }
     if (!refs.length) throw Error(`${name}: 로컬 ?v= 참조가 없습니다.`);
     return {name, file, before, text, refs, versions: [...new Set(refs.map(ref => ref.version))]};
   });

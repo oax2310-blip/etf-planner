@@ -163,7 +163,16 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
     fails('push-sw.js', put('self[next];'), `: ${line + 2}행 [next]; (계산한 이름의 속성 접근은 쓸 수 없습니다. `);
     fails('push-sw.js', put(`const {"\\${end}eval": run} = self;`), `: ${line + 3}행 eval": run} = self; (워커에서 쓸 수 없는 이름입니다)\n`); // 줄 이음 뒤의 이름은 다음 줄에 있다
   }
-  for (const end of ['\n', '\r\n', '\r']) fails('index.html', `<!doctype html>${end}${end}<i></i>${end}<base href="js/">`, ': 4행 <base href="js/"> (쓸 수 없는 요소입니다)\n');
+  // HTML 발췌는 오류가 난 줄까지만이고, 여러 줄에 걸친 태그는 끝나는 줄까지 ⏎로 이어 보여 준다. 다음 줄의 문단은 섞이지 않는다.
+  for (const end of ['\n', '\r\n', '\r']) for (const [html, shown] of [
+    ['<div class = "x">', '머리 주석): 4행 <div class = "x"> (허용한 태그 모양이 아닙니다)\n'],
+    ['<base  href="js/">  <i></i>  ', '머리 주석): 4행 <base href="js/"> <i></i> (쓸 수 없는 요소입니다)\n'],
+    [`<div${end}  class = "x"${end}>`, '머리 주석, ⏎는 줄바꿈): 4행 <div ⏎ class = "x" ⏎ > (허용한 태그 모양이 아닙니다)\n'],
+    [`<base${end}href="js/"><i></i>`, '머리 주석, ⏎는 줄바꿈): 4행 <base ⏎ href="js/"><i></i> (쓸 수 없는 요소입니다)\n'],
+    ['<div class="x"', '머리 주석): 4행 <div class="x" (허용한 태그 모양이 아닙니다)\n'],
+    ['1 < 2', '머리 주석): 4행 < 2 (허용한 태그 모양이 아닙니다)\n'],
+    [`<script src="js/later.js${end}?v=1"></script>`, '머리 주석, ⏎는 줄바꿈): src="js/later.js ⏎ ?v=1"\n']])
+    fails('index.html', `<!doctype html>${end}<i${end}title="y"></i>${end}${html}${end}<p>다음 문단</p>${end}`, shown);
   // 이름만 든 문자열은 속성 이름으로 쓸 수 있어 막는다.
   for (const code of ['self["importScripts"]', 'self[`importScripts`]', "const {'importScripts': load} = self", "const {'import\\x53cripts': load} = self", '`${self["importScripts"]}`'])
     fails('push-sw.js', contents['push-sw.js'] + `\n${code};\n`, '정해진 모양이 아닙니다');
@@ -195,6 +204,8 @@ test('Pretendard·외부 URL·대상 밖의 참조와 다른 숫자는 그대로
 <!-- <script src="js&#47;core.js?v=1"></script> --!>
 <script src="https://cdn.example.test/js/vendor.js?a=1&amp;v=1"></script><script src="http://cdn.example.test/js/core.js"></script><link rel="preconnect" href="https://cdn.example.test" crossorigin>
 <template><script src="js/core.js?v=1"></script><template><link rel="stylesheet" href="css/app.css"></template><script src="js&#47;core.js"></script></template>
+<div
+  class="x"\r\n  id="y"\r>여러 줄 태그</div\r\n><script\r\n  src="https://cdn.example.test/js/vendor.js"\r></script>
 <link rel="icon" href="icons/icon.svg?v=1"><link rel="manifest" href="manifest.webmanifest"><noscript>안내</noscript><svg><path d="M0 0"/></svg>
 <textarea><script src="js/text.js"></script></textarea><title><script src="js/text.js"></title>
 <script title='<script src="js/quoted.js">' data-src="js/deferred.js" src="https://cdn.example.test/js/vendor.js?v=1"></script>
