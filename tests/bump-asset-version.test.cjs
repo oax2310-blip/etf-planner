@@ -101,6 +101,7 @@ test('닫는 태그가 없으면 여는 줄을, 열린 요소 안에서 어긋�
     for (const [html, shown] of [
       ['<template>\n<template id="inner">\n<p>글</p>', '2행 <template id="inner"> (닫지 않은 template이 있습니다)'],
       ['<template>\n<template id="inner">\n</template>', '1행 <template> (닫지 않은 template이 있습니다)'],
+      ['<template></template>\n</template>', '2행 </template> (여는 template이 없습니다)'],
       ['<template>\n<svg>\n<path/>', '2행 <svg> (닫지 않은 svg이 있습니다)'],
       ['<div>\n<select>\n<option>값', '2행 <select> (닫지 않은 select이 있습니다)'],
       ['<svg>\n<div>내용</div>\n</svg>', '1행 <svg> (여기서 연 svg)\n2행 <div>내용</div> (svg 안에 둘 수 없는 요소입니다)'],
