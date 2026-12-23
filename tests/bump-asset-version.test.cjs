@@ -183,6 +183,7 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
       [[`<script src="js/theme.js?v=${current}"`, `src="js/core.js?v=${current}"></script>`], [`4행 <script src="js/theme.js?v=${current}"`, `5행 src="js/core.js?v=${current}"></script> (src가 하나만 있어야 합니다)`]],
       [[`<script src="js/theme.js?v=${current}">`, '1 < 2', '</script>'], [`4행 <script src="js/theme.js?v=${current}">`, '5행 1 < 2 (안에 < 를 쓸 수 없습니다)']],
       [['<title>제목', '</title x = "1">'], ['4행 <title>제목', '5행 </title x = "1"> (닫는 태그가 허용한 모양이 아닙니다)']],
+      [['<title>제목', '</title', '  x = "1">'], ['4행 <title>제목', '5행 </title', '6행 x = "1"> (닫는 태그가 허용한 모양이 아닙니다)']],
       [['<template', '  shadowrootmode="open">'], ['4행 <template', '5행 shadowrootmode="open"> (바로 화면에 붙는 template입니다)']],
       [['<script src="js/later.js', '?v=1"></script>'], ['4행 src="js/later.js', '5행 ?v=1"']],
       [['<script src="js/later.js"></script><script src="js/last.js"></script>'], ['4행 src="js/later.js"', '4행 src="js/last.js"']]])
