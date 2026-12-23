@@ -31,14 +31,25 @@ function refOf(attr, value, at, source, icons) {
   return external(value) || icons && asset.test(value) ? null : {source};
 }
 
-// 오류에 적는 줄 번호. HTML의 줄 끝은 LF·CRLF·CR이고, JS는 U+2028·U+2029에서도 줄이 바뀐다.
+// 줄 끝. HTML은 LF·CRLF·CR이고, JS는 U+2028·U+2029에서도 줄이 바뀐다.
 const lines = {html: /\r\n?|\n/, js: /\r\n?|[\n\u2028\u2029]/};
-// HTML 오류의 발췌는 오류가 난 줄 끝까지다. 태그 자체가 여러 줄이면 그 태그가 끝나는 줄까지 보여 준다(main이 줄바꿈을 ⏎로 적는다).
-const excerpt = /^(?:<[a-z\/!][^<>]*>)?[^\r\n]*/i;
+// 오류에 적는 원문. from부터 어긋난 자리(at)가 있는 줄까지(to를 주면 거기까지) 보여 준다. 출력 한 줄이 원문 한 줄이고 앞에 그 줄 번호를 붙인다. 긴 줄과 많은 줄은 …로 줄이되 어긋난 자리는 남긴다.
+function place(text, breaks, from, at = from, to = text.length) {
+  const rows = text.slice(from, at).split(breaks), first = text.slice(0, from).split(breaks).length, before = rows.at(-1).length;
+  rows.push(rows.pop() + text.slice(at, to).split(breaks)[0]);
+  const last = rows.at(-1);
+  if (before > 100) rows[rows.length - 1] = `${last.slice(0, 40)} … ${last.slice(before - 50)}`;
+  const shown = rows.map((row, i) => `${first + i}행 ${row.trim().replace(/\s+/g, ' ').replace(/^(.{160}).+/, '$1 …')}`.trim());
+  return (shown.length > 5 ? [shown[0], '…', ...shown.slice(-3)] : shown).join('\n');
+}
 
 // HTML은 모든 <가 아래 문법에 맞아야 한다. 맞지 않는 자리는 건너뛰지 않고 오류로 멈춘다(건너뛴 자리에 실제 참조가 숨을 수 있다). 공백은 HTML처럼 ASCII만 인정한다.
 const sp = '[ \\t\\r\\n]';
-const token = new RegExp(`<!--(?!-?>)[^]*?--!?>|<!doctype html>|<(/?)([a-z][a-z\\d-]*)((?:${sp}+[a-z_:@][\\w:.@-]*(?:="[^"]*"|='[^']*')?)*)${sp}*/?>`, 'iy');
+const attrList = `(?:${sp}+[a-z_:@][\\w:.@-]*(?:="[^"]*"|='[^']*')?)*`;
+const token = new RegExp(`<!--(?!-?>)[^]*?--!?>|<!doctype html>|<(/?)([a-z][a-z\\d-]*)(${attrList})${sp}*/?>`, 'iy');
+// 오류에 적을 자리: 문법에 맞지 않는 태그에서 더는 맞지 않는 첫 글자. 다음 글자가 <이면 태그를 닫지 않은 것이므로 앞의 공백을 넘지 않는다.
+const matched = new RegExp(`</?[a-z][a-z\\d-]*${attrList}(?:${sp}*(?=[^< \\t\\r\\n]))?`, 'iy');
+const brokenAt = (html, at) => { matched.lastIndex = at; return matched.test(html) ? matched.lastIndex : at; };
 const attribute = /([a-z_:@][\w:.@-]*)(?:="[^"]*"|='[^']*')?/gi;
 const text = new Set(['script', 'title', 'textarea', 'noscript']); // 안의 글자를 태그로 읽지 않는 요소
 const only = {svg: /^(?:path|g|circle|ellipse|line|polyline|polygon|rect)$/, select: /^(?:option|optgroup|hr)$/}; // 안에서 다른 요소를 다르게 읽는 요소와, 안에 둘 수 있는 요소
@@ -47,11 +58,12 @@ const banned = new Set(['base', 'math', 'style', 'iframe', 'object', 'embed', 'f
 function htmlRefs(html) {
   const refs = [];
   let templates = 0, box = '';
-  const stop = (at, why) => [...refs, {source: `${html.slice(0, at).split(lines.html).length}행 ${excerpt.exec(html.slice(at))[0].replace(/[^\S\r\n]+/g, ' ').trim().slice(0, 120)} (${why})`}];
+  // from은 태그의 시작, at은 어긋난 자리(없으면 from)
+  const stop = (from, why, at) => [...refs, {source: `${place(html, lines.html, from, at)} (${why})`}];
   for (let at = html.indexOf('<'); at >= 0; at = html.indexOf('<', token.lastIndex)) {
     token.lastIndex = at;
     const tag = token.exec(html);
-    if (!tag) return stop(at, '허용한 태그 모양이 아닙니다');
+    if (!tag) return stop(at, '허용한 태그 모양이 아닙니다', brokenAt(html, at));
     if (!tag[2]) continue;
     const name = tag[2].toLowerCase(), closing = !!tag[1];
     if (banned.has(name)) return stop(at, '쓸 수 없는 요소입니다');
@@ -67,16 +79,16 @@ function htmlRefs(html) {
     if (name in only) box = name;
     const attrs = [...tag[3].matchAll(attribute)].map(found => ({name: found[1].toLowerCase(), source: found[0], at: at + 1 + tag[2].length + found.index}));
     if (name === 'template') {
-      if (attrs.some(attr => attr.name === 'shadowrootmode')) return stop(at, '바로 화면에 붙는 template입니다');
+      if (attrs.some(attr => attr.name === 'shadowrootmode')) return stop(at, '바로 화면에 붙는 template입니다', token.lastIndex);
       templates++;
     }
     const wanted = {script: 'src', link: 'href'}[name];
     if (wanted && !templates) {
       const urls = attrs.filter(attr => attr.name === wanted);
-      if (urls.length !== 1) return stop(at, `${wanted}가 하나만 있어야 합니다`);
-      const [{source, at: start}] = urls;
+      if (urls.length !== 1) return stop(at, `${wanted}가 하나만 있어야 합니다`, token.lastIndex);
+      const [{source, at: start}] = urls, shown = place(html, lines.html, start, start + source.length, start + source.length);
       const value = new RegExp(`^${wanted}="([^"]*)"$`).exec(source)?.[1];
-      const ref = value === undefined ? {source} : refOf(wanted, value, start + wanted.length + 2, source, name === 'link');
+      const ref = value === undefined ? {source: shown} : refOf(wanted, value, start + wanted.length + 2, shown, name === 'link');
       if (ref) refs.push(ref);
     }
     if (text.has(name)) {
@@ -84,10 +96,10 @@ function htmlRefs(html) {
       end.lastIndex = token.lastIndex;
       const inside = end.exec(html)[0];
       // 브라우저가 글자로 읽지 않을 수 있는 자리에서는 안에 태그 모양이 없어야 어느 쪽으로 읽어도 같다.
-      if (inside.includes('<') && (templates || name === 'script' || name === 'noscript')) return stop(at, '안에 < 를 쓸 수 없습니다');
+      if (inside.includes('<') && (templates || name === 'script' || name === 'noscript')) return stop(at, '안에 < 를 쓸 수 없습니다', token.lastIndex + inside.indexOf('<'));
       token.lastIndex = end.lastIndex;
       const close = token.exec(html);
-      if (!close || !close[1] || close[2].toLowerCase() !== name) return stop(at, '닫는 태그가 허용한 모양이 아닙니다');
+      if (!close || !close[1] || close[2].toLowerCase() !== name) return stop(at, '닫는 태그가 허용한 모양이 아닙니다', brokenAt(html, end.lastIndex));
     }
   }
   return templates || box ? stop(html.length, `닫지 않은 ${box || 'template'}이 있습니다`) : refs;
@@ -105,6 +117,7 @@ const spelled = name => [...name].map(char => {
 const suspect = new RegExp(`(?<![\\w$])(?:(${spelled('importScripts')})|${forbidden.map(spelled).join('|')})(?![\\w$])|(?<!\\\\)\\[(?!\\^|\\d+\\])`, 'g'); // \[ 와 [^ 는 코드에 나올 수 없다
 // 이름만 든 문자열의 앞뒤 따옴표. 따옴표 곁의 줄 이음은 주석 끝의 \일 수도 있어 이름에 넣지 않고 여기서 본다.
 const opening = new RegExp(`(?<!\\\\)(["'\`])${join}$`), closing = new RegExp(`^${join}(["'\`])`);
+const called = /importScripts(?:\s*\((?:\s*"[^"\\\r\n]*"(?:\s*,)?)*(?:\s*(?=\S))?)?/y; // 오류에 적을 자리: 정해진 모양에서 더는 맞지 않는 첫 글자
 function workerRefs(source) {
   const refs = [];
   const parses = code => { try { new vm.Script(code); return true; } catch { return false; } };
@@ -113,7 +126,7 @@ function workerRefs(source) {
     const end = index + word.length;
     // 코드·문자열·주석·정규식을 직접 나누지 않고, 그 자리를 바꿔도 문법에 맞는지로 가른다. ' #0'은 코드에서만 문법 오류가 된다.
     const as = (text, from = index, to = end) => parses(source.slice(0, from) + text + source.slice(to));
-    const refuse = why => refs.push({source: `${source.slice(0, index).split(lines.js).length}행 ${source.slice(index).split(lines.js)[0].slice(0, 120)} (${why})`});
+    const refuse = (why, at = index, from = index) => refs.push({source: `${place(source, lines.js, from, at)} (${why})`});
     if (word === '[') {
       // '[,'는 배열이면 빈 칸이 되지만 속성 접근이면 오류다. 뒤의 둘은 코드에서 늘 오류이고, 쉼표를 넣을 수 없는 정규식 집합 연산([[a-z]--[b]])을 가려낸다.
       if (!['[,', '[^', ' #0['].some(text => as(text))) refuse('계산한 이름의 속성 접근은 쓸 수 없습니다. 숫자 위치는 x[0]처럼 숫자만 붙여 적습니다');
@@ -127,12 +140,14 @@ function workerRefs(source) {
     }
     const call = isCode && loader && /^importScripts\(\s*("[^"\\\r\n]*"(?:\s*,\s*"[^"\\\r\n]*")*)\s*\)/.exec(source.slice(index));
     if (!call || source[index - 1] === '.') {
-      refuse(loader ? 'importScripts("…")의 정해진 모양이 아닙니다' : '워커에서 쓸 수 없는 이름입니다');
+      called.lastIndex = index;
+      if (loader) refuse('importScripts("…")의 정해진 모양이 아닙니다', isCode && called.test(source) ? called.lastIndex : index, index - /(?:[\w$.?]*\.)?$/.exec(source.slice(0, index))[0].length); // self.importScripts는 앞의 self.까지 보인다
+      else refuse('워커에서 쓸 수 없는 이름입니다');
       continue;
     }
     const from = index + call[0].indexOf(call[1]);
     for (const part of call[1].matchAll(/"([^"]*)"/g)) {
-      const ref = refOf('src', part[1], from + part.index + 1, part[0], false);
+      const start = from + part.index, ref = refOf('src', part[1], start + 1, place(source, lines.js, start, start + part[0].length, start + part[0].length), false);
       if (ref) refs.push(ref);
     }
   }
@@ -157,10 +172,7 @@ function main(args) {
     const before = fs.readFileSync(file), text = before.toString();
     const refs = localRefs(name, text);
     const invalid = refs.filter(ref => !ref.version);
-    if (invalid.length) {
-      const list = invalid.map(ref => ref.source.replace(/\s*(?:\r\n?|[\n\u2028\u2029])\s*/g, ' ⏎ ')).join(', ');
-      throw Error(`${name}: ?v=숫자가 없거나 정해진 형식이 아닌 참조가 있습니다(허용 형식은 이 스크립트의 머리 주석${list.includes('⏎') ? ', ⏎는 줄바꿈' : ''}): ${list}`);
-    }
+    if (invalid.length) throw Error(`${name}: ?v=숫자가 없거나 정해진 형식이 아닌 참조가 있습니다(허용 형식은 이 스크립트의 머리 주석):\n${invalid.map(ref => ref.source).join('\n')}`);
     if (!refs.length) throw Error(`${name}: 로컬 ?v= 참조가 없습니다.`);
     return {name, file, before, text, refs, versions: [...new Set(refs.map(ref => ref.version))]};
   });

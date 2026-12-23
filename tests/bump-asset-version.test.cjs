@@ -158,21 +158,39 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
   const line = contents['push-sw.js'].split('\n').length;
   for (const end of ['\n', '\r\n', '\r', '\u2028', '\u2029']) {
     const put = code => contents['push-sw.js'] + `// 첫 줄${end}// 둘째 줄${end}${code}${end}const next = 1;`;
-    fails('push-sw.js', put('const {"eval": run} = self;'), `: ${line + 2}행 eval": run} = self; (워커에서 쓸 수 없는 이름입니다)\n`);
-    fails('push-sw.js', put('eval("1");'), `: ${line + 2}행 eval("1"); (워커에서 쓸 수 없는 이름입니다)\n`);
-    fails('push-sw.js', put('self[next];'), `: ${line + 2}행 [next]; (계산한 이름의 속성 접근은 쓸 수 없습니다. `);
-    fails('push-sw.js', put(`const {"\\${end}eval": run} = self;`), `: ${line + 3}행 eval": run} = self; (워커에서 쓸 수 없는 이름입니다)\n`); // 줄 이음 뒤의 이름은 다음 줄에 있다
+    fails('push-sw.js', put('const {"eval": run} = self;'), `\n${line + 2}행 eval": run} = self; (워커에서 쓸 수 없는 이름입니다)\n`);
+    fails('push-sw.js', put('eval("1");'), `\n${line + 2}행 eval("1"); (워커에서 쓸 수 없는 이름입니다)\n`);
+    fails('push-sw.js', put('self[next];'), `\n${line + 2}행 [next]; (계산한 이름의 속성 접근은 쓸 수 없습니다. `);
+    fails('push-sw.js', put(`const {"\\${end}eval": run} = self;`), `\n${line + 3}행 eval": run} = self; (워커에서 쓸 수 없는 이름입니다)\n`); // 줄 이음 뒤의 이름은 다음 줄에 있다
   }
-  // HTML 발췌는 오류가 난 줄까지만이고, 여러 줄에 걸친 태그는 끝나는 줄까지 ⏎로 이어 보여 준다. 다음 줄의 문단은 섞이지 않는다.
-  for (const end of ['\n', '\r\n', '\r']) for (const [html, shown] of [
-    ['<div class = "x">', '머리 주석): 4행 <div class = "x"> (허용한 태그 모양이 아닙니다)\n'],
-    ['<base  href="js/">  <i></i>  ', '머리 주석): 4행 <base href="js/"> <i></i> (쓸 수 없는 요소입니다)\n'],
-    [`<div${end}  class = "x"${end}>`, '머리 주석, ⏎는 줄바꿈): 4행 <div ⏎ class = "x" ⏎ > (허용한 태그 모양이 아닙니다)\n'],
-    [`<base${end}href="js/"><i></i>`, '머리 주석, ⏎는 줄바꿈): 4행 <base ⏎ href="js/"><i></i> (쓸 수 없는 요소입니다)\n'],
-    ['<div class="x"', '머리 주석): 4행 <div class="x" (허용한 태그 모양이 아닙니다)\n'],
-    ['1 < 2', '머리 주석): 4행 < 2 (허용한 태그 모양이 아닙니다)\n'],
-    [`<script src="js/later.js${end}?v=1"></script>`, '머리 주석, ⏎는 줄바꿈): src="js/later.js ⏎ ?v=1"\n']])
-    fails('index.html', `<!doctype html>${end}<i${end}title="y"></i>${end}${html}${end}<p>다음 문단</p>${end}`, shown);
+  // 오류는 태그가 시작한 줄부터 어긋난 자리가 있는 줄까지, 원문 한 줄마다 실제 줄 번호를 붙여 보여 준다. 다음 줄의 문단은 섞이지 않는다.
+  const shape = '(허용한 태그 모양이 아닙니다)', long = '가'.repeat(300);
+  for (const end of ['\n', '\r\n', '\r']) {
+    for (const [html, shown] of [
+      [['<div title="1 > 0"', '  class = "x">'], ['4행 <div title="1 > 0"', `5행 class = "x"> ${shape}`]],
+      [["<div title='1 < 2'", '  class = "x">'], ["4행 <div title='1 < 2'", `5행 class = "x"> ${shape}`]],
+      [['<div title="⏎" class = "x">'], [`4행 <div title="⏎" class = "x"> ${shape}`]],
+      [['<div class = "x">'], [`4행 <div class = "x"> ${shape}`]],
+      [['<div', '  class = "x"', '  id="y">'], ['4행 <div', `5행 class = "x" ${shape}`]],
+      [['<div', 'a="1"', 'b="2"', 'c="3"', 'd="4"', 'e = "5">'], ['4행 <div', '…', '7행 c="3"', '8행 d="4"', `9행 e = "5"> ${shape}`]],
+      [['<div', 'a="1"', 'b="2"', 'c="3"', 'e = "5">'], ['4행 <div', '5행 a="1"', '6행 b="2"', '7행 c="3"', `8행 e = "5"> ${shape}`]],
+      [['<div class="x"'], [`4행 <div class="x" ${shape}`]],
+      [['<div class="x', '  id="y">'], ['4행 <div class="x', `5행 id="y"> ${shape}`]],
+      [[`<div title="${long}" class = "x">`], [`4행 <div title="${long.slice(0, 28)} … ${long.slice(0, 42)}" class = "x"> ${shape}`]],
+      [[`<div class = "${long}">`], [`4행 <div class = "${long.slice(0, 146)} … ${shape}`]],
+      [['1 < 2'], [`4행 < 2 ${shape}`]],
+      [['<base  href="js/">  <i></i>  '], ['4행 <base href="js/"> <i></i> (쓸 수 없는 요소입니다)']],
+      [[`<script src="js/theme.js?v=${current}"`, `src="js/core.js?v=${current}"></script>`], [`4행 <script src="js/theme.js?v=${current}"`, `5행 src="js/core.js?v=${current}"></script> (src가 하나만 있어야 합니다)`]],
+      [[`<script src="js/theme.js?v=${current}">`, '1 < 2', '</script>'], [`4행 <script src="js/theme.js?v=${current}">`, '5행 1 < 2 (안에 < 를 쓸 수 없습니다)']],
+      [['<title>제목', '</title x = "1">'], ['4행 <title>제목', '5행 </title x = "1"> (닫는 태그가 허용한 모양이 아닙니다)']],
+      [['<template', '  shadowrootmode="open">'], ['4행 <template', '5행 shadowrootmode="open"> (바로 화면에 붙는 template입니다)']],
+      [['<script src="js/later.js', '?v=1"></script>'], ['4행 src="js/later.js', '5행 ?v=1"']],
+      [['<script src="js/later.js"></script><script src="js/last.js"></script>'], ['4행 src="js/later.js"', '4행 src="js/last.js"']]])
+      fails('index.html', ['<!doctype html>', '<i', 'title="y"></i>', ...html, '<p>다음 문단</p>', ''].join(end), `머리 주석):\n${shown.join('\n')}\n`);
+    fails('push-sw.js', contents['push-sw.js'] + ['importScripts("js/later.js?v=1",', '  later);', 'const next = 1;'].join(end), `머리 주석):\n${line}행 importScripts("js/later.js?v=1",\n${line + 1}행 later); (importScripts("…")의 정해진 모양이 아닙니다)\n`);
+    fails('push-sw.js', contents['push-sw.js'] + ['const x = 1;self.importScripts("js/later.js?v=1");', ''].join(end), `머리 주석):\n${line}행 self.importScripts("js/later.js?v=1"); (importScripts("…")의 정해진 모양이 아닙니다)\n`);
+    fails('push-sw.js', contents['push-sw.js'] + ['importScripts(', '  "js/later.js");', ''].join(end), `머리 주석):\n${line + 1}행 "js/later.js"\n`);
+  }
   // 이름만 든 문자열은 속성 이름으로 쓸 수 있어 막는다.
   for (const code of ['self["importScripts"]', 'self[`importScripts`]', "const {'importScripts': load} = self", "const {'import\\x53cripts': load} = self", '`${self["importScripts"]}`'])
     fails('push-sw.js', contents['push-sw.js'] + `\n${code};\n`, '정해진 모양이 아닙니다');
