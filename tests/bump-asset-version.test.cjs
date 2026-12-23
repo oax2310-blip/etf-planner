@@ -119,14 +119,17 @@ const myimportScripts = () => {}, $importScripts = myimportScripts; myimportScri
 });
 
 test('서비스 워커에 더한 시험 코드는 실제 파일의 이름·마지막 줄·줄 끝 형식과 섞이지 않는다', t => {
-  const root = fixture(t), worker = readFiles(root)['push-sw.js'], names = 'const rx = 1, quoted = 1, load = 1;\n';
+  const root = fixture(t), worker = readFiles(root)['push-sw.js'];
+  let taken = 'taken'; // 실제 파일에 없는 이름을 하나 골라 실제 파일과 시험 코드에 모두 선언한다.
+  while (worker.includes(taken)) taken += '_';
+  const names = `const ${taken} = 1;\n`;
   for (const own of [names + worker, `${worker}// 끝 안내`, `${names}"use strict";\n${worker}/* 끝 */`.replaceAll('\n', '\r\n'), `${worker}// 끝 안내\n`.replaceAll('\n', '\r'), `"use strict";\n${worker}`])
     for (const end of ['\n', '\r\n', '\r']) {
       const check = text => { fs.writeFileSync(path.join(root, 'push-sw.js'), text); return run(script, ['--root', root, '--check']); };
       assert.equal(check(own).status, 0);
-      const passed = check(atEnd(own, 'const rx = /a/, quoted = "b", load = [rx];', end));
+      const passed = check(atEnd(own, `const ${taken} = 2;`, end));
       assert.equal(passed.status, 0, passed.stderr);
-      const text = atEnd(sloppy(own), `const rx = "\\123";${end}eval("1");`, end), failed = check(text), line = lineAtEnd(own, end) + 1;
+      const text = atEnd(sloppy(own), `const ${taken} = "\\123";${end}eval("1");`, end), failed = check(text), line = lineAtEnd(own, end) + 1;
       assert.ok(text.startsWith(`;${own}`));
       assert.equal(text.split(/\r\n|[\n\r\u2028\u2029]/)[line - 1], 'eval("1");');
       assert.equal(failed.status, 1);
