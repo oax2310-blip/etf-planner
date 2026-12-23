@@ -101,14 +101,22 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
     fails('index.html', contents['index.html'].replace(core, `src="${value}?v=${current}"`), value);
   for (const query of [`&#63;v=${current}`, `&quest;v=${current}`, `?v&equals;${current}`, `?v=&#57;${current.slice(1)}`]) fails('index.html', contents['index.html'].replace(core, `src="js/core.js${query}"`), 'js/core.js');
   fails('index.html', contents['index.html'].replace('href="css/app.css?', 'href="css&#47;app.css?'), 'css&#47;app.css');
-  fails('index.html', contents['index.html'].replace(core, `src="js/core.js" ${core}`), '<script>'); // 겹친 속성
+  fails('index.html', contents['index.html'].replace(core, `src="js/core.js" ${core}`), '<script'); // 겹친 속성
   fails('index.html', contents['index.html'].replace('href="css/app.css?', 'href="https://oax2310-blip.github.io/etf-planner/css/app.css?'), 'oax2310-blip.github.io');
-  for (const [html, why] of [['<script href="js/later.js"></script>', 'js/later.js'], ['<link rel="stylesheet" src="css/later.css">', 'css/later.css'], ['<script>import("./js/later.js")</script>', '<script>'], ['<base href="js/">', '<base>'],
-    ['<svg><script href="js/later.js"></script></svg>', '<script>'], ['<svg><title><script src="js/later.js"></script></title></svg>', '<title>'], ['<svg><![CDATA[<!--]]></svg>', '<![CDATA['], ['<svg><template><script src="js/later.js"></script></template></svg>', '<template>'],
-    ['<template shadowrootmode="open"><link rel="stylesheet" href="css/later.css"></template>', '<template>'], ['<template></template><script src="js/later.js"></script>', 'js/later.js'], ['</template><script src="js/later.js"></script>', 'js/later.js'],
-    ['<template><textarea></template></textarea></template><script src="js/later.js"></script>', 'js/later.js'], ['<noscript><link rel="stylesheet" href="css/later.css"></noscript>', '<noscript>'], ['<i title=it\'s></i><script src="js/later.js"></script><i title=\'\'></i>', 'js/later.js'],
+  for (const [html, why] of [['<script href="js/later.js"></script>', 'js/later.js'], ['<link rel="stylesheet" src="css/later.css">', 'css/later.css'], ['<script>import("./js/later.js")</script>', '<script'], ['<base href="js/">', '<base'],
+    ['<svg><script href="js/later.js"></script></svg>', '<script'], ['<svg><title><script src="js/later.js"></script></title></svg>', '<title'], ['<svg><![CDATA[<!--]]></svg>', '<![CDATA['], ['<svg><template><script src="js/later.js"></script></template></svg>', '<template'],
+    ['<template shadowrootmode="open"><link rel="stylesheet" href="css/later.css"></template>', '<template'], ['<template></template><script src="js/later.js"></script>', 'js/later.js'], ['</template><script src="js/later.js"></script>', 'js/later.js'],
+    ['<template><textarea></template></textarea></template><script src="js/later.js"></script>', 'js/later.js'], ['<noscript><link rel="stylesheet" href="css/later.css"></noscript>', '<noscript'], ['<i title=it\'s></i><script src="js/later.js"></script><i title=\'\'></i>', 'js/later.js'],
     ['<!x <!-- ><script src="js/later.js"></script>', 'js/later.js'], ['<script/src="js/later.js"></script>', 'js/later.js'], ['<link rel="icon" href="js/later.js">', 'js/later.js'], ['<script src="icons/later.svg"></script>', 'icons/later.svg']])
     fails('index.html', contents['index.html'].replace('</body>', `${html}</body>`), why);
+  // 브라우저가 template·주석·글자로 보지 않는 자리의 참조. 허용한 문법이 아니면 건너뛰지 않고 멈춘다.
+  const later = ['<script src="js/later.js" defer></script>', '<link rel="stylesheet" href="css/later.css">'];
+  for (const [name, space, ref] of [...['template', 'textarea', 'title', 'svg'].flatMap(name => later.map(ref => [name, '\u00a0', ref])), ...['\u2003', '\ufeff', '\v', '\0'].map(space => ['template', space, later[0]])])
+    fails('index.html', contents['index.html'].replace('</body>', `<${name}${space}id="t">${ref}</${name}></body>`), '허용한 태그 모양이 아닙니다');
+  fails('index.html', contents['index.html'].replace(`<script ${core} defer></script>`, `<template\u00a0id="t"><script ${core} defer></script></template>`), '허용한 태그 모양이 아닙니다'); // 버전이 있어도 조용히 빠지지 않는다
+  for (const html of ['<select><title><script src="js/later.js"></script></title></select>', '<template><col><textarea></template><script src="js/later.js"></script></textarea></template>', '<svg><desc><div></svg></div></desc><script src="js/later.js"></script></svg>', '<math><annotation-xml></math><script src="js/later.js"></script>',
+    '<textarea></textarea\u00a0><script src="js/later.js"></script></textarea>', '<template></template\u00a0></template><script src="js/later.js"></script></template>', '<template><script src="js/later.js"></script>', '<select><option>', '<style>@import "css/later.css";</style>', '<iframe src="js/later.js"></iframe>', '<i a="1"b="2"></i>', '<i a=1></i>', '1 < 2'])
+    fails('index.html', contents['index.html'].replace('</body>', `${html}</body>`), '행 ');
   fails('index.html', contents['index.html'].replace('</body>', '<!--><script src="js/later.js"></script> --></body>'), 'js/later.js'); // <!-->는 바로 끝나는 빈 주석이다
   fails('index.html', contents['index.html'].replace('</body>', '<i title="<!--"></i><script src="js/later.js"></script></body>'), 'js/later.js');
   for (const value of ['js\\x2fstock-names.js', '\\u006as/stock-names\\u002ejs', 'js\\/stock-names.js', '\\u{6a}s/stock-names.js']) fails('push-sw.js', contents['push-sw.js'].replace(from, `"${value}?v=${current}"`), value);
@@ -116,6 +124,11 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
     fails('push-sw.js', contents['push-sw.js'] + `\n${call}\n`, call.includes('oax') ? 'js/later.js' : 'importScripts');
   for (const code of ['const slash = /\\/*/;', 'const slash = /[//*]/;', 'const slash = /:\\/\\//;', 'const slash = "/*";', "const slash = '//';", 'const slash = `/*`;'])
     fails('push-sw.js', contents['push-sw.js'] + `\n${code} importScripts("js/later.js"); /* 끝 */\n`, 'js/later.js'); // 정규식·문자열 속의 글자는 주석이 아니다
+  // 나눗셈·정규식·문자열·줄 구분자가 섞여도 실제 호출이면 검사한다.
+  for (const code of ['const size = 6 / 2; const path = "dir/a//"; importScripts("js/later.js");', 'const n = 6 / 2; const rx = /[/*]/; importScripts("js/later.js"); /* end */', '// note\u2028importScripts("js/later.js");', '// note\u2029importScripts("js/later.js");', '// note\rimportScripts("js/later.js");',
+    'const t = `${importScripts("js/later.js")}`;', 'const f = () => { if (0) importScripts("js/later.js"); };', 'let i = 1; i++ / 2; "//"; importScripts("js/later.js");', 'importScripts /* */ ("js/later.js");', 'const load = importScripts; load("js/later.js");', 'import\\u0053cripts("js/later.js");', 'eval(\'importScripts("js/later.js")\');', 'Function(\'importScripts("js/later.js")\')();'])
+    fails('push-sw.js', contents['push-sw.js'] + `\n${code}\n`, 'js/later.js');
+  fails('push-sw.js', contents['push-sw.js'] + '\nconst broken = ;\n', 'JS 문법 오류');
   fails('push-sw.js', contents['push-sw.js'].replace(from, `"${ref}#cached?v=${current}"`), ref);
   fails('push-sw.js', contents['push-sw.js'] + '\nimportScripts(laterUrl);\n', 'laterUrl');
   fails('push-sw.js', contents['push-sw.js'] + '\nimportScripts(\n  "js/later.js"\n);\n', 'js/later.js');
@@ -148,6 +161,7 @@ importScripts("https://cdn.example.test/js/vendor.js?v=${current}", "//cdn.examp
 /* importScripts("js/old.js",
   "js/core.js?v=${current}"); */
 const link = "https://example.test/", note = "/* 글자 */", // importScripts('js/old.js')
+  message = ' use importScripts("js/stock-names.js?v=${current}") ', quoted = "importScripts('js/old.js')", pattern = /importScripts\\("js\\/old.js"/, tick = \`importScripts("js/old.js") \\u0041\`, half = 6 / 2, // \u2028
   year = 2026, stylesheet = "css/app.css?v=${current}", icon = "images/icon.svg?v=${current}";
 `;
   for (const name of files) fs.appendFileSync(path.join(root, name), name === 'push-sw.js' ? worker : html);

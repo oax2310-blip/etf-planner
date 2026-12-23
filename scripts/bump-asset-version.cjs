@@ -2,9 +2,11 @@
 // 사용: node scripts/bump-asset-version.cjs [--check] [--root <폴더>]
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 
 const files = ['index.html', 'assets.html', 'valuation.html', 'push-sw.js'];
 
+// 검사 대상은 정해진 문법(htmlRefs)과 JS 해석기(workerRefs)로 찾고, 알 수 없는 구조는 건너뛰지 않고 오류로 멈춘다. 문자열을 이어 붙여 만든 이름·주소처럼 실행해야 아는 참조는 알 수 없다.
 // 참조는 정해진 형식으로만 적는다. 브라우저의 주소 해석을 흉내 내 로컬인지 추측하지 않고, 모르는 표기는 빼지 않고 오류로 멈춘다(놓친 참조는 옛 캐시로 남는다).
 // 1. 로컬 css·js: src="js/이름.js?v=숫자", href="css/이름.css?v=숫자" (서비스 워커는 "js/이름.js?v=숫자")
 // 2. 외부 출처: https://호스트/…, http://호스트/…, //호스트/… (호스트는 소문자 그대로, 배포 호스트는 제외)
@@ -23,65 +25,78 @@ function refOf(attr, value, at, source, icons) {
   return external(value) || icons && asset.test(value) ? null : {source};
 }
 
-const rawText = new Set(['script', 'style', 'title', 'textarea']);
-const unclear = new Set(['noscript', 'iframe', 'xmp', 'noembed', 'noframes', 'plaintext']); // 읽는 방식이 상황에 따라 다른 요소
-// 브라우저가 실행하는 자리의 script·link 주소. 주석, template, 글자 내용(rawText) 안은 불러오지 않으므로 뺀다. 구조를 확신할 수 없으면 오류로 멈춘다.
-function htmlRefs(text) {
-  const refs = [], open = {template: 0, svg: 0, math: 0};
-  const next = /<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(?:!(?!--)|\?|\/(?![a-z]))[^>]*|<(\/?)([a-z][^\s\/>]*)/gi; // 주석 | <!doctype>·<? 등 | 태그
-  const attribute = /[\s\/]*(?:(>)|([^\s\/>][^\s\/>=]*)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'>][^\s>]*)?)?)/y;
-  for (let tag; (tag = next.exec(text));) {
-    if (/^<!\[CDATA/i.test(tag[0])) refs.push({source: '<![CDATA[ 는 쓸 수 없습니다'});
+// HTML은 모든 <가 아래 문법에 맞아야 한다. 맞지 않는 자리는 건너뛰지 않고 오류로 멈춘다(건너뛴 자리에 실제 참조가 숨을 수 있다). 공백은 HTML처럼 ASCII만 인정한다.
+const sp = '[ \\t\\r\\n]';
+const token = new RegExp(`<!--(?!-?>)[^]*?--!?>|<!doctype html>|<(/?)([a-z][a-z\\d-]*)((?:${sp}+[a-z_:@][\\w:.@-]*(?:="[^"]*"|='[^']*')?)*)${sp}*/?>`, 'iy');
+const attribute = /([a-z_:@][\w:.@-]*)(?:="[^"]*"|='[^']*')?/gi;
+const text = new Set(['script', 'title', 'textarea', 'noscript']); // 안의 글자를 태그로 읽지 않는 요소
+const only = {svg: /^(?:path|g|circle|ellipse|line|polyline|polygon|rect)$/, select: /^(?:option|optgroup|hr)$/}; // 안에서 다른 요소를 다르게 읽는 요소와, 안에 둘 수 있는 요소
+const banned = new Set(['base', 'math', 'style', 'iframe', 'object', 'embed', 'frameset', 'frame', 'noframes', 'noembed', 'xmp', 'plaintext']); // 주소의 뜻을 바꾸거나, 다른 문서·스타일을 불러오거나, 뒤의 태그를 다르게 읽게 하는 요소
+// 브라우저가 불러오는 script·link 주소. 주석, template, 글자 요소 안은 불러오지 않으므로 뺀다.
+function htmlRefs(html) {
+  const refs = [];
+  let templates = 0, box = '';
+  const stop = (at, why) => [...refs, {source: `${html.slice(0, at).split('\n').length}행 ${html.slice(at, at + 120).replace(/\s+/g, ' ')} (${why})`}];
+  for (let at = html.indexOf('<'); at >= 0; at = html.indexOf('<', token.lastIndex)) {
+    token.lastIndex = at;
+    const tag = token.exec(html);
+    if (!tag) return stop(at, '허용한 태그 모양이 아닙니다');
     if (!tag[2]) continue;
-    const name = tag[2].toLowerCase(), closing = !!tag[1], attrs = [];
-    attribute.lastIndex = next.lastIndex;
-    for (let attr; (attr = attribute.exec(text)) && !attr[1];) {
-      const source = attr[0].replace(/^[\s\/]+/, '');
-      attrs.push({name: attr[2].toLowerCase(), source, at: attribute.lastIndex - source.length});
-    }
-    if (!attribute.lastIndex) break; // 끝나지 않은 태그는 브라우저도 버린다
-    next.lastIndex = attribute.lastIndex;
-    const bad = why => refs.push({source: `<${tag[1]}${tag[2]}> ${why}`});
-    const drawing = open.svg || open.math;
-    if (name in open) {
-      if (name === 'template' && attrs.some(attr => attr.name === 'shadowrootmode')) bad('안의 참조는 확인할 수 없습니다');
-      if (name === 'template' && drawing) bad('은 그림 안에 둘 수 없습니다');
-      open[name] = Math.max(0, open[name] + (closing ? -1 : 1));
+    const name = tag[2].toLowerCase(), closing = !!tag[1];
+    if (banned.has(name)) return stop(at, '쓸 수 없는 요소입니다');
+    if (box) {
+      if (closing && name === box) box = '';
+      else if (!only[box].test(name)) return stop(at, `${box} 안에 둘 수 없는 요소입니다`);
       continue;
     }
-    if (closing) continue;
-    const wanted = {script: 'src', link: 'href'}[name];
-    if (drawing && (wanted || rawText.has(name) || unclear.has(name))) bad('은 그림 안에 둘 수 없습니다');
-    if (name === 'base' && !open.template) bad('은 주소의 뜻을 바꾸므로 쓸 수 없습니다');
-    if (wanted && !open.template) {
-      const urls = attrs.filter(attr => ['src', 'href', 'xlink:href'].includes(attr.name));
-      if (urls.length !== 1) bad(`에는 ${wanted}가 하나만 있어야 합니다`);
-      for (const {source, at} of urls) {
-        const value = new RegExp(`^${wanted}="([^"]*)"$`).exec(source)?.[1];
-        const ref = value === undefined ? {source} : refOf(wanted, value, at + wanted.length + 2, source, name === 'link');
-        if (ref) refs.push(ref);
-      }
+    if (closing) {
+      if (name === 'template' && --templates < 0) return stop(at, '여는 template이 없습니다');
+      continue;
     }
-    if (rawText.has(name) || unclear.has(name)) {
-      const end = new RegExp(`</${name}(?=[\\s/>])|$`, 'gi');
-      end.lastIndex = next.lastIndex;
-      const {index} = end.exec(text), inside = text.slice(next.lastIndex, index);
-      if ((name === 'script' || unclear.has(name)) && /<!--|<(?:script|link|base|template)\b/i.test(inside)) bad('안의 참조는 확인할 수 없습니다');
-      next.lastIndex = index;
+    if (name in only) box = name;
+    const attrs = [...tag[3].matchAll(attribute)].map(found => ({name: found[1].toLowerCase(), source: found[0], at: at + 1 + tag[2].length + found.index}));
+    if (name === 'template') {
+      if (attrs.some(attr => attr.name === 'shadowrootmode')) return stop(at, '바로 화면에 붙는 template입니다');
+      templates++;
+    }
+    const wanted = {script: 'src', link: 'href'}[name];
+    if (wanted && !templates) {
+      const urls = attrs.filter(attr => attr.name === wanted);
+      if (urls.length !== 1) return stop(at, `${wanted}가 하나만 있어야 합니다`);
+      const [{source, at: start}] = urls;
+      const value = new RegExp(`^${wanted}="([^"]*)"$`).exec(source)?.[1];
+      const ref = value === undefined ? {source} : refOf(wanted, value, start + wanted.length + 2, source, name === 'link');
+      if (ref) refs.push(ref);
+    }
+    if (text.has(name)) {
+      const end = new RegExp(`(?:(?!</${name})[^])*`, 'iy');
+      end.lastIndex = token.lastIndex;
+      const inside = end.exec(html)[0];
+      // 브라우저가 글자로 읽지 않을 수 있는 자리에서는 안에 태그 모양이 없어야 어느 쪽으로 읽어도 같다.
+      if (inside.includes('<') && (templates || name === 'script' || name === 'noscript')) return stop(at, '안에 < 를 쓸 수 없습니다');
+      token.lastIndex = end.lastIndex;
+      const close = token.exec(html);
+      if (!close || !close[1] || close[2].toLowerCase() !== name) return stop(at, '닫는 태그가 허용한 모양이 아닙니다');
     }
   }
-  return refs;
+  return templates || box ? stop(html.length, `닫지 않은 ${box || 'template'}이 있습니다`) : refs;
 }
 
-// 서비스 워커의 importScripts("…", "…"). 주석 안은 빼고, 다른 모양으로 적힌 importScripts는 모두 오류다.
-function workerRefs(text) {
+// 서비스 워커의 importScripts("…", "…"). 주석·문자열·정규식 속의 글자인지 실제 호출인지는 직접 나누지 않고 JS 해석기에 맡긴다(실행하지 않고 해석만 한다).
+// 그 자리를 같은 길이의 ##…로 바꾸면 코드에서는 문법 오류가 되고, 글자 속에서는 그대로 해석된다.
+function workerRefs(source) {
   const refs = [];
-  const code = text.replace(/\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|`(?:\\.|[^`\\])*`|\/(?:\\.|\[(?:\\.|[^\]\\\r\n])*\]|[^\/\\\[\r\n])+\//g, part =>
-    /^\/[\/*]/.test(part) ? part.replace(/[^\r\n]/g, ' ') : part); // 주석만 같은 길이의 빈칸으로 지워 위치를 지킨다. 문자열·정규식 속의 //·/*는 주석이 아니다
-  for (const {index} of code.matchAll(/importScripts/g)) {
-    const call = /^importScripts\(\s*("[^"\\\r\n]*"(?:\s*,\s*"[^"\\\r\n]*")*)\s*\)/.exec(code.slice(index));
-    if (!call || /[\w$.\\"'`]/.test(code[index - 1] || '')) {
-      refs.push({source: code.slice(index).split(')')[0].trim() + ')'});
+  const parses = code => { try { new vm.Script(code); return true; } catch { return false; } };
+  if (!parses(source)) return [{source: 'JS 문법 오류'}];
+  // 호출을 다른 이름으로 숨길 수 있는 표현(eval, Function, 이름 속 \u)도 코드 자리에 있으면 오류다.
+  for (const {0: word, index} of source.matchAll(/importScripts|\beval\b|\bFunction\b|\\u/g)) {
+    const rest = source.slice(index), end = index + word.length;
+    const isCode = !parses(source.slice(0, index) + '#'.repeat(word.length) + source.slice(end));
+    const quoted = /["'`]/.test(source[end] || '') && source[index - 1] === source[end]; // self["importScripts"]
+    if (!isCode && !(quoted && word === 'importScripts')) continue;
+    const call = isCode && /^importScripts\(\s*("[^"\\\r\n]*"(?:\s*,\s*"[^"\\\r\n]*")*)\s*\)/.exec(rest);
+    if (!call || /[\w$.]/.test(source[index - 1] || '')) {
+      refs.push({source: rest.split(/[\r\n]/)[0].slice(0, 120)});
       continue;
     }
     const from = index + call[0].indexOf(call[1]);
