@@ -57,9 +57,11 @@ const banned = new Set(['base', 'math', 'style', 'iframe', 'object', 'embed', 'f
 // 브라우저가 불러오는 script·link 주소. 주석, template, 글자 요소 안은 불러오지 않으므로 뺀다.
 function htmlRefs(html) {
   const refs = [];
-  let templates = 0, box = '';
-  // from은 태그의 시작, at은 어긋난 자리(없으면 from)
-  const stop = (from, why, at) => [...refs, {source: `${place(html, lines.html, from, at)} (${why})`}];
+  const templates = []; // 아직 닫지 않은 template. 여는 태그의 이름과 원문 위치(at~end)를 적는다.
+  let box; // 아직 닫지 않은 svg·select. 적는 내용은 같다.
+  // from은 태그의 시작, at은 어긋난 자리(없으면 from). 열린 요소(open) 안이라서 난 오류는 닫는 태그를 빠뜨린 것일 수도 있어 여는 태그를 앞에 함께 보여 준다.
+  const stop = (from, why, at, open) => [...refs, {source: `${open ? `${place(html, lines.html, open.at, open.end, open.end)} (여기서 연 ${open.name})\n` : ''}${place(html, lines.html, from, at)} (${why})`}];
+  const unclosedBox = () => stop(box.at, `닫지 않은 ${box.name}이 있습니다`);
   for (let at = html.indexOf('<'); at >= 0; at = html.indexOf('<', token.lastIndex)) {
     token.lastIndex = at;
     const tag = token.exec(html);
@@ -68,22 +70,24 @@ function htmlRefs(html) {
     const name = tag[2].toLowerCase(), closing = !!tag[1];
     if (banned.has(name)) return stop(at, '쓸 수 없는 요소입니다');
     if (box) {
-      if (closing && name === box) box = '';
-      else if (!only[box].test(name)) return stop(at, `${box} 안에 둘 수 없는 요소입니다`);
+      if (closing && name === box.name) box = undefined;
+      else if (closing && (name === 'body' || name === 'html')) return unclosedBox();
+      else if (!only[box.name].test(name)) return stop(at, `${box.name} 안에 둘 수 없는 요소입니다`, at, box);
       continue;
     }
     if (closing) {
-      if (name === 'template' && --templates < 0) return stop(at, '여는 template이 없습니다');
+      if (name === 'template' && templates.pop() === undefined) return stop(at, '여는 template이 없습니다');
       continue;
     }
-    if (name in only) box = name;
+    const opened = {name, at, end: token.lastIndex};
+    if (name in only) box = opened;
     const attrs = [...tag[3].matchAll(attribute)].map(found => ({name: found[1].toLowerCase(), source: found[0], at: at + 1 + tag[2].length + found.index}));
     if (name === 'template') {
       if (attrs.some(attr => attr.name === 'shadowrootmode')) return stop(at, '바로 화면에 붙는 template입니다', token.lastIndex);
-      templates++;
+      templates.push(opened);
     }
     const wanted = {script: 'src', link: 'href'}[name];
-    if (wanted && !templates) {
+    if (wanted && !templates.length) {
       const urls = attrs.filter(attr => attr.name === wanted);
       if (urls.length !== 1) return stop(at, `${wanted}가 하나만 있어야 합니다`, token.lastIndex);
       const [{source, at: start}] = urls, shown = place(html, lines.html, start, start + source.length, start + source.length);
@@ -95,14 +99,17 @@ function htmlRefs(html) {
       const end = new RegExp(`(?:(?!</${name})[^])*`, 'iy');
       end.lastIndex = token.lastIndex;
       const inside = end.exec(html)[0];
+      if (end.lastIndex === html.length) return stop(at, '닫는 태그가 없습니다');
       // 브라우저가 글자로 읽지 않을 수 있는 자리에서는 안에 태그 모양이 없어야 어느 쪽으로 읽어도 같다.
-      if (inside.includes('<') && (templates || name === 'script' || name === 'noscript')) return stop(at, '안에 < 를 쓸 수 없습니다', token.lastIndex + inside.indexOf('<'));
+      const always = name === 'script' || name === 'noscript';
+      if (inside.includes('<') && (always || templates.length)) return stop(at, '안에 < 를 쓸 수 없습니다', token.lastIndex + inside.indexOf('<'), always ? undefined : templates.at(-1));
       token.lastIndex = end.lastIndex;
       const close = token.exec(html);
       if (!close || !close[1] || close[2].toLowerCase() !== name) return stop(at, '닫는 태그가 허용한 모양이 아닙니다', brokenAt(html, end.lastIndex));
     }
   }
-  return templates || box ? stop(html.length, `닫지 않은 ${box || 'template'}이 있습니다`) : refs;
+  if (box) return unclosedBox();
+  return templates.length ? stop(templates.at(-1).at, '닫지 않은 template이 있습니다') : refs;
 }
 
 // 서비스 워커의 참조. 제한과 그 한계는 머리 주석 4·5번(쓸 수 없는 이름은 push-sw.js 머리 주석에도 적는다).

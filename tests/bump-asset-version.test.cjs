@@ -20,6 +20,22 @@ function fixture(t) {
 const readFiles = root => Object.fromEntries(files.map(name => [name, fs.readFileSync(path.join(root, name), 'utf8')]));
 const versionOf = contents => contents['index.html'].match(/src="js\/theme\.js\?v=(\d+)"/)[1];
 const run = (entry, args, node = []) => spawnSync(process.execPath, [...node, entry, ...args], {cwd: os.tmpdir(), encoding: 'utf8', timeout: 20000});
+// 실제 HTML의 태그. 글자로 찾지 않고, 검사기가 허용하는 표기(대소문자, 태그 안의 공백·줄바꿈·속성)를 모두 읽는다. 주석과 글자 요소 안의 태그 모양은 뺀다.
+function tagsOf(html) {
+  const tags = [], next = /<!--[^]*?-->|<(\/?)([a-z][a-z\d-]*)(?:"[^"]*"|'[^']*'|[^"'>])*>/gi;
+  for (let found; found = next.exec(html);) {
+    if (!found[2]) continue;
+    const name = found[2].toLowerCase(), closing = !!found[1];
+    tags.push({name, closing, head: `<${found[1]}${found[2]}`, start: found.index, end: next.lastIndex});
+    if (!closing && /^(?:script|title|textarea|noscript)$/.test(name)) next.lastIndex += html.slice(next.lastIndex).search(new RegExp(`</${name}`, 'i'));
+  }
+  return tags;
+}
+// 본문 끝(닫는 body 앞)에 더한다.
+const inBody = (html, added) => {
+  const at = tagsOf(html).findLast(tag => tag.closing && tag.name === 'body')?.start ?? html.length;
+  return html.slice(0, at) + added + html.slice(at);
+};
 
 test('기본 루트와 --root에서 네 파일의 모든 로컬 ?v=를 함께 +1 한다', t => {
   for (const useRoot of [false, true]) {
@@ -69,6 +85,92 @@ test('어느 파일에서든 버전이 섞이면 일반 실행·--check 모두 �
   }
 });
 
+test('닫는 태그가 없으면 여는 줄을, 열린 요소 안에서 어긋나면 여는 태그와 그 자리를 알리고 네 파일을 보존한다', t => {
+  const root = fixture(t), contents = readFiles(root);
+  const rowOf = (html, index) => html.slice(0, index).split(/\r\n?|\n/).length;
+  for (const end of ['\n', '\r\n', '\r']) {
+    // expected는 안내 다음에 나오는 문구 전체이거나, 그 문구를 확인하는 함수
+    const fails = (name, html, expected) => {
+      const input = html.replace(/\r\n?|\n/g, end);
+      fs.writeFileSync(path.join(root, name), input);
+      for (const args of [[], ['--check']]) {
+        const result = run(script, ['--root', root, ...args]);
+        const [head, ...shown] = result.stderr.split('\n');
+        assert.equal(result.status, 1, result.stderr);
+        assert.equal(head, `${name}: ?v=숫자가 없거나 정해진 형식이 아닌 참조가 있습니다(허용 형식은 이 스크립트의 머리 주석):`);
+        assert.equal(shown.pop(), '');
+        if (typeof expected === 'string') assert.equal(shown.join('\n'), expected);
+        else expected(shown);
+        assert.deepEqual(readFiles(root), {...contents, [name]: input});
+      }
+      fs.writeFileSync(path.join(root, name), contents[name]);
+    };
+    // 실제 문서의 닫는 태그를 지운다. HTML을 고쳐 표기·줄 나눔·속성·길이가 달라져도 맞도록 줄 번호, 시작 글자, 원인만 본다. 문구 전체는 아래 합성 입력으로 본다.
+    const matches = (line, start, finish) => assert.ok(line?.startsWith(start) && line.endsWith(finish), `${line}\n기대: ${start} … ${finish}`);
+    for (const [name, element] of [['valuation.html', 'title'], ['index.html', 'textarea'], ['valuation.html', 'svg'], ['index.html', 'svg'], ['index.html', 'select'], ['assets.html', 'select']]) {
+      const before = contents[name], tags = tagsOf(before), first = tags.findIndex(tag => tag.name === element);
+      assert.ok(first >= 0 && !tags[first].closing, `${name}에 시험할 ${element}가 있어야 한다`);
+      const open = tags[first], opened = `${rowOf(before, open.start)}행 ${open.head}`;
+      if (element === 'title' || element === 'textarea') {
+        // 뒤에 같은 닫는 태그가 있으면 거기까지가 글자이므로 모두 지운다.
+        fails(name, before.slice(0, open.end) + before.slice(open.end).replace(new RegExp(`</${element}[^>]*>`, 'gi'), ''), shown => {
+          assert.equal(shown.length, 1);
+          matches(shown[0], opened, ' (닫는 태그가 없습니다)');
+        });
+        continue;
+      }
+      const last = tags.findIndex((tag, i) => i > first && tag.closing && tag.name === element), close = tags[last];
+      const next = tags.slice(last + 1).find(tag => element !== 'select' || tag.name !== 'hr'); // 뒤에서 처음 걸리는 태그. hr은 select 안에 둘 수 있다.
+      const html = before.slice(0, close.start) + before.slice(close.end);
+      fails(name, html, shown => {
+        assert.equal(shown.filter(line => line.includes('(여기서 연 ')).length, 1);
+        matches(shown[0], opened, '');
+        matches(shown.at(-2), '', `> (여기서 연 ${element})`);
+        matches(shown.at(-1), `${rowOf(html, next.start - (close.end - close.start))}행 ${next.head}`, ` (${element} 안에 둘 수 없는 요소입니다)`);
+      });
+    }
+    for (const tag of ['template', 'svg', 'select']) {
+      const html = inBody(contents['index.html'], `<${tag}>\n`);
+      fails('index.html', html, `${rowOf(html, html.lastIndexOf(`<${tag}>\n`))}행 <${tag}> (닫지 않은 ${tag}이 있습니다)`);
+    }
+    for (const [html, shown] of [
+      ['<template>\n<template id="inner">\n<p>글</p>', '2행 <template id="inner"> (닫지 않은 template이 있습니다)'],
+      ['<template>\n<template id="inner">\n</template>', '1행 <template> (닫지 않은 template이 있습니다)'],
+      ['<template></template>\n</template>', '2행 </template> (여는 template이 없습니다)'],
+      ['<template>\n<svg>\n<path/>', '2행 <svg> (닫지 않은 svg이 있습니다)'],
+      ['<div>\n<select>\n<option>값', '2행 <select> (닫지 않은 select이 있습니다)'],
+      // 끝까지 닫지 않은 여는 태그가 여러 줄이면 시작한 줄만 보인다.
+      ['<svg\n  id="b">\n<path/>', '1행 <svg (닫지 않은 svg이 있습니다)'],
+      ['<template\n  id="b">\n<p>글</p>', '1행 <template (닫지 않은 template이 있습니다)'],
+      ['<textarea\n  name="b">\n글', '1행 <textarea (닫는 태그가 없습니다)'],
+      ['<svg>\n</html>', '1행 <svg> (닫지 않은 svg이 있습니다)'],
+      ['<select>\n</html>', '1행 <select> (닫지 않은 select이 있습니다)'],
+      ['<svg>\n<body>', '1행 <svg> (여기서 연 svg)\n2행 <body> (svg 안에 둘 수 없는 요소입니다)'],
+      ['<select>\n<html>', '1행 <select> (여기서 연 select)\n2행 <html> (select 안에 둘 수 없는 요소입니다)'],
+      ['<svg>\n<div>내용</div>\n</svg>', '1행 <svg> (여기서 연 svg)\n2행 <div>내용</div> (svg 안에 둘 수 없는 요소입니다)'],
+      ['<svg></svg>\n<i></i><svg\n  id="b"><path/>\n<path/>\n<path/>\n<path/>\n<path/>\n<svg id="c"></svg>', '2행 <svg\n3행 id="b"> (여기서 연 svg)\n8행 <svg id="c"></svg> (svg 안에 둘 수 없는 요소입니다)'],
+      // 100자가 넘는 여는 태그는 앞 40자와 뒤 50자만 보인다.
+      ['<svg id="chart" class="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" viewBox="0 0 720 230" aria-label="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbcccccccccc">\n<path/>\n<p>글</p>',
+        '1행 <svg id="chart" class="aaaaaaaaaaaaaaaaa … bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbcccccccccc"> (여기서 연 svg)\n3행 <p>글</p> (svg 안에 둘 수 없는 요소입니다)'],
+      // 앞에서 찾은 잘못된 참조도 함께 알린다.
+      ['<script src="js/a.js"></script>\n<svg>\n<p>', '1행 src="js/a.js"\n2행 <svg> (여기서 연 svg)\n3행 <p> (svg 안에 둘 수 없는 요소입니다)'],
+      ['<select>\n<path d = "x">', '2행 <path d = "x"> (허용한 태그 모양이 아닙니다)'],
+      ['<svg>\n<style></style>', '2행 <style></style> (쓸 수 없는 요소입니다)'],
+      // title·textarea 안의 <는 template 안에서만 막으므로, 닫지 않은 template 때문일 수도 있다.
+      ['<template></template><template>\n<template id="b">\n<p>\n<textarea>1 < 2</textarea>', '2행 <template id="b"> (여기서 연 template)\n4행 <textarea>1 < 2</textarea> (안에 < 를 쓸 수 없습니다)'],
+      ['<template>\n<title>1 < 2</title>', '1행 <template> (여기서 연 template)\n2행 <title>1 < 2</title> (안에 < 를 쓸 수 없습니다)'],
+      ['<template>\n<textarea>1 < 2', '2행 <textarea>1 < 2 (닫는 태그가 없습니다)'],
+      ['<template>\n<noscript><p>글</p></noscript>', '2행 <noscript><p>글</p></noscript> (안에 < 를 쓸 수 없습니다)'],
+      ['<template>\n<script>1 < 2</script>', '2행 <script>1 < 2</script> (안에 < 를 쓸 수 없습니다)'],
+      ['<noscript>\n<p>글</p>', '1행 <noscript> (닫는 태그가 없습니다)'],
+      ['<script src="js/a.js">\n글', '1행 src="js/a.js"\n1행 <script src="js/a.js"> (닫는 태그가 없습니다)'],
+      ['<title>제목\n</title', '1행 <title>제목\n2행 </title (닫는 태그가 허용한 모양이 아닙니다)'],
+      ['<title>제목\n</title x = "1">\n<p>다음 문단</p>', '1행 <title>제목\n2행 </title x = "1"> (닫는 태그가 허용한 모양이 아닙니다)'],
+      ['<title>제목\n</title\n  x = "1">\n<p>다음 문단</p>', '1행 <title>제목\n2행 </title\n3행 x = "1"> (닫는 태그가 허용한 모양이 아닙니다)'],
+    ]) fails('index.html', html + '\n', shown);
+  }
+});
+
 test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 실행·--check 모두 코드 1로 끝나고 파일을 보존한다', t => {
   const root = fixture(t), contents = readFiles(root), current = versionOf(contents);
   const fails = (name, text, ref) => {
@@ -94,7 +196,7 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
   for (const name of files.slice(0, 3)) for (const attr of ['src = ', 'src= ', 'src\n=', 'SRC=', 'Src='])
     fails(name, contents[name].replace(`src="js/theme.js?v=${current}"`, `${attr}"js/theme.js?v=${current}"`), 'js/theme.js');
   fails('index.html', contents['index.html'].replace(`href="css/app.css?v=${current}"`, `HREF="css/app.css?v=${current}"`), 'css/app.css');
-  fails('index.html', contents['index.html'].replace('</body>', '<SCRIPT defer title="a > b" src="js/later.js"></SCRIPT></body>'), 'js/later.js');
+  fails('index.html', inBody(contents['index.html'], '<SCRIPT defer title="a > b" src="js/later.js"></SCRIPT>'), 'js/later.js');
   // 브라우저는 같은 로컬 파일을 읽지만 정해진 형식이 아닌 표기(문자 참조·퍼센트·이스케이프·절대 주소)
   const core = `src="js/core.js?v=${current}"`;
   for (const value of ['js&#47;core.js', 'js&#x2F;core.js', 'js&#X2f;core.js', 'js&#047core.js', 'js&sol;core.js', '&#106;s/core.js', '&#x6A;s/core&period;js', 'js/core&#46js', '&#46;/js/core.js', 'j&Tab;s/core.js', 'js&bsol;core.js', 'js%2Fcore.js', 'j%73/core.j%73', 'js/core', 'core.js', 'js/a/../core.js', '/etf-planner/js/core.js',
@@ -109,17 +211,18 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
     ['<template shadowrootmode="open"><link rel="stylesheet" href="css/later.css"></template>', '<template'], ['<template></template><script src="js/later.js"></script>', 'js/later.js'], ['</template><script src="js/later.js"></script>', 'js/later.js'],
     ['<template><textarea></template></textarea></template><script src="js/later.js"></script>', 'js/later.js'], ['<noscript><link rel="stylesheet" href="css/later.css"></noscript>', '<noscript'], ['<i title=it\'s></i><script src="js/later.js"></script><i title=\'\'></i>', 'js/later.js'],
     ['<!x <!-- ><script src="js/later.js"></script>', 'js/later.js'], ['<script/src="js/later.js"></script>', 'js/later.js'], ['<link rel="icon" href="js/later.js">', 'js/later.js'], ['<script src="icons/later.svg"></script>', 'icons/later.svg']])
-    fails('index.html', contents['index.html'].replace('</body>', `${html}</body>`), why);
+    fails('index.html', inBody(contents['index.html'], html), why);
   // 브라우저가 template·주석·글자로 보지 않는 자리의 참조. 허용한 문법이 아니면 건너뛰지 않고 멈춘다.
   const later = ['<script src="js/later.js" defer></script>', '<link rel="stylesheet" href="css/later.css">'];
   for (const [name, space, ref] of [...['template', 'textarea', 'title', 'svg'].flatMap(name => later.map(ref => [name, '\u00a0', ref])), ...['\u2003', '\ufeff', '\v', '\0'].map(space => ['template', space, later[0]])])
-    fails('index.html', contents['index.html'].replace('</body>', `<${name}${space}id="t">${ref}</${name}></body>`), '허용한 태그 모양이 아닙니다');
-  fails('index.html', contents['index.html'].replace(`<script ${core} defer></script>`, `<template\u00a0id="t"><script ${core} defer></script></template>`), '허용한 태그 모양이 아닙니다'); // 버전이 있어도 조용히 빠지지 않는다
+    fails('index.html', inBody(contents['index.html'], `<${name}${space}id="t">${ref}</${name}>`), '허용한 태그 모양이 아닙니다');
+  const tags = tagsOf(contents['index.html']), at = tags.findIndex(tag => contents['index.html'].slice(tag.start, tag.end).includes(core)), {start} = tags[at], {end} = tags[at + 1];
+  fails('index.html', `${contents['index.html'].slice(0, start)}<template\u00a0id="t">${contents['index.html'].slice(start, end)}</template>${contents['index.html'].slice(end)}`, '허용한 태그 모양이 아닙니다'); // 버전이 있어도 조용히 빠지지 않는다
   for (const html of ['<select><title><script src="js/later.js"></script></title></select>', '<template><col><textarea></template><script src="js/later.js"></script></textarea></template>', '<svg><desc><div></svg></div></desc><script src="js/later.js"></script></svg>', '<math><annotation-xml></math><script src="js/later.js"></script>',
     '<textarea></textarea\u00a0><script src="js/later.js"></script></textarea>', '<template></template\u00a0></template><script src="js/later.js"></script></template>', '<template><script src="js/later.js"></script>', '<select><option>', '<style>@import "css/later.css";</style>', '<iframe src="js/later.js"></iframe>', '<i a="1"b="2"></i>', '<i a=1></i>', '1 < 2'])
-    fails('index.html', contents['index.html'].replace('</body>', `${html}</body>`), '행 ');
-  fails('index.html', contents['index.html'].replace('</body>', '<!--><script src="js/later.js"></script> --></body>'), 'js/later.js'); // <!-->는 바로 끝나는 빈 주석이다
-  fails('index.html', contents['index.html'].replace('</body>', '<i title="<!--"></i><script src="js/later.js"></script></body>'), 'js/later.js');
+    fails('index.html', inBody(contents['index.html'], html), '행 ');
+  fails('index.html', inBody(contents['index.html'], '<!--><script src="js/later.js"></script> -->'), 'js/later.js'); // <!-->는 바로 끝나는 빈 주석이다
+  fails('index.html', inBody(contents['index.html'], '<i title="<!--"></i><script src="js/later.js"></script>'), 'js/later.js');
   for (const value of ['js\\x2fstock-names.js', '\\u006as/stock-names\\u002ejs', 'js\\/stock-names.js', '\\u{6a}s/stock-names.js']) fails('push-sw.js', contents['push-sw.js'].replace(from, `"${value}?v=${current}"`), value);
   for (const call of ['importScripts(`${base}later`);', 'self.importScripts("js/later.js?v=1");', "importScripts('https://cdn.example.test/later.js');", 'self["importScripts"]("js/later.js");', 'importScripts("https://oax2310-blip.github.io/etf-planner/js/later.js");'])
     fails('push-sw.js', contents['push-sw.js'] + `\n${call}\n`, call.includes('oax') ? 'js/later.js' : 'importScripts');
@@ -182,8 +285,6 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
       [['<base  href="js/">  <i></i>  '], ['4행 <base href="js/"> <i></i> (쓸 수 없는 요소입니다)']],
       [[`<script src="js/theme.js?v=${current}"`, `src="js/core.js?v=${current}"></script>`], [`4행 <script src="js/theme.js?v=${current}"`, `5행 src="js/core.js?v=${current}"></script> (src가 하나만 있어야 합니다)`]],
       [[`<script src="js/theme.js?v=${current}">`, '1 < 2', '</script>'], [`4행 <script src="js/theme.js?v=${current}">`, '5행 1 < 2 (안에 < 를 쓸 수 없습니다)']],
-      [['<title>제목', '</title x = "1">'], ['4행 <title>제목', '5행 </title x = "1"> (닫는 태그가 허용한 모양이 아닙니다)']],
-      [['<title>제목', '</title', '  x = "1">'], ['4행 <title>제목', '5행 </title', '6행 x = "1"> (닫는 태그가 허용한 모양이 아닙니다)']],
       [['<template', '  shadowrootmode="open">'], ['4행 <template', '5행 shadowrootmode="open"> (바로 화면에 붙는 template입니다)']],
       [['<script src="js/later.js', '?v=1"></script>'], ['4행 src="js/later.js', '5행 ?v=1"']],
       [['<script src="js/later.js"></script><script src="js/last.js"></script>'], ['4행 src="js/later.js"', '4행 src="js/last.js"']]])
