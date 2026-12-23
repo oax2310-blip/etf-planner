@@ -5,59 +5,96 @@ const path = require('node:path');
 
 const files = ['index.html', 'assets.html', 'valuation.html', 'push-sw.js'];
 
-const blank = text => text.replace(/[^\r\n]/g, ' ');
-// 브라우저가 읽는 값으로 바꾼다. HTML 문자 참조는 숫자(&#47; &#x2F;, 세미콜론 생략 포함)와 ASCII 문자가 되는 이름 전부이며, 그 밖의 이름은 로컬 경로가 될 수 없어 그대로 둔다.
-const named = {Tab: '\t', NewLine: '\n', excl: '!', quot: '"', QUOT: '"', num: '#', dollar: '$', percnt: '%', amp: '&', AMP: '&', apos: "'", lpar: '(', rpar: ')', ast: '*', midast: '*', plus: '+', comma: ',', period: '.', sol: '/', colon: ':', semi: ';', lt: '<', LT: '<', equals: '=', gt: '>', GT: '>', quest: '?', commat: '@', lsqb: '[', lbrack: '[', bsol: '\\', rsqb: ']', rbrack: ']', Hat: '^', lowbar: '_', UnderBar: '_', grave: '`', DiacriticalGrave: '`', fjlig: 'fj', lcub: '{', lbrace: '{', verbar: '|', vert: '|', VerticalLine: '|', rcub: '}', rbrace: '}'};
-const codePoint = number => number > 0 && number <= 0x10ffff ? String.fromCodePoint(number) : '\ufffd';
-const htmlValue = text => text.replace(/&(?:#(?:x([\da-f]+)|(\d+));?|([a-z]+);|(amp|lt|gt|quot)(?![\da-z=;]))/gi, (whole, hex, decimal, name, bare) =>
-  hex || decimal ? codePoint(parseInt(hex || decimal, hex ? 16 : 10)) : named[name || bare] ?? whole);
-const jsValue = text => text.replace(/\\(?:x([\da-f]{2})|u([\da-f]{4})|u\{([\da-f]+)\}|(\r\n|[\s\S]))/gi, (_, x, u, brace, char) =>
-  char === undefined ? codePoint(parseInt(x || u || brace, 16)) : /[\r\n]/.test(char) ? '' : ({t: '\t', n: '\n', r: '\r'})[char] ?? char);
-// 실제로 불러오는 로컬 css·js 참조 목록. 검사와 갱신이 이 목록 하나를 함께 쓴다.
-// HTML은 link의 href와 script의 src, 서비스 워커는 importScripts의 인수이며 주석과 다른 출처의 주소는 뺀다. 로컬인지는 브라우저가 읽는 값으로 판단한다.
-// 정해진 형식(href="css/…?v=숫자", src="js/…?v=숫자", 서비스 워커는 "js/…?v=숫자")이면 version과 숫자의 위치를 담고, 아니면 version이 없다.
-function localRefs(name, text) {
-  const found = []; // {source: 원문, value: 브라우저가 읽는 주소, index: 원문 위치}
-  const add = (source, raw, index, decode) => found.push({source, value: decode(raw.replace(/^(["'`])([\s\S]*)\1$/, '$2')), index});
-  if (name === 'push-sw.js') {
-    // 주석은 같은 길이의 빈칸으로 지워 위치를 지키고, 문자열 안의 importScripts 글자는 호출로 보지 않는다.
-    const strings = [];
-    const code = text.replace(/\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|`(?:\\.|[^`\\])*`/g, (part, at) => {
-      if (part[0] === '/') return blank(part);
-      strings.push([at, at + part.length]);
-      return part;
-    });
-    for (const call of code.matchAll(/\bimportScripts\s*\(((?:"[^"]*"|'[^']*'|`[^`]*`|[^"'`)])*)\)/g)) {
-      if (strings.some(([start, end]) => start < call.index && call.index < end)) continue;
-      const from = call.index + call[0].length - 1 - call[1].length;
-      const rest = call[1].replace(/"[^"]*"|'[^']*'|`[^`]*`/g, (part, at) => {
-        if (/^`[\s\S]*\$\{/.test(part)) return part;
-        add(part, part, from + at, jsValue);
-        return '';
-      });
-      if (/[^\s,]/.test(rest)) throw Error(`${name}: importScripts의 인수는 문자열이어야 버전을 확인할 수 있습니다: ${rest.trim()}`);
+// 참조는 정해진 형식으로만 적는다. 브라우저의 주소 해석을 흉내 내 로컬인지 추측하지 않고, 모르는 표기는 빼지 않고 오류로 멈춘다(놓친 참조는 옛 캐시로 남는다).
+// 1. 로컬 css·js: src="js/이름.js?v=숫자", href="css/이름.css?v=숫자" (서비스 워커는 "js/이름.js?v=숫자")
+// 2. 외부 출처: https://호스트/…, http://호스트/…, //호스트/… (호스트는 소문자 그대로, 배포 호스트는 제외)
+// 3. link의 아이콘·매니페스트: 로컬 .svg·.png·.ico·.webmanifest
+const siteHost = 'oax2310-blip.github.io';
+const local = {src: /^(js(?:\/[\w-][\w.-]*)*\/[\w-][\w.-]*\.js\?v=)(\d+)$/, href: /^(css(?:\/[\w-][\w.-]*)*\/[\w-][\w.-]*\.css\?v=)(\d+)$/};
+const asset = /^(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.(?:svg|png|ico|webmanifest)(?:\?v=\w+)?$/;
+const external = value => {
+  const host = /^(?:https?:)?\/\/([a-z\d-]+(?:\.[a-z\d-]+)+)(?:[\/?#][^\s"\\]*)?$/.exec(value)?.[1];
+  return !!host && host !== siteHost;
+};
+// 주소 하나를 판정한다. at은 value의 원문 위치. 로컬이면 version과 숫자의 위치, 외부·아이콘이면 null, 그 밖에는 version이 없는 항목(오류)을 돌려준다.
+function refOf(attr, value, at, source, icons) {
+  const match = local[attr].exec(value);
+  if (match) return {source, version: match[2], start: at + match[1].length, end: at + value.length};
+  return external(value) || icons && asset.test(value) ? null : {source};
+}
+
+const rawText = new Set(['script', 'style', 'title', 'textarea']);
+const unclear = new Set(['noscript', 'iframe', 'xmp', 'noembed', 'noframes', 'plaintext']); // 읽는 방식이 상황에 따라 다른 요소
+// 브라우저가 실행하는 자리의 script·link 주소. 주석, template, 글자 내용(rawText) 안은 불러오지 않으므로 뺀다. 구조를 확신할 수 없으면 오류로 멈춘다.
+function htmlRefs(text) {
+  const refs = [], open = {template: 0, svg: 0, math: 0};
+  const next = /<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(?:!(?!--)|\?|\/(?![a-z]))[^>]*|<(\/?)([a-z][^\s\/>]*)/gi; // 주석 | <!doctype>·<? 등 | 태그
+  const attribute = /[\s\/]*(?:(>)|([^\s\/>][^\s\/>=]*)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'>][^\s>]*)?)?)/y;
+  for (let tag; (tag = next.exec(text));) {
+    if (/^<!\[CDATA/i.test(tag[0])) refs.push({source: '<![CDATA[ 는 쓸 수 없습니다'});
+    if (!tag[2]) continue;
+    const name = tag[2].toLowerCase(), closing = !!tag[1], attrs = [];
+    attribute.lastIndex = next.lastIndex;
+    for (let attr; (attr = attribute.exec(text)) && !attr[1];) {
+      const source = attr[0].replace(/^[\s\/]+/, '');
+      attrs.push({name: attr[2].toLowerCase(), source, at: attribute.lastIndex - source.length});
     }
-  } else {
-    // 주석과 script·style·title·textarea의 글자 내용은 태그로 읽지 않는다. 같은 속성이 겹치면 브라우저처럼 첫 번째만 쓴다.
-    for (const tag of text.matchAll(/<!--(?:-?>|[\s\S]*?(?:--!?>|$))|(<(script|style|title|textarea)(?=[\s\/>])(?:"[^"]*"|'[^']*'|[^"'>])*>)(?:[\s\S]*?(?=<\/\2[\s\/>])|[\s\S]*)|<(\/?[a-z][^\s\/>]*)(?:"[^"]*"|'[^']*'|[^"'>])*>/gi)) {
-      const wanted = {script: 'src', link: 'href'}[(tag[2] || tag[3] || '').toLowerCase()], open = tag[1] || tag[0];
-      if (!wanted) continue;
-      const from = open.search(/[\s\/]/);
-      if (from < 0) continue;
-      const attr = [...open.slice(from, -1).matchAll(/([^\s"'<>\/=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'>]+))?/g)].find(match => match[1].toLowerCase() === wanted);
-      if (attr?.[2]) add(attr[0], attr[2], tag.index + from + attr.index, htmlValue);
+    if (!attribute.lastIndex) break; // 끝나지 않은 태그는 브라우저도 버린다
+    next.lastIndex = attribute.lastIndex;
+    const bad = why => refs.push({source: `<${tag[1]}${tag[2]}> ${why}`});
+    const drawing = open.svg || open.math;
+    if (name in open) {
+      if (name === 'template' && attrs.some(attr => attr.name === 'shadowrootmode')) bad('안의 참조는 확인할 수 없습니다');
+      if (name === 'template' && drawing) bad('은 그림 안에 둘 수 없습니다');
+      open[name] = Math.max(0, open[name] + (closing ? -1 : 1));
+      continue;
+    }
+    if (closing) continue;
+    const wanted = {script: 'src', link: 'href'}[name];
+    if (drawing && (wanted || rawText.has(name) || unclear.has(name))) bad('은 그림 안에 둘 수 없습니다');
+    if (name === 'base' && !open.template) bad('은 주소의 뜻을 바꾸므로 쓸 수 없습니다');
+    if (wanted && !open.template) {
+      const urls = attrs.filter(attr => ['src', 'href', 'xlink:href'].includes(attr.name));
+      if (urls.length !== 1) bad(`에는 ${wanted}가 하나만 있어야 합니다`);
+      for (const {source, at} of urls) {
+        const value = new RegExp(`^${wanted}="([^"]*)"$`).exec(source)?.[1];
+        const ref = value === undefined ? {source} : refOf(wanted, value, at + wanted.length + 2, source, name === 'link');
+        if (ref) refs.push(ref);
+      }
+    }
+    if (rawText.has(name) || unclear.has(name)) {
+      const end = new RegExp(`</${name}(?=[\\s/>])|$`, 'gi');
+      end.lastIndex = next.lastIndex;
+      const {index} = end.exec(text), inside = text.slice(next.lastIndex, index);
+      if ((name === 'script' || unclear.has(name)) && /<!--|<(?:script|link|base|template)\b/i.test(inside)) bad('안의 참조는 확인할 수 없습니다');
+      next.lastIndex = index;
     }
   }
-  const base = 'https://local.invalid/app/';
-  return found.flatMap(({source, value, index}) => {
-    let url, file;
-    try { url = new URL(value, base + name); } catch { return []; }
-    try { file = decodeURIComponent(url.pathname); } catch { file = url.pathname; }
-    if (url.origin !== new URL(base).origin || !/\.(?:css|js|mjs)$/i.test(file) && !/^\/(?:app\/)?(?:css|js)\//i.test(file)) return [];
-    const exact = (name === 'push-sw.js' ? /^("js(?:\/[\w-][\w.-]*)+\?v=)(\d+)"$/ : /^((?:href|src)="(?:css|js)(?:\/[\w-][\w.-]*)+\?v=)(\d+)"$/).exec(source);
-    return [exact ? {source, version: exact[2], start: index + exact[1].length, end: index + exact[1].length + exact[2].length} : {source}];
-  });
+  return refs;
 }
+
+// 서비스 워커의 importScripts("…", "…"). 주석 안은 빼고, 다른 모양으로 적힌 importScripts는 모두 오류다.
+function workerRefs(text) {
+  const refs = [];
+  const code = text.replace(/\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|`(?:\\.|[^`\\])*`|\/(?:\\.|\[(?:\\.|[^\]\\\r\n])*\]|[^\/\\\[\r\n])+\//g, part =>
+    /^\/[\/*]/.test(part) ? part.replace(/[^\r\n]/g, ' ') : part); // 주석만 같은 길이의 빈칸으로 지워 위치를 지킨다. 문자열·정규식 속의 //·/*는 주석이 아니다
+  for (const {index} of code.matchAll(/importScripts/g)) {
+    const call = /^importScripts\(\s*("[^"\\\r\n]*"(?:\s*,\s*"[^"\\\r\n]*")*)\s*\)/.exec(code.slice(index));
+    if (!call || /[\w$.\\"'`]/.test(code[index - 1] || '')) {
+      refs.push({source: code.slice(index).split(')')[0].trim() + ')'});
+      continue;
+    }
+    const from = index + call[0].indexOf(call[1]);
+    for (const part of call[1].matchAll(/"([^"]*)"/g)) {
+      const ref = refOf('src', part[1], from + part.index + 1, part[0], false);
+      if (ref) refs.push(ref);
+    }
+  }
+  return refs;
+}
+
+// 검사와 갱신이 이 목록 하나를 함께 쓴다. version이 없는 항목은 형식 오류다.
+const localRefs = (name, text) => name === 'push-sw.js' ? workerRefs(text) : htmlRefs(text);
 
 function main(args) {
   let root = path.resolve(__dirname, '..');
@@ -74,7 +111,7 @@ function main(args) {
     const text = fs.readFileSync(file, 'utf8');
     const refs = localRefs(name, text);
     const invalid = refs.filter(ref => !ref.version);
-    if (invalid.length) throw Error(`${name}: ?v=숫자가 없거나 형식이 다른 로컬 참조가 있습니다: ${invalid.map(ref => ref.source).join(', ')}`);
+    if (invalid.length) throw Error(`${name}: ?v=숫자가 없거나 정해진 형식이 아닌 참조가 있습니다(허용 형식은 이 스크립트의 머리 주석): ${invalid.map(ref => ref.source).join(', ')}`);
     if (!refs.length) throw Error(`${name}: 로컬 ?v= 참조가 없습니다.`);
     return {name, file, text, refs, versions: [...new Set(refs.map(ref => ref.version))]};
   });

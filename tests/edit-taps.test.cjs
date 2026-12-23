@@ -112,18 +112,22 @@ test('입력 검증이 거부한 글자는 숫자로 같거나 change가 나지 
   assert.deepEqual(late.rows,[4,0],'저장할 때 거부한 값도 누르지 않는다');
 });
 
-test('빈칸에 적은 잘못된 글자는 칸을 벗어나면 지우고, 고치기 전 값이 있거나 창 안이면 그대로 둔다',()=>{
-  const left=(options,row,change=()=>{})=>{const s=screen(options);s.rows[0]=row;s.redraw();const x=s.type(0,'e');let cleared=0;Object.defineProperty(x,'value',{get:()=>'',set(){cleared++;}});change(x);x.drawn='';s.leaveField();return cleared;};
-  assert.equal(left({zeroBlank:true},0),1);assert.equal(left({zeroBlank:true},4),0);
-  assert.equal(left({zeroBlank:true},0,x=>{x.closest=()=>({});}),0,'창 안');assert.equal(left({zeroBlank:true},0,x=>{x.validity.customError=true;}),0,'안내 중');
-  assert.equal(left({zeroBlank:true},0,x=>{x.onchange=null;}),0,'저장하지 않는 칸');
+test('숫자가 아닌 글자가 남은 칸은 벗어나면 저장된 값으로 되돌리고, 창 안이거나 안내 중이면 그대로 둔다',()=>{
+  const left=(saved,change=()=>{})=>{const s=screen({zeroBlank:true});s.rows[0]=saved;s.redraw();const x=s.type(0,'e');const set=[];Object.defineProperty(x,'value',{get:()=>'',set(value){set.push(value);}});change(x);x.drawn='';s.leaveField();return set;};
+  assert.deepEqual(left(0),['']);assert.deepEqual(left(4),['4'],'다시 그리기가 미뤄진 칸');
+  assert.deepEqual(left(4,x=>{x.closest=()=>({});}),[],'창 안');assert.deepEqual(left(4,x=>{x.validity.customError=true;}),[],'안내 중');
+  assert.deepEqual(left(4,x=>{x.onchange=null;}),[],'저장하지 않는 칸');
 });
 
-test('숫자가 아닌 글자가 있는 칸은 지운 것으로 저장하지 않고 다시 그린다',()=>{
-  const log=[],el={value:'',validity:{badInput:true}},ctx=vm.createContext({$$:()=>[el],save:()=>log.push('저장')});
-  vm.runInContext(onEditSource+';globalThis.onEdit=onEdit;',ctx);ctx.onEdit('x',value=>{log.push(`값 ${value}`);},()=>log.push('그리기'));
-  el.onchange();assert.deepEqual(log.splice(0),['그리기']);el.validity.badInput=false;el.onchange();assert.deepEqual(log.splice(0),['값 ','저장','그리기']);
-  delete el.validity;el.onchange();assert.deepEqual(log,['값 ','저장','그리기']);
+test('숫자가 아닌 글자는 저장하지 않고, 다시 그리는 함수가 없는 칸도 저장된 값으로 되돌린다',()=>{
+  for(const redraw of [true,false]){
+    const log=[],el={value:'',defaultValue:'4',validity:{badInput:true}},ctx=vm.createContext({$$:()=>[el],save:()=>log.push('저장')});
+    vm.runInContext(onEditSource+';globalThis.onEdit=onEdit;',ctx);ctx.onEdit('x',value=>{log.push(`값 ${value}`);},redraw?()=>log.push('그리기'):undefined);
+    const drawn=redraw?['그리기']:[];
+    el.onchange();assert.deepEqual(log.splice(0),drawn);assert.equal(el.value,'4');
+    el.validity.badInput=false;el.value='';el.onchange();assert.deepEqual(log.splice(0),['값 ','저장',...drawn]);assert.equal(el.value,'','빈칸은 set이 판단한다');
+    delete el.validity;el.onchange();assert.deepEqual(log,['값 ','저장',...drawn]);
+  }
 });
 
 test('기기 저장이 실패하면 화면에 고친 값이 남아 있어도 누르지 않는다',async()=>{

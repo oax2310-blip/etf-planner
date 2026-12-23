@@ -14,8 +14,8 @@ const PENCIL = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/>
 const shown = v => Number.isFinite(Number(v)) ? String(Math.round(Number(v)*1e4)/1e4) : "";
 // 입력칸 공통 처리: 값이 바뀌면 set(입력값, 칸)을 부르고 저장한 뒤 redraw로 다시 그린다.
 // set이 false를 돌려주면(잘못된 값) 저장하지 않고 다시 그려 원래 값으로 되돌린다. redraw가 없으면 다시 그리지 않는다.
-// 숫자 칸에 숫자가 아닌 글자(예: 4e)가 있으면 브라우저가 값을 빈칸으로 알려 준다. 지운 것으로 잘못 처리하지 않게 거부한다.
-const onEdit = (sel, set, redraw, persist=()=>save()) => $$(sel).forEach(el => el.onchange = () => { if (!el.validity?.badInput && set(el.value, el) !== false) persist(); redraw?.(); });
+// 숫자 칸에 숫자가 아닌 글자(예: 4e)가 있으면 브라우저가 값을 빈칸으로 알려 준다. 지운 것으로 잘못 처리하지 않게 거부하고, 저장된 값(그릴 때의 값)을 다시 보여 준다. set이 직접 다시 그려 redraw가 없는 칸도 있어 여기서 되돌린다.
+const onEdit = (sel, set, redraw, persist=()=>save()) => $$(sel).forEach(el => el.onchange = () => { if (el.validity?.badInput) el.value = el.defaultValue; else if (set(el.value, el) !== false) persist(); redraw?.(); });
 // 분할매도·재매수·달러선물에서 입력 칸을 고치던 중 누른 체크·버튼(분할매수는 purchases.js purchaseAccountAction). 칸에서 초점이 빠지면 저장하면서
 // 화면을 다시 그려 누른 버튼이 사라지고, 저장이 끝나기 전의 체결은 거부된다. 그래서 누르는 동안 초점을 두고, 클릭되면 고친 값을 저장한 뒤 새로 그린 같은 버튼을 누른다.
 // 고친 값이 받아들여지고 이 기기에 저장된 것이 확인될 때만 누른다: 실패한 저장이 없고, 새 화면의 칸이 입력한 값과 같고, 값이 달라졌으면 성공한 저장이 있어야 한다.
@@ -39,10 +39,10 @@ function bindEditTaps(roots){
   let request=null,origin=null; // origin: 고치기 시작할 때(또는 마지막으로 확정했을 때)의 값
   document.addEventListener("focusin",event=>{origin={input:event.target,value:event.target.value};},true);
   document.addEventListener("change",event=>{if(request?.input===event.target)request.edited=true;else if(origin?.input===event.target)origin.value=event.target.value;},true);
-  // 빈칸에 적은 숫자가 아닌 글자는 change가 나지 않아 남는다. 칸을 벗어나면 다른 거부된 값처럼 되돌린다(창 안의 칸은 저장할 때 검증한다).
+  // 숫자가 아닌 글자는 change가 나지 않거나(빈칸이던 칸) 다시 그리기가 미뤄져 남을 수 있다. 칸을 벗어나면 저장된 값으로 되돌린다(창 안의 칸은 저장할 때 검증한다).
   document.addEventListener("focusout",event=>{
     const input=event.target;
-    if(input.onchange&&input.validity?.badInput&&!input.validity.customError&&origin?.input===input&&origin.value===""&&!input.closest("dialog"))input.value="";
+    if(input.onchange&&input.validity?.badInput&&!input.validity.customError&&!input.closest("dialog"))input.value=input.defaultValue;
   },true);
   for(const type of ["pointerdown","keydown"])document.addEventListener(type,event=>{
     request=null; // 저장을 기다리는 동안 다른 곳을 누르면 앞서 누른 것은 버린다

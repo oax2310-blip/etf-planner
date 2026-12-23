@@ -94,17 +94,28 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
     fails(name, contents[name].replace(`src="js/theme.js?v=${current}"`, `${attr}"js/theme.js?v=${current}"`), 'js/theme.js');
   fails('index.html', contents['index.html'].replace(`href="css/app.css?v=${current}"`, `HREF="css/app.css?v=${current}"`), 'css/app.css');
   fails('index.html', contents['index.html'].replace('</body>', '<SCRIPT defer title="a > b" src="js/later.js"></SCRIPT></body>'), 'js/later.js');
-  // 문자 참조·퍼센트·이스케이프로 적어도 브라우저는 같은 로컬 파일을 읽는다.
+  // 브라우저는 같은 로컬 파일을 읽지만 정해진 형식이 아닌 표기(문자 참조·퍼센트·이스케이프·절대 주소)
   const core = `src="js/core.js?v=${current}"`;
-  for (const value of ['js&#47;core.js', 'js&#x2F;core.js', 'js&#X2f;core.js', 'js&#047core.js', 'js&sol;core.js', '&#106;s/core.js', '&#x6A;s/core&period;js', 'js/core&#46js', '&#46;/js/core.js', 'j&Tab;s/core.js', 'js&bsol;core.js', 'js%2Fcore.js', 'j%73/core.j%73'])
+  for (const value of ['js&#47;core.js', 'js&#x2F;core.js', 'js&#X2f;core.js', 'js&#047core.js', 'js&sol;core.js', '&#106;s/core.js', '&#x6A;s/core&period;js', 'js/core&#46js', '&#46;/js/core.js', 'j&Tab;s/core.js', 'js&bsol;core.js', 'js%2Fcore.js', 'j%73/core.j%73', 'js/core', 'core.js', 'js/a/../core.js', '/etf-planner/js/core.js',
+    ...['https://oax2310-blip.github.io', 'http://oax2310-blip.github.io', '//oax2310-blip.github.io', 'https://OAX2310-blip.github.io', 'https://oax2310-blip.github.io:443', 'https://oax2310-blip.github.io.', 'https://a@oax2310-blip.github.io', 'https://oax2310-blip&period;github.io', 'https:/oax2310-blip.github.io', 'https:\\\\oax2310-blip.github.io', 'HTTPS://oax2310-blip.github.io'].map(site => `${site}/etf-planner/js/core.js`)])
     fails('index.html', contents['index.html'].replace(core, `src="${value}?v=${current}"`), value);
   for (const query of [`&#63;v=${current}`, `&quest;v=${current}`, `?v&equals;${current}`, `?v=&#57;${current.slice(1)}`]) fails('index.html', contents['index.html'].replace(core, `src="js/core.js${query}"`), 'js/core.js');
   fails('index.html', contents['index.html'].replace('href="css/app.css?', 'href="css&#47;app.css?'), 'css&#47;app.css');
-  fails('index.html', contents['index.html'].replace(core, `src="js/core.js" ${core}`), 'js/core.js'); // 겹친 속성은 첫 번째만 쓰인다
+  fails('index.html', contents['index.html'].replace(core, `src="js/core.js" ${core}`), '<script>'); // 겹친 속성
+  fails('index.html', contents['index.html'].replace('href="css/app.css?', 'href="https://oax2310-blip.github.io/etf-planner/css/app.css?'), 'oax2310-blip.github.io');
+  for (const [html, why] of [['<script href="js/later.js"></script>', 'js/later.js'], ['<link rel="stylesheet" src="css/later.css">', 'css/later.css'], ['<script>import("./js/later.js")</script>', '<script>'], ['<base href="js/">', '<base>'],
+    ['<svg><script href="js/later.js"></script></svg>', '<script>'], ['<svg><title><script src="js/later.js"></script></title></svg>', '<title>'], ['<svg><![CDATA[<!--]]></svg>', '<![CDATA['], ['<svg><template><script src="js/later.js"></script></template></svg>', '<template>'],
+    ['<template shadowrootmode="open"><link rel="stylesheet" href="css/later.css"></template>', '<template>'], ['<template></template><script src="js/later.js"></script>', 'js/later.js'], ['</template><script src="js/later.js"></script>', 'js/later.js'],
+    ['<template><textarea></template></textarea></template><script src="js/later.js"></script>', 'js/later.js'], ['<noscript><link rel="stylesheet" href="css/later.css"></noscript>', '<noscript>'], ['<i title=it\'s></i><script src="js/later.js"></script><i title=\'\'></i>', 'js/later.js'],
+    ['<!x <!-- ><script src="js/later.js"></script>', 'js/later.js'], ['<script/src="js/later.js"></script>', 'js/later.js'], ['<link rel="icon" href="js/later.js">', 'js/later.js'], ['<script src="icons/later.svg"></script>', 'icons/later.svg']])
+    fails('index.html', contents['index.html'].replace('</body>', `${html}</body>`), why);
   fails('index.html', contents['index.html'].replace('</body>', '<!--><script src="js/later.js"></script> --></body>'), 'js/later.js'); // <!-->는 바로 끝나는 빈 주석이다
   fails('index.html', contents['index.html'].replace('</body>', '<i title="<!--"></i><script src="js/later.js"></script></body>'), 'js/later.js');
   for (const value of ['js\\x2fstock-names.js', '\\u006as/stock-names\\u002ejs', 'js\\/stock-names.js', '\\u{6a}s/stock-names.js']) fails('push-sw.js', contents['push-sw.js'].replace(from, `"${value}?v=${current}"`), value);
-  fails('push-sw.js', contents['push-sw.js'] + '\nimportScripts(`${base}later`);\n', '${base}later');
+  for (const call of ['importScripts(`${base}later`);', 'self.importScripts("js/later.js?v=1");', "importScripts('https://cdn.example.test/later.js');", 'self["importScripts"]("js/later.js");', 'importScripts("https://oax2310-blip.github.io/etf-planner/js/later.js");'])
+    fails('push-sw.js', contents['push-sw.js'] + `\n${call}\n`, call.includes('oax') ? 'js/later.js' : 'importScripts');
+  for (const code of ['const slash = /\\/*/;', 'const slash = /[//*]/;', 'const slash = /:\\/\\//;', 'const slash = "/*";', "const slash = '//';", 'const slash = `/*`;'])
+    fails('push-sw.js', contents['push-sw.js'] + `\n${code} importScripts("js/later.js"); /* 끝 */\n`, 'js/later.js'); // 정규식·문자열 속의 글자는 주석이 아니다
   fails('push-sw.js', contents['push-sw.js'].replace(from, `"${ref}#cached?v=${current}"`), ref);
   fails('push-sw.js', contents['push-sw.js'] + '\nimportScripts(laterUrl);\n', 'laterUrl');
   fails('push-sw.js', contents['push-sw.js'] + '\nimportScripts(\n  "js/later.js"\n);\n', 'js/later.js');
@@ -125,8 +136,9 @@ test('Pretendard·외부 URL·대상 밖의 참조와 다른 숫자는 그대로
 <link rel="stylesheet" href="css/app.css?v=${current}">
 -->
 <!-- <script src="js&#47;core.js?v=1"></script> --!>
-<script src="https&colon;//cdn.example.test/js/vendor.js?a=1&amp;v=1"></script><script src="&#47;&#47;cdn.example.test/js/core.js"></script>
-<script data-note="1" src="https://cdn.example.test/a.js" src="js/duplicate.js"></script><script href="js/not-loaded.js"></script><link src="js/not-loaded.js">
+<script src="https://cdn.example.test/js/vendor.js?a=1&amp;v=1"></script><script src="http://cdn.example.test/js/core.js"></script><link rel="preconnect" href="https://cdn.example.test" crossorigin>
+<template><script src="js/core.js?v=1"></script><template><link rel="stylesheet" href="css/app.css"></template><script src="js&#47;core.js"></script></template>
+<link rel="icon" href="icons/icon.svg?v=1"><link rel="manifest" href="manifest.webmanifest"><noscript>안내</noscript><svg><path d="M0 0"/></svg>
 <textarea><script src="js/text.js"></script></textarea><title><script src="js/text.js"></title>
 <script title='<script src="js/quoted.js">' data-src="js/deferred.js" src="https://cdn.example.test/js/vendor.js?v=1"></script>
 `;
@@ -135,7 +147,8 @@ importScripts("https://cdn.example.test/js/vendor.js?v=${current}", "//cdn.examp
 // importScripts("js/old.js?v=1");
 /* importScripts("js/old.js",
   "js/core.js?v=${current}"); */
-const link = "https://example.test/", note = "// importScripts('js/old.js')", year = 2026, stylesheet = "css/app.css?v=${current}", icon = "images/icon.svg?v=${current}";
+const link = "https://example.test/", note = "/* 글자 */", // importScripts('js/old.js')
+  year = 2026, stylesheet = "css/app.css?v=${current}", icon = "images/icon.svg?v=${current}";
 `;
   for (const name of files) fs.appendFileSync(path.join(root, name), name === 'push-sw.js' ? worker : html);
   const result = run(script, ['--root', root]);
