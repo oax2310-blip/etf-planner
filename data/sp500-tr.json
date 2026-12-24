@@ -5,7 +5,7 @@
   "currency": "USD",
   "sourceName": "S&P Dow Jones Indices · Yahoo Finance",
   "sourceUrl": "https://finance.yahoo.com/quote/%5ESP500TR/history/",
-  "fetchedAt": "2026-12-23T02:55:37.929Z",
+  "fetchedAt": "2026-12-24T02:56:12.763Z",
   "verified": [
     {
       "period": "2025",
@@ -93,7 +93,7 @@
     }
   ],
   "latest": {
-    "date": "2026-12-22",
-    "close": 16457.33
+    "date": "2026-12-23",
+    "close": 16593.48
   }
 }
