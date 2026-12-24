@@ -23,7 +23,7 @@ const versionOf = contents => {
   assert.ok(ref, 'index.html에 버전을 읽을 로컬 참조가 있어야 한다');
   return ref.version;
 };
-// index가 있는 줄 번호. HTML은 LF·CRLF·CR에서, JS는 U+2028·U+2029에서도 줄이 바뀐다.
+// 줄 목록과, index가 있는 줄 번호. HTML은 LF·CRLF·CR에서, JS는 U+2028·U+2029에서도 줄이 바뀐다.
 const rowsOf = (name, text) => text.split(name.endsWith('.js') ? /\r\n|[\n\r\u2028\u2029]/ : /\r\n?|\n/);
 const rowOf = (name, text, index) => rowsOf(name, text.slice(0, index)).length;
 const parses = code => { try { new vm.Script(code); return true; } catch { return false; } }; // 해석만 하고 실행하지 않는다
@@ -111,9 +111,9 @@ function checkRefusal(name, text, stderr, shown, whys = []) {
   if (shown.startsWith('머리 주석):\n')) return assert.equal(stderr, refused(name) + shown);
   const head = `${refused(name)}머리 주석):\n`, squeeze = row => row.trim().replace(/\s+/g, ' '), source = rowsOf(name, text).map(squeeze), left = [...whys];
   assert.ok(stderr.startsWith(head) && stderr.endsWith('\n') && stderr.includes(shown), `빠진 파일과 참조(${shown})를 출력한다: ${stderr}`);
-  // 원문 줄에 있는 글자인가. 검사기는 긴 줄의 가운데(' … ')와 160자 뒤(' …')를 줄인다. toEnd면 그 줄 끝까지 보여야 한다.
+  // 원문 줄에 있는 글자인가. 검사기는 긴 줄의 가운데(' … ')와 160자 뒤(' …')를 줄인다. 줄인 자리에서 이모지가 잘리면 \ufffd가 된다. toEnd면 그 줄 끝까지 보여야 한다.
   const quotes = (row, quote, toEnd) => {
-    const cut = quote.length === 162 && quote.endsWith(' …'), parts = (cut ? quote.slice(0, -2) : quote).split(' … ');
+    const cut = quote.length === 162 && quote.endsWith(' …'), parts = (cut ? quote.slice(0, -2) : quote).split(' … ').map(part => part.replace(/^\ufffd|\ufffd$/g, ''));
     let at = 0;
     return parts.every(part => { const found = row.indexOf(part, at); at = found + part.length; return found >= 0; }) && (!toEnd || cut || row.endsWith(parts.at(-1)));
   };
@@ -619,6 +619,8 @@ test('거부 시험의 판정은 이유·줄 번호·자리가 틀린 출력과 
     ['index.html', `<script title="안내 (${why.src})\n설명" ${core}\n`, 'js/core.js', [why.src], [`> (${why.src})`, '> (잘못된 이유)'], [`> (${why.src})`, '>'], ['2행', '1행'], ['설명', '설 명'], [`> (${why.src})\n`, `> (${why.src})\nJS 문법 오류\n`]],
     ['index.html', `<script ${core} (${why.src})\n`, 'js/core.js', [why.src], [`(${why.src}) (${why.src})`, `(${why.src})`], [`(${why.src}) (${why.src})`, `(${why.src}) (잘못된 이유)`]],
     ['index.html', `<script title="${pad}" ${core} ${pad} (${why.src})\n`, 'js/core.js', [why.src], [` (${why.src})`, ''], [` (${why.src})`, ' (잘못된 이유)']],
+    ...['', 'a'].map(odd => ['index.html', `<script title="${odd}${'😀'.repeat(90)}" ${core} ${'😀'.repeat(90)}\n`, 'js/core.js', [why.src], [why.src, '잘못된 이유'], ['"js/core.js" src', '"js/cora.js" src']]),
+    ['index.html', `<script title="${pad}" src = "js/core.js?v=${v}"></script>\n`, 'src =', [why.shape], ['src =', 'src=']],
     ['index.html', '<svg title="(여기서 연 svg)"><path/>\n<p>글</p>\n', '<svg', [why.open('svg'), why.within('svg')], [`> (${why.open('svg')})`, '>'], [`(${why.within('svg')})`, `(${why.within('select')})`]],
     ['index.html', twice, `머리 주석):\n1행 ${brief(`src="${long}"`)}\n`, [], ['1행', '2행'], ['aaa.js"', 'aaa.js" (잘못된 이유)']],
     ['index.html', twice, 'aaa.js"', [], ['1행', '4행'], ['aaa.js"', 'aab.js"'], ['aaa.js"', `aaa.js" (${why.src})`]],
