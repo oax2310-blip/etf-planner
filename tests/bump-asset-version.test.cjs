@@ -41,16 +41,16 @@ function tagsOf(html) {
   }
   return tags;
 }
-// 실제로 불러오는 로컬 참조. 주석·template·글자 속의 예시는 뺀다. start~end는 HTML에서 src="…"·href="…" 전체, 서비스 워커에서 "…" 전체의 위치다.
+// 실제로 불러오는 로컬 참조. 주석·template·글자 속의 예시는 뺀다. start~end는 HTML에서 src="…"·href="…" 전체, 서비스 워커에서 "…" 전체의 위치다. call은 그 참조를 부르는 importScripts의 위치다.
 function refsOf(name, text) {
-  const refs = [], add = (source, start) => {
+  const refs = [], add = (source, start, call) => {
     const parts = /"((?:css|js)\/[^"?]+)\?v=(\d+)"$/.exec(source);
-    if (parts) refs.push({path: parts[1], version: parts[2], start, end: start + source.length});
+    if (parts) refs.push({path: parts[1], version: parts[2], start, end: start + source.length, call});
   };
   if (name === 'push-sw.js') {
     // 검사기가 허용하는 호출은 importScripts("…", "…") 한 모양뿐이라 그 모양만 읽는다. 따옴표나 괄호의 짝을 세지 않으므로 주석의 따옴표, 주소의 괄호에 어긋나지 않는다.
     for (const {0: call, index} of text.matchAll(/(?<![\w$.])importScripts\(\s*"[^"\\\r\n]*"(?:\s*,\s*"[^"\\\r\n]*")*\s*\)/g))
-      if (isCode(text, index, index + 'importScripts'.length)) for (const found of call.matchAll(/"[^"]*"/g)) add(found[0], index + found.index);
+      if (isCode(text, index, index + 'importScripts'.length)) for (const found of call.matchAll(/"[^"]*"/g)) add(found[0], index + found.index, index);
     return refs;
   }
   let templates = 0;
@@ -109,7 +109,7 @@ const badTag = (name, text, path, to) => {
   return replaced(text, tag.start, tag.end, from, text.slice(tag.start, ref.start), ...parts, text.slice(ref.end, tag.end), ...parts.includes(at) ? [] : [at]);
 };
 // path를 부르는 importScripts가 to 때문에 틀린다.
-const badCall = (text, path, to) => { const ref = refAt('push-sw.js', text, path), call = text.lastIndexOf('importScripts(', ref.start); return replaced(text, call, ref.end, from, text.slice(call, ref.start), at, to); };
+const badCall = (text, path, to) => { const ref = refAt('push-sw.js', text, path), {call} = ref; return replaced(text, call, ref.end, from, text.slice(call, ref.start), at, to); };
 // 본문 끝(닫는 body 앞)에 더한다.
 const inBody = (html, added) => { const end = tagsOf(html).findLast(tag => tag.closing && tag.name === 'body')?.start ?? html.length; return replaced(html, end, end, ...spot(added)); };
 const inWorker = (worker, code, end = '\n') => { const start = openBlock(worker, end).length; return replaced(atEnd(worker, '', end), start, start, ...spot(code)); };
@@ -633,6 +633,10 @@ test('거부 시험이 기대하는 출력은 표시한 자리의 줄 번호·�
     assert.equal(made.shown, shown);
     fails(name, made.text, shown);
   }
+  // 주소에 importScripts(가 있어도 실제 호출이 시작한 자리부터 보인다.
+  const far = 'importScripts("https://cdn.example.test/importScripts(1).js",', call = badCall(`${far}\n"js/a.js?v=${v}");`, 'js/a.js', `'js/a.js?v=${v}'`);
+  assert.equal(refusal('push-sw.js', call, [why.call]).shown, `1행 ${far}\n2행 'js/a.js?v=${v}'); (${why.call})`);
+  fails('push-sw.js', call, why.call);
   // 자리를 표시하지 않은 이유는 기대로 만들지 않는다.
   assert.throws(() => refusal('index.html', [tag], [why.src]), {name: 'AssertionError'});
 });
