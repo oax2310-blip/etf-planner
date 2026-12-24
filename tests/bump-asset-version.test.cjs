@@ -62,21 +62,8 @@ function refsOf(name, text) {
   }
   return refs;
 }
-// path의 실제 참조 전체를 to로 바꾼다.
-const swapRef = (name, text, path, to) => {
-  const ref = refsOf(name, text).find(ref => ref.path === path);
-  assert.ok(ref, `${name}에 시험할 ${path} 참조가 있어야 한다`);
-  return text.slice(0, ref.start) + to + text.slice(ref.end);
-};
-// 참조 하나(ref)에서 ?v=숫자만 뺀다. 같은 경로가 여러 번 있어도 그 자리만 바뀐다.
-const withoutVersion = (text, ref) => text.slice(0, ref.end - 1 - `?v=${ref.version}`.length) + text.slice(ref.end - 1);
 // 실제 참조(refs)의 버전만 바꾼다.
 const withVersion = (text, refs, version) => refs.reduceRight((out, ref) => out.slice(0, ref.end - 1 - ref.version.length) + version + out.slice(ref.end - 1), text);
-// 본문 끝(닫는 body 앞)에 더한다.
-const inBody = (html, added) => {
-  const at = tagsOf(html).findLast(tag => tag.closing && tag.name === 'body')?.start ?? html.length;
-  return html.slice(0, at) + added + html.slice(at);
-};
 // 서비스 워커 끝에 시험 코드를 더한다. 새 줄에서 시작해 마지막 줄의 주석과 섞이지 않고, 블록 안에 두어 실제 파일의 이름과 겹치지 않는다.
 const openBlock = (worker, end) => `${worker}${end}{${end}`;
 const atEnd = (worker, code, end = '\n') => `${openBlock(worker, end)}${code}${end}}${end}`;
@@ -104,31 +91,65 @@ const why = {
   open: name => `여기서 연 ${name}`, within: name => `${name} 안에 둘 수 없는 요소입니다`, left: name => `닫지 않은 ${name}이 있습니다`,
   word: '워커에서 쓸 수 없는 이름입니다', call: 'importScripts("…")의 정해진 모양이 아닙니다', computed: '계산한 이름의 속성 접근은 쓸 수 없습니다. 숫자 위치는 x[0]처럼 숫자만 붙여 적습니다',
 };
-const refused = name => `${name}: ?v=숫자가 없거나 정해진 형식이 아닌 참조가 있습니다(허용 형식은 이 스크립트의 `;
-// 거부 출력(stderr)을 본다. shown이 '머리 주석):'으로 시작하면 출력이 그것과 같아야 하고, 아니면 shown이 들어 있고 이유가 순서대로 whys뿐이어야 한다(없으면 잘못된 참조만 나온다).
-// 출력에는 실제 파일의 글자도 나오므로 글자만 찾지 않고 줄마다 원문 N행과 맞춘다. 원문에 없는 글자는 원문 줄 끝(열린 요소는 여는 태그의 끝)까지 보인 뒤에 붙은 ' (이유)'뿐이다.
-function checkRefusal(name, text, stderr, shown, whys = []) {
-  if (shown.startsWith('머리 주석):\n')) return assert.equal(stderr, refused(name) + shown);
-  const head = `${refused(name)}머리 주석):\n`, squeeze = row => row.trim().replace(/\s+/g, ' '), source = rowsOf(name, text).map(squeeze), left = [...whys];
-  assert.ok(stderr.startsWith(head) && stderr.endsWith('\n') && stderr.includes(shown), `빠진 파일과 참조(${shown})를 출력한다: ${stderr}`);
-  // 원문 줄에 있는 글자인가. 검사기는 긴 줄의 가운데(' … ')와 160자 뒤(' …')를 줄인다. 줄인 자리에서 이모지가 잘리면 \ufffd가 된다. toEnd면 그 줄 끝까지 보여야 한다.
-  const quotes = (row, quote, toEnd) => {
-    const cut = quote.length === 162 && quote.endsWith(' …'), parts = (cut ? quote.slice(0, -2) : quote).split(' … ').map(part => part.replace(/^\ufffd|\ufffd$/g, ''));
-    let at = 0;
-    return parts.every(part => { const found = row.indexOf(part, at); at = found + part.length; return found >= 0; }) && (!toEnd || cut || row.endsWith(parts.at(-1)));
-  };
-  for (const row of stderr.slice(head.length, -1).split('\n')) {
-    if (row === '…') continue;
-    const [, at, quote = ''] = /^(\d+)행(?: (.*))?$/.exec(row) ?? [], line = source[at - 1], end = ` (${left[0]})`;
-    assert.ok(line !== undefined, `원문의 줄 번호를 출력한다: ${row}`);
-    const before = left.length && quote.endsWith(end) ? quote.slice(0, -end.length) : undefined;
-    if (before !== undefined && quotes(line, before, !left[0].startsWith('여기서 연 ') || !before.endsWith('>'))) left.shift();
-    else assert.ok(quotes(line, quote), `원문 ${at}행과 의도한 이유만 출력한다: ${row}\n원문: ${line}\n이유: ${whys.join(', ')}`);
-  }
-  assert.deepEqual(left, [], `의도한 이유로 거부한다: ${stderr}`);
+const refused = (name, shown) => `${name}: ?v=숫자가 없거나 정해진 형식이 아닌 참조가 있습니다(허용 형식은 이 스크립트의 머리 주석):\n${shown}\n`;
+// 거부할 입력에는 오류 자리를 표시한다. spot의 «는 출력에 보이기 시작할 자리, »는 어긋난 자리(없으면 «와 같다)다. 실제 파일의 글자는 표시로 읽지 않도록 spot에 넣지 않고 그대로 둔다.
+const from = Symbol('«'), at = Symbol('»'), spot = piece => piece.split(/([«»])/).map(part => ({'«': from, '»': at})[part] ?? part);
+// text의 start~end를 parts(글자와 표시)로 바꾼 입력
+const replaced = (text, start, end, ...parts) => [text.slice(0, start), ...parts, text.slice(end)];
+const refAt = (name, text, path) => {
+  const ref = refsOf(name, text).find(ref => ref.path === path);
+  assert.ok(ref, `${name}에 시험할 ${path} 참조가 있어야 한다`);
+  return ref;
+};
+// path의 실제 참조를 잘못된 참조 to로 바꾼다.
+const badRef = (name, text, path, to) => { const ref = refAt(name, text, path); return replaced(text, ref.start, ref.end, from, to, at); };
+// path를 부르는 태그가 to(» 포함) 때문에 틀린다. »가 없으면 태그 끝이 어긋난 자리다.
+const badTag = (name, text, path, to) => {
+  const ref = refAt(name, text, path), tag = tagsOf(text).find(tag => tag.start < ref.start && ref.end < tag.end), parts = spot(to);
+  return replaced(text, tag.start, tag.end, from, text.slice(tag.start, ref.start), ...parts, text.slice(ref.end, tag.end), ...parts.includes(at) ? [] : [at]);
+};
+// path를 부르는 importScripts가 to 때문에 틀린다.
+const badCall = (text, path, to) => { const ref = refAt('push-sw.js', text, path), call = text.lastIndexOf('importScripts(', ref.start); return replaced(text, call, ref.end, from, text.slice(call, ref.start), at, to); };
+// 본문 끝(닫는 body 앞)에 더한다.
+const inBody = (html, added) => { const end = tagsOf(html).findLast(tag => tag.closing && tag.name === 'body')?.start ?? html.length; return replaced(html, end, end, ...spot(added)); };
+const inWorker = (worker, code, end = '\n') => { const start = openBlock(worker, end).length; return replaced(atEnd(worker, '', end), start, start, ...spot(code)); };
+// 검사기가 보여 줄 원문. 규칙은 검사기의 place 설명과 같다. start가 있는 줄부터 어긋난 자리(bad)가 있는 줄까지 줄 번호를 붙이고, 마지막 줄은 end까지 보인다.
+// 어긋난 자리가 100자 뒤면 앞 40자 … 그 앞 50자부터, 160자가 넘으면 앞 160자 …, 다섯 줄이 넘으면 첫 줄 … 마지막 세 줄이다.
+function quote(name, text, start, bad, end) {
+  const row = rowOf(name, text, start), rows = rowsOf(name, text.slice(start, bad)), last = rows.pop(), whole = last + rowsOf(name, text.slice(bad, end))[0];
+  const shown = [...rows, last.length > 100 ? `${whole.slice(0, 40)} … ${whole.slice(last.length - 50)}` : whole].map((line, i) => {
+    const flat = line.trim().replace(/\s+/g, ' ');
+    return `${row + i}행 ${flat.length > 160 ? `${flat.slice(0, 160)} …` : flat}`.trim();
+  });
+  return (shown.length > 5 ? [shown[0], '…', ...shown.slice(-3)] : shown).join('\n');
 }
-// 잘못된 참조 하나의 출력. 100자가 넘으면 앞 40자와 뒤 50자만 보인다.
-const brief = source => source.length > 100 ? `${source.slice(0, 40)} … ${source.slice(-50)}` : source;
+// 표시한 입력의 글자와 거부 출력. whys는 표시한 자리마다의 이유이고, 없으면 잘못된 참조라서 원문만 «~»까지 나온다. 이모지가 잘린 자리는 출력과 같이 \ufffd로 바꾼다.
+// 출력에는 실제 파일의 글자도 섞이므로 글자를 찾지 않고 출력 전체를 이것과 비교한다.
+function refusal(name, parts, whys) {
+  const spots = [];
+  let text = '';
+  for (const part of parts) {
+    if (part === from) spots.push([text.length, text.length]);
+    else if (part === at) spots.at(-1)[1] = text.length;
+    else text += part;
+  }
+  assert.ok(spots.length && spots.length >= whys.length, '이유마다 오류 자리를 표시한다');
+  const shown = spots.map(([start, bad], i) => quote(name, text, start, bad, !whys[i] || whys[i].startsWith('여기서 연 ') ? bad : text.length) + (whys[i] ? ` (${whys[i]})` : ''));
+  return {text, shown: Buffer.from(shown.join('\n')).toString()};
+}
+// 일반 실행·--check가 모두 거부하고 네 파일을 보존하는지 본다. 입력은 표시한 조각과 이유들, 또는 글자와 출력 전체다. end를 주면 줄 끝을 바꾼다.
+const refuser = (root, contents, end) => (name, input, ...whys) => {
+  const change = part => end && typeof part === 'string' ? part.replace(/\r\n?|\n/g, end) : part;
+  const {text, shown} = Array.isArray(input) ? refusal(name, input.map(change), whys) : {text: change(input), shown: whys[0]};
+  fs.writeFileSync(path.join(root, name), text);
+  for (const args of [[], ['--check']]) {
+    const result = run(script, ['--root', root, ...args]);
+    assert.equal(result.status, 1, `${name} ${shown}: ${result.stdout}`);
+    assert.equal(result.stderr, refused(name, shown));
+    assert.deepEqual(readFiles(root), {...contents, [name]: text}, `${name}: 어느 파일도 바꾸지 않는다`);
+  }
+  fs.writeFileSync(path.join(root, name), contents[name]);
+};
 
 test('시험이 읽는 참조는 검사기가 갱신하는 참조와 같고, 주석·문자열·외부 주소는 그대로 남는다', t => {
   const root = fixture(t), before = readFiles(root), current = versionOf(before), next = String(BigInt(current) + 1n), v = current;
@@ -194,7 +215,7 @@ test('서비스 워커에 더한 시험 코드는 그 파일의 이름·문법·
       assert.ok(text.startsWith(own));
       assert.equal(text.split(/\r\n|[\n\r\u2028\u2029]/)[line - 1], 'eval("1");');
       assert.equal(failed.status, 1);
-      assert.ok(failed.stderr.endsWith(`\n${line}행 eval("1"); (워커에서 쓸 수 없는 이름입니다)\n`), failed.stderr);
+      assert.equal(failed.stderr, refused('push-sw.js', `${line}행 eval("1"); (${why.word})`));
     }
   }
 });
@@ -250,47 +271,22 @@ test('어느 파일에서든 버전이 섞이면 일반 실행·--check 모두 �
 test('닫는 태그가 없으면 여는 줄을, 열린 요소 안에서 어긋나면 여는 태그와 그 자리를 알리고 네 파일을 보존한다', t => {
   const root = fixture(t), contents = readFiles(root);
   for (const end of ['\n', '\r\n', '\r']) {
-    // expected는 안내 다음에 나오는 문구 전체이거나, 그 문구를 확인하는 함수([줄 목록], 입력, 출력)
-    const fails = (name, html, expected) => {
-      const input = html.replace(/\r\n?|\n/g, end);
-      fs.writeFileSync(path.join(root, name), input);
-      for (const args of [[], ['--check']]) {
-        const result = run(script, ['--root', root, ...args]);
-        assert.equal(result.status, 1, result.stderr);
-        if (typeof expected === 'string') checkRefusal(name, input, result.stderr, `머리 주석):\n${expected}\n`);
-        else expected(result.stderr.split('\n').slice(1, -1), input, result.stderr);
-        assert.deepEqual(readFiles(root), {...contents, [name]: input});
-      }
-      fs.writeFileSync(path.join(root, name), contents[name]);
-    };
-    // 실제 문서의 닫는 태그를 지운다. HTML을 고쳐 표기·줄 나눔·속성·길이가 달라져도 맞도록 줄 번호, 시작 글자, 이유만 본다. 문구 전체는 아래 합성 입력으로 본다.
-    const starts = (line, start) => assert.ok(line?.startsWith(start), `${line}\n기대: ${start} …`);
+    const fails = refuser(root, contents, end);
+    // 실제 문서의 닫는 태그를 지운다. 문구를 글자 그대로 적은 시험은 아래 합성 입력으로 본다.
     for (const [name, element] of [['valuation.html', 'title'], ['index.html', 'textarea'], ['valuation.html', 'svg'], ['index.html', 'svg'], ['index.html', 'select'], ['assets.html', 'select']]) {
       const before = contents[name], tags = tagsOf(before), first = tags.findIndex(tag => tag.name === element);
       assert.ok(first >= 0 && !tags[first].closing, `${name}에 시험할 ${element}가 있어야 한다`);
-      const open = tags[first], opened = `${rowOf(name, before, open.start)}행 ${open.head}`;
+      const open = tags[first];
       if (element === 'title' || element === 'textarea') {
         // 뒤에 같은 닫는 태그가 있으면 거기까지가 글자이므로 모두 지운다.
-        fails(name, before.slice(0, open.end) + before.slice(open.end).replace(new RegExp(`</${element}[^>]*>`, 'gi'), ''), (shown, input, stderr) => {
-          assert.equal(shown.length, 1);
-          starts(shown[0], opened);
-          checkRefusal(name, input, stderr, opened, [why.end]);
-        });
+        fails(name, replaced(before, open.start, before.length, from, before.slice(open.start, open.end), before.slice(open.end).replace(new RegExp(`</${element}[^>]*>`, 'gi'), '')), why.end);
         continue;
       }
       const last = tags.findIndex((tag, i) => i > first && tag.closing && tag.name === element), close = tags[last];
       const next = tags.slice(last + 1).find(tag => element !== 'select' || tag.name !== 'hr'); // 뒤에서 처음 걸리는 태그. hr은 select 안에 둘 수 있다.
-      const html = before.slice(0, close.start) + before.slice(close.end);
-      fails(name, html, (shown, input, stderr) => {
-        starts(shown[0], opened);
-        starts(shown.at(-1), `${rowOf(name, html, next.start - (close.end - close.start))}행 ${next.head}`);
-        checkRefusal(name, input, stderr, opened, [why.open(element), why.within(element)]);
-      });
+      fails(name, replaced(before, open.start, next.start, from, before.slice(open.start, open.end), at, before.slice(open.end, close.start), before.slice(close.end, next.start), from), why.open(element), why.within(element));
     }
-    for (const tag of ['template', 'svg', 'select']) {
-      const html = inBody(contents['index.html'], `<${tag}>\n`);
-      fails('index.html', html, `${rowOf('index.html', html, html.lastIndexOf(`<${tag}>\n`))}행 <${tag}> (닫지 않은 ${tag}이 있습니다)`);
-    }
+    for (const tag of ['template', 'svg', 'select']) fails('index.html', inBody(contents['index.html'], `«<${tag}>\n`), why.left(tag));
     for (const [html, shown] of [
       ['<template>\n<template id="inner">\n<p>글</p>', '2행 <template id="inner"> (닫지 않은 template이 있습니다)'],
       ['<template>\n<template id="inner">\n</template>', '1행 <template> (닫지 않은 template이 있습니다)'],
@@ -331,17 +327,7 @@ test('닫는 태그가 없으면 여는 줄을, 열린 요소 안에서 어긋�
 
 test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 실행·--check 모두 코드 1로 끝나고 파일을 보존한다', t => {
   const root = fixture(t), contents = readFiles(root), current = versionOf(contents);
-  // shown과 whys는 checkRefusal이 본다.
-  const fails = (name, text, shown, ...whys) => {
-    fs.writeFileSync(path.join(root, name), text);
-    for (const args of [[], ['--check']]) {
-      const result = run(script, ['--root', root, ...args]);
-      assert.equal(result.status, 1, `${name} ${shown}: ${result.stdout}`);
-      checkRefusal(name, text, result.stderr, shown, whys);
-      assert.deepEqual(readFiles(root), {...contents, [name]: text}, `${name}: 어느 파일도 바꾸지 않는다`);
-    }
-    fs.writeFileSync(path.join(root, name), contents[name]);
-  };
+  const fails = refuser(root, contents), html = contents['index.html'], worker = contents['push-sw.js'], small = smallWorker(current);
   // 네 파일마다 처음·가운데·마지막 참조, 서비스 워커는 모든 참조. 같은 경로를 여러 번 부르는 작은 문서는 모든 참조를 하나씩 본다.
   const lengthy = `js/${'a'.repeat(170)}.js`, twice = {
     'index.html': `<script src="${lengthy}?v=${current}"></script>\n<script src="js/core.js?v=${current}"></script>\n<script src="${lengthy}?v=${current}"></script>\n<link rel="stylesheet" href="css/app.css?v=${current}">\n<script src="js/core.js?v=${current}"></script>\n<link rel="stylesheet" href="css/app.css?v=${current}">\n`,
@@ -349,102 +335,105 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
   };
   for (const [name, text, every] of [...files.map(name => [name, contents[name], name === 'push-sw.js']), ...Object.entries(twice).map(([name, text]) => [name, text, true])]) {
     const refs = refsOf(name, text), least = every ? 1 : 3, tried = new Set();
-    const shownAt = ref => `${rowOf(name, text, ref.start)}행 ${brief(text.slice(ref.start, ref.end).replace(`?v=${current}`, ''))}\n`;
+    // 고른 참조에서만 ?v=숫자를 뺀다. 같은 경로가 여러 번 있어도 그 자리만 바뀐다.
+    const without = chosen => [...refs.flatMap((ref, i) => {
+      const source = text.slice(ref.start, ref.end);
+      return [text.slice(refs[i - 1]?.end ?? 0, ref.start), ...chosen.includes(ref) ? [from, source.replace(`?v=${current}`, ''), at] : [source]];
+    }), text.slice(refs.at(-1).end)];
     assert.ok(refs.length >= least, `${name}: 시험할 참조가 ${least}개 이상 있어야 한다(지금 ${refs.length}개)`);
     for (const ref of every ? refs : [refs[0], refs[refs.length >> 1], refs.at(-1)]) {
-      const changed = withoutVersion(text, ref);
-      tried.add(changed);
-      fails(name, changed, `머리 주석):\n${shownAt(ref)}`);
+      const changed = without([ref]);
+      tried.add(refusal(name, changed, []).text);
+      fails(name, changed);
     }
-    // 모두 잘못되면 같은 경로라도 저마다의 줄을 순서대로 알린다.
-    fails(name, refs.reduceRight(withoutVersion, text), `머리 주석):\n${refs.map(shownAt).join('')}`);
+    fails(name, without(refs)); // 모두 잘못되면 같은 경로라도 저마다의 줄을 순서대로 알린다.
     assert.equal(tried.size, every ? refs.length : 3, `${name}: 참조마다 다른 자리를 시험한다`);
   }
-  const ref = 'js/stock-names.js', inWorker = to => swapRef('push-sw.js', contents['push-sw.js'], ref, to), inIndex = (path, to) => swapRef('index.html', contents['index.html'], path, to);
-  for (const to of [`"${ref}?v="`, `"./${ref}?v=${current}"`, `"/${ref}"`, `'${ref}?v=${current}'`, `\`${ref}\``]) fails('push-sw.js', inWorker(to), ref, ...to.startsWith('"') ? [] : [why.call]);
-  for (const to of [`'${ref}?v=${current}'`, `${ref}?v=${current}`, `"${ref}?v=${current}&mode=1"`, `"${ref}#cached?v=${current}"`, `"${ref}?v=${current}#cached"`, `"${ref}?mode=1&v=${current}"`, `" ${ref}?v=${current}"`, `"./${ref}?v=${current}"`, `"js/../${ref}?v=${current}"`]) fails('index.html', inIndex(ref, `src=${to}`), ref, .../^["']/.test(to) ? [] : [why.shape]);
-  for (const name of files.slice(0, 3)) for (const attr of ['src = ', 'src= ', 'src\n=', 'SRC=', 'Src='])
-    fails(name, swapRef(name, contents[name], 'js/theme.js', `${attr}"js/theme.js?v=${current}"`), 'js/theme.js', .../\s/.test(attr) ? [why.shape] : []);
-  fails('index.html', inIndex('css/app.css', `HREF="css/app.css?v=${current}"`), 'css/app.css');
-  fails('index.html', inBody(contents['index.html'], '<SCRIPT defer title="a > b" src="js/later.js"></SCRIPT>'), 'js/later.js');
+  const ref = 'js/stock-names.js', inIndex = (path, to) => badRef('index.html', html, path, to);
+  for (const to of [`"${ref}?v="`, `"./${ref}?v=${current}"`, `"/${ref}"`, `'${ref}?v=${current}'`, `\`${ref}\``]) to.startsWith('"') ? fails('push-sw.js', badRef('push-sw.js', worker, ref, to)) : fails('push-sw.js', badCall(worker, ref, to), why.call);
+  for (const to of [`'${ref}?v=${current}'`, `${ref}?v=${current}`, `"${ref}?v=${current}&mode=1"`, `"${ref}#cached?v=${current}"`, `"${ref}?v=${current}#cached"`, `"${ref}?mode=1&v=${current}"`, `" ${ref}?v=${current}"`, `"./${ref}?v=${current}"`, `"js/../${ref}?v=${current}"`]) /^["']/.test(to) ? fails('index.html', inIndex(ref, `src=${to}`)) : fails('index.html', badTag('index.html', html, ref, `src»=${to}`), why.shape);
+  for (const name of files.slice(0, 3)) for (const attr of ['src »= ', 'src»= ', 'src\n»='])
+    fails(name, badTag(name, contents[name], 'js/theme.js', `${attr}"js/theme.js?v=${current}"`), why.shape);
+  for (const name of files.slice(0, 3)) for (const attr of ['SRC=', 'Src=']) fails(name, badRef(name, contents[name], 'js/theme.js', `${attr}"js/theme.js?v=${current}"`));
+  fails('index.html', inIndex('css/app.css', `HREF="css/app.css?v=${current}"`));
+  fails('index.html', inBody(contents['index.html'], '<SCRIPT defer title="a > b" «src="js/later.js"»></SCRIPT>'));
   // 브라우저는 같은 로컬 파일을 읽지만 정해진 형식이 아닌 표기(문자 참조·퍼센트·이스케이프·절대 주소)
   const core = `src="js/core.js?v=${current}"`;
   for (const value of ['js&#47;core.js', 'js&#x2F;core.js', 'js&#X2f;core.js', 'js&#047core.js', 'js&sol;core.js', '&#106;s/core.js', '&#x6A;s/core&period;js', 'js/core&#46js', '&#46;/js/core.js', 'j&Tab;s/core.js', 'js&bsol;core.js', 'js%2Fcore.js', 'j%73/core.j%73', 'js/core', 'core.js', 'js/a/../core.js', '/etf-planner/js/core.js',
     ...['https://oax2310-blip.github.io', 'http://oax2310-blip.github.io', '//oax2310-blip.github.io', 'https://OAX2310-blip.github.io', 'https://oax2310-blip.github.io:443', 'https://oax2310-blip.github.io.', 'https://a@oax2310-blip.github.io', 'https://oax2310-blip&period;github.io', 'https:/oax2310-blip.github.io', 'https:\\\\oax2310-blip.github.io', 'HTTPS://oax2310-blip.github.io'].map(site => `${site}/etf-planner/js/core.js`)])
-    fails('index.html', inIndex('js/core.js', `src="${value}?v=${current}"`), value);
-  for (const query of [`&#63;v=${current}`, `&quest;v=${current}`, `?v&equals;${current}`, `?v=&#57;${current.slice(1)}`]) fails('index.html', inIndex('js/core.js', `src="js/core.js${query}"`), 'js/core.js');
-  fails('index.html', inIndex('css/app.css', `href="css&#47;app.css?v=${current}"`), 'css&#47;app.css');
-  fails('index.html', inIndex('js/core.js', `src="js/core.js" ${core}`), 'js/core.js', why.src); // 겹친 속성
-  fails('index.html', inIndex('css/app.css', `href="https://oax2310-blip.github.io/etf-planner/css/app.css?v=${current}"`), 'oax2310-blip.github.io');
-  for (const [html, shown, ...whys] of [['<script href="js/later.js"></script>', 'js/later.js', why.src], ['<link rel="stylesheet" src="css/later.css">', 'css/later.css', why.href], ['<script>import("./js/later.js")</script>', '<script', why.src], ['<base href="js/">', '<base', why.element],
-    ['<svg><script href="js/later.js"></script></svg>', '<script', why.open('svg'), why.within('svg')], ['<svg><title><script src="js/later.js"></script></title></svg>', '<title', why.open('svg'), why.within('svg')], ['<svg><![CDATA[<!--]]></svg>', '<![CDATA[', why.shape], ['<svg><template><script src="js/later.js"></script></template></svg>', '<template', why.open('svg'), why.within('svg')],
-    ['<template shadowrootmode="open"><link rel="stylesheet" href="css/later.css"></template>', '<template', why.shadow], ['<template></template><script src="js/later.js"></script>', 'js/later.js'], ['</template><script src="js/later.js"></script>', 'js/later.js', why.alone],
-    ['<template><textarea></template></textarea></template><script src="js/later.js"></script>', 'js/later.js', why.open('template'), why.less], ['<noscript><link rel="stylesheet" href="css/later.css"></noscript>', '<noscript', why.less], ['<i title=it\'s></i><script src="js/later.js"></script><i title=\'\'></i>', 'js/later.js', why.shape],
-    ['<!x <!-- ><script src="js/later.js"></script>', 'js/later.js', why.shape], ['<script/src="js/later.js"></script>', 'js/later.js', why.shape], ['<link rel="icon" href="js/later.js">', 'js/later.js'], ['<script src="icons/later.svg"></script>', 'icons/later.svg']])
-    fails('index.html', inBody(contents['index.html'], html), shown, ...whys);
+    fails('index.html', inIndex('js/core.js', `src="${value}?v=${current}"`));
+  for (const query of [`&#63;v=${current}`, `&quest;v=${current}`, `?v&equals;${current}`, `?v=&#57;${current.slice(1)}`]) fails('index.html', inIndex('js/core.js', `src="js/core.js${query}"`));
+  fails('index.html', inIndex('css/app.css', `href="css&#47;app.css?v=${current}"`));
+  fails('index.html', badTag('index.html', html, 'js/core.js', `src="js/core.js" ${core}`), why.src); // 겹친 속성
+  fails('index.html', inIndex('css/app.css', `href="https://oax2310-blip.github.io/etf-planner/css/app.css?v=${current}"`));
+  for (const [added, ...whys] of [['«<script href="js/later.js">»</script>', why.src], ['«<link rel="stylesheet" src="css/later.css">»', why.href], ['«<script>»import("./js/later.js")</script>', why.src], ['«<base href="js/">', why.element],
+    ['«<svg>»«<script href="js/later.js"></script></svg>', why.open('svg'), why.within('svg')], ['«<svg>»«<title><script src="js/later.js"></script></title></svg>', why.open('svg'), why.within('svg')], ['<svg>«<![CDATA[<!--]]></svg>', why.shape], ['«<svg>»«<template><script src="js/later.js"></script></template></svg>', why.open('svg'), why.within('svg')],
+    ['«<template shadowrootmode="open">»<link rel="stylesheet" href="css/later.css"></template>', why.shadow], ['<template></template><script «src="js/later.js"»></script>'], ['«</template><script src="js/later.js"></script>', why.alone],
+    ['«<template>»«<textarea>»</template></textarea></template><script src="js/later.js"></script>', why.open('template'), why.less], ['«<noscript>»<link rel="stylesheet" href="css/later.css"></noscript>', why.less], ['«<i title»=it\'s></i><script src="js/later.js"></script><i title=\'\'></i>', why.shape],
+    ['«<!x <!-- ><script src="js/later.js"></script>', why.shape], ['«<script»/src="js/later.js"></script>', why.shape], ['<link rel="icon" «href="js/later.js"»>'], ['<script «src="icons/later.svg"»></script>']])
+    fails('index.html', inBody(html, added), ...whys);
   // 브라우저가 template·주석·글자로 보지 않는 자리의 참조. 허용한 문법이 아니면 건너뛰지 않고 멈춘다.
   const later = ['<script src="js/later.js" defer></script>', '<link rel="stylesheet" href="css/later.css">'];
   for (const [name, space, ref] of [...['template', 'textarea', 'title', 'svg'].flatMap(name => later.map(ref => [name, '\u00a0', ref])), ...['\u2003', '\ufeff', '\v', '\0'].map(space => ['template', space, later[0]])])
-    fails('index.html', inBody(contents['index.html'], `<${name}${space}id="t">${ref}</${name}>`), 'later', why.shape);
-  const tags = tagsOf(contents['index.html']), loaded = refsOf('index.html', contents['index.html']).find(ref => ref.path === 'js/core.js').start;
-  const at = tags.findIndex(tag => tag.start < loaded && loaded < tag.end), {start} = tags[at], {end} = tags[at + 1];
-  fails('index.html', `${contents['index.html'].slice(0, start)}<template\u00a0id="t">${contents['index.html'].slice(start, end)}</template>${contents['index.html'].slice(end)}`, '<template', why.shape); // 버전이 있어도 조용히 빠지지 않는다
-  for (const [html, ...whys] of [['<select><title><script src="js/later.js"></script></title></select>', why.open('select'), why.within('select')], ['<template><col><textarea></template><script src="js/later.js"></script></textarea></template>', why.open('template'), why.less],
-    ['<svg><desc><div></svg></div></desc><script src="js/later.js"></script></svg>', why.open('svg'), why.within('svg')], ['<math><annotation-xml></math><script src="js/later.js"></script>', why.element], ['<textarea></textarea\u00a0><script src="js/later.js"></script></textarea>', why.close], ['<template></template\u00a0></template><script src="js/later.js"></script></template>', why.shape],
-    ['<template><script src="js/later.js"></script>', why.left('template')], ['<select><option>', why.left('select')], ['<style>@import "css/later.css";</style>', why.element], ['<iframe src="js/later.js"></iframe>', why.element], ['<i a="1"b="2"></i>', why.shape], ['<i a=1></i>', why.shape], ['1 < 2', why.shape]])
-    fails('index.html', inBody(contents['index.html'], html), '행 ', ...whys);
-  fails('index.html', inBody(contents['index.html'], '<!--><script src="js/later.js"></script> -->'), 'js/later.js', why.shape); // <!-->는 바로 끝나는 빈 주석이다
-  fails('index.html', inBody(contents['index.html'], '<i title="<!--"></i><script src="js/later.js"></script>'), 'js/later.js');
-  for (const value of ['js\\x2fstock-names.js', '\\u006as/stock-names\\u002ejs', 'js\\/stock-names.js', '\\u{6a}s/stock-names.js']) fails('push-sw.js', inWorker(`"${value}?v=${current}"`), value, why.call);
-  for (const [call, ...whys] of [['importScripts(`${base}later`);', why.call], ['self.importScripts("js/later.js?v=1");', why.call], ["importScripts('https://cdn.example.test/later.js');", why.call], ['self["importScripts"]("js/later.js");', why.computed, why.call], ['importScripts("https://oax2310-blip.github.io/etf-planner/js/later.js");']])
-    fails('push-sw.js', atEnd(contents['push-sw.js'], call), whys.length ? 'importScripts' : 'js/later.js', ...whys);
+    fails('index.html', inBody(html, `«<${name}»${space}id="t">${ref}</${name}>`), why.shape);
+  const tags = tagsOf(html), loaded = refAt('index.html', html, 'js/core.js').start;
+  const opening = tags.findIndex(tag => tag.start < loaded && loaded < tag.end), {start} = tags[opening], {end} = tags[opening + 1];
+  fails('index.html', replaced(html, start, end, from, '<template', at, '\u00a0id="t">', html.slice(start, end), '</template>'), why.shape); // 버전이 있어도 조용히 빠지지 않는다
+  for (const [added, ...whys] of [['«<select>»«<title><script src="js/later.js"></script></title></select>', why.open('select'), why.within('select')], ['«<template>»<col>«<textarea>»</template><script src="js/later.js"></script></textarea></template>', why.open('template'), why.less],
+    ['«<svg>»«<desc><div></svg></div></desc><script src="js/later.js"></script></svg>', why.open('svg'), why.within('svg')], ['«<math><annotation-xml></math><script src="js/later.js"></script>', why.element], ['«<textarea></textarea»\u00a0><script src="js/later.js"></script></textarea>', why.close], ['<template>«</template»\u00a0></template><script src="js/later.js"></script></template>', why.shape],
+    ['«<template><script src="js/later.js"></script>', why.left('template')], ['«<select><option>', why.left('select')], ['«<style>@import "css/later.css";</style>', why.element], ['«<iframe src="js/later.js"></iframe>', why.element], ['«<i a="1"»b="2"></i>', why.shape], ['«<i a»=1></i>', why.shape], ['1 «< 2', why.shape],
+    ['«<!--><script src="js/later.js"></script> -->', why.shape], ['<i title="<!--"></i><script «src="js/later.js"»></script>']]) // <!-->는 바로 끝나는 빈 주석이다
+    fails('index.html', inBody(html, added), ...whys);
+  for (const value of ['js\\x2fstock-names.js', '\\u006as/stock-names\\u002ejs', 'js\\/stock-names.js', '\\u{6a}s/stock-names.js']) fails('push-sw.js', badCall(worker, ref, `"${value}?v=${current}"`), why.call);
+  for (const [call, ...whys] of [['«importScripts(»`${base}later`);', why.call], ['«self.importScripts("js/later.js?v=1"»);', why.call], ["«importScripts(»'https://cdn.example.test/later.js');", why.call], ['self«["«importScripts"]("js/later.js");', why.computed, why.call], ['importScripts(«"https://oax2310-blip.github.io/etf-planner/js/later.js"»);']])
+    fails('push-sw.js', inWorker(worker, call), ...whys);
   for (const code of ['const slash = /\\/*/;', 'const slash = /[//*]/;', 'const slash = /:\\/\\//;', 'const slash = "/*";', "const slash = '//';", 'const slash = `/*`;'])
-    fails('push-sw.js', atEnd(contents['push-sw.js'], `${code} importScripts("js/later.js"); /* 끝 */`), 'js/later.js'); // 정규식·문자열 속의 글자는 주석이 아니다
+    fails('push-sw.js', inWorker(worker, `${code} importScripts(«"js/later.js"»); /* 끝 */`)); // 정규식·문자열 속의 글자는 주석이 아니다
   // 나눗셈·정규식·문자열·줄 구분자가 섞여도 실제 호출이면 검사한다.
-  for (const code of ['const size = 6 / 2; const path = "dir/a//"; importScripts("js/later.js");', 'const n = 6 / 2; const rx = /[/*]/; importScripts("js/later.js"); /* end */', '// note\u2028importScripts("js/later.js");', '// note\u2029importScripts("js/later.js");', '// note\rimportScripts("js/later.js");',
-    'const t = `${importScripts("js/later.js")}`;', 'const f = () => { if (0) importScripts("js/later.js"); };', 'let i = 1; i++ / 2; "//"; importScripts("js/later.js");'])
-    fails('push-sw.js', atEnd(contents['push-sw.js'], code), 'js/later.js');
-  for (const code of ['importScripts /* */ ("js/later.js");', 'const load = importScripts; load("js/later.js");', 'import\\u0053cripts("js/later.js");']) fails('push-sw.js', atEnd(contents['push-sw.js'], code), 'js/later.js', why.call);
-  for (const code of ['eval(\'importScripts("js/later.js")\');', 'Function(\'importScripts("js/later.js")\')();', 'if (self.never === 1) eval(\'importScripts("js/later.js")\');', 'if (self.never === 1) new Function(\'importScripts("js/later.js")\')();'])
-    fails('push-sw.js', atEnd(contents['push-sw.js'], code), 'js/later.js', why.word);
-  fails('push-sw.js', atEnd(contents['push-sw.js'], 'const broken = ;'), '머리 주석):\nJS 문법 오류\n');
+  for (const code of ['const size = 6 / 2; const path = "dir/a//"; importScripts(«"js/later.js"»);', 'const n = 6 / 2; const rx = /[/*]/; importScripts(«"js/later.js"»); /* end */', '// note\u2028importScripts(«"js/later.js"»);', '// note\u2029importScripts(«"js/later.js"»);', '// note\rimportScripts(«"js/later.js"»);',
+    'const t = `${importScripts(«"js/later.js"»)}`;', 'const f = () => { if (0) importScripts(«"js/later.js"»); };', 'let i = 1; i++ / 2; "//"; importScripts(«"js/later.js"»);'])
+    fails('push-sw.js', inWorker(worker, code));
+  for (const code of ['«importScripts» /* */ ("js/later.js");', 'const load = «importScripts»; load("js/later.js");', '«import\\u0053cripts("js/later.js");']) fails('push-sw.js', inWorker(worker, code), why.call);
+  for (const code of ['«eval(\'importScripts("js/later.js")\');', '«Function(\'importScripts("js/later.js")\')();', 'if (self.never === 1) «eval(\'importScripts("js/later.js")\');', 'if (self.never === 1) new «Function(\'importScripts("js/later.js")\')();'])
+    fails('push-sw.js', inWorker(worker, code), why.word);
+  fails('push-sw.js', atEnd(worker, 'const broken = ;'), 'JS 문법 오류');
   // 주석 끝의 \\는 줄 이음이 아니다. 다음 줄은 실제 코드다.
   for (const line of ['\n', '\r\n', '\u2028']) {
-    fails('push-sw.js', atEnd(contents['push-sw.js'], `// 폴더 js \\${line}importScripts("js/later.js");`), 'js/later.js');
-    fails('push-sw.js', atEnd(contents['push-sw.js'], `// 폴더 \\${line}eval("1");`), 'eval', why.word);
-    fails('push-sw.js', atEnd(contents['push-sw.js'], `self["\\${line}\\${line}importScripts\\${line}"]("js/later.js");`), 'importScripts', why.computed, why.call);
+    fails('push-sw.js', inWorker(worker, `// 폴더 js \\${line}importScripts(«"js/later.js"»);`));
+    fails('push-sw.js', inWorker(worker, `// 폴더 \\${line}«eval("1");`), why.word);
+    fails('push-sw.js', inWorker(worker, `self«["\\${line}\\${line}«importScripts\\${line}"]("js/later.js");`), why.computed, why.call);
   }
   // 이름을 이스케이프·줄 이음으로 적은 호출은 실행되지 않는 분기에 있어도 막는다. 8진수 이스케이프(\123)는 엄격 모드에서 문법 오류이므로 작은 워커에서 본다.
   for (const name of ['import\\u0053cripts', 'import\\x53cripts', 'import\\u{0053}cripts', 'i\\x6Dport\\123cripts', 'import\\Scripts', 'import\\\nScripts'])
-    for (const code of [`self["${name}"]("js/later.js");`, `self["${name}"]("${ref}?v=${current}");`, `if (self.never === 1) { const {'${name}': load} = self; load("js/later.js"); }`])
-      fails('push-sw.js', atEnd(smallWorker(current), code), name.split('\n')[0].slice(-9), ...code.startsWith('self[') ? [why.computed] : [], why.call);
+    for (const code of [`self«["«${name}"]("js/later.js");`, `self«["«${name}"]("${ref}?v=${current}");`, `if (self.never === 1) { const {'«${name}': load} = self; load("js/later.js"); }`])
+      fails('push-sw.js', inWorker(small, code), ...code.startsWith('self') ? [why.computed] : [], why.call);
   // 이름을 적지 않고 함수에 닿는 문법은 실행되지 않는 분기에 있어도 쓸 수 없다.
-  const hidden = 'self["import" + "Scripts"]("js/later.js")';
-  for (const code of [hidden, 'const {["import" + "Scripts"]: load} = globalThis; load("js/later.js")', 'Reflect.get(self, ["import", "Scripts"].join("")).call(self, "js/later.js")', 'self[atob("aW1wb3J0U2NyaXB0cw==")]("js/later.js")',
-    `self.addEventListener("install", () => ${hidden})`, `self.addEventListener("install", {handleEvent() { ${hidden}; }})`, `self.oninstall = () => ${hidden}`, `oninstall = event => event.waitUntil((async () => { await 0; ${hidden}; })())`, `Promise.resolve().then(() => ${hidden})`, `setTimeout(() => queueMicrotask(() => ${hidden}), 0)`])
-    fails('push-sw.js', atEnd(contents['push-sw.js'], `${code};`), 'js/later.js', .../^(?:Reflect|setTimeout)/.test(code) ? [why.word] : [], ...code.startsWith('Reflect') ? [] : [why.computed]);
-  for (const code of ['(0, eval)(text)', 'new Function(text)', '(() => {}).constructor(text)()', '(() => {}).con\\u0073tructor(text)()', 'const {"constructor": F} = text', "const {'e\\x76al': run} = self", 'setTimeout(text)', 'self.setInterval(text, 1)', 'Object.values(self)', 'Reflect.ownKeys(self)', 'WorkerGlobalScope.prototype', 'self.__proto__',
-    'new Proxy(self, {})', 'self.__lookupGetter__(text)', 'self.__lookupSetter__(text)', 'self.__defineGetter__(text, () => 1)', 'self.__defineSetter__(text, () => 1)', 'new WebAssembly.Module(text)', // 이름마다 그것만으로 걸리는 사례
-    'new Pro\\u0078y(self, {})', 'const {"Proxy": P} = self', "const {'__lookup\\x47etter__': get} = self", 'const {"__lookupSetter__": set} = self', 'const {"__define\\107etter__": set} = self', 'const {"\\u{5f}_defineSetter__": set} = self', 'const {"Web\\Assembly": W} = self', 'const {"Object": O} = self', 'text.replace(/(?<Object>a)/, "")'])
-    fails('push-sw.js', atEnd(smallWorker(current), `if (self.never === 1) { const text = ""; ${code}; }`), '행 ', why.word);
-  for (const code of ['self[name]("js/later.js")', 'self\n[name]("js/later.js")', 'self?.[name]("js/later.js")', 'self/* [ */[name]("js/later.js")', 'self[`import${"Scripts"}`]("js/later.js")', 'const {[name]: load} = self', '(class { static [name] = 1; })', '`${self[name]}`', 'const {[name]: v} = self', 'const re = /[[a-z]--[aeiou]]/v, y = self[name]', 'const y = "\\\\"[name]', '[[name], [self[name]]]'])
-    fails('push-sw.js', atEnd(contents['push-sw.js'], `if (self.never === 1) { const name = ""; ${code}; }`), '행 ', why.computed);
+  const hidden = 'self«["import" + "Scripts"]("js/later.js")';
+  for (const code of [hidden, 'const {«["import" + "Scripts"]: load} = globalThis; load("js/later.js")', '«Reflect.get(self, ["import", "Scripts"].join("")).call(self, "js/later.js")', 'self«[atob("aW1wb3J0U2NyaXB0cw==")]("js/later.js")',
+    `self.addEventListener("install", () => ${hidden})`, `self.addEventListener("install", {handleEvent() { ${hidden}; }})`, `self.oninstall = () => ${hidden}`, `oninstall = event => event.waitUntil((async () => { await 0; ${hidden}; })())`, `Promise.resolve().then(() => ${hidden})`, `«setTimeout(() => queueMicrotask(() => ${hidden}), 0)`])
+    fails('push-sw.js', inWorker(worker, `${code};`), .../^«(?:Reflect|setTimeout)/.test(code) ? [why.word] : [], ...code.startsWith('«Reflect') ? [] : [why.computed]);
+  for (const code of ['(0, «eval)(text)', 'new «Function(text)', '(() => {}).«constructor(text)()', '(() => {}).«con\\u0073tructor(text)()', 'const {"«constructor": F} = text', "const {'«e\\x76al': run} = self", '«setTimeout(text)', 'self.«setInterval(text, 1)', '«Object.values(self)', '«Reflect.ownKeys(self)', 'WorkerGlobalScope.«prototype', 'self.«__proto__',
+    'new «Proxy(self, {})', 'self.«__lookupGetter__(text)', 'self.«__lookupSetter__(text)', 'self.«__defineGetter__(text, () => 1)', 'self.«__defineSetter__(text, () => 1)', 'new «WebAssembly.Module(text)', // 이름마다 그것만으로 걸리는 사례
+    'new «Pro\\u0078y(self, {})', 'const {"«Proxy": P} = self', "const {'«__lookup\\x47etter__': get} = self", 'const {"«__lookupSetter__": set} = self', 'const {"«__define\\107etter__": set} = self', 'const {"«\\u{5f}_defineSetter__": set} = self', 'const {"«Web\\Assembly": W} = self', 'const {"«Object": O} = self', 'text.replace(/(?<«Object>a)/, "")'])
+    fails('push-sw.js', inWorker(small, `if (self.never === 1) { const text = ""; ${code}; }`), why.word);
+  for (const code of ['self«[name]("js/later.js")', 'self\n«[name]("js/later.js")', 'self?.«[name]("js/later.js")', 'self/* [ */«[name]("js/later.js")', 'self«[`import${"Scripts"}`]("js/later.js")', 'const {«[name]: load} = self', '(class { static «[name] = 1; })', '`${self«[name]}`', 'const {«[name]: v} = self', 'const re = /[[a-z]--[aeiou]]/v, y = self«[name]', 'const y = "\\\\"«[name]', '[[name], [self«[name]]]'])
+    fails('push-sw.js', inWorker(worker, `if (self.never === 1) { const name = ""; ${code}; }`), why.computed);
   // 숫자 위치는 대괄호 안에 숫자 0~9만 붙여 적은 것만 된다(허용하는 쪽은 '그대로 둔다' 테스트).
-  for (const code of [' 0', '0 ', '\n0', '/* 첫째 */0', '0/* 첫째 */', '0// 첫째\n', '-1', '+0', '0.5', '1e3', '1_0', '0x0', '0n', '"0"', '0, name', '(0)'].flatMap(at => at === ' 0' || at === '/* 첫째 */0' ? [`self[${at}]`, `const {[${at}]: v} = self`] : [`self[${at}]`]))
-    fails('push-sw.js', atEnd(contents['push-sw.js'], `if (self.never === 1) { const name = ""; ${code}; }`), '행 ', why.computed);
+  for (const code of [' 0', '0 ', '\n0', '/* 첫째 */0', '0/* 첫째 */', '0// 첫째\n', '-1', '+0', '0.5', '1e3', '1_0', '0x0', '0n', '"0"', '0, name', '(0)'].flatMap(key => key === ' 0' || key === '/* 첫째 */0' ? [`self«[${key}]`, `const {«[${key}]: v} = self`] : [`self«[${key}]`]))
+    fails('push-sw.js', inWorker(worker, `if (self.never === 1) { const name = ""; ${code}; }`), why.computed);
   // 오류의 줄 번호와 발췌는 줄 끝 형식과 관계없이 실제 줄과 맞는다.
   for (const end of ['\n', '\r\n', '\r', '\u2028', '\u2029']) {
-    const line = lineAtEnd(contents['push-sw.js'], end), put = code => atEnd(contents['push-sw.js'], ['// 첫 줄', '// 둘째 줄', code, 'const next = 1;'].join(end), end);
-    fails('push-sw.js', put('const {"eval": run} = self;'), `머리 주석):\n${line + 2}행 eval": run} = self; (${why.word})\n`);
-    fails('push-sw.js', put('eval("1");'), `머리 주석):\n${line + 2}행 eval("1"); (${why.word})\n`);
-    fails('push-sw.js', put('self[next];'), `머리 주석):\n${line + 2}행 [next]; (${why.computed})\n`);
-    fails('push-sw.js', put(`const {"\\${end}eval": run} = self;`), `머리 주석):\n${line + 3}행 eval": run} = self; (${why.word})\n`); // 줄 이음 뒤의 이름은 다음 줄에 있다
+    const line = lineAtEnd(worker, end), put = code => atEnd(worker, ['// 첫 줄', '// 둘째 줄', code, 'const next = 1;'].join(end), end);
+    fails('push-sw.js', put('const {"eval": run} = self;'), `${line + 2}행 eval": run} = self; (${why.word})`);
+    fails('push-sw.js', put('eval("1");'), `${line + 2}행 eval("1"); (${why.word})`);
+    fails('push-sw.js', put('self[next];'), `${line + 2}행 [next]; (${why.computed})`);
+    fails('push-sw.js', put(`const {"\\${end}eval": run} = self;`), `${line + 3}행 eval": run} = self; (${why.word})`); // 줄 이음 뒤의 이름은 다음 줄에 있다
   }
   // 오류는 태그가 시작한 줄부터 어긋난 자리가 있는 줄까지, 원문 한 줄마다 실제 줄 번호를 붙여 보여 준다. 다음 줄의 문단은 섞이지 않는다.
   const shape = `(${why.shape})`, long = '가'.repeat(300);
   for (const end of ['\n', '\r\n', '\r']) {
-    const line = lineAtEnd(contents['push-sw.js'], end), put = (...rows) => atEnd(contents['push-sw.js'], rows.join(end), end);
-    for (const [html, shown] of [
+    const line = lineAtEnd(worker, end), put = (...rows) => atEnd(worker, rows.join(end), end);
+    for (const [rows, shown] of [
       [['<div title="1 > 0"', '  class = "x">'], ['4행 <div title="1 > 0"', `5행 class = "x"> ${shape}`]],
       [["<div title='1 < 2'", '  class = "x">'], ["4행 <div title='1 < 2'", `5행 class = "x"> ${shape}`]],
       [['<div title="⏎" class = "x">'], [`4행 <div title="⏎" class = "x"> ${shape}`]],
@@ -463,23 +452,23 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
       [['<template', '  shadowrootmode="open">'], ['4행 <template', '5행 shadowrootmode="open"> (바로 화면에 붙는 template입니다)']],
       [['<script src="js/later.js', '?v=1"></script>'], ['4행 src="js/later.js', '5행 ?v=1"']],
       [['<script src="js/later.js"></script><script src="js/last.js"></script>'], ['4행 src="js/later.js"', '4행 src="js/last.js"']]])
-      fails('index.html', ['<!doctype html>', '<i', 'title="y"></i>', ...html, '<p>다음 문단</p>', ''].join(end), `머리 주석):\n${shown.join('\n')}\n`);
-    fails('push-sw.js', put('importScripts("js/later.js?v=1",', '  later);', 'const next = 1;'), `머리 주석):\n${line}행 importScripts("js/later.js?v=1",\n${line + 1}행 later); (importScripts("…")의 정해진 모양이 아닙니다)\n`);
-    fails('push-sw.js', put('const x = 1;self.importScripts("js/later.js?v=1");'), `머리 주석):\n${line}행 self.importScripts("js/later.js?v=1"); (importScripts("…")의 정해진 모양이 아닙니다)\n`);
-    fails('push-sw.js', put('importScripts(', '  "js/later.js");'), `머리 주석):\n${line + 1}행 "js/later.js"\n`);
+      fails('index.html', ['<!doctype html>', '<i', 'title="y"></i>', ...rows, '<p>다음 문단</p>', ''].join(end), shown.join('\n'));
+    fails('push-sw.js', put('importScripts("js/later.js?v=1",', '  later);', 'const next = 1;'), `${line}행 importScripts("js/later.js?v=1",\n${line + 1}행 later); (importScripts("…")의 정해진 모양이 아닙니다)`);
+    fails('push-sw.js', put('const x = 1;self.importScripts("js/later.js?v=1");'), `${line}행 self.importScripts("js/later.js?v=1"); (importScripts("…")의 정해진 모양이 아닙니다)`);
+    fails('push-sw.js', put('importScripts(', '  "js/later.js");'), `${line + 1}행 "js/later.js"`);
   }
   // 이름만 든 문자열은 속성 이름으로 쓸 수 있어 막는다.
-  for (const code of ['self["importScripts"]', 'self[`importScripts`]', "const {'importScripts': load} = self", "const {'import\\x53cripts': load} = self", '`${self["importScripts"]}`'])
-    fails('push-sw.js', atEnd(contents['push-sw.js'], `${code};`), 'cripts', ...code.startsWith('const') ? [] : [why.computed], why.call);
+  for (const code of ['self«["«importScripts"]', 'self«[`«importScripts`]', "const {'«importScripts': load} = self", "const {'«import\\x53cripts': load} = self", '`${self«["«importScripts"]}`'])
+    fails('push-sw.js', inWorker(worker, `${code};`), ...code.startsWith('const') ? [] : [why.computed], why.call);
   // 위 이름을 섞어 실제 서비스 워커에서 js/later.js를 요청하던 우회
-  const hook = (name, body) => `{const get=self.__lookupGetter__("__pro"+"to__"),fp=get.call(()=>{});fp.toJSON=function(){try{${body}}catch{}};JSON.stringify(self,[${name}]);delete fp.toJSON;}`;
+  const hook = (name, body) => `{const get=self.«__lookupGetter__("__pro"+"to__"),fp=get.call(()=>{});fp.toJSON=function(){try{${body}}catch{}};JSON.stringify(self,[${name}]);delete fp.toJSON;}`;
   for (const code of [hook('"import"+"Scripts"', 'this.call(self,"js/later.js")'), hook('"ev"+"al"', `this('import'+'Scripts("js/later.js")')`), hook('"Func"+"tion"', `this('import'+'Scripts("js/later.js")')()`),
-    '{const set=self.__lookupSetter__("__pro"+"to__"),t={};set.call(t,self);const {...all}=new Proxy(t,{ownKeys:()=>["import"+"Scripts"],getOwnPropertyDescriptor:()=>({enumerable:true,configurable:true,value:1})});JSON.stringify(all,(k,v)=>{if(typeof v==="function")v.call(self,"js/later.js");return v;});}',
-    'new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,1,111,0,2,19,1,1,101,13,105,109,112,111,114,116,83,99,114,105,112,116,115,0,0,7,5,1,1,102,0,0])),{e:self}).exports.f("js/later.js");'])
-    fails('push-sw.js', atEnd(contents['push-sw.js'], code), '행 ', why.word, ...code.startsWith('{const get') ? [] : [why.word]);
-  fails('push-sw.js', inWorker(`"${ref}#cached?v=${current}"`), ref);
-  fails('push-sw.js', atEnd(contents['push-sw.js'], 'importScripts(laterUrl);'), 'laterUrl', why.call);
-  fails('push-sw.js', atEnd(contents['push-sw.js'], 'importScripts(\n  "js/later.js"\n);'), 'js/later.js');
+    '{const set=self.«__lookupSetter__("__pro"+"to__"),t={};set.call(t,self);const {...all}=new «Proxy(t,{ownKeys:()=>["import"+"Scripts"],getOwnPropertyDescriptor:()=>({enumerable:true,configurable:true,value:1})});JSON.stringify(all,(k,v)=>{if(typeof v==="function")v.call(self,"js/later.js");return v;});}',
+    'new «WebAssembly.Instance(new «WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,1,111,0,2,19,1,1,101,13,105,109,112,111,114,116,83,99,114,105,112,116,115,0,0,7,5,1,1,102,0,0])),{e:self}).exports.f("js/later.js");'])
+    fails('push-sw.js', inWorker(worker, code), why.word, ...code.startsWith('{const get') ? [] : [why.word]);
+  fails('push-sw.js', badRef('push-sw.js', worker, ref, `"${ref}#cached?v=${current}"`));
+  fails('push-sw.js', inWorker(worker, '«importScripts(»laterUrl);'), why.call);
+  fails('push-sw.js', inWorker(worker, 'importScripts(\n  «"js/later.js"»\n);'));
 });
 
 test('Pretendard·외부 URL·대상 밖의 참조와 다른 숫자는 그대로 둔다', t => {
@@ -611,32 +600,39 @@ test('머리 주석은 이름보다 앞에서 주석만 있는 줄이다', () =>
     assert.equal(notesBefore(source.replaceAll('\n', end), 'load'), notes, JSON.stringify([source, end]));
 });
 
-test('거부 시험의 판정은 이유·줄 번호·자리가 틀린 출력과 원문에만 있는 이유를 받아들이지 않는다', t => {
-  const root = fixture(t), contents = readFiles(root), v = versionOf(contents), long = `js/${'a'.repeat(170)}.js`, pad = '가'.repeat(150);
-  const core = `src="js/core.js" src="js/core.js?v=${v}" defer></script>`, twice = `<script src="${long}"></script>\n<script src="${long}?v=${v}"></script>\n`;
-  // 입력, 기대(shown, whys), 실제 출력을 틀리게 바꾸는 [찾을 글자, 바꿀 글자]
-  for (const [name, text, shown, whys, ...wrong] of [
-    ['index.html', `<script title="안내 (${why.src})\n설명" ${core}\n`, 'js/core.js', [why.src], [`> (${why.src})`, '> (잘못된 이유)'], [`> (${why.src})`, '>'], ['2행', '1행'], ['설명', '설 명'], [`> (${why.src})\n`, `> (${why.src})\nJS 문법 오류\n`]],
-    ['index.html', `<script ${core} (${why.src})\n`, 'js/core.js', [why.src], [`(${why.src}) (${why.src})`, `(${why.src})`], [`(${why.src}) (${why.src})`, `(${why.src}) (잘못된 이유)`]],
-    ['index.html', `<script title="${pad}" ${core} ${pad} (${why.src})\n`, 'js/core.js', [why.src], [` (${why.src})`, ''], [` (${why.src})`, ' (잘못된 이유)']],
-    ...['', 'a'].map(odd => ['index.html', `<script title="${odd}${'😀'.repeat(90)}" ${core} ${'😀'.repeat(90)}\n`, 'js/core.js', [why.src], [why.src, '잘못된 이유'], ['"js/core.js" src', '"js/cora.js" src']]),
-    ['index.html', `<script title="${pad}" src = "js/core.js?v=${v}"></script>\n`, 'src =', [why.shape], ['src =', 'src=']],
-    ['index.html', '<svg title="(여기서 연 svg)"><path/>\n<p>글</p>\n', '<svg', [why.open('svg'), why.within('svg')], [`> (${why.open('svg')})`, '>'], [`(${why.within('svg')})`, `(${why.within('select')})`]],
-    ['index.html', twice, `머리 주석):\n1행 ${brief(`src="${long}"`)}\n`, [], ['1행', '2행'], ['aaa.js"', 'aaa.js" (잘못된 이유)']],
-    ['index.html', twice, 'aaa.js"', [], ['1행', '4행'], ['aaa.js"', 'aab.js"'], ['aaa.js"', `aaa.js" (${why.src})`]],
-    ['push-sw.js', atEnd(smallWorker(v), 'self[next];'), `머리 주석):\n4행 [next]; (${why.computed})\n`, [], ['숫자 위치는 x[0]처럼 숫자만 붙여 적습니다', '잘못된 안내'], ['4행', '3행']],
-    ['push-sw.js', atEnd(smallWorker(v), 'self["importScripts"];'), '행 ', [why.computed, why.call], [why.computed, why.call], [why.call, why.word], ['4행', '1행']],
-    ['push-sw.js', atEnd(smallWorker(v), 'eval("1");'), 'eval', [why.word], [`4행 eval("1"); (${why.word})`, 'JS 문법 오류'], [` (${why.word})`, '']],
-    ['push-sw.js', atEnd(smallWorker(v), 'const broken = ;'), '머리 주석):\nJS 문법 오류\n', [], ['JS 문법 오류', 'JS 오류']],
+test('거부 시험이 기대하는 출력은 표시한 자리의 줄 번호·원문·이유로 만들고, 검사기의 실제 출력과 같다', t => {
+  const root = fixture(t), contents = readFiles(root), v = versionOf(contents), fails = refuser(root, contents), small = smallWorker(v);
+  const two = `src="js/core.js" src="js/core.js?v=${v}" defer`, tag = `<script ${two}></script>`, long = `js/${'a'.repeat(170)}.js`;
+  // 표시한 입력, 이유, 글자 그대로 적은 출력
+  for (const [name, input, whys, shown] of [
+    // 원문에 이유나 …, \ufffd와 같은 글자가 있어도 그대로 보인다.
+    ['index.html', `«<script title="안내 (${why.src})\n설명" ${two}>»</script>\n`, [why.src], `1행 <script title="안내 (${why.src})\n2행 설명" ${two}></script> (${why.src})`],
+    ['index.html', `«<script ${two}>»</script> (${why.src}) \ufffd\n`, [why.src], `1행 ${tag} (${why.src}) \ufffd (${why.src})`],
+    ['index.html', `«<script title="a … b\n…\nc" ${two}>»</script> … d\n`, [why.src], `1행 <script title="a … b\n2행 …\n3행 c" ${two}></script> … d (${why.src})`],
+    // 주석에 같은 태그가 있어도 실제 태그의 줄이다.
+    ['index.html', `<!--\n${tag}\n-->\n«<script ${two}>»</script>\n`, [why.src], `4행 ${tag} (${why.src})`],
+    ['push-sw.js', `${small}// self[next];\n/*\neval("1"); */\nself«[next];\n«eval("1");`, [why.computed, why.word], `5행 [next]; (${why.computed})\n6행 eval("1"); (${why.word})`],
+    ['index.html', '«<svg title="(여기서 연 svg)">»<path/>\n«<p>글</p>\n', [why.open('svg'), why.within('svg')], `1행 <svg title="(여기서 연 svg)"> (여기서 연 svg)\n2행 <p>글</p> (svg 안에 둘 수 없는 요소입니다)`],
+    // 줄이는 경계. 어긋난 자리가 100자 뒤까지는 그대로, 101자부터 줄인다. 160자까지는 그대로, 161자부터 줄인다.
+    ['index.html', `«<i a="${'가'.repeat(92)}"» = x>`, [why.shape], `1행 <i a="${'가'.repeat(92)}" = x> (${why.shape})`],
+    ['index.html', `«<i a="${'가'.repeat(93)}" »= x>`, [why.shape], `1행 <i a="${'가'.repeat(34)} … ${'가'.repeat(48)}" = x> (${why.shape})`],
+    ['index.html', `«<i a »= "${'나'.repeat(150)}">`, [why.shape], `1행 <i a = "${'나'.repeat(150)}"> (${why.shape})`],
+    ['index.html', `«<i a »= "${'나'.repeat(151)}">`, [why.shape], `1행 <i a = "${'나'.repeat(151)}" … (${why.shape})`],
+    ['index.html', '«<i\na\nb\nc\nd »= 1>', [why.shape], `1행 <i\n2행 a\n3행 b\n4행 c\n5행 d = 1> (${why.shape})`],
+    ['index.html', '«<i\na\nb\nc\nd\ne »= 1>', [why.shape], `1행 <i\n…\n4행 c\n5행 d\n6행 e = 1> (${why.shape})`],
+    // 이모지는 두 칸이라 줄인 자리에서 잘리면 \ufffd가 된다.
+    ['index.html', `«<i a="${'😀'.repeat(50)}b" »= 1>`, [why.shape], `1행 <i a="${'😀'.repeat(17)} … \ufffd${'😀'.repeat(23)}b" = 1> (${why.shape})`],
+    ['index.html', `«<i a="b${'😀'.repeat(50)}" »= 1>`, [why.shape], `1행 <i a="b${'😀'.repeat(16)}\ufffd … ${'😀'.repeat(24)}" = 1> (${why.shape})`],
+    ['index.html', `«<i »= "${'😀'.repeat(90)}">`, [why.shape], `1행 <i = "${'😀'.repeat(77)} … (${why.shape})`],
+    ['index.html', `«<i a»= "${'😀'.repeat(90)}">`, [why.shape], `1행 <i a= "${'😀'.repeat(76)}\ufffd … (${why.shape})`],
+    // 잘못된 참조는 그 참조만 보인다. 같은 경로도 저마다의 줄이다.
+    ['index.html', `<script src="${long}?v=${v}"></script>\n<script «src="${long}"»></script>\n<script «src="${long}"»></script> 끝`, [], [2, 3].map(row => `${row}행 src="js/${'a'.repeat(32)} … ${'a'.repeat(46)}.js"`).join('\n')],
+    ['push-sw.js', `importScripts("${long}?v=${v}",\r«"${long}"»);`, [], `2행 "js/${'a'.repeat(36)} … ${'a'.repeat(46)}.js"`],
   ]) {
-    fs.writeFileSync(path.join(root, name), text);
-    const {stderr} = run(script, ['--root', root, '--check']);
-    checkRefusal(name, text, stderr, shown, whys);
-    for (const [from, to] of wrong) {
-      const other = stderr.replace(from, () => to);
-      assert.notEqual(other, stderr, `출력에 있는 글자를 바꾼다: ${from}\n${stderr}`);
-      assert.throws(() => checkRefusal(name, text, other, shown, whys), {name: 'AssertionError'}, `받아들이면 안 되는 출력: ${other}`);
-    }
-    fs.writeFileSync(path.join(root, name), contents[name]);
+    const made = refusal(name, spot(input), whys);
+    assert.equal(made.shown, shown);
+    fails(name, made.text, shown);
   }
+  // 자리를 표시하지 않은 이유는 기대로 만들지 않는다.
+  assert.throws(() => refusal('index.html', [tag], [why.src]), {name: 'AssertionError'});
 });
