@@ -73,7 +73,7 @@ const lineAtEnd = (worker, end) => rowOf('push-sw.js', openBlock(worker, end));
 const smallWorker = version => `importScripts("js/alert-target.js?v=${version}");\n`;
 // JS에서 name(코드에 처음 나오는 자리)보다 앞줄에 있는 주석. 코드와 같은 줄의 주석, 문자열 속의 주석 모양, 첫 줄의 #!는 뺀다.
 // 주석은 앞이 코드이고, 전체를 줄이 바뀌는 주석으로 바꿔도 문법에 맞는 것이다. 주석을 지웠을 때 비는 줄이 주석만 있는 줄이다.
-// notes는 그 주석, problems는 읽지 못한 이유다. name이 없으면 첫 코드보다 앞줄을 읽어, 주석까지 없는지를 따로 알린다.
+// notes는 그 주석, problems는 읽지 못한 이유다. name이 없으면 첫 코드보다 앞줄을 읽는다. 뒤에 주석이 남아 있을 수 있으므로 어디보다 앞줄에 없는지를 알린다.
 function notesBefore(source, name) {
   if (!parses(source)) return {notes: '', problems: ['JS 문법 오류']};
   const note = /\/\/.*|\/\*[^]*?\*\//g;
@@ -86,7 +86,8 @@ function notesBefore(source, name) {
   const named = [...code.matchAll(new RegExp(`(?<![\\w$])${name}(?![\\w$])`, 'g'))].find(({index}) => isCode(source, index, index + name.length))?.index;
   const at = named ?? code.replace(/^#!.*/, line => ' '.repeat(line.length)).search(/\S/), left = rowsOf('.js', code); // 코드가 없으면 -1이고, 모든 줄을 읽는다
   const notes = rowsOf('.js', source).slice(0, at < 0 ? undefined : rowOf('.js', source, at) - 1).filter((row, i) => row.trim() && !left[i].trim()).join('\n');
-  return {notes, problems: [...named === undefined ? [`코드에 기준으로 삼는 ${name} 없음`] : [], ...notes ? [] : ['머리 주석 없음']]};
+  const before = named !== undefined ? `${name}보다 앞줄에 ` : at < 0 ? '' : '첫 코드보다 앞줄에 ';
+  return {notes, problems: [...named === undefined ? [`코드에 기준으로 삼는 ${name} 없음`] : [], ...notes ? [] : [`${before}머리 주석 없음`]]};
 }
 // 거부 이유
 const why = {
@@ -599,21 +600,25 @@ test('머리 주석은 이름보다 앞에서 주석만 있는 줄이다', () =>
     ['const text = "https://a.test/*"; // 가\n// 나\nconst one = /\\//, set = /[/*]/;\nconst two = /\\/*/;\n// 다\nload(1); /* 끝 */', '// 나\n// 다'],
     ['// load 가\nconst text = "load";\n// 나\nload(1);', '// load 가\n// 나'],
     ['load(1);\n// 가', ''],
+    // 처음 나오는 load다. 다른 이름의 일부는 load가 아니다.
+    ['// 가\nload(1);\n// 나\nload(2);', '// 가'],
+    ...['preload(1);', '$load(1);', 'loader(1);', 'load$(1);'].map(code => [`// 가\n${code}\n// 나\nload(1);`, '// 가\n// 나']),
   ]) for (const end of ['\n', '\r\n', '\r', '\u2028', '\u2029'])
-    assert.deepEqual(notesBefore(source.replaceAll('\n', end), 'load'), {notes, problems: notes ? [] : ['머리 주석 없음']}, JSON.stringify([source, end]));
-  // 기준 이름이 없는 것과 머리 주석이 없는 것을 구분한다. 이름이 없으면 첫 코드보다 앞줄의 주석을 본다.
-  const lost = '코드에 기준으로 삼는 load 없음', none = '머리 주석 없음';
+    assert.deepEqual(notesBefore(source.replaceAll('\n', end), 'load'), {notes, problems: notes ? [] : ['load보다 앞줄에 머리 주석 없음']}, JSON.stringify([source, end]));
+  // 기준 이름이 없는 것과 머리 주석이 없는 것을 구분한다. 이름이 없으면 첫 코드보다 앞줄의 주석을 본다. 뒤에 남은 주석까지 없다고 하지 않는다.
+  const lost = '코드에 기준으로 삼는 load 없음', none = '첫 코드보다 앞줄에 머리 주석 없음';
   for (const [source, notes, problems] of [
     ['// 가\nload(1);\nother(1);\n// 뒤', '// 가', []],
     ['// 가\nother(1);\n// 뒤', '// 가', [lost]],
-    ['load(1);\nother(1);\n// 뒤', '', [none]],
+    ['load(1);\n// 가\nother(1);\n// 뒤', '', ['load보다 앞줄에 머리 주석 없음']],
     ['other(1);\n// 뒤', '', [lost, none]],
+    ['"use strict";\n// 가\nother(1);', '', [lost, none]],
     ['#!/usr/bin/env 가\n// 나\nother(1);', '// 나', [lost]],
     ['#!/usr/bin/env 가\nother(1); // 나', '', [lost, none]],
     ['// load(1);\nconst note = "load(1);\\\n// 가"; // 나\n// 다', '// load(1);', [lost]],
     ['/* 가 */ other(1);', '', [lost, none]],
     ['// 가\n/* 나 */', '// 가\n/* 나 */', [lost]],
-    ['', '', [lost, none]],
+    ['', '', [lost, '머리 주석 없음']],
     ['// 가\nload(1);\nconst broken = ;', '', ['JS 문법 오류']],
   ]) for (const end of ['\n', '\r\n', '\r', '\u2028', '\u2029'])
     assert.deepEqual(notesBefore(source.replaceAll('\n', end), 'load'), {notes, problems}, JSON.stringify([source, end]));
@@ -676,16 +681,17 @@ test('거부 시험이 기대하는 출력은 표시한 자리의 줄 번호·�
     assert.equal(refusal('index.html', made, [reason]).shown, shown);
     fails('index.html', made, reason);
   }
-  // 도우미가 고르는 자리는 앞뒤의 주석·글자·속성에 같은 글이 있어도 실제 태그·참조다.
-  const aside = `<!-- <script src="js/a.js?v=${v}"></script> </body> -->`, words = `<p title="</body>">글</p><textarea></body></textarea>`, own = `importScripts("js/a.js?v=${v}");`;
-  const twin = `${aside}\n<script title="a\n< b" src="js/a.js?v=${v}"\n  data-note="a > b\nc" defer></script>\n${aside}\n`;
+  // 도우미가 고르는 자리는 앞뒤의 주석·글자·속성에 같은 글이 있어도 실제 태그·참조다. 닫는 body는 마지막 것, 같은 참조는 처음 것이고 비슷한 경로는 고르지 않는다.
+  const own = `importScripts("js/a.js?v=${v}");`, aside = `<!-- <script src="js/a.js?v=${v}"></script> <body> </body> -->`, words = '<p title="</body>">글</p><textarea></body></textarea><body>';
+  const twin = `${aside}\n<script src="js/js/a.js?v=${v}"></script>\n<script title="<script\n< b" src="js/a.js?v=${v}"\n  data-note="a > b ></script>\nc" defer></script>\n${aside}\n<script src="js/a.js?v=${v}"></script>\n`;
+  const calls = `// ${own}\nconst first = '${own}'; importScripts("js/js/a.js?v=${v}");\n${own}\nconst last = '${own}'; // ${own}\n${own}\n`;
   for (const [name, made, reason, shown] of [
-    ...['</body>', '</BODY>', '</body \t>', '</Body\n  >'].map(close => ['index.html', inBody(`${words}\n${aside}\n${close}\n${aside}\n`, '«<base>'), why.element, `3행 <base>${close.split('\n')[0].replace(/\s+/, ' ')} (${why.element})`]),
-    ['index.html', inBody(`${aside}\n<p>글</p>\n`, '«<base>'), why.element, `3행 <base> (${why.element})`], // 닫는 body가 없으면 문서 끝이다
-    ['index.html', badRef('index.html', twin, 'js/a.js', 'src="js/a.js"'), undefined, '3행 src="js/a.js"'],
-    ['index.html', badTag('index.html', twin, 'js/a.js', 'src="js/a.js" src="js/a.js"'), why.src, `2행 <script title="a\n3행 < b" src="js/a.js" src="js/a.js"\n4행 data-note="a > b\n5행 c" defer></script> (${why.src})`],
-    ['push-sw.js', badRef('push-sw.js', `// ${own}\n${own}\n// ${own}\n`, 'js/a.js', '"js/a.js"'), undefined, '2행 "js/a.js"'],
-    ['push-sw.js', badCall(`// ${own}\n${own}\n// ${own}\n`, 'js/a.js', "'js/a.js'"), why.call, `2행 importScripts('js/a.js'); (${why.call})`],
+    ...['</body>', '</BODY>', '</body \t>', '</Body\n  >'].map(close => ['index.html', inBody(`글</body>\n${words}\n${aside}\n${close}\n${aside}\n${words}</html>\n`, '«<base>'), why.element, `4행 <base>${close.split('\n')[0].replace(/\s+/, ' ')} (${why.element})`]),
+    ['index.html', inBody(`${aside}\n${words}</html>\n`, '«<base>'), why.element, `3행 <base> (${why.element})`], // 닫는 body가 없으면 문서 끝이다
+    ['index.html', badRef('index.html', twin, 'js/a.js', 'src="js/a.js"'), undefined, '4행 src="js/a.js"'],
+    ['index.html', badTag('index.html', twin, 'js/a.js', 'src="js/a.js" src="js/a.js"'), why.src, `3행 <script title="<script\n4행 < b" src="js/a.js" src="js/a.js"\n5행 data-note="a > b ></script>\n6행 c" defer></script> (${why.src})`],
+    ['push-sw.js', badRef('push-sw.js', calls, 'js/a.js', '"js/a.js"'), undefined, '3행 "js/a.js"'],
+    ['push-sw.js', badCall(calls, 'js/a.js', "'js/a.js'"), why.call, `3행 importScripts('js/a.js'); (${why.call})`],
   ]) {
     const whys = reason ? [reason] : [];
     assert.equal(refusal(name, made, whys).shown, shown);
