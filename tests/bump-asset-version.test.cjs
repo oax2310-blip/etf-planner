@@ -112,9 +112,9 @@ const badTag = (name, text, path, to) => {
 const badCall = (text, path, to) => { const ref = refAt('push-sw.js', text, path), {call} = ref; return replaced(text, call, ref.end, from, text.slice(call, ref.start), at, to); };
 // 본문 끝(닫는 body 앞)에 더한다.
 const inBody = (html, added) => { const end = tagsOf(html).findLast(tag => tag.closing && tag.name === 'body')?.start ?? html.length; return replaced(html, end, end, ...spot(added)); };
-const inWorker = (worker, code, end = '\n') => { const start = openBlock(worker, end).length; return replaced(atEnd(worker, '', end), start, start, ...spot(code)); };
+const inWorker = (worker, code) => { const start = openBlock(worker, '\n').length; return replaced(atEnd(worker, ''), start, start, ...spot(code)); };
 // 검사기가 보여 줄 원문. 규칙은 검사기의 place 설명과 같다. start가 있는 줄부터 어긋난 자리(bad)가 있는 줄까지 줄 번호를 붙이고, 마지막 줄은 end까지 보인다.
-// 어긋난 자리가 100자 뒤면 앞 40자 … 그 앞 50자부터, 160자가 넘으면 앞 160자 …, 다섯 줄이 넘으면 첫 줄 … 마지막 세 줄이다.
+// 그 줄에서 어긋난 자리 앞이 100자를 넘으면 앞 40자 … 어긋난 자리의 50자 앞부터, 160자가 넘으면 앞 160자 …, 다섯 줄이 넘으면 첫 줄 … 마지막 세 줄이다.
 function quote(name, text, start, bad, end) {
   const row = rowOf(name, text, start), rows = rowsOf(name, text.slice(start, bad)), last = rows.pop(), whole = last + rowsOf(name, text.slice(bad, end))[0];
   const shown = [...rows, last.length > 100 ? `${whole.slice(0, 40)} … ${whole.slice(last.length - 50)}` : whole].map((line, i) => {
@@ -613,13 +613,23 @@ test('거부 시험이 기대하는 출력은 표시한 자리의 줄 번호·�
     ['index.html', `<!--\n${tag}\n-->\n«<script ${two}>»</script>\n`, [why.src], `4행 ${tag} (${why.src})`],
     ['push-sw.js', `${small}// self[next];\n/*\neval("1"); */\nself«[next];\n«eval("1");`, [why.computed, why.word], `5행 [next]; (${why.computed})\n6행 eval("1"); (${why.word})`],
     ['index.html', '«<svg title="(여기서 연 svg)">»<path/>\n«<p>글</p>\n', [why.open('svg'), why.within('svg')], `1행 <svg title="(여기서 연 svg)"> (여기서 연 svg)\n2행 <p>글</p> (svg 안에 둘 수 없는 요소입니다)`],
-    // 줄이는 경계. 어긋난 자리가 100자 뒤까지는 그대로, 101자부터 줄인다. 160자까지는 그대로, 161자부터 줄인다.
-    ['index.html', `«<i a="${'가'.repeat(92)}"» = x>`, [why.shape], `1행 <i a="${'가'.repeat(92)}" = x> (${why.shape})`],
+    // 줄이는 경계. 어긋난 자리 앞이 100자까지는 그대로, 101자부터 줄인다. 160자까지는 그대로, 161자부터 줄인다.
+    ['index.html', `«<i a="${'가'.repeat(92)}" »= x>`, [why.shape], `1행 <i a="${'가'.repeat(92)}" = x> (${why.shape})`],
     ['index.html', `«<i a="${'가'.repeat(93)}" »= x>`, [why.shape], `1행 <i a="${'가'.repeat(34)} … ${'가'.repeat(48)}" = x> (${why.shape})`],
     ['index.html', `«<i a »= "${'나'.repeat(150)}">`, [why.shape], `1행 <i a = "${'나'.repeat(150)}"> (${why.shape})`],
     ['index.html', `«<i a »= "${'나'.repeat(151)}">`, [why.shape], `1행 <i a = "${'나'.repeat(151)}" … (${why.shape})`],
     ['index.html', '«<i\na\nb\nc\nd »= 1>', [why.shape], `1행 <i\n2행 a\n3행 b\n4행 c\n5행 d = 1> (${why.shape})`],
     ['index.html', '«<i\na\nb\nc\nd\ne »= 1>', [why.shape], `1행 <i\n…\n4행 c\n5행 d\n6행 e = 1> (${why.shape})`],
+    // 가운데를 줄인 줄의 끝과 마지막이 아닌 줄도 160자까지다. 겹친 공백은 하나로 합친 뒤에 세고, 빈 줄은 줄 번호만 남는다.
+    ['index.html', `«<i a="${'가'.repeat(100)}" »= "${'나'.repeat(200)}">`, [why.shape], `1행 <i a="${'가'.repeat(34)} … ${'가'.repeat(48)}" = "${'나'.repeat(64)} … (${why.shape})`],
+    ['index.html', `«<i a="${'가'.repeat(200)}"\nb »= 1>`, [why.shape], `1행 <i a="${'가'.repeat(154)} …\n2행 b = 1> (${why.shape})`],
+    ['index.html', `«<i a »= 1>${' '.repeat(200)}끝`, [why.shape], `1행 <i a = 1> 끝 (${why.shape})`],
+    ['index.html', '«<i\n\n  a »= 1>', [why.shape], `1행 <i\n2행\n3행 a = 1> (${why.shape})`],
+    ['index.html', `«<i a="${'가'.repeat(153)}"  \nb »= 1>`, [why.shape], `1행 <i a="${'가'.repeat(153)}"\n2행 b = 1> (${why.shape})`],
+    // 100자는 태그 전체가 아니라 어긋난 자리가 있는 줄에서 센다.
+    ['index.html', `«<i a="${'가'.repeat(60)}"\nb="${'나'.repeat(60)}" »= 1>`, [why.shape], `1행 <i a="${'가'.repeat(60)}"\n2행 b="${'나'.repeat(60)}" = 1> (${why.shape})`],
+    // HTML은 U+2028·U+2029에서 줄이 바뀌지 않는다.
+    ['index.html', '\u2028«<i a="\u2029" »= 1>\u2028끝', [why.shape], `1행 <i a=" " = 1> 끝 (${why.shape})`],
     // 이모지는 두 칸이라 줄인 자리에서 잘리면 \ufffd가 된다.
     ['index.html', `«<i a="${'😀'.repeat(50)}b" »= 1>`, [why.shape], `1행 <i a="${'😀'.repeat(17)} … \ufffd${'😀'.repeat(23)}b" = 1> (${why.shape})`],
     ['index.html', `«<i a="b${'😀'.repeat(50)}" »= 1>`, [why.shape], `1행 <i a="b${'😀'.repeat(16)}\ufffd … ${'😀'.repeat(24)}" = 1> (${why.shape})`],
@@ -637,6 +647,20 @@ test('거부 시험이 기대하는 출력은 표시한 자리의 줄 번호·�
   const far = 'importScripts("https://cdn.example.test/importScripts(1).js",', call = badCall(`${far}\n"js/a.js?v=${v}");`, 'js/a.js', `'js/a.js?v=${v}'`);
   assert.equal(refusal('push-sw.js', call, [why.call]).shown, `1행 ${far}\n2행 'js/a.js?v=${v}'); (${why.call})`);
   fails('push-sw.js', call, why.call);
-  // 자리를 표시하지 않은 이유는 기대로 만들지 않는다.
-  assert.throws(() => refusal('index.html', [tag], [why.src]), {name: 'AssertionError'});
+  // 여러 줄 태그는 »가 없으면 태그 끝까지, 있으면 »가 있는 줄까지 보인다.
+  const rows = `<script\n  src="js/a.js?v=${v}"\n  defer></script>\n`;
+  for (const [to, reason, shown] of [
+    ['src="js/a.js" src="js/a.js"', why.src, `1행 <script\n2행 src="js/a.js" src="js/a.js"\n3행 defer></script> (${why.src})`],
+    ['src »= "js/a.js"', why.shape, `1행 <script\n2행 src = "js/a.js" (${why.shape})`],
+  ]) {
+    const made = badTag('index.html', rows, 'js/a.js', to);
+    assert.equal(refusal('index.html', made, [reason]).shown, shown);
+    fails('index.html', made, reason);
+  }
+  // 본문 끝은 주석의 </body>가 아니라 실제 닫는 태그 앞이다.
+  const last = inBody('<p>글</p>\n</body>\n<!-- </body> -->\n', '«<base>');
+  assert.equal(refusal('index.html', last, [why.element]).shown, `2행 <base></body> (${why.element})`);
+  fails('index.html', last, why.element);
+  // 자리를 표시하지 않았거나 이유보다 적으면 기대로 만들지 않는다.
+  for (const [input, whys] of [[tag, []], [tag, [why.src]], [`«${tag}`, [why.src, why.shape]]]) assert.throws(() => refusal('index.html', spot(input), whys), {name: 'AssertionError'});
 });
