@@ -5,7 +5,7 @@
   "currency": "USD",
   "sourceName": "Yahoo Finance",
   "sourceUrl": "https://finance.yahoo.com/quote/GLDM/history/",
-  "fetchedAt": "2026-12-24T14:26:44.206Z",
+  "fetchedAt": "2026-12-25T02:47:44.581Z",
   "verified": [
     {
       "period": "2021",
@@ -128,7 +128,7 @@
     }
   ],
   "latest": {
-    "date": "2026-12-23",
-    "close": 71.56
+    "date": "2026-12-24",
+    "close": 71.79
   }
 }
