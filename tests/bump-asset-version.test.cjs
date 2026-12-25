@@ -158,33 +158,54 @@ const refuser = (root, contents, end) => (name, input, ...whys) => {
 };
 
 test('시험이 읽는 참조는 검사기가 갱신하는 참조와 같고, 주석·문자열·외부 주소는 그대로 남는다', t => {
-  const root = fixture(t), before = readFiles(root), current = versionOf(before), next = String(BigInt(current) + 1n), v = current;
-  // «»로 표시한 자리만 실제 참조다. 워커 코드는 블록 안에 두어 실제 파일의 이름과 겹치지 않는다.
-  const html = `
-<script «src="js/a.js?v=${v}"» defer></script><SCRIPT title='<script src="js/no.js?v=${v}">' data-src="js/no.js?v=${v}"
-  «src="js/b.js?v=${v}"»></SCRIPT
-><LINK rel="stylesheet" «href="css/a.css?v=${v}"»/>
-<!-- <script src="js/no.js?v=${v}"></script> --><link «href="css/b.css?v=${v}"»><!-- <link href="css/no.css?v=${v}"> --!><script «src="js/c.js?v=${v}"»></script><!-- 끝 --->
-<template><script src="js/no.js?v=${v}"></script><template></template><link href="css/no.css?v=${v}"></TEMPLATE ><script «src="js/d.js?v=${v}"»></script>
-<title><!-- src="js/no.js?v=${v}"</TITLE><textarea title="a > b"><script src="js/no.js?v=${v}"></textarea ><script «src="js/e.js?v=${v}"»></script>
-<script src="https://cdn.example.test/js/no.js?v=${v}"></script><p title="<!--">src="js/no.js?v=${v}"</p><script «src="js/f.js?v=${v}"»></script>
+  const root = fixture(t), contents = readFiles(root);
+  // tagsOf·refsOf의 판단은 여기에서 모두 확인한다. 판단을 더하거나 바꾸면 그 판단이 틀릴 때 결과가 달라지는 입력도 여기에 더한다(다른 시험은 두 함수가 맞다고 보고 쓴다).
+  // «»로 표시한 자리만 실제 참조다. no는 모두 참조가 아니다.
+  const html = v => `
+${[
+  // 태그: 대소문자, 여러 줄, 스스로 닫는 /, 따옴표 속의 >와 태그 모양
+  `<script «src="js/a.js?v=${v}"» defer></script><SCRIPT title='<script src="js/no.js?v=${v}">' data-src="js/no.js?v=${v}"\n  «src="js/b.js?v=${v}"»></SCRIPT\n><LINK rel="stylesheet" «href="css/a.css?v=${v}"»/>`,
+  // 속성 값: 빈 값, 여러 줄, 다른 따옴표
+  `<script title="" id='' «src="js/c.js?v=${v}"» data-note='a\nsrc="js/no.js?v=${v}"\n' data-text="it's\nb"></script>`,
+  // 속성 이름: src·href가 이름의 일부인 것. 이름에는 대문자, 숫자와 _ : . @ -도 쓴다.
+  `<script srcx="js/no.js?v=${v}" Asrc="js/no.js?v=${v}" a1src="js/no.js?v=${v}" a_src="js/no.js?v=${v}" a:src="js/no.js?v=${v}" a.src="js/no.js?v=${v}" @src="js/no.js?v=${v}" a-src="js/no.js?v=${v}" «src="js/d.js?v=${v}"»></script><link hrefx="css/no.css?v=${v}" «href="css/b.css?v=${v}"»>`,
+  // 태그 이름: script·link가 이름의 일부인 것, 다른 요소, 닫는 태그
+  `<script-x src="js/no.js?v=${v}"></script-x><script1 src="js/no.js?v=${v}"></script1><link-x href="css/no.css?v=${v}"></link-x><link1 href="css/no.css?v=${v}"></link1><p src="js/no.js?v=${v}"></p><a href="css/no.css?v=${v}"></a><script «src="js/e.js?v=${v}"»></script src="js/no.js?v=${v}"></link href="css/no.css?v=${v}">`,
+  // 경로: 하위 폴더, 대문자, 숫자, - _ .
+  `<script «src="js/sub/A-b_c9.min.js?v=${v}"»></script><link «href="css/sub/A-b_c9.min.css?v=${v}"»>`,
+  // 주석: 앞뒤의 태그, 빈 주석, 여러 줄, --!>, --->
+  `<!-- <script src="js/no.js?v=${v}"></script> --><link «href="css/c.css?v=${v}"»><!----><link «href="css/d.css?v=${v}"»><!--\n<link href="css/no.css?v=${v}">\n--><!-- <link href="css/no.css?v=${v}"> --!><script «src="js/f.js?v=${v}"»></script><!-- 끝 --->`,
+  // template: 겹친 것, 닫은 뒤, 이름의 일부일 뿐인 요소
+  `<template><script src="js/no.js?v=${v}"></script><template></template><link href="css/no.css?v=${v}"></TEMPLATE ><script «src="js/g.js?v=${v}"»></script><template-x><x-template><link «href="css/e.css?v=${v}"»></x-template></template-x>`,
+  // 글자 요소: title·textarea 안의 태그·주석 모양, 안에 적은 제 이름, 이름의 일부일 뿐인 요소
+  `<title><!-- src="js/no.js?v=${v}"</TITLE><title>title /title <script src="js/no.js?v=${v}"></title><textarea title="a > b"></b><script src="js/no.js?v=${v}"></textarea ><script «src="js/h.js?v=${v}"»></script>`,
+  `<title-x><script «src="js/i.js?v=${v}"»></script></title-x><x-title><script «src="js/j.js?v=${v}"»></script></x-title>`,
+  // 외부 주소, 태그 밖의 글자
+  `<script src="https://cdn.example.test/js/no.js?v=${v}"></script><p title="<!--">src="js/no.js?v=${v}"</p><script «src="js/k.js?v=${v}"»></script>`,
+].join('\n')}
 `;
-  const worker = `
-{ importScripts("https://cdn.example.test/lib(1).js", «"js/a.js?v=${v}"», "https://cdn.example.test/a)b(.js?v=${v}", «"js/b.js?v=${v}"»);
-/* quote " */ importScripts(«"js/c.js?v=${v}"»); /* ' \` ( importScripts( */ importScripts(
-  «"js/d.js?v=${v}"»
-  , "https://cdn.example.test/importScripts(1).js?v=${v}"); // don't "
-const rx1 = /["'(]/; if (rx1) importScripts( «"js/e.js?v=${v}"» ); const rx2 = /importScripts("js", "no")/;
-// importScripts("js/no.js?v=${v}",
-/*
-importScripts("js/no.js?v=${v}", "js/no.js?v=${v}"); */ importScripts(«"js/f.js?v=${v}"»);
-const quoted = ' importScripts("js/no.js?v=${v}") ', tick = \` importScripts("js/no.js?v=${v}") \${importScripts(«"js/g.js?v=${v}"»)}\`, icon = "js/no.js?v=${v}";
-const myimportScripts = () => {}, $importScripts = myimportScripts; myimportScripts("js/no.js?v=${v}"); $importScripts("js/no.js?v=${v}"); }
+  // 워커 코드는 블록 안에 두어 실제 파일의 이름과 겹치지 않는다.
+  const worker = v => `
+{ ${[
+  // 호출의 모양: 여러 주소, 주소 속의 괄호·따옴표·쉼표·호출 모양, 공백(전각 포함)과 줄바꿈의 자리
+  `importScripts("https://cdn.example.test/lib(1).js", «"js/a.js?v=${v}"», "https://cdn.example.test/a)b(.js?v=${v}", «"js/b.js?v=${v}"»);`,
+  `importScripts(\u3000"https://cdn.example.test/a,b;it's\`(1).js"\u3000,\u3000«"js/sub/A-b_c9.min.js?v=${v}"», "https://cdn.example.test/a,b;it's\`(1).js", «"js/h.js?v=${v}"»\u3000\n);`,
+  // 주석·정규식·문자열 속의 호출 모양과, 그 곁의 실제 호출
+  `/* quote " */ importScripts(«"js/c.js?v=${v}"»); /* ' \` ( importScripts( */ importScripts(\n  «"js/d.js?v=${v}"»\n  , "https://cdn.example.test/importScripts(1).js?v=${v}"); // don't "`,
+  `const rx1 = /["'(]/; if (rx1) importScripts( «"js/e.js?v=${v}"» ); const rx2 = /importScripts("js", "no")/;`,
+  `// importScripts("js/no.js?v=${v}",\n/*\nimportScripts("js/no.js?v=${v}", "js/no.js?v=${v}"); */ importScripts(«"js/f.js?v=${v}"»);`,
+  `const quoted = ' importScripts("js/no.js?v=${v}") ', tick = \` importScripts("js/no.js?v=${v}") \${importScripts(«"js/g.js?v=${v}"»)}\`, icon = "js/no.js?v=${v}";`,
+  // 다른 이름의 일부
+  `const myimportScripts = () => {}, $importScripts = myimportScripts, _importScripts = myimportScripts, x1importScripts = myimportScripts;`,
+  `myimportScripts("js/no.js?v=${v}"); $importScripts("js/no.js?v=${v}"); _importScripts("js/no.js?v=${v}"); x1importScripts("js/no.js?v=${v}"); }`,
+].join('\n')}
 `;
-  for (const end of ['\n', '\r\n']) {
-    const after = {};
+  // 버전은 자릿수가 달라도 읽고, 올릴 때 자릿수가 늘어도 자리가 밀리지 않는다.
+  for (const [end, current] of [['\n', versionOf(contents)], ['\r\n', '9']]) {
+    const v = current, next = String(BigInt(current) + 1n), after = {}, before = {};
     for (const name of files) {
-      const marked = (name === 'push-sw.js' ? worker : html).replaceAll('\n', end), added = marked.replace(/[«»]/g, ''), expected = [];
+      before[name] = withVersion(contents[name], refsOf(name, contents[name]), v);
+      const marked = (name === 'push-sw.js' ? worker : html)(v).replaceAll('\n', end), added = marked.replace(/[«»]/g, ''), expected = [];
       marked.replace(/«([^»]*)»/g, (_, source, at) => { const start = at - expected.length * 2; expected.push([start, start + source.length, source.match(/"([^?]*)/)[1], v]); });
       assert.deepEqual(refsOf(name, added).map(ref => [ref.start, ref.end, ref.path, ref.version]), expected, name);
       const own = refsOf(name, before[name]);
@@ -600,11 +621,12 @@ test('머리 주석은 이름보다 앞에서 주석만 있는 줄이다', () =>
     ['const note = `// 가\n// 나\n// 다`;\nload(1);', ''],
     ['const note = `\n/* 가 */\n// ${1 +\n// 나\n1}\n// 다`;\nload(1);', '// 나'],
     ['const text = "https://a.test/*"; // 가\n// 나\nconst one = /\\//, set = /[/*]/;\nconst two = /\\/*/;\n// 다\nload(1); /* 끝 */', '// 나\n// 다'],
+    ['// 가\nconst one = /[+-/*]/;\nother(1);\n/* 나 */ + /]/;\nload(1);', '// 가'], // 정규식 속의 /*는 그 뒤가 문법에 맞아도 주석이 아니다
     ['// load 가\nconst text = "load";\n// 나\nload(1);', '// load 가\n// 나'],
     ['load(1);\n// 가', ''],
     // 처음 나오는 load다. 다른 이름의 일부는 load가 아니다.
     ['// 가\nload(1);\n// 나\nload(2);', '// 가'],
-    ...['pre', '_', '$', '설명', 'é', '𠮷', 'a\u0301', 'a\u200c', 'a\u200d', '\\u0061', '\\u{61}', '\\u{00006A}'].map(part => `${part}load(1);`).concat(['er', '_', '$', '9', '설명', 'é', '𠮷', '\u0301', '\u200c', '\u200d', '\\u0061', '\\u{61}'].map(part => `load${part}(1);`), 'class A { #load = 1; }')
+    ...['pre', '_', '$', '설명', 'é', '𠮷', 'a\u0301', 'a\u200c', 'a\u200d', '\\u0061', '\\u{61}', '\\u{00006A}'].map(part => `${part}load(1);`).concat(['er', '_', '$', '9', '설명', 'é', '𠮷', '\u0301', '\u200c', '\u200d', '\\u0061', '\\u{61}'].map(part => `load${part}(1);`), 'Load(1);', 'class A { #load = 1; }')
       .map(code => [`// 가\n${code}\n// 나\nload(1);`, '// 가\n// 나']),
     // 이름 글자가 아닌 것이 붙어 있으면 load다.
     ...['(load)(1);', '{}load(1);', '[load];', '-load;', '설명.load(1);', '"설명"+load;', '/설명/+load;', '`설명${load}설명`;', '설명:load(1);', '\u3000load\u3000(1);', '/* 설명 */load/* 설명 */(1);'].map(code => [`// 가\n${code}\n// 나\nload(1);`, '// 가']),
@@ -686,23 +708,26 @@ test('거부 시험이 기대하는 출력은 표시한 자리의 줄 번호·�
     assert.equal(refusal('index.html', made, [reason]).shown, shown);
     fails('index.html', made, reason);
   }
-  // 도우미가 고르는 자리는 앞뒤의 주석·글자·속성에 같은 글이 있어도 실제 태그·참조다. 닫는 body는 마지막 것, 같은 참조는 처음 것이고 비슷한 경로는 고르지 않는다.
-  const own = `importScripts("js/a.js?v=${v}");`, aside = '<!-- <body> </body> -->', words = '<p title="</body>">글</p><textarea></body></textarea><body>';
+  // 도우미가 고르는 자리는 앞뒤의 주석·글자·속성에 같은 글이 있어도 실제 태그·참조다. 닫는 body는 마지막 것, 같은 참조는 처음 것이고 앞·뒤·가운데만 같은 경로는 고르지 않는다. 읽는 판단은 맨 앞 시험에서 본다.
+  const own = `importScripts("js/a.js?v=${v}");`, aside = '<!-- <body> </body> -->', words = '<p title="</body>">글</p><textarea></body></textarea></body-x></x-body><body>';
   const calls = `// ${own}\nconst first = '${own}'; importScripts("js/js/a.js?v=${v}");\n${own}\nconst last = '${own}'; // ${own}\n${own}\n`;
   for (const [name, made, reason, shown] of [
     ...['</body>', '</BODY>', '</body \t>', '</Body\n  >'].map(close => ['index.html', inBody(`글</body>\n${words}\n${aside}\n${close}\n${aside}\n${words}</html>\n`, '«<base>'), why.element, `4행 <base>${close.split('\n')[0].replace(/\s+/, ' ')} (${why.element})`]),
     ['index.html', inBody(`${aside}\n${words}</html>\n`, '«<base>'), why.element, `3행 <base> (${why.element})`], // 닫는 body가 없으면 문서 끝이다
-    // script와 link는 같은 틀로 본다. 앞뒤의 주석, 비슷한 경로, 뒤의 같은 참조, 속성 속의 여는 태그와 태그 끝
+    // script와 link는 같은 틀로 본다. 앞뒤의 주석, 비슷한 경로 셋, 뒤의 같은 참조, 속성 속의 여는 태그와 태그 끝
     ...[['script', 'src', 'js/', '></script>', why.src], ['link', 'href', 'css/', '>', why.href]].flatMap(([kind, attr, folder, close, reason]) => {
-      const path = `${folder}a.${folder.slice(0, -1)}`, bare = `${attr}="${path}"`, real = `${attr}="${path}?v=${v}"`, note = `<!-- <${kind} ${real}${close} -->`;
-      const twin = `${note}\n<${kind} ${attr}="${folder}${path}?v=${v}"${close}\n<${kind} title="<${kind}\n< b" ${real}\n  data-note="a > b ${close}\nc" defer${close}\n${note}\n<${kind} ${real}${close}\n`;
+      const type = `.${folder.slice(0, -1)}`, path = `${folder}${folder}a${type}`, bare = `${attr}="${path}"`, real = `${attr}="${path}?v=${v}"`, note = `<!-- <${kind} ${real}${close} -->`;
+      const near = [`${folder}a${type}`, `${folder}${path}`, `${path}${type}`].map(path => `<${kind} ${attr}="${path}?v=${v}"${close}`).join('');
+      const twin = `${note}\n${near}\n<${kind} title="<${kind}\n< b" ${real}\n  data-note="a > b ${close}\nc" defer${close}\n${note}\n<${kind} ${real}${close}\n`;
       return [
         ['index.html', badRef('index.html', twin, path, bare), undefined, `4행 ${bare}`],
         ['index.html', badTag('index.html', twin, path, `${bare} ${bare}`), reason, `3행 <${kind} title="<${kind}\n4행 < b" ${bare} ${bare}\n5행 data-note="a > b ${close}\n6행 c" defer${close} (${reason})`],
       ];
     }),
     ['push-sw.js', badRef('push-sw.js', calls, 'js/a.js', '"js/a.js"'), undefined, '3행 "js/a.js"'],
-    ['push-sw.js', badCall(calls, 'js/a.js', "'js/a.js'"), why.call, `3행 importScripts('js/a.js'); (${why.call})`],
+    ['push-sw.js', badCall(calls, 'js/a.js', "'js/a.js',\n'js/b.js'"), why.call, `3행 importScripts('js/a.js', (${why.call})`], // 어긋난 자리는 to의 시작이다
+    // 실제 파일의 마지막 줄과 섞이지 않게 새 줄의 블록 안에 더한다.
+    ['push-sw.js', inWorker(`${small}const a = 1; // 끝`, 'const a = 2;\n«eval("1");'), why.word, `5행 eval("1"); (${why.word})`],
   ]) {
     const whys = reason ? [reason] : [];
     assert.equal(refusal(name, made, whys).shown, shown);
