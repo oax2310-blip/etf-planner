@@ -83,7 +83,9 @@ function notesBefore(source, name) {
     if (isCode(source, index, index) && parses(`${source.slice(0, index)}/*\n*/${source.slice(end)}`)) code = code.slice(0, index) + shown.replace(/\S/g, ' ') + code.slice(end);
     else note.lastIndex = index + 1;
   }
-  const named = [...code.matchAll(new RegExp(`(?<![\\w$])${name}(?![\\w$])`, 'g'))].find(({index}) => isCode(source, index, index + name.length))?.index;
+  // 앞뒤에 이름 글자(한글 등 유니코드, 이스케이프 포함)나 #이 붙으면 다른 이름이다.
+  const part = '[$\\u200c\\u200d\\p{ID_Continue}]', alone = new RegExp(`(?<!${part}|#|\\\\u\\{[\\da-fA-F]+\\})${name}(?!${part}|\\\\u)`, 'gu');
+  const named = [...code.matchAll(alone)].find(({index}) => isCode(source, index, index + name.length))?.index;
   const at = named ?? code.replace(/^#!.*/, line => ' '.repeat(line.length)).search(/\S/), left = rowsOf('.js', code); // 코드가 없으면 -1이고, 모든 줄을 읽는다
   const notes = rowsOf('.js', source).slice(0, at < 0 ? undefined : rowOf('.js', source, at) - 1).filter((row, i) => row.trim() && !left[i].trim()).join('\n');
   const before = named !== undefined ? `${name}보다 앞줄에 ` : at < 0 ? '' : '첫 코드보다 앞줄에 ';
@@ -602,7 +604,10 @@ test('머리 주석은 이름보다 앞에서 주석만 있는 줄이다', () =>
     ['load(1);\n// 가', ''],
     // 처음 나오는 load다. 다른 이름의 일부는 load가 아니다.
     ['// 가\nload(1);\n// 나\nload(2);', '// 가'],
-    ...['preload(1);', '$load(1);', 'loader(1);', 'load$(1);'].map(code => [`// 가\n${code}\n// 나\nload(1);`, '// 가\n// 나']),
+    ...['pre', '_', '$', '설명', 'é', '𠮷', 'a\u0301', 'a\u200c', 'a\u200d', '\\u0061', '\\u{61}', '\\u{00006A}'].map(part => `${part}load(1);`).concat(['er', '_', '$', '9', '설명', 'é', '𠮷', '\u0301', '\u200c', '\u200d', '\\u0061', '\\u{61}'].map(part => `load${part}(1);`), 'class A { #load = 1; }')
+      .map(code => [`// 가\n${code}\n// 나\nload(1);`, '// 가\n// 나']),
+    // 이름 글자가 아닌 것이 붙어 있으면 load다.
+    ...['(load)(1);', '{}load(1);', '[load];', '-load;', '설명.load(1);', '"설명"+load;', '/설명/+load;', '`설명${load}설명`;', '설명:load(1);', '\u3000load\u3000(1);', '/* 설명 */load/* 설명 */(1);'].map(code => [`// 가\n${code}\n// 나\nload(1);`, '// 가']),
   ]) for (const end of ['\n', '\r\n', '\r', '\u2028', '\u2029'])
     assert.deepEqual(notesBefore(source.replaceAll('\n', end), 'load'), {notes, problems: notes ? [] : ['load보다 앞줄에 머리 주석 없음']}, JSON.stringify([source, end]));
   // 기준 이름이 없는 것과 머리 주석이 없는 것을 구분한다. 이름이 없으면 첫 코드보다 앞줄의 주석을 본다. 뒤에 남은 주석까지 없다고 하지 않는다.
@@ -682,14 +687,20 @@ test('거부 시험이 기대하는 출력은 표시한 자리의 줄 번호·�
     fails('index.html', made, reason);
   }
   // 도우미가 고르는 자리는 앞뒤의 주석·글자·속성에 같은 글이 있어도 실제 태그·참조다. 닫는 body는 마지막 것, 같은 참조는 처음 것이고 비슷한 경로는 고르지 않는다.
-  const own = `importScripts("js/a.js?v=${v}");`, aside = `<!-- <script src="js/a.js?v=${v}"></script> <body> </body> -->`, words = '<p title="</body>">글</p><textarea></body></textarea><body>';
-  const twin = `${aside}\n<script src="js/js/a.js?v=${v}"></script>\n<script title="<script\n< b" src="js/a.js?v=${v}"\n  data-note="a > b ></script>\nc" defer></script>\n${aside}\n<script src="js/a.js?v=${v}"></script>\n`;
+  const own = `importScripts("js/a.js?v=${v}");`, aside = '<!-- <body> </body> -->', words = '<p title="</body>">글</p><textarea></body></textarea><body>';
   const calls = `// ${own}\nconst first = '${own}'; importScripts("js/js/a.js?v=${v}");\n${own}\nconst last = '${own}'; // ${own}\n${own}\n`;
   for (const [name, made, reason, shown] of [
     ...['</body>', '</BODY>', '</body \t>', '</Body\n  >'].map(close => ['index.html', inBody(`글</body>\n${words}\n${aside}\n${close}\n${aside}\n${words}</html>\n`, '«<base>'), why.element, `4행 <base>${close.split('\n')[0].replace(/\s+/, ' ')} (${why.element})`]),
     ['index.html', inBody(`${aside}\n${words}</html>\n`, '«<base>'), why.element, `3행 <base> (${why.element})`], // 닫는 body가 없으면 문서 끝이다
-    ['index.html', badRef('index.html', twin, 'js/a.js', 'src="js/a.js"'), undefined, '4행 src="js/a.js"'],
-    ['index.html', badTag('index.html', twin, 'js/a.js', 'src="js/a.js" src="js/a.js"'), why.src, `3행 <script title="<script\n4행 < b" src="js/a.js" src="js/a.js"\n5행 data-note="a > b ></script>\n6행 c" defer></script> (${why.src})`],
+    // script와 link는 같은 틀로 본다. 앞뒤의 주석, 비슷한 경로, 뒤의 같은 참조, 속성 속의 여는 태그와 태그 끝
+    ...[['script', 'src', 'js/', '></script>', why.src], ['link', 'href', 'css/', '>', why.href]].flatMap(([kind, attr, folder, close, reason]) => {
+      const path = `${folder}a.${folder.slice(0, -1)}`, bare = `${attr}="${path}"`, real = `${attr}="${path}?v=${v}"`, note = `<!-- <${kind} ${real}${close} -->`;
+      const twin = `${note}\n<${kind} ${attr}="${folder}${path}?v=${v}"${close}\n<${kind} title="<${kind}\n< b" ${real}\n  data-note="a > b ${close}\nc" defer${close}\n${note}\n<${kind} ${real}${close}\n`;
+      return [
+        ['index.html', badRef('index.html', twin, path, bare), undefined, `4행 ${bare}`],
+        ['index.html', badTag('index.html', twin, path, `${bare} ${bare}`), reason, `3행 <${kind} title="<${kind}\n4행 < b" ${bare} ${bare}\n5행 data-note="a > b ${close}\n6행 c" defer${close} (${reason})`],
+      ];
+    }),
     ['push-sw.js', badRef('push-sw.js', calls, 'js/a.js', '"js/a.js"'), undefined, '3행 "js/a.js"'],
     ['push-sw.js', badCall(calls, 'js/a.js', "'js/a.js'"), why.call, `3행 importScripts('js/a.js'); (${why.call})`],
   ]) {
