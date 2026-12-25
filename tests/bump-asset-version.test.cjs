@@ -450,7 +450,7 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
   for (const code of [hidden, 'const {«["import" + "Scripts"]: load} = globalThis; load("js/later.js")', '«Reflect.get(self, ["import", "Scripts"].join("")).call(self, "js/later.js")', 'self«[atob("aW1wb3J0U2NyaXB0cw==")]("js/later.js")',
     `self.addEventListener("install", () => ${hidden})`, `self.addEventListener("install", {handleEvent() { ${hidden}; }})`, `self.oninstall = () => ${hidden}`, `oninstall = event => event.waitUntil((async () => { await 0; ${hidden}; })())`, `Promise.resolve().then(() => ${hidden})`, `«setTimeout(() => queueMicrotask(() => ${hidden}), 0)`])
     fails('push-sw.js', inWorker(worker, `${code};`), .../^«(?:Reflect|setTimeout)/.test(code) ? [why.word] : [], ...code.startsWith('«Reflect') ? [] : [why.computed]);
-  for (const code of ['(0, «eval)(text)', 'new «Function(text)', 'const {"«\\Function": F} = self', '(() => {}).«constructor(text)()', '(() => {}).«con\\u0073tructor(text)()', 'const {"«constructor": F} = text', "const {'«e\\x76al': run} = self", '«setTimeout(text)', 'self.«setInterval(text, 1)', '«Object.values(self)', '«Reflect.ownKeys(self)', 'WorkerGlobalScope.«prototype', 'self.«__proto__',
+  for (const code of ['(0, «eval)(text)', 'new «Function(text)', 'const {"«\\Function": F} = self', 'const {"«ev\\al": run} = self', 'const {"«\\_\\_proto__": p} = self', '(() => {}).«constructor(text)()', '(() => {}).«con\\u0073tructor(text)()', 'const {"«constructor": F} = text', "const {'«e\\x76al': run} = self", '«setTimeout(text)', 'self.«setInterval(text, 1)', '«Object.values(self)', '«Reflect.ownKeys(self)', 'WorkerGlobalScope.«prototype', 'self.«__proto__',
     'new «Proxy(self, {})', 'self.«__lookupGetter__(text)', 'self.«__lookupSetter__(text)', 'self.«__defineGetter__(text, () => 1)', 'self.«__defineSetter__(text, () => 1)', 'new «WebAssembly.Module(text)', // 이름마다 그것만으로 걸리는 사례
     'new «Pro\\u0078y(self, {})', 'const {"«Proxy": P} = self', "const {'«__lookup\\x47etter__': get} = self", 'const {"«__lookupSetter__": set} = self', 'const {"«__define\\107etter__": set} = self', 'const {"«\\u{5f}_defineSetter__": set} = self', 'const {"«Web\\Assembly": W} = self', 'const {"«Object": O} = self', 'text.replace(/(?<«Object>a)/, "")'])
     fails('push-sw.js', inWorker(small, `if (self.never === 1) { const text = ""; ${code}; }`), why.word);
@@ -611,7 +611,7 @@ test('태그의 이름·속성·공백은 정해진 글자만 받고, 다음 줄
     ...['p', 'P', 'h1', 'x-a', '/p', 'p a', 'p _a', 'p :a', 'p @a', 'p a_:@.-1', 'p A="가 -/"', "p a='가 -/'", 'p a=""', "p a=''", 'p a b="1"'].map(tag => `«<${tag}\n»/a>`),
     ...['1', '-a', '.a', '가', '"a"', "'a'", '=1'].map(bad => `«<p \t\r\n \n»${bad}>`),
     ...['/b', '가', '"b"', "'b'", '=b', '\f', '\v', '\u00a0', '\u3000', '$', '+'].map(bad => `«<p\na»${bad}\n>`), ...['가\n>', '/a\n>', '\f\n>', '\u00a0a\n>', '.\n>', ':\n>'].map(bad => `«<p»${bad}`),
-    '«<p\na="1"»b="2"\n>', "«<p\na='1'»b='2'\n>", '«<p\n»/ >', '«<p» \t\r\n\n<b>', ...[' ', '\t', '\n', '\r'].map(space => `«<p\na»\n\n${space}<b>`), '«<p \n  »1>', '«<p a» \n<b>', `«<p\n  a="${'나'.repeat(120)}"»c>`, `«<p b="${'나'.repeat(120)}"\n  a»$>`]) fails('index.html', spot(input), why.shape);
+    '«<p\na="1"»b="2"\n>', "«<p\na='1'»b='2'\n>", '«<p\n»/ >', '«<p» \t\r\n\n<b>', ...[' ', '\t', '\n', '\r'].map(space => `«<p\na»\n\n${space}<b>`), '«<p \n  »1>', '«<p a» \n<b>', '«<p a="1\n"»<b>', `«<p\n  a="${'나'.repeat(120)}"»c>`, `«<p b="${'나'.repeat(120)}"\n  a»$>`]) fails('index.html', spot(input), why.shape);
   // 줄을 바꾼 주소, 안에 둘 수 있는 이름의 앞뒤에 글자가 붙은 요소, <가 여럿인 글자 요소
   for (const [input, ...whys] of [['<script «src="js/\na.js"»></script>'], ['<script «src=""»></script>'], ['<script «src»/></script>'], ["<link «href=''»>"], ['<link «href»>'], ...[`js/a.js?v=${v}\nx`, `x\njs/a.js?v=${v}`, `js/a.js?v=${v}\n`, '//a.test\n b', ' \n//a.test'].map(value => [`<script «src="${value}"»></script>`]), ...[`css/a.css?v=${v}\nx`, `x\ncss/a.css?v=${v}`, 'a.svg\nx', 'x \na.svg'].map(value => [`<link «href="${value}"»>`]), ['«<svg>»\n«<rectx/></svg>', why.open('svg'), why.within('svg')], ['«<svg>»\n«<xpath/></svg>', why.open('svg'), why.within('svg')], ['«<select>»\n«<xhr></select>', why.open('select'), why.within('select')], ['«<select>»\n«<hrx></select>', why.open('select'), why.within('select')],
     ['«<noscript>\n»<b>\n<i></noscript>', why.less], ['«<title>가</title\n»/a></title>', why.close]]) fails('index.html', spot(input), ...whys);
@@ -638,7 +638,7 @@ test('워커의 이름과 호출은 앞뒤 글자·이스케이프까지 갈라 
   for (const code of ['1-«eval-1', '1/«eval/1', '가«eval', '«eval가']) fails('push-sw.js', inWorker(small, `${code};`), why.word);
   fails('push-sw.js', inWorker(small, '1-importScripts(«"js/no.js"»);'));
   fails('push-sw.js', spot('1;\r\n\n2;\r\u2028«eval;'), why.word);
-  fails('push-sw.js', inWorker(small, `importScripts(${far}, «""»);`));
+  for (const bad of ['""', '"js/a b.js"']) fails('push-sw.js', inWorker(small, `importScripts(${far}, «${bad}»);`));
 });
 
 test('정해진 인수가 아니면 사용법을 알리고 아무 파일도 바꾸지 않는다', t => {
