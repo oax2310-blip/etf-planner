@@ -171,7 +171,7 @@ ${[
   // 속성 이름: src·href가 이름의 일부인 것. 이름에는 대문자, 숫자와 _ : . @ -도 쓴다.
   `<script a="src" b='href' srcx="js/no.js?v=${v}" Asrc="js/no.js?v=${v}" a1src="js/no.js?v=${v}" a_src="js/no.js?v=${v}" a:src="js/no.js?v=${v}" a.src="js/no.js?v=${v}" @src="js/no.js?v=${v}" a-src="js/no.js?v=${v}" «src="js/d.js?v=${v}"»></script><link hrefx="css/no.css?v=${v}" «href="css/b.css?v=${v}"»>`,
   // 태그 이름: script·link가 이름의 일부인 것, 다른 요소, 닫는 태그
-  `<script-x src="js/no.js?v=${v}"></script-x><script1 src="js/no.js?v=${v}"></script1><link-x href="css/no.css?v=${v}"></link-x><link1 href="css/no.css?v=${v}"></link1><p src="js/no.js?v=${v}"></p><a href="css/no.css?v=${v}"></a><script «src="js/e.js?v=${v}"»></script src="js/no.js?v=${v}"></link href="css/no.css?v=${v}">`,
+  `<script-x src="js/no.js?v=${v}"></script-x><script1 src="js/no.js?v=${v}"></script1><link-x href="css/no.css?v=${v}"></link-x><link1 href="css/no.css?v=${v}"></link1><p src="js/no.js?v=${v}" undefined="js/no.js?v=${v}"></p><a href="css/no.css?v=${v}"></a><script «src="js/e.js?v=${v}"»></script src="js/no.js?v=${v}"></link href="css/no.css?v=${v}">`,
   // 경로: 하위 폴더, 대문자, 숫자, - _ .
   `<script «src="js/sub/A-b_c9.min.js?v=${v}"»></script><link «href="css/sub/A-b_c9.min.css?v=${v}"»>`,
   // 버전을 올리지 않는 아이콘: 다른 폴더, css·js 폴더, 숫자가 아닌 버전
@@ -194,7 +194,7 @@ ${[
 { ${[
   // 호출의 모양: 여러 주소, 주소 속의 괄호·따옴표·쉼표·호출 모양, 공백(전각 포함)과 줄바꿈의 자리
   `importScripts("https://cdn.example.test/lib(1).js", «"js/a.js?v=${v}"», "https://cdn.example.test/a)b(.js?v=${v}", «"js/b.js?v=${v}"»);`,
-  `importScripts(\u3000"https://cdn.example.test/a,b;it's\`(1)/가-.js"\u3000,\u3000«"js/sub/A-b_c9.min.js?v=${v}"», "https://cdn.example.test/a,b;it's\`(1).js", «"js/h.js?v=${v}"»\u3000\n);`,
+  `importScripts(\u3000"https://cdn.example.test/a,b;it's\`(1)/가-.js"\u3000,\u3000«"js/sub/A-b_c9.min.js?v=${v}"», "https://cdn.example.test/a,b;it's\`(1)/가.js", «"js/h.js?v=${v}"»\u3000\n);`,
   `importScripts(\n  «"js/i.js?v=${v}"»,\n  «"js/j.js?v=${v}"»\n);`,
   // 주석·정규식·문자열 속의 호출 모양과, 그 곁의 실제 호출
   `/* quote " */ importScripts(«"js/c.js?v=${v}"»); /* ' \` ( importScripts( */ importScripts(\n  «"js/d.js?v=${v}"»\n  , "https://cdn.example.test/importScripts(1).js?v=${v}"); // don't "`,
@@ -450,7 +450,7 @@ test('로컬 참조 하나라도 ?v=가 빠지거나 형식이 다르면 일반 
   for (const code of [hidden, 'const {«["import" + "Scripts"]: load} = globalThis; load("js/later.js")', '«Reflect.get(self, ["import", "Scripts"].join("")).call(self, "js/later.js")', 'self«[atob("aW1wb3J0U2NyaXB0cw==")]("js/later.js")',
     `self.addEventListener("install", () => ${hidden})`, `self.addEventListener("install", {handleEvent() { ${hidden}; }})`, `self.oninstall = () => ${hidden}`, `oninstall = event => event.waitUntil((async () => { await 0; ${hidden}; })())`, `Promise.resolve().then(() => ${hidden})`, `«setTimeout(() => queueMicrotask(() => ${hidden}), 0)`])
     fails('push-sw.js', inWorker(worker, `${code};`), .../^«(?:Reflect|setTimeout)/.test(code) ? [why.word] : [], ...code.startsWith('«Reflect') ? [] : [why.computed]);
-  for (const code of ['(0, «eval)(text)', 'new «Function(text)', '(() => {}).«constructor(text)()', '(() => {}).«con\\u0073tructor(text)()', 'const {"«constructor": F} = text', "const {'«e\\x76al': run} = self", '«setTimeout(text)', 'self.«setInterval(text, 1)', '«Object.values(self)', '«Reflect.ownKeys(self)', 'WorkerGlobalScope.«prototype', 'self.«__proto__',
+  for (const code of ['(0, «eval)(text)', 'new «Function(text)', 'const {"«\\Function": F} = self', '(() => {}).«constructor(text)()', '(() => {}).«con\\u0073tructor(text)()', 'const {"«constructor": F} = text', "const {'«e\\x76al': run} = self", '«setTimeout(text)', 'self.«setInterval(text, 1)', '«Object.values(self)', '«Reflect.ownKeys(self)', 'WorkerGlobalScope.«prototype', 'self.«__proto__',
     'new «Proxy(self, {})', 'self.«__lookupGetter__(text)', 'self.«__lookupSetter__(text)', 'self.«__defineGetter__(text, () => 1)', 'self.«__defineSetter__(text, () => 1)', 'new «WebAssembly.Module(text)', // 이름마다 그것만으로 걸리는 사례
     'new «Pro\\u0078y(self, {})', 'const {"«Proxy": P} = self', "const {'«__lookup\\x47etter__': get} = self", 'const {"«__lookupSetter__": set} = self', 'const {"«__define\\107etter__": set} = self', 'const {"«\\u{5f}_defineSetter__": set} = self', 'const {"«Web\\Assembly": W} = self', 'const {"«Object": O} = self', 'text.replace(/(?<«Object>a)/, "")'])
     fails('push-sw.js', inWorker(small, `if (self.never === 1) { const text = ""; ${code}; }`), why.word);
@@ -596,7 +596,7 @@ test('주소는 정해진 형식의 로컬 css·js, 아이콘, 외부 출처만 
 
 test('태그의 이름·속성·공백은 정해진 글자만 받고, 다음 줄에서 어긋나도 그 자리를 알린다', t => {
   const root = fixture(t), contents = readFiles(root), v = versionOf(contents), fails = refuser(root, contents), html = contents['index.html'];
-  // 이름만 비슷한 속성(_src, @src, a:src, a-src, a.src, a@src, a_src)은 주소가 아니다.
+  // 이름만 비슷한 속성(_src, @src, a:src, a-src, a.src, a@src, a_src)과 값이 src인 속성은 주소가 아니다.
   const near = `a="src" b='href' ` + ['_', ':', '@', 'a_', 'a:', 'a@', 'a-', 'a.', 'a1'].flatMap(name => [`${name}src="js/no.js"`, `${name}href='css/no.css'`, `${name}src`, `${name}href`]).join(' ');
   const added = `<p\t></p\t><p\r\n \ta_:@.-1="가 >"\r\t:b='가 "' @c c D="" _e=''/><H1 a ></H1\n/><x-1 b/></x-1 b="1">\n<script ${near} src="js/a.js?v=${v}"></script><link a-src href="css/a.css?v=${v}" ${near}>\n`;
   const text = html + added, refs = refsOf('index.html', text);
@@ -637,6 +637,7 @@ test('워커의 이름과 호출은 앞뒤 글자·이스케이프까지 갈라 
   for (const code of ['1-«importScripts»-1', '1/«importScripts»/1']) fails('push-sw.js', inWorker(small, `${code};`), why.call);
   for (const code of ['1-«eval-1', '1/«eval/1', '가«eval', '«eval가']) fails('push-sw.js', inWorker(small, `${code};`), why.word);
   fails('push-sw.js', inWorker(small, '1-importScripts(«"js/no.js"»);'));
+  fails('push-sw.js', spot('1;\r\n\n2;\r\u2028«eval;'), why.word);
   fails('push-sw.js', inWorker(small, `importScripts(${far}, «""»);`));
 });
 
@@ -735,6 +736,8 @@ test('머리 주석은 이름보다 앞에서 주석만 있는 줄이다', () =>
     ['#!/usr/bin/env 가\n// 나\nload(1);', '// 나'],
     ['"use strict"; // 가\n/* 나 */ /* 다 */\nload(1); // 라', '/* 나 */ /* 다 */'],
     ['// 가\nconst first = 1; // 나\n// 다\n/* 라 */ load(1);', '// 가\n// 다'],
+    ['/**/\nload(1);', '/**/'],
+    ['// 가\nclass u{61}load(1);', '// 가'],
     ['/* js/core.js - 안내 */\n//\nload(1);', '/* js/core.js - 안내 */\n//'],
     ['\n// 가\n  \nload(1);', '// 가'],
     ['  \nload(1);', ''],
@@ -748,7 +751,7 @@ test('머리 주석은 이름보다 앞에서 주석만 있는 줄이다', () =>
     ['load(1);\n// 가', ''],
     // 처음 나오는 load다. 다른 이름의 일부는 load가 아니다.
     ['// 가\nload(1);\n// 나\nload(2);', '// 가'],
-    ...['pre', '_', '$', '설명', 'é', '𠮷', 'a\u0301', 'a\u200c', 'a\u200d', '\\u0061', '\\u{61}', '\\u{00006A}'].map(part => `${part}load(1);`).concat(['er', '_', '$', '9', '설명', 'é', '𠮷', '\u0301', '\u200c', '\u200d', '\\u0061', '\\u{61}'].map(part => `load${part}(1);`), 'Load(1);', 'class A { #load = 1; }')
+    ...['pre', '_', '$', '설명', 'é', '𠮷', 'a\u0301', 'a\u200c', 'a\u200d', '\\u0061', '\\u{61}', '\\u{6a}', '\\u{00006A}'].map(part => `${part}load(1);`).concat(['er', '_', '$', '9', '설명', 'é', '𠮷', '\u0301', '\u200c', '\u200d', '\\u0061', '\\u{61}'].map(part => `load${part}(1);`), 'Load(1);', 'class A { #load = 1; }')
       .map(code => [`// 가\n${code}\n// 나\nload(1);`, '// 가\n// 나']),
     // 이름 글자가 아닌 것이 붙어 있으면 load다.
     ...['(load)(1);', '{}load(1);', '[load];', '-load;', '설명.load(1);', '"설명"+load;', '/설명/+load;', '`설명${load}설명`;', '설명:load(1);', '1/load/1;', '\u3000load\u3000(1);', '/* 설명 */load/* 설명 */(1);'].map(code => [`// 가\n${code}\n// 나\nload(1);`, '// 가']),
