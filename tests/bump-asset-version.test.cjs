@@ -30,6 +30,17 @@ const parses = code => { try { new vm.Script(code); return true; } catch { retur
 // start~end가 주석·문자열·정규식이 아니라 코드인가. 코드에서만 ' #0'으로 바꾸면 문법 오류가 된다.
 const isCode = (text, start, end) => !parses(`${text.slice(0, start)} #0${text.slice(end)}`);
 const run = (entry, args, node = []) => spawnSync(process.execPath, [...node, entry, ...args], {cwd: os.tmpdir(), encoding: 'utf8', timeout: 20000});
+// 검사기를 새 프로세스 대신 이 프로세스에서 돌린다. 글자마다 넣어 보는 표처럼 횟수가 많을 때만 쓴다(종료 코드·출력이 실제 프로세스에서도 같은지는 run을 쓰는 시험이 본다). 읽기만 하는 워커는 여기에서도 실행하지 않는다.
+const quick = (entry, args) => {
+  const out = [], error = [], fake = {argv: [process.execPath, entry, ...args], exitCode: 0};
+  new Function('require', '__dirname', 'process', 'console', fs.readFileSync(entry, 'utf8'))(require, path.dirname(entry), fake, {log: line => out.push(`${line}\n`), error: line => error.push(`${line}\n`)});
+  return {status: fake.exitCode, stdout: Buffer.from(out.join('')).toString(), stderr: Buffer.from(error.join('')).toString()};
+};
+// 글자 표. 자리마다 몇 글자만 골라 넣으면 고르지 않은 글자를 잘못 다루는 고장을 놓치므로, 되는 글자를 적어 두고 나머지까지 모두 넣는다.
+const lower = 'abcdefghijklmnopqrstuvwxyz', letters = lower + lower.toUpperCase(), digits = '0123456789', word = `${letters}${digits}_`, space = ' \t\r\n';
+const every = [...Array.from({length: 95}, (_, i) => String.fromCharCode(32 + i)), ...'\t\r\n\f\v\u00a0\u2028\u3000é가힣'];
+// 정해진 이름에서 글자 하나를 빼거나 겹친 이름
+const typos = name => [...new Set([...name].flatMap((char, i) => [name.slice(0, i) + name.slice(i + 1), name.slice(0, i) + char + name.slice(i)]))].filter(typo => typo !== name);
 // 실제 HTML의 태그. 글자로 찾지 않고, 검사기가 허용하는 표기(대소문자, 태그 안의 공백·줄바꿈·속성, 주석 끝의 -->와 --!>)를 모두 읽는다. 주석과 글자 요소 안의 태그 모양은 뺀다.
 function tagsOf(html) {
   const tags = [], next = /<!--[^]*?--!?>|<(\/?)([a-z][a-z\d-]*)(?:"[^"]*"|'[^']*'|[^"'>])*>/gi;
@@ -143,13 +154,13 @@ function refusal(name, parts, whys) {
   const shown = spots.map(([start, bad], i) => quote(name, text, start, bad, !whys[i] || whys[i].startsWith('여기서 연 ') ? bad : text.length) + (whys[i] ? ` (${whys[i]})` : ''));
   return {text, shown: Buffer.from(shown.join('\n')).toString()};
 }
-// 일반 실행·--check가 모두 거부하고 네 파일을 보존하는지 본다. 입력은 표시한 조각과 이유들, 또는 글자와 출력 전체다. end를 주면 줄 끝을 모두 end로 바꾼다. 검사기에 넣은 글을 돌려준다.
-const refuser = (root, contents, end) => (name, input, ...whys) => {
+// 일반 실행·--check가 모두 거부하고 네 파일을 보존하는지 본다. 입력은 표시한 조각과 이유들, 또는 글자와 출력 전체다. end를 주면 줄 끝을 모두 end로 바꾸고, start는 검사기를 돌리는 방법이다. 검사기에 넣은 글을 돌려준다.
+const refuser = (root, contents, end, start = run) => (name, input, ...whys) => {
   const change = part => end && typeof part === 'string' ? part.replace(/\r\n?|\n/g, end) : part;
   const {text, shown} = Array.isArray(input) ? refusal(name, input.map(change), whys) : {text: change(input), shown: whys[0]};
   fs.writeFileSync(path.join(root, name), text);
   for (const args of [[], ['--check']]) {
-    const result = run(script, ['--root', root, ...args]);
+    const result = start(script, ['--root', root, ...args]);
     assert.equal(result.status, 1, `${name} ${shown}: ${result.stdout}`);
     assert.equal(result.stderr, refused(name, shown));
     assert.deepEqual(readFiles(root), {...contents, [name]: text}, `${name}: 어느 파일도 바꾸지 않는다`);
@@ -172,6 +183,8 @@ ${[
   `<script a="src" b='href' srcx="js/no.js?v=${v}" Asrc="js/no.js?v=${v}" a1src="js/no.js?v=${v}" a_src="js/no.js?v=${v}" a:src="js/no.js?v=${v}" a.src="js/no.js?v=${v}" @src="js/no.js?v=${v}" a-src="js/no.js?v=${v}" «src="js/d.js?v=${v}"»></script><link hrefx="css/no.css?v=${v}" «href="css/b.css?v=${v}"»>`,
   // 태그 이름: script·link가 이름의 일부인 것, 다른 요소, 닫는 태그
   `<script-x src="js/no.js?v=${v}"></script-x><script1 src="js/no.js?v=${v}"></script1><link-x href="css/no.css?v=${v}"></link-x><link1 href="css/no.css?v=${v}"></link1><p src="js/no.js?v=${v}" undefined="js/no.js?v=${v}"></p><a href="css/no.css?v=${v}"></a><script «src="js/e.js?v=${v}"»></script src="js/no.js?v=${v}"></link href="css/no.css?v=${v}">`,
+  // 태그 안의 공백: 줄바꿈과 탭 바로 뒤의 주소. 값 속의 한글과 =
+  `<script\n«src="js/n.js?v=${v}"»></script><link\t«href="css/f.css?v=${v}"»><script title="가 a=" «src="js/o.js?v=${v}"»></script>`,
   // 경로: 하위 폴더, 대문자, 숫자, - _ .
   `<script «src="js/sub/A-b_c9.min.js?v=${v}"»></script><link «href="css/sub/A-b_c9.min.css?v=${v}"»>`,
   // 버전을 올리지 않는 아이콘: 다른 폴더, css·js 폴더, 숫자가 아닌 버전
@@ -184,7 +197,18 @@ ${[
   `<template><script src="js/no.js?v=${v}"></script><template></template><link href="css/no.css?v=${v}"></TEMPLATE ><script «src="js/g.js?v=${v}"»></script><template-x><x-template><link «href="css/e.css?v=${v}"»></x-template></template-x>`,
   // 글자 요소: title·textarea 안의 태그·주석 모양, 안에 적은 제 이름, 이름의 일부일 뿐인 요소
   `<title><!-- src="js/no.js?v=${v}"</TITLE><title>title /title <script src="js/no.js?v=${v}"></title><textarea title="a > b"></b><script src="js/no.js?v=${v}"></textarea ><script «src="js/h.js?v=${v}"»></script>`,
+  // 닫는 태그에서 글자 하나를 빼거나 다른 글자를 끼운 것은 글자다.
+  ['title', 'textarea'].map(name => `<${name}>${typos(name).filter(typo => !typo.startsWith(name)).map(typo => `</${typo}`).join(' ')} <script src="js/no.js?v=${v}"></${name}>`).join(''),
+  `<title>가 <title</title><script «src="js/p.js?v=${v}"»></script><title>나 <-title <//title <script src="js/no.js?v=${v}"></title>`,
   `<title-x><script «src="js/i.js?v=${v}"»></script></title-x><x-title><script «src="js/j.js?v=${v}"»></script></x-title>`,
+  // 글자 하나를 빼거나 겹친 이름은 다른 이름이다: 태그, 속성, 글자 요소, template
+  [...typos('script').map(name => `<${name} src="js/no.js?v=${v}"></${name}>`), ...typos('link').map(name => `<${name} href="css/no.css?v=${v}">`)].join(''),
+  `<script ${typos('src').map(name => `${name}="js/no.js?v=${v}"`).join(' ')} «src="js/q.js?v=${v}"»></script><link ${typos('href').map(name => `${name}="css/no.css?v=${v}"`).join(' ')} «href="css/g.css?v=${v}"»>`,
+  ['script', 'title', 'textarea', 'noscript', 'template'].flatMap(typos).map((name, i) => `<${name}><script «src="js/r${i}.js?v=${v}"»></script></${name}>`).join(''),
+  // 앞에 글자가 몇 개 붙어도 다른 속성이고, 이름의 길이와 관계없이 값 속의 주소는 참조가 아니다.
+  `<script ${Array.from({length: 9}, (_, i) => `${'a'.repeat(i + 1)}src="js/no.js?v=${v}" ${'b'.repeat(i + 1)}=' src="js/no.js?v=${v}" '`).join(' ')} «src="js/v.js?v=${v}"»></script>`,
+  // 주석·값·글자 요소 속의 모든 글자
+  `<!-- ${every.join('')} <link href="css/no.css?v=${v}"> --><script a="${every.filter(char => char !== '"').join('')} a=" b='${every.filter(char => char !== "'").join('')} src="js/no.js?v=${v}" ' «src="js/s.js?v=${v}"»></script><title>${every.join('')}<link href="css/no.css?v=${v}"></title>`,
   // 외부 주소, 태그 밖의 글자
   `<script src="https://cdn.example.test/js/no.js?v=${v}"></script><p title="<!--">src="js/no.js?v=${v}"</p><script «src="js/k.js?v=${v}"»></script>`,
 ].join('\n')}
@@ -202,13 +226,20 @@ ${[
   `// importScripts("js/no.js?v=${v}",\n/*\nimportScripts("js/no.js?v=${v}", "js/no.js?v=${v}"); */importScripts(«"js/f.js?v=${v}"»);`,
   `const quoted = ' importScripts("js/no.js?v=${v}") ', tick = \` importScripts("js/no.js?v=${v}") \${importScripts(«"js/g.js?v=${v}"»)}\`, icon = "js/no.js?v=${v}";`,
   `1-importScripts(«"js/l.js?v=${v}"»); 1/importScripts(«"js/m.js?v=${v}"»);`,
+  `const open = "importScripts("; importScripts(«"js/n.js?v=${v}"»); const XimportScripts = () => {}; XimportScripts("js/no.js?v=${v}"); 가importScripts(«"js/o.js?v=${v}"»);`,
+  // 앞뒤에 이름 글자가 붙거나 글자 하나를 빼고 겹친 이름은 다른 이름이다.
+  [...word, '$'].map(char => `a${char}importScripts("js/no.js?v=${v}"); importScripts${char}("js/no.js?v=${v}");`).join(' ') + [...letters, '_', '$'].map(char => `${char}importScripts("js/no.js?v=${v}");`).join(' '),
+  typos('importScripts').map(name => `${name}("js/no.js?v=${v}");`).join(' '),
+  // 외부 주소 속의 모든 글자, 자리마다 모든 공백, 여럿인 주소와 공백
+  [...' \t\r\n\f\v\u00a0\u2028\u2029\u3000\ufeff'].map((gap, i) => `importScripts(${gap}«"js/s${i}.js?v=${v}"»${gap},${gap}«"js/t${i}.js?v=${v}"»${gap});`).join(' '),
+  `importScripts(${' \t\n'.repeat(3)}"https://cdn.example.test/${every.filter(char => !/["\\\s]/.test(char)).join('')}", ${Array.from({length: 9}, (_, i) => `${' \n'.repeat(4)}«"js/r${i}.js?v=${v}"»${'\t '.repeat(4)}`).join()});`,
   // 다른 이름: 이름의 일부, 대소문자만 다른 것. 한글이 붙은 이름의 호출은 검사기도 참조로 읽는다.
   `const myimportScripts = () => {}, $importScripts = myimportScripts, _importScripts = myimportScripts, x1importScripts = myimportScripts, importscripts = myimportScripts, ImportScripts = myimportScripts;`,
   `myimportScripts("js/no.js?v=${v}"); $importScripts("js/no.js?v=${v}"); _importScripts("js/no.js?v=${v}"); x1importScripts("js/no.js?v=${v}"); importscripts("js/no.js?v=${v}"); ImportScripts("js/no.js?v=${v}"); 설명importScripts(«"js/k.js?v=${v}"»); }`,
 ].join('\n')}
 `;
   // 버전은 자릿수가 달라도 읽고, 올릴 때 자릿수가 늘어도 자리가 밀리지 않는다.
-  for (const [end, current] of [['\n', versionOf(contents)], ['\r\n', '9']]) {
+  for (const [end, current] of [['\n', versionOf(contents)], ['\r\n', '9'], ['\r', '12345678900']]) {
     const v = current, next = String(BigInt(current) + 1n), after = {}, before = {};
     for (const name of files) {
       before[name] = withVersion(contents[name], refsOf(name, contents[name]), v);
@@ -228,7 +259,7 @@ ${[
       assert.deepEqual(readFiles(root), expected);
     }
   }
-  assert.deepEqual(tagsOf('<title>가</title><b/>'), [{name: 'title', closing: false, head: '<title', start: 0, end: 7}, {name: 'title', closing: true, head: '</title', start: 8, end: 16}, {name: 'b', closing: false, head: '<b', start: 16, end: 20}]);
+  assert.deepEqual(tagsOf('p><Title>가</TITLE><LINK/>>'), [{name: 'title', closing: false, head: '<Title', start: 2, end: 9}, {name: 'title', closing: true, head: '</TITLE', start: 10, end: 18}, {name: 'link', closing: false, head: '<LINK', start: 18, end: 25}]);
 });
 
 test('서비스 워커에 더한 시험 코드는 그 파일의 이름·문법·줄 끝과 섞이지 않고, --check는 파일을 바꾸지 않는다', t => {
@@ -306,7 +337,7 @@ test('닫는 태그가 없으면 여는 줄을, 열린 요소 안에서 어긋�
   const root = fixture(t), contents = readFiles(root);
   for (const end of ['\n', '\r\n', '\r']) {
     const fails = refuser(root, contents, end);
-    for (const input of ['1\n2\r\n\n3\r<p', spot('1\n2\r\n\n3\r«<p')]) assert.equal(fails('index.html', input, Array.isArray(input) ? why.shape : `5행 <p (${why.shape})`), ['1', '2', '', '3', '<p'].join(end));
+    for (const input of ['1\n\n2\r\n\n3\r<p', spot('1\n\n2\r\n\n3\r«<p')]) assert.equal(fails('index.html', input, Array.isArray(input) ? why.shape : `6행 <p (${why.shape})`), ['1', '', '2', '', '3', '<p'].join(end));
     // 실제 문서의 닫는 태그를 지운다. 문구를 글자 그대로 적은 시험은 아래 합성 입력으로 본다.
     for (const [name, element] of [['valuation.html', 'title'], ['index.html', 'textarea'], ['valuation.html', 'svg'], ['index.html', 'svg'], ['index.html', 'select'], ['assets.html', 'select']]) {
       const before = contents[name], tags = tagsOf(before), first = tags.findIndex(tag => tag.name === element);
@@ -568,12 +599,18 @@ s", // importScripts\\
 
 test('주소는 정해진 형식의 로컬 css·js, 아이콘, 외부 출처만 받고 나머지는 저마다 알린다', t => {
   const root = fixture(t), contents = readFiles(root), v = versionOf(contents), fails = refuser(root, contents);
-  // 폴더와 파일 이름은 영문·숫자·_·-로 시작하고 그 뒤에는 .도 쓴다. 자리(폴더의 첫 글자와 나머지, 이름의 첫 글자와 나머지)마다 되는 글자와 안 되는 글자를 본다.
-  const paths = ['a', 'b/c', '-b/-c', '_b.c-d/9.e-f_G', 'b/c/d'], wrong = ['', '/a', ' b/a', '가/a', '.b/a', 'b c/a', 'b가/a', 'b//a', '../a', ' a', '가', '.a', 'a b', 'a가', 'b/ a', 'b/가', 'b/.a', 'b/a c', 'b/a가'];
+  // 폴더와 파일 이름은 영문·숫자·_·-로 시작하고 그 뒤에는 .도 쓴다. 폴더의 첫 글자와 나머지, 이름의 첫 글자와 나머지마다 모든 글자를 넣어 본다. 따옴표는 주소가 끝나는 글자라 뺀다.
+  const chars = every.filter(char => char !== '"'), sort = (makers, allowed) => [true, false].map(ok => makers.flatMap(make => chars.filter(char => allowed.includes(char) === ok).map(make)));
+  const [first, noFirst] = sort([char => `${char}b/a`, char => `b/${char}`, char => `b/${char}c/a`], `${word}-`), [rest, noRest] = sort([char => `b${char}/a`, char => `b/a${char}`], `${word}-.`);
+  const paths = ['a', 'b/c', '-b/-c', '_b.c-d/9.e-f_G', 'b/c/d', ...first, ...rest, `${'long-folder.name/'.repeat(9)}long-file.name`], wrong = ['', '/a', 'b//c/a', '../a', ' a', '가', '.a', ...noFirst, ...noRest];
   const page = rows => rows.map(([attr, value]) => attr === 'src' ? `<script src="${value}"></script>\n` : `<link href="${value}">\n`).join('');
-  const hosts = ['https://a-1.b-2.test', 'http://cdn.example.test/', '//1a.2b.c.test/가/a-b\'c?d=1#e', 'https://cdn.example.test?a=1', '//cdn.example.test#a'];
+  // 호스트는 영문 소문자·숫자·-를 .으로 잇고, 그 뒤 /, ?, #부터는 공백과 \만 못 쓴다.
+  const host = `${lower}${digits}-`, [hostStart, noHostStart] = sort([char => `//${char}a.test`], host), [hostMiddle, noHostMiddle] = sort([char => `https://a${char}b.test/`], `${host}.`), [hostLast, noHostLast] = sort([char => `http://a.t${char}t`], `${host}./?#`), [hostEnd, noHostEnd] = sort([char => `//a.t${char}`], `${host}/?#`);
+  const [after, noAfter] = sort([...'/?#'].map(mark => char => `https://a.test${mark}${char}`), chars.filter(char => !/[\s\\]/.test(char)));
+  const site = 'oax2310-blip.github.io';
+  const hosts = ['//a.b', `//${'long-label.'.repeat(9)}test/${'path/'.repeat(9)}`, ...hostStart, ...hostMiddle, ...hostLast, ...hostEnd, ...after, ...typos(site).filter(name => !name.includes('..')).map(name => `https://${name}/x`), 'http://cdn.example.test/', '//1a.2b.c.test/가/a-b\'c?d=1#e', 'https://cdn.example.test?a=1', '//cdn.example.test#a'];
   const local = paths.flatMap(path => [['src', `js/${path}.js?v=${v}`], ['href', `css/${path}.css?v=${v}`]]);
-  const kept = [...hosts.flatMap(host => [['src', host], ['href', host]]), ...paths.flatMap(path => ['svg', 'png', 'ico', 'webmanifest'].map(type => ['href', `${path}.${type}`])), ...['1', 'a_B9'].map(version => ['href', `icons/a.svg?v=${version}`])];
+  const kept = [...hosts.flatMap(host => [['src', host], ['href', host]]), ...paths.flatMap(path => ['svg', 'png', 'ico', 'webmanifest'].map(type => ['href', `${path}.${type}`])), ...[...word, 'a_B9', word].map(version => ['href', `icons/a.svg?v=${version}`])];
   const text = contents['index.html'] + page([...local, ...kept]);
   assert.deepEqual(refsOf('index.html', text).slice(refsOf('index.html', contents['index.html']).length).map(ref => `${ref.path}?v=${ref.version}`), local.map(([, value]) => value));
   fs.writeFileSync(path.join(root, 'index.html'), text);
@@ -581,14 +618,23 @@ test('주소는 정해진 형식의 로컬 css·js, 아이콘, 외부 출처만 
   assert.equal(result.status, 0, result.stderr);
   assert.equal(readFiles(root)['index.html'], withVersion(text, refsOf('index.html', text), BigInt(v) + 1n));
   for (const name of files) fs.writeFileSync(path.join(root, name), contents[name]);
+  const [, noDigit] = sort([char => char, char => `1${char}`], digits), [, noIcon] = sort([char => char, char => `1${char}`], word), dots = name => !name.includes('..');
   const refused = [
+    ...noDigit.flatMap(version => [['src', `js/a.js?v=${version}`], ['href', `css/a.css?v=${version}`]]), ...noIcon.map(version => ['href', `a.svg?v=${version}`]),
+    // 정해진 글자에서 하나를 빼거나 겹친 것
+    ...typos('js/').map(folder => ['src', `${folder}a.js?v=${v}`]), ...typos('css/').map(folder => ['href', `${folder}a.css?v=${v}`]), ...typos('.js?v=').filter(dots).map(end => ['src', `js/a${end}${v}`]), ...typos('.css?v=').filter(dots).map(end => ['href', `css/a${end}${v}`]),
+    ...['.svg', '.png', '.ico', '.webmanifest'].flatMap(typos).filter(dots).map(end => ['href', `a${end}`]), ...typos('?v=').map(mark => ['href', `a.svg${mark}1`]),
+    ...[...typos('https://').filter(start => start !== 'http://'), ...typos('http://'), ...typos('//')].map(start => ['src', `${start}a.test`]), ...['https://', 'http://', '//'].map(start => ['src', `${start}${site}/x`]),
+    ...[...noHostStart, ...noHostMiddle, ...noHostLast, ...noHostEnd, ...noAfter].map(value => ['src', value]),
     ...wrong.flatMap(path => [['src', `js/${path}.js?v=${v}`], ['href', `css/${path}.css?v=${v}`], ['href', `${path}.svg`]]),
     ...['', '?v=', '?v=1a', '?v=가', '?v=-1', `?v=${v} `, `?v=${v}?v=${v}`, `?x=${v}`, `&v=${v}`, 'x?v=1'].flatMap(end => [['src', `js/a.js${end}`], ['href', `css/a.css${end}`]]),
     ...['js/ajs', 'js/a.JS', 'JS/a.js', 'jsa.js', 'xjs/a.js', '/js/a.js', 'css/a.css', 'js/a.css', 'icons/a.svg', 'a.js'].map(path => ['src', `${path}?v=${v}`]), ...['css/acss', 'css/a.CSS', 'CSS/a.css', 'cssa.css', 'xcss/a.css', '/css/a.css', 'js/a.js', 'css/a.js', 'a.css'].map(path => ['href', `${path}?v=${v}`]),
     ...['asvg', 'a.svga', 'a.SVG', 'a.gif', './a.svg', 'a.svg?v=', 'a.svg?v=a-b', 'a.svg?v=가', 'a.svg?v=1 ', 'a.svg?v=1?v=1', 'a.svg?x=1', 'a.svg?', 'a.svg#a', 'a.pngx?v=1'].map(value => ['href', value]),
-    ...['https://example/x', 'https://.example.test', 'https://a..test', 'https://a.', 'https://a.test.', 'https://a.test:80/', 'https://가.test', 'https://a.가', 'https://a b.test', 'https://a. b', 'https://A.test', 'https://a.Test', 'https://a/b.test', 'https://a.test가', 'https://a.test/b c', 'https://a.test/b\\c', 'https:a.test', 'https:/a.test', 'https:///a.test', 'httpss://a.test', 'htt://a.test', 'ftp://a.test', 'HTTPS://a.test', 'x//a.test', ' //a.test', '//a.test ', 'https//a.test', ':://a.test'].map(value => ['src', value]),
+    ...['https://example/x', 'https://.example.test', 'https://a..test', 'https://a.', 'https://a.test.', 'https://a.test:80/', 'https://가.test', 'https://a.가', 'https://a b.test', 'https://a. b', 'https://A.test', 'https://a.Test', 'https://a/b.test', 'https://a.test가', 'https://a.test/b c', 'https://a.test/b\\c', 'https:https://a.test', 'https://a.test-가', 'https:a.test', 'https:/a.test', 'https:///a.test', 'httpss://a.test', 'htt://a.test', 'ftp://a.test', 'HTTPS://a.test', 'x//a.test', ' //a.test', '//a.test ', 'https//a.test', ':://a.test'].map(value => ['src', value]),
   ];
-  fails('index.html', page(refused), refused.map(([attr, value], i) => `${i + 1}행 ${attr}="${value}"`).join('\n'));
+  // 정해진 부분만 있거나 되풀이한 것
+  refused.push(['src', v], ['href', v], ['src', `js/a.js?v=js/a.js?v=${v}`], ['href', `css/a.css?v=css/a.css?v=${v}`], ...['a.', 'a.?v=1', 'a.svgpng', 'svg', '.svg'].map(value => ['href', value]));
+  fails('index.html', refused.flatMap(([attr, value]) => [attr === 'src' ? '<script ' : '<link ', from, `${attr}="${value}"`, at, attr === 'src' ? '></script>\n' : '>\n']));
   // 서비스 워커는 js와 외부 출처만 받는다.
   const loads = ['icons/a.svg', 'css/a.css?v=1', 'js/a b.js?v=1', 'js/a.js', 'a.test/x.js', ''];
   fails('push-sw.js', loads.map(value => `importScripts("${value}");\n`).join(''), loads.map((value, i) => `${i + 1}행 "${value}"`).join('\n'));
@@ -596,8 +642,8 @@ test('주소는 정해진 형식의 로컬 css·js, 아이콘, 외부 출처만 
 
 test('태그의 이름·속성·공백은 정해진 글자만 받고, 다음 줄에서 어긋나도 그 자리를 알린다', t => {
   const root = fixture(t), contents = readFiles(root), v = versionOf(contents), fails = refuser(root, contents), html = contents['index.html'];
-  // 이름만 비슷한 속성(_src, @src, a:src, a-src, a.src, a@src, a_src)과 값이 src인 속성은 주소가 아니다.
-  const near = `a="src" b='href' ` + ['_', ':', '@', 'a_', 'a:', 'a@', 'a-', 'a.', 'a1'].flatMap(name => [`${name}src="js/no.js"`, `${name}href='css/no.css'`, `${name}src`, `${name}href`]).join(' ');
+  // 이름만 비슷한 속성(_src, a:src처럼 앞에 붙은 것과 src_, src:처럼 뒤에 붙은 것)과 값이 src인 속성은 주소가 아니다.
+  const near = `a="src" b='href' ` + ['_', ':', '@', 'a_', 'a:', 'a@', 'a-', 'a.', 'a1'].flatMap(name => [`${name}src="js/no.js"`, `${name}href='css/no.css'`, `${name}src`, `${name}href`]).join(' ') + ['x', '_', ':', '@', '-', '.', '1'].map(end => ` src${end}="js/no.js" href${end}`).join('') + ' zsrc="js/no.js" zhref';
   const added = `<p\t></p\t><p\r\n \ta_:@.-1="가 >"\r\t:b='가 "' @c c D="" _e=''/><H1 a ></H1\n/><x-1 b/></x-1 b="1">\n<script ${near} src="js/a.js?v=${v}"></script><link a-src href="css/a.css?v=${v}" ${near}>\n`;
   const text = html + added, refs = refsOf('index.html', text);
   assert.deepEqual(refs.slice(refsOf('index.html', html).length).map(ref => ref.path), ['js/a.js', 'css/a.css']);
@@ -611,48 +657,136 @@ test('태그의 이름·속성·공백은 정해진 글자만 받고, 다음 줄
     ...['p', 'P', 'h1', 'x-a', '/p', 'p a', 'p _a', 'p :a', 'p @a', 'p a_:@.-1', 'p A="가 -/"', "p a='가 -/'", 'p a=""', "p a=''", 'p a b="1"'].map(tag => `«<${tag}\n»/a>`),
     ...['1', '-a', '.a', '가', '"a"', "'a'", '=1'].map(bad => `«<p \t\r\n \n»${bad}>`),
     ...['/b', '가', '"b"', "'b'", '=b', '\f', '\v', '\u00a0', '\u3000', '$', '+'].map(bad => `«<p\na»${bad}\n>`), ...['가\n>', '/a\n>', '\f\n>', '\u00a0a\n>', '.\n>', ':\n>'].map(bad => `«<p»${bad}`),
-    '«<p\na="1"»b="2"\n>', "«<p\na='1'»b='2'\n>", '«<p\n»/ >', '«<p» \t\r\n\n<b>', ...[' ', '\t', '\n', '\r'].map(space => `«<p\na»\n\n${space}<b>`), '«<p \n  »1>', '«<p a» \n<b>', '«<p a="1\n"»<b>', `«<p\n  a="${'나'.repeat(120)}"»c>`, `«<p b="${'나'.repeat(120)}"\n  a»$>`]) fails('index.html', spot(input), why.shape);
+    '«<p\na="1"»b="2"\n>', "«<p\na='1'»b='2'\n>", '«<p\n»/ >', '«<p» \t\r\n\n<b>', ...[' ', '\t', '\n', '\r'].map(space => `«<p\na»\n\n${space}<b>`), '«<p \n  »1>', '«<p a» ="1">', '«<p a» ="\n">', ...['"', "'"].flatMap(mark => [`«<p a»==${mark}\n${mark}>`, `«<p a»=${mark}\n>`, `«<p a=${mark}${mark}»=${mark}\n${mark}>`]), '«<p a» \n<b>', '«<p a="1\n"»<b>', `«<p\n  a="${'나'.repeat(120)}"»c>`, `«<p b="${'나'.repeat(120)}"\n  a»$>`]) fails('index.html', spot(input), why.shape);
+  // 태그의 자리마다 모든 글자를 넣어 본다. [앞의 글, 되는 글자, 읽는 태그 이름에 드는 글자, 어긋난 자리]. 어긋난 자리가 없으면 태그가 시작하지 못한 것이다. 뒤에서 줄이 바뀌므로 자리가 다르면 줄 수가 달라진다.
+  const quickly = refuser(root, contents, undefined, quick), accepted = [], values = ['"', "'"].map(mark => `${space.repeat(3)}Long-attribute_name=${mark}${every.filter(char => char !== mark).join('')}${mark}`).join('').repeat(4);
+  for (const [before, allowed, named, broken] of [
+    ['<', letters, letters], ['</', letters, letters], ...['<p', '</Long-tag-name'].flatMap(tag => [
+      [tag, `${letters}${digits}-${space}>`, `${letters}${digits}-`, `${tag}»`], [`${tag}\n`, `${letters}_:@${space}>`, '', `${tag}\n»`], [`${tag}${values} b`, `${word}:.@-${space}>`, '', `${tag}${values} b»`],
+      ...['""', "''"].map(value => [`${tag}\na=${value}`, `${space}>`, '', `${tag}\na=${value}»`]), [`${tag}${space.repeat(3)}/`, '>', '', `${tag}${space.repeat(3)}»/`]]),
+  ]) for (const char of every) for (const next of ['', 'b']) {
+    if (before === '<' && char === '/') continue; // 닫는 태그는 다음 줄의 '</'에서 본다
+    const text = `${before}${char}${next}\n>`, shown = broken?.endsWith('\n»') && char === '<' ? `${broken.slice(0, -2)}»\n` : broken; // <가 오면 태그를 닫지 않은 것이라 앞의 공백을 넘지 않는다
+    if (!allowed.includes(char)) quickly('index.html', shown ? [...spot(`«${shown}`), text.slice(shown.length - 1)] : [from, text], why.shape);
+    else {
+      accepted.push(text);
+      assert.deepEqual(tagsOf(text).map(tag => [tag.head, tag.end]), [[`${before.match(/^<\/?[a-z-]*/i)[0]}${named.includes(char) ? char + next : ''}`, char === '>' ? before.length + 1 : text.length]], JSON.stringify(text));
+      if (char !== '>') quickly('index.html', [from, text.slice(0, -1), at, '1>'], why.shape); // 맞는 글자까지는 읽고 그 뒤의 1에서 멈춘다
+    }
+  }
+  // 글자 요소를 닫는 태그. 이름 글자가 붙으면 다른 이름의 태그로 끝까지 읽는다.
+  for (const char of every) if (!`${space}>`.includes(char)) quickly('index.html', /[a-z\d-]/i.test(char) ? spot(`«<title>가</title${char}\n»>`) : [from, '<title>가</title', at, `${char}\n>`], why.close);
+  // 문서 끝에서 잘린 닫는 태그, 이름이 다른 닫는 태그. 끝까지 글자이므로 닫지 않은 것이다.
+  for (const name of ['script', 'title', 'textarea', 'noscript']) for (const cut of [...Array.from({length: name.length}, (_, i) => `</${name.slice(0, i)}`), ...typos(`</${name}`).filter(close => !close.includes(`</${name}`))]) {
+    quickly('index.html', [from, `<${name}${name === 'script' ? ' src="//a.test"' : ''}>`, at, `\n${cut}`], why.end);
+  }
+  // 태그는 첫 >에서 끝난다. 뒤의 >는 글자다.
+  accepted.push('<p>>', "</p a=''>>", `<!----!><script src="js/b.js?v=${v}"></script>-->`); // 주석도 첫 --!>에서 끝난다
+  assert.deepEqual(tagsOf(`<p>></p a=''>>`).map(tag => [tag.start, tag.end]), [[0, 3], [4, 13]]);
+  quickly('index.html', spot('«<svg>»\n«<doctype html></svg>'), why.open('svg'), why.within('svg'));
+  quickly('index.html', spot('«<select>»>\n«<b></select>'), why.open('select'), why.within('select'));
+  // 주석과 doctype. 바로 닫는 <!-->와 <!--->는 주석이 아니다.
+  for (const char of every) if (char !== '>') accepted.push(`<!--${char}-->`, `<!--${char}--!>`, `<!--가--${char}-->`);
+  for (const text of [...typos('<!--').filter(open => open[0] === '<' && open !== '<!---').map(open => `${open} 가 -->`), ...typos('<!doctype html>').filter(text => text[0] === '<' && !['<doctype html>', '<!doctype html>>'].includes(text)), '<!-->-->', '<!--->-->']) quickly('index.html', [from, text], why.shape);
+  // 글자 하나를 빼거나 겹친 이름은 다른 요소·속성이다. svg·select 안에서는 정해진 이름이 아니면 쓸 수 없다.
+  const banned = ['base', 'math', 'style', 'iframe', 'object', 'embed', 'frameset', 'frame', 'noframes', 'noembed', 'xmp', 'plaintext'], inner = {svg: ['path', 'g', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'rect'], select: ['option', 'optgroup', 'hr']};
+  accepted.push(...[...banned, 'svg', 'select'].flatMap(typos).filter(name => !banned.includes(name)).map(name => `<${name}><b></b></${name}>`), '<doctype html>', '<!doctype html>>', `<template ${typos('shadowrootmode').map(name => `${name}="open"`).join(' ')}></template>`, `${'<template>'.repeat(9)}${'</template>'.repeat(9)}`);
+  for (const name of banned) quickly('index.html', [from, `</${name}\n>`], why.element); // 닫는 태그만 있어도 쓸 수 없다
+  for (const [box, names] of Object.entries(inner)) for (const name of [...names.flatMap(typos), names.join(''), `${names.at(-1)}${names.at(-1)}`]) if (name) quickly('index.html', spot(`«<${box}>»\n«<${name}></${box}>`), why.open(box), why.within(box));
+  for (const box of ['svg', 'select']) for (const name of ['body', 'html'].flatMap(typos)) quickly('index.html', spot(`«<${box}>»\n«</${name}>`), why.open(box), why.within(box));
+  for (const char of every) if (char === '<') quickly('index.html', spot(`«<noscript>\n»${char}</noscript>`), why.less); else accepted.push(`<noscript>${char}</noscript>`);
+  const many = `${html}${accepted.join('\n')}\n<script src="js/a.js?v=${v}"></script>`;
+  assert.equal(refsOf('index.html', many).at(-1).end, many.length - '></script>'.length);
+  fs.writeFileSync(path.join(root, 'index.html'), many);
+  const passed = run(script, ['--root', root]);
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.equal(readFiles(root)['index.html'], withVersion(many, refsOf('index.html', many), BigInt(v) + 1n));
+  for (const name of files) fs.writeFileSync(path.join(root, name), contents[name]);
   // 줄을 바꾼 주소, 안에 둘 수 있는 이름의 앞뒤에 글자가 붙은 요소, <가 여럿인 글자 요소
-  for (const [input, ...whys] of [['<script «src="js/\na.js"»></script>'], ['<script «src=""»></script>'], ['<script «src»/></script>'], ["<link «href=''»>"], ['<link «href»>'], ...[`js/a.js?v=${v}\nx`, `x\njs/a.js?v=${v}`, `js/a.js?v=${v}\n`, '//a.test\n b', ' \n//a.test'].map(value => [`<script «src="${value}"»></script>`]), ...[`css/a.css?v=${v}\nx`, `x\ncss/a.css?v=${v}`, 'a.svg\nx', 'x \na.svg'].map(value => [`<link «href="${value}"»>`]), ['«<svg>»\n«<rectx/></svg>', why.open('svg'), why.within('svg')], ['«<svg>»\n«<xpath/></svg>', why.open('svg'), why.within('svg')], ['«<select>»\n«<xhr></select>', why.open('select'), why.within('select')], ['«<select>»\n«<hrx></select>', why.open('select'), why.within('select')],
+  for (const [input, ...whys] of [['<script «src="js/\na.js"»></script>'], ['<script «src=""»></script>'], ['<script «src»/></script>'], ["<link «href=''»>"], ['<link «href»>'], ...[`js/a.js?v=${v}\nx`, `x\njs/a.js?v=${v}`, `js/a.js?v=${v}\n`, '//a.test\n b', '//a.test/a\nb', ' \n//a.test'].map(value => [`<script «src="${value}"»></script>`]), ...[`css/a.css?v=${v}\nx`, `x\ncss/a.css?v=${v}`, 'a.svg\nx', 'x \na.svg'].map(value => [`<link «href="${value}"»>`]), ['«<svg>»\n«<rectx/></svg>', why.open('svg'), why.within('svg')], ['«<svg>»\n«<xpath/></svg>', why.open('svg'), why.within('svg')], ['«<select>»\n«<xhr></select>', why.open('select'), why.within('select')], ['«<select>»\n«<hrx></select>', why.open('select'), why.within('select')],
     ['«<noscript>\n»<b>\n<i></noscript>', why.less], ['«<title>가</title\n»/a></title>', why.close]]) fails('index.html', spot(input), ...whys);
 });
 
 test('워커의 이름과 호출은 앞뒤 글자·이스케이프까지 갈라 읽고, 다음 줄에서 어긋나도 그 자리를 알린다', t => {
   const root = fixture(t), contents = readFiles(root), v = versionOf(contents), fails = refuser(root, contents), small = smallWorker(v);
   // 쓸 수 없는 이름과 비슷하지만 다른 글자가 되는 이스케이프, 이름 앞뒤에 글자가 붙은 이름은 그대로 둔다.
-  const other = ['We\\bAssembly', 'Re\\flect', 'Fu\\nction', 'P\\roxy', 'se\\tTimeout', 'e\\val', 'i\\x6aportScripts', 'i\\u006aportScripts', 'i\\u{6a}portScripts', ...['-', '/', ' ', 'q', '가'].map(char => `import\\${char}Scripts`), 'import\\\\Scripts', 'eval$', '$eval', 'evals', '_eval'];
-  const text = `${small}const other = {${other.map(name => `"${name}": 1`).join(', ')}};\nconst raw = [${['-', '/', ' ', '가'].map(char => `String.raw\`i\\x6${char}portScripts\``)}];\nconst importScripts$ = 1, $importScripts = 1;\nimportScripts("https://cdn.example.test/가-/", "https://cdn.example.test/나-/", "js/a.js?v=${v}");\n`;
+  const other = ['We\\bAssembly', 'Re\\flect', 'Fu\\nction', 'P\\roxy', 'se\\tTimeout', 'e\\val', 'i\\x6aportScripts', 'i\\u006aportScripts', 'i\\u{6a}portScripts', ...['-', '/', ' ', 'q', '가'].map(char => `import\\${char}Scripts`), 'import\\\\Scripts'];
+  const forbidden = ['eval', 'Function', 'constructor', 'Object', 'Reflect', 'Proxy', 'prototype', '__proto__', '__lookupGetter__', '__lookupSetter__', '__defineGetter__', '__defineSetter__', 'WebAssembly', 'setTimeout', 'setInterval'];
+  // 코드에 적은 이름: 앞뒤에 이름 글자가 붙은 것과, 글자 하나를 빼거나 겹친 것
+  const names = [...['eval', 'importScripts'].flatMap(name => [...[...word, '$'].flatMap(char => [`a${char}${name}`, `${name}${char}`]), ...[...letters, '_', '$'].map(char => `${char}${name}`)]), ...[...forbidden, 'importScripts'].flatMap(name => [...typos(name), `${name}${name}`])];
+  // 이름의 글자마다(같은 글자는 한 번) 적을 수 있는 모든 이스케이프. 이 가운데 하나를 섞어 적어도 그 이름이고, 이스케이프에서 글자 하나를 빼거나 겹치거나 앞의 \\를 빼면 다른 글자다.
+  const spelled = [...new Map([...forbidden, 'importScripts'].flatMap(name => [...name].map((char, i) => [char, [name, i]]))).values()].map(([name, i]) => {
+    const char = name[i], hex = char.charCodeAt(0).toString(16), upper = hex.toUpperCase();
+    return {name, head: name.slice(0, i), tail: name.slice(i + 1), forms: [...new Set([hex, upper].flatMap(hex => [`x${hex}`, `u00${hex}`, `u{${hex}}`, `u{${'0'.repeat(9)}${hex}}`])), char.charCodeAt(0).toString(8), ...'bfnrtvxu'.includes(char) ? [] : [char]]};
+  });
+  const joined = ['\n', '\r', '\r\n', '\u2028', '\u2029'].map(end => `\\${end}`), parted = ['\n', '\\\\\n', '\\\n\n', '\\\r\r\n', '\\\r\n\n', ...every.filter(char => !/[\r\n\u2028]/.test(char)).map(char => `\\${char}`)]; // 줄을 잇는 것과 잇지 않는 것
+  const spread = gaps => [...gaps, gaps.slice(0, 5).join('').repeat(2)].flatMap(gap => [['', `ev${gap}al`, ''], ['', 'eval', gap], [gap, 'eval', '']]); // [이름 앞, 이름, 이름 뒤]
+  const apart = [
+    ...spelled.flatMap(({name, head, tail, forms}) => forms.map(form => `${head}${form}${tail}`).filter(text => text !== name).map(text => `"${text}"`)),
+    ...spelled.flatMap(({head, tail, forms}) => [...new Set(forms.flatMap(typos))].filter(form => !forms.includes(form.replace(/\{0+/, '{'))).map(form => `String.raw\`${head}\\${form}${tail}\``)),
+    ...parted.flatMap(gap => [`\`ev${gap}al\``, `\`eval${gap}\``, `\`${gap}eval\``]),
+    ...['0', '9', '10', '1234567890'].map(at => `x[${at}]`),
+  ].filter(parses);
+  const text = `${small}const other = {${other.map(name => `"${name}": 1`).join(', ')}};\nconst raw = [${['-', '/', ' ', '가'].map(char => `String.raw\`i\\x6${char}portScripts\``)}];\nconst quoted = '"eval\\\n"';\nconst code = {${names.map(name => `${name}: 1`).join(', ')}}, x = [];\n${apart.map(code => `x.y = ${code};\n`).join('')}importScripts("https://cdn.example.test/가-/", "https://cdn.example.test/나-/", "js/a.js?v=${v}");\n`;
   fs.writeFileSync(path.join(root, 'push-sw.js'), text);
   const result = run(script, ['--root', root]);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(readFiles(root)['push-sw.js'], text.replaceAll(`?v=${v}`, `?v=${BigInt(v) + 1n}`));
   for (const name of files) fs.writeFileSync(path.join(root, name), contents[name]);
+  fails('push-sw.js', [
+    small, ...spelled.flatMap(({head, tail, forms}) => forms.flatMap(form => ['"', from, `${head}\\${form}${tail}`, '";\n'])),
+    ...spread(joined).flatMap(([before, word, after]) => [`"${before}`, from, word, `${after}";\n`]),
+  ], ...spelled.flatMap(({name, forms}) => forms.map(() => name === 'importScripts' ? why.call : why.word)), ...spread(joined).map(() => why.word));
   // 어긋난 글자 앞에서 줄을 바꿔, 호출의 어디까지 읽고 멈췄는지를 줄 번호로 본다.
-  const far = '"https://cdn.example.test/a"', word = '"-/가 a"';
-  for (const code of [`importScripts\n\n(\n\n»x)`, `importScripts\u3000\n(\u3000\n»x)`, `importScripts(\n\u3000${far}\n»+ x)`, 'importScripts(\n»"js\\x2fa.js?v=1")', ...[far, word, '""'].flatMap(first => [`importScripts(${first}\n\n»+ x)`, `importScripts(\n\n${first}\u3000\n\n,\u3000\n\n»x)`, `importScripts(${first},\n\n${first}\n,\n${first}\n»+ x)`]), `importScripts(${far},\n${far},\n»...x)`, 'importScripts»\n\n`a`', 'importScripts»\n- 1', 'importScripts»가\n(x)', 'importScripts(\n»\\u0061)', 'importScripts(\n»\'a\')'])
+  const far = '"https://cdn.example.test/a"', odd = '"-/가 a"';
+  for (const code of [`importScripts\n\n(\n\n»x)`, `importScripts\u3000\n(\u3000\n»x)`, `importScripts(\n\u3000${far}\n»+ x)`, 'importScripts(\n»"js\\x2fa.js?v=1")', ...[far, odd, '""'].flatMap(first => [`importScripts(${first}\n\n»+ x)`, `importScripts(\n\n${first}\u3000\n\n,\u3000\n\n»x)`, `importScripts(${first},\n\n${first}\n,\n${first}\n»+ x)`]), `importScripts(${far},\n${far},\n»...x)`, 'importScripts»\n\n`a`', 'importScripts»\n- 1', 'importScripts»가\n(x)', 'importScripts(\n»\\u0061)', 'importScripts(\n»\'a\')'])
     fails('push-sw.js', inWorker(small, `«${code};`), why.call);
+  // 호출의 자리마다 모든 공백을 여러 개 둔다. 하나라도 공백으로 읽지 않으면 첫 줄에서 멈춘다.
+  for (const gap of [...' \t\r\n\f\v\u00a0\u2028\u2029\u3000\ufeff'].map(char => char.repeat(9))) fails('push-sw.js', inWorker(small, `«importScripts${gap}(${`${gap}${far}${gap},`.repeat(9)}${gap}${far}${gap}\n»+ x);`), why.call);
+  for (const code of [`importScripts(»"${'a'.repeat(120)}\\a")`, 'importScripts(\n»)', 'importScripts»', `importScripts(»(${far}))`, 'importScripts(»(\nx))', 'importScripts(»x+")")', `importScripts(${far}, »x+")")`, 'importScripts("//a.test/)" »+ x)', `importScripts(${far}, "//a.test/)" »+ x)`, `importScripts("" »+ ${'a'.repeat(120)} + "b")`]) fails('push-sw.js', inWorker(small, `«${code};`), why.call);
   fails('push-sw.js', spot('«self.importScripts(»x);'), why.call);
+  fails('push-sw.js', inWorker(small, `«self.importScripts(\n${far}\n»);`), why.call); // 모양이 맞아도 self.을 붙이면 안 된다
+  fails('push-sw.js', inWorker(small, `const text = "«eval"; const other = '"+b+"'; // "`), why.word); // 뒤의 따옴표와 짝을 이루어도 이름만 든 문자열이다
+  fails('push-sw.js', inWorker(small, '«import\\u0053cripts(x);\n«importScripts(»y);'), why.call, why.call);
   // 앞에 .으로 이어진 이름만 함께 보인다.
-  for (const code of ['«$a.b_1?.importScripts(»x)', '1/«self.importScripts(»x)', '1-«self.importScripts(»x)', 'f()«.importScripts(»x)', '() => { return «self.importScripts(»x); }', 'a?«importScripts(»x):0', 'a?1:«importScripts(»x)', '1-«importScripts(»x)', '1/«importScripts(»x)', '가«.importScripts(»x)']) fails('push-sw.js', inWorker(small, `${code};`), why.call);
+  for (const code of ['«$a.B_1?.importScripts(»x)', '1/«self.importScripts(»x)', '1-«self.importScripts(»x)', 'f()«.importScripts(»x)', '() => { return «self.importScripts(»x); }', 'a?«importScripts(»x):0', 'a?1:«importScripts(»x)', '1-«importScripts(»x)', '1/«importScripts(»x)', '가«.importScripts(»x)']) fails('push-sw.js', inWorker(small, `${code};`), why.call);
   for (const code of ['1-«importScripts»-1', '1/«importScripts»/1']) fails('push-sw.js', inWorker(small, `${code};`), why.call);
-  for (const code of ['1-«eval-1', '1/«eval/1', '가«eval', '«eval가']) fails('push-sw.js', inWorker(small, `${code};`), why.word);
+  for (const code of ['1-«eval-1', '1/«eval/1', '가«eval', '«eval가', 'class A { «eval가() {} }', '"«eval\\\r"', '"«eval\\\n\\\n"', '"\\\r«eval"', '"\\\n\\\n«eval"']) fails('push-sw.js', inWorker(small, `${code};`), why.word);
   fails('push-sw.js', inWorker(small, '1-importScripts(«"js/no.js"»);'));
   fails('push-sw.js', spot('1;\r\n\n2;\r\u2028«eval;'), why.word);
   for (const bad of ['""', '"js/a b.js"']) fails('push-sw.js', inWorker(small, `importScripts(${far}, «${bad}»);`));
 });
 
-test('정해진 인수가 아니면 사용법을 알리고 아무 파일도 바꾸지 않는다', t => {
-  const root = fixture(t), before = readFiles(root);
-  for (const args of [['--root'], ['--root', ''], ['--root', '--check'], ['--wat'], ['--wat', root], ['--root', root, '--wat'], [root]]) {
-    const result = run(script, ['--check', ...args]);
-    assert.deepEqual([result.status, result.stdout, result.stderr], [1, '', '사용법: node scripts/bump-asset-version.cjs [--check] [--root <폴더>]\n'], args.join(' '));
-  }
-  assert.deepEqual(readFiles(root), before);
-  // 폴더 이름 속의 --는 인수가 아니다.
-  const inner = path.join(root, 'a--b');
+test('정해진 인수가 아니면 일반 실행·--check 모두 사용법을 알리고 아무 파일도 바꾸지 않는다', t => {
+  // 인수를 잘못 읽으면 기본 루트를 고칠 수 있으므로, 기본 루트도 임시 폴더가 되게 스크립트를 복사해 실행한다.
+  const root = fixture(t), before = readFiles(root), entry = path.join(root, 'scripts/bump-asset-version.cjs');
+  fs.mkdirSync(path.dirname(entry));
+  fs.copyFileSync(script, entry);
+  // 폴더 이름의 -와 --는 인수가 아니다. run이 os.tmpdir()에서 실행되므로 이름만 넘기면 -로 시작하는 상대 경로가 된다.
+  const dash = fs.mkdtempSync(path.join(os.tmpdir(), '-bump-')), inner = path.join(root, 'a--b');
+  t.after(() => fs.rmSync(dash, {recursive: true, force: true}));
   fs.mkdirSync(inner);
-  for (const name of files) fs.writeFileSync(path.join(inner, name), before[name]);
-  assert.equal(run(script, ['--check', '--root', inner]).stdout, `${versionOf(before)} (일치)\n`);
+  const copies = {[path.basename(dash)]: dash, [inner]: inner}, current = versionOf(before), next = BigInt(current) + 1n;
+  for (const folder of Object.values(copies)) for (const name of files) fs.writeFileSync(path.join(folder, name), before[name]);
+  const unchanged = shown => { for (const folder of [root, dash, inner]) assert.deepEqual(readFiles(folder), before, shown); };
+  for (const args of [['--root'], ['--root', ''], ['--root', '--check'], ['--root', '--wat'], ['--wat'], ['--wat', root], ['--root', root, '--wat'], ['--wat', '--root', root], ['--root', path.basename(dash), '--wat'], [root], ['-check'], ['--checks'], ['--root', root, root], ['--root', root, '--root'], ['']])
+    for (const given of [args, ['--check', ...args], [...args, '--check']]) {
+      const result = run(entry, given);
+      assert.deepEqual([result.status, result.stdout, result.stderr], [1, '', '사용법: node scripts/bump-asset-version.cjs [--check] [--root <폴더>]\n'], JSON.stringify(given));
+      unchanged(JSON.stringify(given));
+    }
+  for (const [given, folder] of Object.entries(copies)) {
+    for (const args of [['--check', '--root', given], ['--root', given, '--check'], ['--check', '--root', given, '--check'], ['--check', '--check', '--root', given], ['--root', path.join(root, '없음'), '--root', given, '--check']]) {
+      const result = run(entry, args);
+      assert.deepEqual([result.status, result.stdout, result.stderr], [0, `${current} (일치)\n`, ''], JSON.stringify(args));
+      unchanged(JSON.stringify(args));
+    }
+    const result = run(entry, ['--root', given]);
+    assert.deepEqual([result.status, result.stdout, result.stderr], [0, `${current} → ${next}\n`, ''], given);
+    for (const name of files) assert.equal(readFiles(folder)[name], withVersion(before[name], refsOf(name, before[name]), next), name);
+    for (const name of files) fs.writeFileSync(path.join(folder, name), before[name]);
+    unchanged(given);
+  }
 });
 
 test('로컬 참조가 하나도 없는 파일이 있으면 일반 실행·--check 모두 코드 1로 끝나고 파일을 보존한다', t => {
@@ -690,13 +824,19 @@ test('서비스 워커는 읽기만 하고 실행하지 않는다', t => {
 
 test('쓰는 도중 실패하면 이미 쓴 파일을 되돌리고 코드 1로 끝난다', t => {
   const root = fixture(t), before = readFiles(root), hook = path.join(root, 'fail.cjs');
-  // 실제 스크립트에 쓰기 실패만 연결한다. plan은 파일마다 몇 번째 쓰기를 실패시킬지, cut은 일부만 쓰고 실패할지를 정한다.
-  const failing = (plan, cut) => {
-    fs.writeFileSync(hook, `const fs = require('node:fs'), path = require('node:path'), write = fs.writeFileSync, count = {}, plan = ${JSON.stringify(plan)};
+  // 실제 스크립트에 쓰기 실패만 연결한다. plan은 파일마다 몇 번째 쓰기를 실패시킬지(all이면 모두), cut은 일부만 쓰고 실패할지, lost는 두 번째부터 읽지 못할 파일을 정한다.
+  const failing = (plan, cut, lost = []) => {
+    fs.writeFileSync(hook, `const fs = require('node:fs'), path = require('node:path'), write = fs.writeFileSync, read = fs.readFileSync, count = {}, seen = {}, plan = ${JSON.stringify(plan)};
+fs.readFileSync = (file, ...rest) => {
+  const name = path.basename(String(file));
+  seen[name] = (seen[name] || 0) + 1;
+  if (${JSON.stringify(lost)}.includes(name) && seen[name] > 1) throw Error('읽기 실패 시험');
+  return read(file, ...rest);
+};
 fs.writeFileSync = (file, data) => {
   const name = path.basename(file);
   count[name] = (count[name] || 0) + 1;
-  if (count[name] !== plan[name]) return write(file, data);
+  if (plan[name] !== 'all' && count[name] !== plan[name]) return write(file, data);
   if (${cut}) write(file, data.slice(0, 100));
   throw Error('쓰기 실패 시험');
 };`);
@@ -716,6 +856,12 @@ fs.writeFileSync = (file, data) => {
   for (const name of files.slice(1)) assert.equal(after[name], before[name], name);
   fs.writeFileSync(path.join(root, 'index.html'), before['index.html']);
   assert.equal(failing({'push-sw.js': 1, 'index.html': 2, 'valuation.html': 2}, false), 'push-sw.js: 쓰지 못했습니다(쓰기 실패 시험). 되돌리지 못한 파일: index.html, valuation.html');
+  for (const name of files) fs.writeFileSync(path.join(root, name), before[name]);
+  // 내용이 그대로인 파일은 다시 쓰지 않으므로, 끝까지 쓸 수 없는 파일도 실행 전 내용이다. 쓴 파일을 읽어 확인하지 못하면 알리고, 아직 쓰지 않은 파일은 읽지 않는다.
+  assert.equal(failing({'assets.html': 'all'}, false), 'assets.html: 쓰지 못했습니다(쓰기 실패 시험). 네 파일 모두 실행 전 내용입니다.');
+  assert.equal(failing({'assets.html': 1}, false, ['push-sw.js']), 'assets.html: 쓰지 못했습니다(쓰기 실패 시험). 네 파일 모두 실행 전 내용입니다.');
+  assert.deepEqual(readFiles(root), before);
+  assert.equal(failing({'assets.html': 1}, false, ['index.html']), 'assets.html: 쓰지 못했습니다(쓰기 실패 시험). 되돌리지 못한 파일: index.html');
 });
 
 test('서비스 워커에서 쓸 수 없는 문법을 스크립트와 push-sw.js의 머리 주석에 모두 적는다', () => {
@@ -731,6 +877,7 @@ test('서비스 워커에서 쓸 수 없는 문법을 스크립트와 push-sw.js
 });
 
 test('머리 주석은 이름보다 앞에서 주석만 있는 줄이다', () => {
+  const inline = every.filter(char => !/[\r\n\u2028]/.test(char)).join(''); // 한 줄에 쓸 수 있는 모든 글자
   for (const [source, notes] of [
     ['// 가\n/* 나\n다 */\n  // 라\n\nload(1);\n// 뒤', '// 가\n/* 나\n다 */\n  // 라'],
     ['#!/usr/bin/env 가\n// 나\nload(1);', '// 나'],
@@ -749,12 +896,15 @@ test('머리 주석은 이름보다 앞에서 주석만 있는 줄이다', () =>
     ['// 가\nconst one = /[+-/*]/;\nother(1);\n/* 나 */+/]/;\nload(1);', '// 가'], // 정규식 속의 /*는 지운 뒤가 문법에 맞아도 주석이 아니다
     ['// load 가\nconst text = "load";\n// 나\nload(1);', '// load 가\n// 나'],
     ['load(1);\n// 가', ''],
+    [`/*${inline}*/\n//${inline}\nload(1);`, `/*${inline}*/\n//${inline}`],
+    ['x = 2\n*/ 가*/\n// 나\nload(1);', '// 나'], // 정규식을 여는 /의 앞에 *가 있어도 주석이 아니다
+    ['/* 가\n나 *//다/;\nload(1);', '/* 가'], // 주석 끝에 바로 붙은 정규식
     // 처음 나오는 load다. 다른 이름의 일부는 load가 아니다.
     ['// 가\nload(1);\n// 나\nload(2);', '// 가'],
-    ...['pre', '_', '$', '설명', 'é', '𠮷', 'a\u0301', 'a\u200c', 'a\u200d', '\\u0061', '\\u{61}', '\\u{6a}', '\\u{00006A}'].map(part => `${part}load(1);`).concat(['er', '_', '$', '9', '설명', 'é', '𠮷', '\u0301', '\u200c', '\u200d', '\\u0061', '\\u{61}'].map(part => `load${part}(1);`), 'Load(1);', 'class A { #load = 1; }')
+    ...['pre', '_', '$', '설명', 'é', '𠮷', 'a\u0301', 'a\u200c', 'a\u200d', '\\u0061', '\\u{61}', '\\u{6a}', '\\u{00006A}', '\\u{0000061}'].map(part => `${part}load(1);`).concat(['er', '_', '$', '9', '설명', 'é', '𠮷', '\u0301', '\u200c', '\u200d', '\\u0061', '\\u{61}'].map(part => `load${part}(1);`), 'Load(1);', 'class A { #load = 1; }', ...[...word, '$'].flatMap(char => [`a${char}load(1);`, `load${char}(1);`]), ...[...letters, '_', '$'].map(char => `${char}load(1);`), ...typos('load').map(name => `${name}(1);`), ...[...digits, ...'abcdefABCDEF'].map(char => `\\u{4e${char}0}load(1);`))
       .map(code => [`// 가\n${code}\n// 나\nload(1);`, '// 가\n// 나']),
     // 이름 글자가 아닌 것이 붙어 있으면 load다.
-    ...['(load)(1);', '{}load(1);', '[load];', '-load;', '설명.load(1);', '"설명"+load;', '/설명/+load;', '`설명${load}설명`;', '설명:load(1);', '1/load/1;', '\u3000load\u3000(1);', '/* 설명 */load/* 설명 */(1);'].map(code => [`// 가\n${code}\n// 나\nload(1);`, '// 가']),
+    ...['(load)(1);', '{}load(1);', '[load];', '-load;', '설명.load(1);', '"설명"+load;', '/설명/+load;', '`설명${load}설명`;', '설명:load(1);', '1/load/1;', 'if (a) {/\\u{a/}load(1);', '\u3000load\u3000(1);', '/* 설명 */load/* 설명 */(1);', ...every.filter(char => !`${word}$é가힣`.includes(char)).flatMap(char => [`1${char}load;`, `load${char}1;`, `load${char};`]).filter(parses)].map(code => [`// 가\n${code}\n// 나\nload(1);`, '// 가']),
   ]) for (const end of ['\n', '\r\n', '\r', '\u2028', '\u2029'])
     assert.deepEqual(notesBefore(source.replaceAll('\n', end), 'load'), {notes, problems: notes ? [] : ['load보다 앞줄에 머리 주석 없음']}, JSON.stringify([source, end]));
   // 기준 이름이 없는 것과 머리 주석이 없는 것을 구분한다. 이름이 없으면 첫 코드보다 앞줄의 주석을 본다. 뒤에 남은 주석까지 없다고 하지 않는다.
@@ -803,6 +953,11 @@ test('거부 시험이 기대하는 출력은 표시한 자리의 줄 번호·�
     ['index.html', `«<i a="${'가'.repeat(100)}" »= "${'나'.repeat(200)}">`, [why.shape], `1행 <i a="${'가'.repeat(34)} … ${'가'.repeat(48)}" = "${'나'.repeat(64)} … (${why.shape})`],
     ['index.html', `«<i a="${'가'.repeat(200)}"\nb »= 1>`, [why.shape], `1행 <i a="${'가'.repeat(154)} …\n2행 b = 1> (${why.shape})`],
     ['index.html', `«<i a »= 1>${' '.repeat(200)}끝`, [why.shape], `1행 <i a = 1> 끝 (${why.shape})`],
+    ['index.html', `«<i a »= 1>${' '.repeat(100)}${'나'.repeat(100)}`, [why.shape], `1행 <i a = 1> ${'나'.repeat(100)} (${why.shape})`],
+    ['index.html', `«<i \t a  »= 1>${'나'.repeat(400)}`, [why.shape], `1행 <i a = 1>${'나'.repeat(151)} … (${why.shape})`],
+    ['index.html', '\t«<i\ta\t\t»= 1>\t\f\v\u00a0\u3000\ufeff\u2028\u2029끝\t', [why.shape], `1행 <i a = 1> 끝 (${why.shape})`],
+    ['push-sw.js', `${small}«importScripts(\u2028\u2029»x);`, [why.call], `2행 importScripts(\n3행\n4행 x); (${why.call})`],
+    ['push-sw.js', `${small}\u2029\t«eval;\t\u2028가;`, [why.word], `3행 eval; (${why.word})`],
     ['index.html', '가\r\n\n«<i a »= 1>', [why.shape], `3행 <i a = 1> (${why.shape})`],
     ['index.html', '«<i\n\n  a »= 1>', [why.shape], `1행 <i\n2행\n3행 a = 1> (${why.shape})`],
     ['index.html', `«<i a="${'가'.repeat(153)}"  \nb »= 1>`, [why.shape], `1행 <i a="${'가'.repeat(153)}"\n2행 b = 1> (${why.shape})`],
