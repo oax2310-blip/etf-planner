@@ -5,7 +5,7 @@
   "currency": "USD",
   "sourceName": "Nasdaq, Inc. · FRED · Yahoo Finance",
   "sourceUrl": "https://fred.stlouisfed.org/series/NASDAQXNDX",
-  "fetchedAt": "2026-12-25T02:46:55.921Z",
+  "fetchedAt": "2026-12-25T19:16:56.643Z",
   "verified": [
     {
       "period": "2021",
@@ -426,10 +426,5 @@
     "date": "2026-12-24",
     "close": 34277.27
   },
-  "unconfirmed": [
-    {
-      "date": "2026-12-24",
-      "close": 34277.27
-    }
-  ]
+  "unconfirmed": []
 }
