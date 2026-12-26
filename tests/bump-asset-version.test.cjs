@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 const {builtinModules} = require('node:module');
-const {inspect} = require('node:util');
+const {inspect, types: {isNativeError}} = require('node:util');
 const {spawnSync} = require('node:child_process');
 
 const repo = path.resolve(__dirname, '..');
@@ -71,9 +71,36 @@ function functionDeclaration(source, name, message = `${name} 함수 선언이 �
   assert.equal(found.length, 1, message);
   return found[0];
 }
+// 속성 이름을 진단에 적을 글로 바꾼다. 영문자·숫자·_·$로만 된 이름은 그대로 두고, 나머지는 따옴표와 이스케이프로 길이와 관계없이 한 줄에 빠짐없이 적는다. 심볼은 설명을 같은 규칙으로 적는다.
+const quoted = value => inspect(value, {breakLength: Infinity, maxStringLength: Infinity}).replace(/(?! )[\p{C}\p{Z}]/gu, char => `\\u{${char.codePointAt().toString(16)}}`);
+const nameOf = key => {
+  if (typeof key === 'symbol') return `Symbol(${key.description === undefined ? '' : nameOf(key.description)})`;
+  return /^[\w$]+$/.test(key) ? key : quoted(key);
+};
+// 평가하다 던져진 것을 글로 적는다. 오류는 stack을, 안쪽 오류(cause·errors)는 이어서 적는다. 같은 오류는 한 번만 적으므로 cause가 돌고 돌아도 끝난다.
+// inspect는 만나는 객체마다 Symbol.toStringTag를 읽어, 오류가 전역을 가리키면 전역의 접근자를 부른다. 그래서 오류가 아닌 객체는 열어 보지 않는다.
+// Node는 stack을 처음 읽을 때 name과 message로 글을 만든다. 둘 중 하나가 객체면 그 객체를 열게 되므로 읽지 않는다. 오류가 이 셋을 접근자로 바꿔 두었으면 그 접근자는 불릴 수 있다.
+function tell(thrown) {
+  const all = new Set([thrown]), lines = [];
+  for (const one of all) {
+    let text;
+    try {
+      if (Object(one) !== one) text = typeof one === 'symbol' ? nameOf(one) : quoted(one);
+      else if (!isNativeError(one)) text = '객체(cause에 있다)';
+      else {
+        const [cause, errors, ...parts] = ['cause', 'errors', 'name', 'message'].map(key => getOwnPropertyDescriptor(one, key));
+        if (cause && 'value' in cause) all.add(cause.value);
+        if (Array.isArray(errors?.value)) errors.value.forEach(error => all.add(error));
+        if (parts.every(part => Object(part?.value) !== part?.value)) text = one.stack;
+      }
+    } catch {}
+    lines.push(typeof text === 'string' ? text : '글로 적지 못했다(cause에 있다)');
+  }
+  return lines.join('\n안쪽 오류: ');
+}
 // work를 하는 동안 target이 직접 가진 속성이 바뀌면 되돌리고, 바뀐 이름을 알리며 멈춘다. work도 실패했으면 그 오류를 함께 알린다(cause는 그 오류 그대로다). 바뀐 것이 없으면 work의 결과나 오류를 그대로 넘긴다.
 // 이름의 추가·삭제뿐 아니라 값이 바로 그 값인지와 읽기 전용·접근자 같은 설정까지 속성 기술자로 비교하므로 접근자를 부르지 않는다. 속성에 든 객체의 내용과 접근자가 따로 보관하는 값은 보지 않는다.
-// 다시 바꿀 수 없게 잠근 속성은 언어 규칙상 다 되돌리지 못하므로 그 이름을 따로 알린다. 잠겼어도 아직 쓸 수 있으면 값은 되돌린다. 이름은 비어 있거나 쉼표·줄바꿈이 들어 있어도 구분되게 적는다.
+// 다시 바꿀 수 없게 잠근 속성은 언어 규칙상 다 되돌리지 못하므로 그 이름을 따로 알린다. 잠겼어도 아직 쓸 수 있으면 값은 되돌린다.
 // target이 전역이어도 되돌릴 수 있게, 쓰는 함수는 미리 꺼내 둔다.
 const {ownKeys, getOwnPropertyDescriptor, defineProperty, deleteProperty} = Reflect, {is} = Object;
 function keepOwn(target, work) {
@@ -102,14 +129,19 @@ function keepOwn(target, work) {
     return result;
   }
   if (failed) {
-    // 오류를 글로 적을 때 그 오류에 든 코드(접근자 등)가 돌 수 있다. 사용자 정의 출력 함수는 부르지 않고, 적지 못해도 나머지는 알리며, 그사이 바뀐 것은 다시 되돌린다.
-    try { told = inspect(failed.error, {customInspect: false}); } catch { told = '글로 적지 못했다(cause에 있다)'; }
-    told = `\n평가 오류: ${told}`;
+    // 적는 동안 그 오류에 든 접근자가 돌 수 있으므로, 그사이 바뀐 것은 다시 되돌린다.
+    told = `\n평가 오류: ${tell(failed.error)}`;
     restore();
   }
-  const stuck = altered(), names = keys => keys.map(key => typeof key === 'string' && /^[\w$]+$/.test(key) ? key : inspect(key)).join(', ');
+  const stuck = altered(), names = keys => keys.map(nameOf).join(', ');
   const problem = new assert.AssertionError({message: `판정 함수 로딩은 전역 속성을 바꾸지 않는다: ${names(changed)}${stuck.length ? ` (되돌리지 못함: ${names(stuck)})` : ''}${told}`});
-  if (failed) problem.cause = failed.error;
+  if (failed) {
+    problem.cause = failed.error;
+    // 시험 실행기가 이 진단을 출력하며 cause를 열어 보면 그 오류의 접근자가 진단을 가리거나 되돌린 것을 또 바꾼다. 그래서 진단은 자기 stack 글로만 적게 한다.
+    // 파일마다 프로세스를 나눠 실행할 때 Node는 [object Error]로 보이는 오류의 속성을 cause까지 읽어 부모로 넘긴다. 다른 이름으로 보이게 해 위의 글만 넘기게 한다.
+    defineProperty(problem, inspect.custom, {value: () => problem.stack});
+    defineProperty(problem, Symbol.toStringTag, {value: 'AssertionError'});
+  }
   throw problem;
 }
 // 검사기의 실제 판정 함수와 쓸 수 없는 이름 목록(forbidden)만 읽는다. CLI의 main 선언부터 뒤는 평가하지 않으므로 인수 검증의 성공에 기대지 않는다.
@@ -638,16 +670,16 @@ test('판정 함수 로딩 중에 전역 속성이 바뀌면 원래대로 되돌
     '접근자로 바꿔 잠금': [{get: touch, configurable: false}],
     '잠그기만': [{configurable: false}, old],
   };
-  // 잠글 이름, 알릴 때의 모양, 바뀐 이름 모두. 이름이 비었거나 구분 글자·심볼이어도 알아볼 수 있어야 한다.
+  // 잠글 이름과 알릴 때의 모양. 이름에 무엇이 들었든, 얼마나 길든 한 줄에서 빠짐없이 구분되어야 한다.
   const keys = [
-    ['kept', 'kept', 'kept, value, gone, extra'],
-    ['added', 'added', 'value, gone, added, extra'],
-    ['', "''", "value, gone, '', extra"],
-    ['a, b\n', "'a, b\\n'", "value, gone, 'a, b\\n', extra"],
-    [Symbol('심볼'), 'Symbol(심볼)', 'value, gone, extra, Symbol(심볼)'],
+    ['kept', 'kept'], ['added', 'added'], ['', "''"], ['a, b', "'a, b'"], ['a\nb', "'a\\nb'"], ['a, b\n', "'a, b\\n'"],
+    [`${'a'.repeat(82)}\nb`, `'${'a'.repeat(82)}\\nb'`], [`${'!'.repeat(10000)}X`, `'${'!'.repeat(10000)}X'`], ['a\u2028b\u200b', "'a\\u{2028}b\\u{200b}'"], ['Symbol(a)', "'Symbol(a)'"],
+    [Symbol('a'), 'Symbol(a)'], [Symbol('심볼'), "Symbol('심볼')"], [Symbol('a), Symbol(b'), "Symbol('a), Symbol(b')"], [Symbol('a\nb'), "Symbol('a\\nb')"], [Symbol(''), "Symbol('')"], [Symbol(), 'Symbol()'],
   ];
-  for (const [lock, [descriptor, left]] of Object.entries(locks)) for (const [key, shown, names] of keys) for (const failed of [false, true]) {
-    const label = `${lock} · ${shown} · ${failed}`, box = {kept: old, value: old, gone: old};
+  for (const [lock, [descriptor, left]] of Object.entries(locks)) for (const [key, shown] of keys) for (const failed of [false, true]) {
+    const label = `${lock} · ${shown.slice(0, 40)} · ${failed}`, box = {kept: old, value: old, gone: old};
+    // 있던 이름, 더한 이름, 심볼 차례로 알린다.
+    const names = key === 'kept' ? 'kept, value, gone, extra' : typeof key === 'symbol' ? `value, gone, extra, ${shown}` : `value, gone, ${shown}, extra`;
     assert.throws(() => keepOwn(box, () => {
       Object.defineProperty(box, key, descriptor);
       box.value = {};
@@ -664,33 +696,54 @@ test('판정 함수 로딩 중에 전역 속성이 바뀌면 원래대로 되돌
     for (const name of ['value', 'gone']) assert.equal(box[name], old, label);
     if (key === 'kept') assert.equal(Object.getOwnPropertyDescriptor(box, key).value, left, label);
   }
-  // 평가 오류를 글로 적는 동안 그 오류에 든 코드가 되돌린 것을 또 바꾸거나 실패해도, 알릴 이름과 원래 오류는 남고 전역도 그대로다.
-  let box;
-  const damage = () => { box.value = {}; box.extra = 1; throw Error('표시 실패'); };
+  // 여러 이름이 섞여도 하나하나 구분된다.
+  const mixed = {};
+  assert.throws(() => keepOwn(mixed, () => {
+    for (const [key] of keys.slice(3, 5).concat(keys.slice(9))) Object.defineProperty(mixed, key, {value: 1});
+    mixed.a = 1;
+    mixed.b = 1;
+  }), error => {
+    const locked = "'a, b', 'a\\nb', 'Symbol(a)'", symbols = "Symbol(a), Symbol('심볼'), Symbol('a), Symbol(b'), Symbol('a\\nb'), Symbol(''), Symbol()";
+    assert.equal(error.message, `판정 함수 로딩은 전역 속성을 바꾸지 않는다: ${locked}, a, b, ${symbols} (되돌리지 못함: ${locked}, ${symbols})`);
+    return true;
+  });
+  // 평가 오류를 글로 적는 동안 그 오류에 든 코드가 되돌린 것을 또 바꾸거나 실패해도, 알릴 이름과 원래 오류는 남고 전역도 그대로다. stack을 읽을 때 불리는 접근자 말고는 부르지 않는다.
+  let box, ran;
+  const damage = () => { ran++; box.value = {}; box.extra = 1; throw Error('표시 실패'); };
   const withDamage = (error, key) => Object.defineProperty(error, key, {get: damage});
+  const unread = '글로 적지 못했다(cause에 있다)', object = '객체(cause에 있다)';
+  const around = Error('바깥'), inside = Error('안쪽', {cause: around});
+  around.cause = inside;
   const thrown = {
-    '보통 오류': [stopped, 'Error: 평가 중단'],
-    '사용자 정의 출력': [Object.assign(Error('평가 중단'), {[inspect.custom]: damage}), 'Error: 평가 중단'],
-    'cause의 사용자 정의 출력': [Error('평가 중단', {cause: {[inspect.custom]: damage}}), 'Error: 평가 중단'],
-    'stack 접근자': [withDamage(Error('평가 중단'), 'stack'), ''],
-    'message 접근자': [withDamage(Error('평가 중단'), 'message'), ''],
-    '글로 적지 못함': [withDamage(() => {}, 'name'), '글로 적지 못했다(cause에 있다)'],
-    문자열: ['평가 중단', "'평가 중단'"], 심볼: [Symbol('평가 중단'), 'Symbol(평가 중단)'], undefined: [undefined, 'undefined'], null: [null, 'null'],
-    '원형 없는 객체': [Object.create(null), '[Object: null prototype] {}'],
+    '보통 오류': [stopped, ['Error: 평가 중단']],
+    '사용자 정의 출력': [Object.assign(Error('평가 중단'), {[inspect.custom]: damage}), ['Error: 평가 중단']],
+    'cause의 사용자 정의 출력': [Error('평가 중단', {cause: {[inspect.custom]: damage}}), ['Error: 평가 중단', object]],
+    'stack 접근자': [withDamage(Error('평가 중단', {cause: Error('안쪽')}), 'stack'), [unread, 'Error: 안쪽'], 1],
+    'stack이 글이 아님': [Object.assign(Error('평가 중단'), {stack: {}}), [unread]],
+    'message 접근자': [withDamage(Error('평가 중단'), 'message'), [unread], 1],
+    'cause 접근자': [withDamage(Error('평가 중단'), 'cause'), ['Error: 평가 중단']],
+    'Symbol.toStringTag 접근자': [withDamage(Error('평가 중단'), Symbol.toStringTag), ['Error: 평가 중단']],
+    Proxy: [new Proxy({}, {get: damage, has: damage, ownKeys: damage, getPrototypeOf: damage, getOwnPropertyDescriptor: damage}), [object]],
+    함수: [withDamage(() => {}, 'name'), [object]], '원형 없는 객체': [Object.create(null), [object]],
+    '돌고 도는 cause': [around, ['Error: 바깥', 'Error: 안쪽']],
+    '여러 오류': [new AggregateError([Error('하나'), 'a\nb', Error('둘')], '묶음', {cause: 0}), ['AggregateError: 묶음', '0', 'Error: 하나', "'a\\nb'", 'Error: 둘']],
+    문자열: ['평가 중단', ["'평가 중단'"]], 심볼: [Symbol('a\nb'), ["Symbol('a\\nb')"]], undefined: [undefined, ['undefined']], null: [null, ['null']],
   };
-  for (const [label, [error, told]] of Object.entries(thrown)) {
+  const errorLines = problem => problem.message.split('\n').slice(1).filter(line => !/^ +at /.test(line)).join('\n');
+  for (const [label, [error, lines, runs = 0]] of Object.entries(thrown)) {
     box = {value: old};
+    ran = 0;
     assert.throws(() => keepOwn(box, () => {
       for (const key of ['added', '']) Object.defineProperty(box, key, {value: 1});
       box.value = {};
       throw error;
     }), problem => {
-      const [first, second] = problem.message.split('\n');
-      assert.equal(first, "판정 함수 로딩은 전역 속성을 바꾸지 않는다: value, added, '' (되돌리지 못함: added, '')", label);
-      assert.ok(second.startsWith(`평가 오류: ${told}`), `${label}: ${second}`);
+      assert.equal(problem.message.split('\n')[0], "판정 함수 로딩은 전역 속성을 바꾸지 않는다: value, added, '' (되돌리지 못함: added, '')", label);
+      assert.equal(errorLines(problem), `평가 오류: ${lines.join('\n안쪽 오류: ')}`, label);
       assert.ok(Object.hasOwn(problem, 'cause') && Object.is(problem.cause, error), label);
       return true;
     });
+    assert.equal(ran, runs, label);
     assert.equal(box.value, old, label);
     assert.deepEqual(Object.getOwnPropertyNames(box).sort(), ['', 'added', 'value'], label);
     // 바뀐 것이 없으면 글로 적지 않고 원래 오류를 그대로 넘긴다.
@@ -698,9 +751,88 @@ test('판정 함수 로딩 중에 전역 속성이 바뀌면 원래대로 되돌
     let passed = {};
     try { keepOwn(box, () => { throw error; }); } catch (same) { passed = same; }
     assert.ok(Object.is(passed, error), label);
+    assert.equal(ran, runs, label);
     assert.deepEqual(box, {value: old}, label);
   }
+  // 오류가 난 자리도 남고, 성공한 결과는 바로 그 값이다.
+  assert.throws(() => keepOwn(box, () => { box.value = {}; throw stopped; }), problem => problem.message.endsWith(`\n평가 오류: ${stopped.stack}`));
+  assert.equal(keepOwn(box, () => old), old);
+  // 먼저 되돌리고 나서 글로 적고, 되돌리지 못한 것은 그 뒤에 센다. 적는 동안 잠근 속성도 알린다.
+  let seen;
+  const locking = Object.defineProperty(Error('평가 중단'), 'stack', {get() {
+    seen = box.value;
+    Object.defineProperty(box, 'value', {writable: false, configurable: false});
+    Object.defineProperty(box, 'late', {value: 1});
+  }});
+  assert.throws(() => keepOwn(box, () => { box.value = {}; throw locking; }), problem => {
+    assert.equal(problem.message, `판정 함수 로딩은 전역 속성을 바꾸지 않는다: value (되돌리지 못함: value, late)\n평가 오류: ${unread}`);
+    assert.equal(problem.cause, locking);
+    return true;
+  });
+  assert.equal(seen, old, '글로 적기 전에 되돌린다');
+  assert.equal(box.value, old);
+  // 던져진 것이 전역을 가리켜도 전역의 접근자를 부르지 않는다. 잠긴 접근자는 전역에 남기지 않으려고 보통 객체에서 본다.
+  const pointing = {
+    'Error("평가 중단")': ['Error: 평가 중단'], 'Error("평가 중단", {cause: target})': ['Error: 평가 중단', object], 'Object.assign(Error("평가 중단"), {target})': ['Error: 평가 중단'],
+    'Error("평가 중단", {cause: Error("안쪽", {cause: target})})': ['Error: 평가 중단', 'Error: 안쪽', object], 'new AggregateError([Error("안쪽"), target], "평가 중단")': ['AggregateError: 평가 중단', 'Error: 안쪽', object],
+    'Object.assign(Error("평가 중단"), {message: target})': [unread], 'Object.assign(Error("평가 중단"), {name: target, cause: Error("안쪽")})': [unread, 'Error: 안쪽'],
+    target: [object], '({target})': [object], '[target]': [object], 'new Map([[target, target]])': [object], 'new Proxy(target, {})': [object],
+  };
+  const tag = Symbol.toStringTag, before = Object.getOwnPropertyDescriptor(globalThis, tag);
+  try {
+    Object.defineProperty(globalThis, tag, {get: touch, configurable: true});
+    for (const [code, lines] of Object.entries(pointing)) {
+      fs.writeFileSync(entry, `${source.slice(0, at)}const target = globalThis; target.${name} = 1; throw ${code};\n${source.slice(at)}`);
+      const locked = Object.defineProperty({}, tag, {get: touch}), error = new Function('target', `return ${code};`)(locked);
+      for (const [place, work] of Object.entries({전역: () => loadPredicates(entry), '잠긴 접근자': () => keepOwn(locked, () => { locked[name] = 1; throw error; })})) {
+        const label = `${place} · ${code}`;
+        let problem;
+        try { work(); } catch (failure) { problem = failure; }
+        assert.equal(calls, 0, label);
+        assert.equal(problem.message.split('\n')[0], `판정 함수 로딩은 전역 속성을 바꾸지 않는다: ${name}`, label);
+        assert.equal(errorLines(problem), `평가 오류: ${lines.join('\n안쪽 오류: ')}`, label);
+        if (place !== '전역') assert.ok(Object.is(problem.cause, error), label);
+        assert.ok(!Object.hasOwn(globalThis, name) && !Object.hasOwn(locked, name), label);
+      }
+    }
+  } finally {
+    if (before) Object.defineProperty(globalThis, tag, before); else delete globalThis[tag];
+    delete globalThis[name];
+  }
   assert.equal(calls, 0, '접근자를 부르지 않는다');
+});
+
+// 던진 진단은 시험 실행기가 출력한다. 그 출력까지 보려고, 평가 오류를 던지는 검사기 사본과 이 파일의 사본을 다른 프로세스에서 실제로 실행한다.
+test('시험 실행기가 진단을 출력해도 평가 오류의 접근자가 진단을 가리거나 전역을 다시 바꾸지 않는다', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bump asset version-'));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const source = fs.readFileSync(script, 'utf8'), at = functionDeclaration(source, 'main').start;
+  const shown = 'Error: 평가 중단', unread = '글로 적지 못했다';
+  const cases = Object.entries({'': shown, '"message"': unread, '"stack"': unread, 'Symbol.toStringTag': shown, 'Symbol.for("nodejs.util.inspect.custom")': shown}), copies = [];
+  for (const [i, [accessor]] of cases.entries()) {
+    const dir = path.join(root, `${i}`), damage = `{ globalThis.kept${i} = "출력이 바꿈"; throw Error("표시 실패"); }`;
+    for (const name of ['scripts', 'tests']) fs.mkdirSync(path.join(dir, name), {recursive: true});
+    const change = accessor && `Object.defineProperty(error, ${accessor}, {${accessor.endsWith('custom")') ? 'value()' : 'get()'} ${damage}});`;
+    fs.writeFileSync(path.join(dir, 'scripts/bump-asset-version.cjs'), `${source.slice(0, at)}globalThis.kept${i} = 1; const error = Error("평가 중단"); ${change} throw error;\n${source.slice(at)}`);
+    copies.push(path.join(dir, 'tests/bump-asset-version.test.cjs'));
+    fs.copyFileSync(__filename, copies[i]);
+  }
+  // 파일을 여는 단계와 시험 안에서 던지는 경우를 모두 본다. 이 파일의 시험은 이름으로 걸러 다시 돌지 않게 한다.
+  const inside = path.join(root, 'inside.cjs'), setup = path.join(root, 'setup.cjs'), log = path.join(root, 'log');
+  fs.writeFileSync(inside, `for (const copy of ${JSON.stringify(copies)}) require('node:test').test('실행기 출력', () => { require(copy); });`);
+  fs.writeFileSync(setup, `const kept = ${JSON.stringify(cases)}.map((_, i) => globalThis['kept' + i] = {});
+process.on('exit', () => require('node:fs').appendFileSync(${JSON.stringify(log)}, kept.map((value, i) => globalThis['kept' + i] === value) + '\\n'));`);
+  // dot은 파일마다 프로세스를 나누면 파일을 여는 단계의 오류를 보여 주지 않으므로, 나눌 때는 시험 안만 본다.
+  for (const [isolation, entries] of [['none', copies], ['none', [inside]], ['process', [inside]]]) for (const reporter of ['dot', 'spec']) {
+    const label = `${isolation} · ${entries.length} · ${reporter}`;
+    fs.writeFileSync(log, '');
+    // NODE_TEST_CONTEXT를 넘기면 글이 아니라 부모 실행기가 읽을 값을 출력한다.
+    const {status, stdout, stderr} = spawnSync(process.execPath, ['--require', setup, '--test', `--test-reporter=${reporter}`, `--experimental-test-isolation=${isolation}`, '--test-name-pattern=^실행기 출력$', ...entries], {cwd: root, encoding: 'utf8', timeout: 60000, env: {...process.env, NODE_TEST_CONTEXT: undefined}});
+    assert.equal(status, 1, `${label}: ${stderr}`);
+    for (const [i, [accessor, text]] of cases.entries()) assert.match(stdout, new RegExp(`전역 속성을 바꾸지 않는다: kept${i}\\r?\\n *평가 오류: ${text}`), `${label} · ${accessor}`);
+    assert.doesNotMatch(stdout + stderr, /표시 실패/, label);
+    assert.match(fs.readFileSync(log, 'utf8'), /^(?:true,true,true,true,true\n)+$/, label);
+  }
 });
 
 test('인수 무시 대조군은 실제 CLI에서 의도한 인수만 버리고 임시 파일을 갱신한다', t => {
