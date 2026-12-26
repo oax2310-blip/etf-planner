@@ -386,14 +386,23 @@ function declarationEdits(source) {
     hashbangLS: hashbang('\u2028'), hashbangPS: hashbang('\u2029'),
   };
 }
-// 실제 main만 새 이름으로 바꾼다. 원본의 다른 선언과 충돌해 문법 오류로 우연히 막히면 안 된다.
-function renameMain(source) {
+// 실제 main만 새 이름으로 바꾼다(필요하면 그 앞에 전달 함수를 둔다). 원본의 다른 선언과 충돌해 문법 오류로 우연히 막히면 안 된다.
+function renameMain(source, wrapper = () => '') {
   const decl = functionDeclaration(source, 'main');
   for (let name = 'main0'; ; name += '0') {
     if (source.includes(name)) continue;
-    const renamed = `${source.slice(0, decl.nameStart)}${name}${source.slice(decl.nameEnd)}`;
+    const renamed = `${source.slice(0, decl.start)}${wrapper(name)}${source.slice(decl.start, decl.nameStart)}${name}${source.slice(decl.nameEnd)}`;
     if (parses(renamed)) return renamed;
   }
+}
+
+// CLI 쪽의 실제 main을 그대로 호출하되, 인수만 바꾸는 대조군이다. 원본의 매개변수 이름·오류 문구를 찾거나 바꾸지 않는다.
+// 알려진 잘못된 인수 '?'만 무시하는 경우와 모든 인수를 버리는 경우를 구분한다. 새 main 앞까지 읽는 로더에는 둘 다 닿지 않는다.
+function argumentControls(source) {
+  return {
+    ignoreUnknown: renameMain(source, name => `function main(input) { return ${name}(input.filter(arg => arg !== "?")); }\n`),
+    discardAll: renameMain(source, name => `function main() { return ${name}([]); }\n`),
+  };
 }
 
 test('판정 함수 로딩은 CLI 인수 검증과 무관하고 원본 파일에 접근하지 않는다', t => {
@@ -401,7 +410,6 @@ test('판정 함수 로딩은 CLI 인수 검증과 무관하고 원본 파일에
   fs.mkdirSync(path.dirname(entry));
   const snapshot = () => files.map(name => fs.readFileSync(path.join(root, name))), before = snapshot();
   const mainDecl = functionDeclaration(source, 'main', '판정 함수와 CLI를 나누는 main 선언이 하나여야 한다');
-  const invalid = "else throw Error('사용법: node scripts/bump-asset-version.cjs [--check] [--root <폴더>]');";
   const assertPredicatesMatch = text => {
     fs.writeFileSync(entry, text);
     const loaded = loadPredicates(entry);
@@ -413,11 +421,8 @@ test('판정 함수 로딩은 CLI 인수 검증과 무관하고 원본 파일에
     assert.deepEqual(loaded.refOf('src', value, 0, value, false), refOf('src', value, 0, value, false));
     assert.deepEqual(snapshot(), before, 'CLI 실행으로 원본이 바뀌면 안 된다');
   };
-  // 인수 거부 분기를 무시한 검사기 사본이나 이미 그 고장이 있는 소스도 로딩할 수 있어야 한다.
-  // 거부 분기의 문구와 무관하게 모든 인수를 버리는 대조 및 CLI 진입 여부의 대조도 둔다.
-  const unchecked = `${source.slice(0, mainDecl.bodyStart)} args = [];${source.slice(mainDecl.bodyStart)}`;
-  assert.notEqual(unchecked, source, 'CLI 인수 무시 대조의 위치가 있어야 한다');
-  for (const text of [source, source.replace(invalid, 'else continue;'), unchecked, source + '\nthrow Error("CLI에 닿았다");\n']) assertPredicatesMatch(text);
+  // 실제 CLI에서 효과를 따로 확인하는 대조군도 로더에서는 실행하지 않는다. 원본의 인수 판단이 이미 고장 나도 로딩은 성공해야 한다.
+  for (const text of [source, ...Object.values(argumentControls(source)), source + '\nthrow Error("CLI에 닿았다");\n']) assertPredicatesMatch(text);
   const edits = declarationEdits(source);
   for (const edited of Object.values(edits)) {
     assertPredicatesMatch(edited);
@@ -508,6 +513,48 @@ test('판정 함수 로딩은 CLI 인수 검증과 무관하고 원본 파일에
   ]) assert.deepEqual(functionDeclarations(nonDecl, 'main'), [], nonDecl);
   assert.equal(functionDeclarations('async\nfunction main(args) {}', 'main').length, 1);
   assert.equal(functionDeclarations('async /*\n*/ function main(args) {}', 'main').length, 1);
+});
+
+test('인수 무시 대조군은 실제 CLI에서 의도한 인수만 버리고 임시 파일을 갱신한다', t => {
+  const root = fixture(t), other = fixture(t), entry = path.join(root, 'scripts/bump-asset-version.cjs'), source = fs.readFileSync(script, 'utf8');
+  fs.mkdirSync(path.dirname(entry));
+  const before = readFiles(root), current = versionOf(before), next = String(BigInt(current) + 1n);
+  const snapshot = folder => files.map(name => fs.readFileSync(path.join(folder, name))), bytes = snapshot(root);
+  const bumped = files.map(name => Buffer.from(withVersion(before[name], refsOf(name, before[name]), next)));
+  assert.ok(bumped.every((buffer, i) => !buffer.equals(bytes[i])), '정상 CLI는 네 파일을 갱신한다');
+  assert.deepEqual(snapshot(other), bytes);
+  const restore = () => [root, other].forEach(folder => files.forEach((name, i) => fs.writeFileSync(path.join(folder, name), bytes[i])));
+  const check = (text, args, writes, rejects = false, target = root) => {
+    fs.writeFileSync(entry, text);
+    try {
+      const result = run(entry, args);
+      if (rejects) {
+        assert.deepEqual([result.status, result.stdout], [1, ''], JSON.stringify(args));
+        assert.ok(result.stderr, '정상 CLI는 잘못된 인수를 거부한다');
+      } else assert.deepEqual([result.status, result.stdout, result.stderr], [0, writes ? `${current} → ${next}\n` : `${current} (일치)\n`, ''], JSON.stringify(args));
+      for (const folder of [root, other]) assert.deepEqual(snapshot(folder), writes && folder === target ? bumped : bytes, JSON.stringify(args));
+    } finally {
+      restore();
+    }
+    for (const folder of [root, other]) assert.deepEqual(snapshot(folder), bytes);
+  };
+  // 원본과, 다른 매개변수 이름·달라진 선언 표기를 쓰는 실제 CLI의 전달 함수에서 모두 같은 효과여야 한다.
+  // 이 전달 함수도 실제 main으로 넘기므로 다른 조건 때문에 성공하거나 실패하는 가짜 CLI가 아니다.
+  const forwarded = renameMain(source, name => `function /* 전달 */ main (argv) { return ${name}(argv); }\n`);
+  for (const base of [source, forwarded]) {
+    check(base, ['--check'], false);
+    check(base, [], true);
+    check(base, ['?'], false, true);
+    check(base, ['--check', '?'], false, true);
+    const {ignoreUnknown, discardAll} = argumentControls(base);
+    check(ignoreUnknown, ['?'], true);
+    check(ignoreUnknown, ['--check', '?'], false);
+    check(ignoreUnknown, ['--check'], false);
+    check(ignoreUnknown, ['--root', other, '?'], true, false, other);
+    check(discardAll, ['--check'], true);
+    check(discardAll, ['--check', '?'], true);
+    check(discardAll, ['--root', other], true);
+  }
 });
 
 test('선언 위치 대조군은 원본 이름과 무관하고 실제 CLI의 출력과 파일 보존도 같다', t => {
