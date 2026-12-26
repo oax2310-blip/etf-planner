@@ -72,8 +72,10 @@ function functionDeclaration(source, name, message = `${name} 함수 선언이 �
   return found[0];
 }
 // 아래 keepOwn까지에서 쓰는 내장 함수와 심볼은 여기서 미리 꺼내 둔다. 평가가 전역이나 모듈의 속성을 바꾸거나 전역을 되돌릴 수 없게 잠가도 되돌리고 알릴 수 있다.
-const {ownKeys, getOwnPropertyDescriptor, defineProperty, deleteProperty} = Reflect, {is, getPrototypeOf} = Object, {isArray} = Array, {toStringTag} = Symbol, Visited = Set, {AssertionError} = assert, {custom} = inspect;
+const {ownKeys, getOwnPropertyDescriptor, defineProperty, deleteProperty, apply} = Reflect, {is, getPrototypeOf} = Object, {isArray} = Array, {toStringTag} = Symbol, Visited = Set, {AssertionError} = assert, {custom} = inspect, BaseError = Error, {toString: errorText} = Error.prototype;
 const isObject = value => typeof value === 'function' || typeof value === 'object' && value !== null;
+// 배열 원소의 이름인지. '01'이나 '4294967295'는 숫자로 되어 있어도 원소가 아니라 배열에 덧붙인 속성이다.
+const isIndex = key => typeof key === 'string' && `${key >>> 0}` === key && key !== '4294967295';
 // 속성 이름을 진단에 적을 글로 바꾼다. 영문자·숫자·_·$로만 된 이름은 그대로 두고, 나머지는 따옴표와 이스케이프로 길이와 관계없이 한 줄에 빠짐없이 적는다. 심볼은 설명을 같은 규칙으로 적는다.
 // 보이지 않는 글자는 \u{…}로 적는다. 뒤의 다섯 글자는 유니코드 분류에는 없지만 빈칸으로 보인다.
 const quoted = value => inspect(value, {breakLength: Infinity, maxStringLength: Infinity}).replace(/(?! )[\p{C}\p{Z}\p{DI}\u2800\u{13441}\u{13442}\u{16fe4}\u{1d159}]/gu, char => `\\u{${char.codePointAt().toString(16)}}`);
@@ -87,29 +89,42 @@ const nodeErrorMark = (() => {
     for (let at = error; at; at = getPrototypeOf(at)) for (const key of ownKeys(at)) if (key.description === 'kIsNodeError') return key;
   }
 })();
-// 평가하다 던져진 것을 글로 적는다. 오류는 stack을, 안쪽 오류(cause·errors)는 이어서 적는다. 같은 오류는 한 번만 적으므로 cause가 돌고 돌아도 끝난다.
+// 오류의 stack 글. 이미 만들어졌거나 지정된 글은 그대로 나오고, 아직 없으면 Node가 Error.prepareStackTrace를 불러 만든다.
+// 그 함수를 읽는 동안만 바꿔, 글이 될 값을 한 번만 읽고 읽은 그 값을 확인해 쓴다. 객체는 글로 바꾸면 그 안의 코드가 돌므로 멈춘다(그러면 stack은 아직 없는 채로 남는다). 글은 Node가 만드는 것과 같다.
+// 진단을 만드는 동안 오류에 든 코드는 여기서만 돈다. 이미 있는 글이면 돌지 않고, 아직 없으면 name·message(위 표시가 있으면 code도)의 접근자를 한 번씩, stack이 접근자면 그것을 한 번 부른다.
+function stackOf(error) {
+  const title = one => {
+    const marked = nodeErrorMark in one, {name, message} = one, code = marked && one.code;
+    if ([name, message, code].some(isObject)) throw '글로 바꾸지 않는 값';
+    return marked ? `${name} [${code}]: ${message}` : apply(errorText, {__proto__: null, name, message}, []);
+  };
+  const value = (one, trace) => [title(one), ...trace].join('\n    at ');
+  const key = 'prepareStackTrace', before = getOwnPropertyDescriptor(BaseError, key);
+  // Error를 얼렸거나 이 함수를 잠갔으면 바꿀 수 없다. 그때는 글이 이미 있는지 알 수 없으므로, 위의 값을 한 번씩 읽어 위치 없이 이름과 내용만 적는다.
+  if (!defineProperty(BaseError, key, {value, configurable: true})) return title(error);
+  try { return error.stack; } finally {
+    if (before) defineProperty(BaseError, key, before); else deleteProperty(BaseError, key);
+  }
+}
+// 평가하다 던져진 것을 글로 적는다. 오류는 stack을, 안쪽 오류는 이어서 적는다. 같은 오류는 한 번만 적으므로 cause가 돌고 돌아도 끝난다.
+// 안쪽 오류는 오류가 직접 가진 cause와, 직접 가진 errors 배열의 원소다. 속성 기술자로 읽으므로 접근자를 부르지 않는다.
 // inspect는 만나는 객체마다 Symbol.toStringTag를 읽어, 오류가 전역을 가리키면 전역의 접근자를 부른다. 그래서 오류가 아닌 객체는 열어 보지 않는다.
-// Node는 stack을 처음 읽을 때 name·message(위 표시가 있으면 code도)를 글로 바꾼다. 같은 값을 먼저 읽어 보고, 객체가 있으면 그 객체를 열게 되므로 stack을 읽지 않는다. 읽다가 실패한 값은 stack이 이미 만들어져 있으면 상관없으므로 넘어간다.
-// 그래서 오류에 든 코드 가운데 도는 것은 그 오류의 stack과 이 값들을 읽을 때 불리는 접근자(원형이 Proxy면 그 안의 코드)뿐이다.
 function tell(thrown) {
   const all = new Visited([thrown]), lines = [];
   const follow = (object, key) => {
     const own = getOwnPropertyDescriptor(object, key);
     if (own && 'value' in own) all.add(own.value);
   };
-  const givesObject = read => { try { return isObject(read()); } catch { return false; } };
   for (const one of all) {
     let text;
     if (!isObject(one)) text = typeof one === 'symbol' ? nameOf(one) : quoted(one);
     else if (!isNativeError(one)) text = '객체(cause에 있다)';
     else {
       follow(one, 'cause');
-      // 배열의 메서드나 길이에 기대지 않고 실제로 든 원소만 본다. Proxy는 열기만 해도 그 안의 코드가 돌므로 따라가지 않는다.
+      // 배열의 메서드나 길이에 기대지 않는다. Proxy는 열기만 해도 그 안의 코드가 돌므로 열지 않는다.
       const errors = getOwnPropertyDescriptor(one, 'errors')?.value;
-      if (!isProxy(errors) && isArray(errors)) for (const key of ownKeys(errors)) if (typeof key === 'string' && /^\d+$/.test(key)) follow(errors, key);
-      try {
-        if (![() => one.name, () => one.message, () => nodeErrorMark in one && one.code].some(givesObject)) text = one.stack;
-      } catch {}
+      if (!isProxy(errors) && isArray(errors)) for (const key of ownKeys(errors)) if (isIndex(key)) follow(errors, key);
+      try { text = stackOf(one); } catch {}
     }
     lines.push(typeof text === 'string' ? text : '글로 적지 못했다(cause에 있다)');
   }
@@ -723,7 +738,7 @@ test('판정 함수 로딩 중에 전역 속성이 바뀌면 원래대로 되돌
     assert.equal(error.message, `판정 함수 로딩은 전역 속성을 바꾸지 않는다: ${locked}, a, b, ${symbols} (되돌리지 못함: ${locked}, ${symbols})`);
     return true;
   });
-  // 평가 오류를 글로 적는 동안 그 오류에 든 코드가 되돌린 것을 또 바꾸거나 실패해도, 알릴 이름과 원래 오류는 남고 전역도 그대로다. stack과 그 글이 될 값의 접근자 말고는 부르지 않는다.
+  // 평가 오류를 글로 적는 동안 그 오류에 든 코드가 되돌린 것을 또 바꾸거나 실패해도, 알릴 이름과 원래 오류는 남고 전역도 그대로다. 그 코드를 부르는 횟수(runs)는 아직 없는 stack 글을 만들 때의 한 번뿐이다.
   let box, ran;
   const damage = () => { ran++; box.value = {}; box.extra = 1; throw Error('표시 실패'); };
   const withDamage = (error, key) => Object.defineProperty(error, key, {get: damage});
@@ -731,18 +746,23 @@ test('판정 함수 로딩 중에 전역 속성이 바뀌면 원래대로 되돌
   const group = (list, change) => { change?.(list); return Object.assign(new AggregateError([], '묶음'), {errors: list}); };
   const revoked = Proxy.revocable([], {}), traps = {get: damage, has: damage, ownKeys: damage, getPrototypeOf: damage, getOwnPropertyDescriptor: damage};
   revoked.revoke();
-  const made = () => { const error = Error('평가 중단'); assert.ok(error.stack); return error; };
+  const made = error => { assert.ok(error.stack); return error; }, simple = () => Error('평가 중단');
+  const fromNode = () => { try { Buffer.alloc(''); } catch (error) { error.message = '평가 중단'; return error; } };
   const around = Error('바깥'), inside = Error('안쪽', {cause: around});
   around.cause = inside;
   const thrown = {
     '보통 오류': [stopped, ['Error: 평가 중단']],
     '사용자 정의 출력': [Object.assign(Error('평가 중단'), {[inspect.custom]: damage}), ['Error: 평가 중단']],
     'cause의 사용자 정의 출력': [Error('평가 중단', {cause: {[inspect.custom]: damage}}), ['Error: 평가 중단', object]],
-    'stack 접근자': [withDamage(Error('평가 중단', {cause: Error('안쪽')}), 'stack'), [unread, 'Error: 안쪽'], true],
+    'stack 접근자': [withDamage(Error('평가 중단', {cause: Error('안쪽')}), 'stack'), [unread, 'Error: 안쪽'], 1],
     'stack이 글이 아님': [Object.assign(Error('평가 중단'), {stack: {}}), [unread]],
-    'message 접근자': [withDamage(Error('평가 중단'), 'message'), [unread], true], 'name 접근자': [withDamage(Error('평가 중단'), 'name'), [unread], true],
-    'stack을 만든 뒤 message 접근자': [withDamage(made(), 'message'), ['Error: 평가 중단'], true], 'stack을 만든 뒤 name 접근자': [withDamage(made(), 'name'), ['Error: 평가 중단'], true],
-    'stack을 만든 뒤 원형이 Proxy': [Object.setPrototypeOf(made(), new Proxy({}, traps)), ['Error: 평가 중단'], true],
+    // stack 글이 이미 있으면(만들었거나 지정했으면) 그 글을 그대로 적고, 글이 될 값은 읽지 않는다.
+    ...Object.fromEntries([['name', simple, 'Error: 평가 중단'], ['message', simple, 'Error: 평가 중단'], ['code', fromNode, 'TypeError [ERR_INVALID_ARG_TYPE]: 평가 중단']].flatMap(([key, create, text]) => [
+      [`${key} 접근자 · 없는 stack`, [withDamage(create(), key), [unread], 1]],
+      [`${key} 접근자 · 만든 stack`, [withDamage(made(create()), key), [text]]],
+      [`${key} 접근자 · 지정한 stack`, [withDamage(Object.assign(create(), {stack: '지정한 글'}), key), ['지정한 글']]],
+    ])),
+    '원형이 Proxy · 없는 stack': [Object.setPrototypeOf(simple(), new Proxy({}, traps)), [unread], 1], '원형이 Proxy · 만든 stack': [Object.setPrototypeOf(made(simple()), new Proxy({}, traps)), ['Error: 평가 중단']],
     'cause 접근자': [withDamage(Error('평가 중단'), 'cause'), ['Error: 평가 중단']],
     'Symbol.toStringTag 접근자': [withDamage(Error('평가 중단'), Symbol.toStringTag), ['Error: 평가 중단']],
     Proxy: [new Proxy({}, traps), [object]],
@@ -752,13 +772,16 @@ test('판정 함수 로딩 중에 전역 속성이 바뀌면 원래대로 되돌
     'errors 접근자': [withDamage(group([]), 'errors'), ['AggregateError: 묶음']],
     'errors에 배열 메서드가 없음': [group([Error('하나')], list => { Object.setPrototypeOf(list, null); }), ['AggregateError: 묶음', 'Error: 하나']],
     'errors의 원소가 접근자': [group([0, Error('하나')], list => withDamage(list, 0)), ['AggregateError: 묶음', 'Error: 하나']],
-    'errors의 원소를 못 읽음': [group([withDamage(Error('하나'), 'stack'), Error('둘')]), ['AggregateError: 묶음', unread, 'Error: 둘'], true],
+    'errors의 원소를 못 읽음': [group([withDamage(Error('하나'), 'stack'), Error('둘')]), ['AggregateError: 묶음', unread, 'Error: 둘'], 1],
+    'errors에 덧붙인 속성': [group([Error('하나')], list => { for (const key of ['01', '4294967295', '-1', '1.5', '1e1', ' 1', '이름', Symbol('0')]) list[key] = withDamage(Error('덧붙임'), 'stack'); }), ['AggregateError: 묶음', 'Error: 하나']],
+    'errors의 원소가 띄엄띄엄 있음': [group([, Error('하나')], list => { list[4294967294] = Error('끝'); list[10] = Error('열'); }), ['AggregateError: 묶음', 'Error: 하나', 'Error: 열', 'Error: 끝']],
     'errors의 길이만 큼': [group([Error('하나')], list => { list.length = 2 ** 32 - 1; }), ['AggregateError: 묶음', 'Error: 하나']],
     'errors가 Proxy': [group(new Proxy([Error('하나')], traps)), ['AggregateError: 묶음']], 'errors가 취소된 Proxy': [group(revoked.proxy), ['AggregateError: 묶음']],
     문자열: ['평가 중단', ["'평가 중단'"]], 심볼: [Symbol('a\nb'), ["Symbol('a\\nb')"]], undefined: [undefined, ['undefined']], null: [null, ['null']],
   };
+  const formatter = Object.getOwnPropertyDescriptor(Error, 'prepareStackTrace');
   const errorLines = problem => problem.message.split('\n').slice(1).filter(line => !/^ +at /.test(line)).join('\n');
-  for (const [label, [error, lines, mayRun = false]] of Object.entries(thrown)) {
+  for (const [label, [error, lines, runs = 0]] of Object.entries(thrown)) {
     box = {value: old};
     ran = 0;
     assert.throws(() => keepOwn(box, () => {
@@ -771,7 +794,8 @@ test('판정 함수 로딩 중에 전역 속성이 바뀌면 원래대로 되돌
       assert.ok(Object.hasOwn(problem, 'cause') && Object.is(problem.cause, error), label);
       return true;
     });
-    assert.ok(mayRun || !ran, `${label}: 부르지 않을 코드를 부름`);
+    assert.equal(ran, runs, `${label}: 오류에 든 코드를 부른 횟수`);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(Error, 'prepareStackTrace'), formatter, label);
     assert.equal(box.value, old, label);
     assert.deepEqual(Object.getOwnPropertyNames(box).sort(), ['', 'added', 'value'], label);
     // 바뀐 것이 없으면 글로 적지 않고 원래 오류를 그대로 넘긴다.
@@ -786,6 +810,23 @@ test('판정 함수 로딩 중에 전역 속성이 바뀌면 원래대로 되돌
   // 오류가 난 자리도 남고, 성공한 결과는 바로 그 값이다.
   assert.throws(() => keepOwn(box, () => { box.value = {}; throw stopped; }), problem => problem.message.endsWith(`\n평가 오류: ${stopped.stack}`));
   assert.equal(keepOwn(box, () => old), old);
+  // 아직 없던 stack도 Node가 만드는 글 그대로 적는다. 글을 만드는 함수가 없었든, 값이나 접근자로 따로 있었든 부르지 않고 원래 설정대로 돌려놓는다.
+  class Named extends Error { get name() { return '이름'; } }
+  const creates = [simple, fromNode, () => new Named('여러\n줄'), () => new DOMException('평가 중단', '이름'), () => Object.assign(Error(), {name: ''}), () => Object.setPrototypeOf(simple(), null)];
+  const format = error => { if (!(error instanceof assert.AssertionError)) ran++; return '다른 글'; };
+  const setFormatter = own => { delete Error.prepareStackTrace; if (own) Object.defineProperty(Error, 'prepareStackTrace', own); };
+  for (const own of [formatter, undefined, {value: format, writable: false, enumerable: true, configurable: true}, {get: () => format, set: undefined, enumerable: false, configurable: true}]) {
+    for (const [first, error] of creates.map(create => [0, 1].map(create))) {
+      const text = first.stack;
+      ran = 0;
+      try {
+        setFormatter(own);
+        assert.throws(() => keepOwn(box, () => { box.value = {}; throw error; }), problem => problem.message.endsWith(`\n평가 오류: ${text}`), text);
+        assert.deepEqual(Object.getOwnPropertyDescriptor(Error, 'prepareStackTrace'), own, text);
+      } finally { setFormatter(formatter); }
+      assert.equal(ran, 0, text);
+    }
+  }
   // 먼저 되돌리고 나서 글로 적고, 되돌리지 못한 것은 그 뒤에 센다. 적는 동안 잠근 속성도 알린다.
   let seen;
   const locking = Object.defineProperty(Error('평가 중단'), 'stack', {get() {
@@ -801,17 +842,21 @@ test('판정 함수 로딩 중에 전역 속성이 바뀌면 원래대로 되돌
   assert.equal(seen, old, '글로 적기 전에 되돌린다');
   assert.equal(box.value, old);
   // 던져진 것이 전역을 가리켜도 전역의 접근자를 부르지 않는다. 잠긴 접근자는 전역에 남기지 않으려고 보통 객체에서 본다.
-  // 바로 든 값, 접근자, 상속. Node가 만든 오류는 code도 본다. 접근자와 상속이라는 이유만으로 글을 버리지는 않는다.
+  // 바로 든 값, 접근자, 상속. Node가 만든 오류는 code도 본다. 한 값을 읽는 동안 다른 값이 바뀌어도(swap) 읽은 값만 쓴다. 접근자와 상속이라는 이유만으로 글을 버리지는 않는다.
   const access = (error, key, value = 'target') => `Object.defineProperty(${error}, "${key}", {get: () => ${value}})`;
   const inherit = (error, key) => `Object.setPrototypeOf(${error}, Object.create(Error.prototype, {${key}: {value: target}}))`;
-  const fromNode = change => `(() => { try { Buffer.alloc(""); } catch (error) { error.message = "평가 중단"; ${change} return error; } })()`;
-  const ordinary = 'Error("평가 중단")', inner = error => `Error("평가 중단", {cause: ${error}})`;
+  const swap = (error, key, other) => `Object.defineProperty(${error}, "${key}", {get() { this.${other} = target; return "읽은 값"; }})`;
+  const node = change => `(() => { try { Buffer.alloc(""); } catch (error) { error.message = "평가 중단"; ${change} return error; } })()`;
+  const ordinary = 'Error("평가 중단")', inner = error => `Error("평가 중단", {cause: ${error}})`, late = (error, key) => `(error => { error.stack; error.${key} = target; return error; })(${error})`;
+  const nodeText = 'TypeError [ERR_INVALID_ARG_TYPE]: 평가 중단';
   const pointing = {
     ...Object.fromEntries([
-      access(ordinary, 'name'), access(ordinary, 'message'), inherit(ordinary, 'name'), inherit('Error()', 'message'), fromNode('error.code = target;'), access(fromNode(''), 'code'),
-    ].flatMap(code => [[code, [unread]], [inner(code), ['Error: 평가 중단', unread]]])),
+      ...[access(ordinary, 'name'), access(ordinary, 'message'), inherit(ordinary, 'name'), inherit('Error()', 'message'), node('error.code = target;'), access(node(''), 'code'), swap(ordinary, 'name', 'message')].map(code => [code, unread]),
+      [swap(ordinary, 'message', 'name'), 'Error: 읽은 값'], [swap(node(''), 'code', 'message'), 'TypeError [읽은 값]: 평가 중단'], [swap(node(''), 'code', 'name'), 'TypeError [읽은 값]: 평가 중단'],
+      [late(ordinary, 'name'), 'Error: 평가 중단'], [late(ordinary, 'message'), 'Error: 평가 중단'], [late(node(''), 'code'), nodeText],
+    ].flatMap(([code, text]) => [[code, [text]], [inner(code), ['Error: 평가 중단', text]]])),
     [access(ordinary, 'name', '"이름"')]: ['이름: 평가 중단'], 'new (class extends Error { get name() { return "이름"; } })("평가 중단")': ['이름: 평가 중단'], 'new DOMException("평가 중단", "이름")': ['이름: 평가 중단'],
-    [fromNode('')]: ['TypeError [ERR_INVALID_ARG_TYPE]: 평가 중단'], [`Object.assign(${ordinary}, {code: target})`]: ['Error: 평가 중단'], [access(ordinary, 'code')]: ['Error: 평가 중단'],
+    [node('')]: [nodeText], [`Object.assign(${ordinary}, {code: target})`]: ['Error: 평가 중단'], [access(ordinary, 'code')]: ['Error: 평가 중단'],
     'Error("평가 중단")': ['Error: 평가 중단'], 'Error("평가 중단", {cause: target})': ['Error: 평가 중단', object], 'Object.assign(Error("평가 중단"), {target})': ['Error: 평가 중단'],
     'Error("평가 중단", {cause: Error("안쪽", {cause: target})})': ['Error: 평가 중단', 'Error: 안쪽', object], 'new AggregateError([Error("안쪽"), target], "평가 중단")': ['AggregateError: 평가 중단', 'Error: 안쪽', object],
     'Object.assign(Error("평가 중단"), {message: target})': [unread], 'Object.assign(Error("평가 중단"), {name: target, cause: Error("안쪽")})': [unread, 'Error: 안쪽'],
@@ -870,18 +915,26 @@ exit();`);
     '잠긴 접근자': 'defineProperty(globalThis, name, {get() { shared.calls = 1; globalThis.leak = 1; throw thrown; }, configurable: false}); throw thrown;',
     '적는 도중에 잠금': `defineProperty(thrown, "stack", {get() { ${lock} return "Error: 바깥"; }}); throw thrown;`,
   };
-  for (const name of ['Object', 'Reflect', 'Array', 'Symbol', 'Set', 'Error']) for (const [way, code] of Object.entries(ways)) {
-    // Error의 접근자는 Node가 오류를 만들 때 스스로 부른다.
-    if (name === 'Error' && way === '잠긴 접근자') continue;
-    const succeeded = way === '평가 성공', label = `${name} · ${way}`;
-    const copy = brokenCopy(path.join(root, label), `{ const {defineProperty} = Reflect, shared = require('path'), name = '${name}', thrown = Error('바깥', {cause: Error('안쪽')});
+  // 경우마다 [바뀐 이름, 되돌리지 못한 이름, 잠그는 코드]
+  const cases = Object.fromEntries(['Object', 'Reflect', 'Array', 'Symbol', 'Set', 'Error'].flatMap(name => Object.entries(ways).map(([way, code]) => [
+    `${name} · ${way}`, [way === '적는 도중에 잠금' ? "''" : `${name}, ''`, `${name}, ''`, `const name = '${name}'; ${code}`],
+  ])));
+  // Error의 접근자는 Node가 오류를 만들 때 스스로 부른다.
+  delete cases['Error · 잠긴 접근자'];
+  // 글을 만드는 함수를 바꿀 수 없으면 위치 없이 이름과 내용만 적는다. 잠근 그 함수는 부르지 않는다.
+  cases['Error를 얼림'] = ["''", "''", 'Object.freeze(Error); throw thrown;'];
+  cases['글을 만드는 함수를 잠금'] = ["''", "''", `defineProperty(Error, 'prepareStackTrace', {value: error => { if (error === thrown || error === thrown.cause) shared.calls = 1; return '다른 글'; }, configurable: false}); throw thrown;`];
+  for (const [label, [changed, stuck, code]] of Object.entries(cases)) {
+    const succeeded = label.endsWith('평가 성공');
+    const copy = brokenCopy(path.join(root, label), `{ const {defineProperty} = Reflect, shared = require('path'), thrown = Error('바깥', {cause: Error('안쪽')});
 ${succeeded ? '' : 'shared.thrown = thrown;'} globalThis.process.getBuiltinModule('assert/strict').AssertionError = globalThis.process.getBuiltinModule('util').inspect.custom = null;
 defineProperty(globalThis, '', {value: 1}); ${code} }`);
-    const {stdout, stderr} = run(probe, [copy], ['--test-name-pattern=^없음$']);
+    const {status, stdout, stderr} = run(probe, [copy], ['--test-name-pattern=^없음$']);
+    assert.equal(status, 0, `${label}: ${stderr}`);
     assert.match(stdout, /^\{/, `${label}: ${stderr}`);
-    const {message, ...rest} = JSON.parse(stdout), names = `${name}, ''`;
+    const {message, ...rest} = JSON.parse(stdout);
     assert.deepEqual(message?.split('\n').filter(line => !/^ +at /.test(line)), [
-      `판정 함수 로딩은 전역 속성을 바꾸지 않는다: ${way === '적는 도중에 잠금' ? "''" : names} (되돌리지 못함: ${names})`, ...succeeded ? [] : ['평가 오류: Error: 바깥', '안쪽 오류: Error: 안쪽'],
+      `판정 함수 로딩은 전역 속성을 바꾸지 않는다: ${changed} (되돌리지 못함: ${stuck})`, ...succeeded ? [] : ['평가 오류: Error: 바깥', '안쪽 오류: Error: 안쪽'],
     ], label);
     // 평가 오류를 알릴 때는 시험 실행기가 쓸 출력 함수도 붙어 있어야 한다.
     assert.deepEqual(rest, {cause: true, calls: 0, leak: false, shown: !succeeded}, label);
