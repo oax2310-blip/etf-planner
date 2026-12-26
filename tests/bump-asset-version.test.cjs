@@ -32,8 +32,17 @@ const parses = code => quickly(() => { try { new vm.Script(code); return true; }
 // start~end가 주석·문자열·정규식이 아니라 코드인가. 코드에서만 ' #0'으로 바꾸면 문법 오류가 된다.
 const isCode = (text, start, end) => !parses(`${text.slice(0, start)} #0${text.slice(end)}`);
 const run = (entry, args, node = []) => spawnSync(process.execPath, [...node, entry, ...args], {cwd: os.tmpdir(), encoding: 'utf8', timeout: 20000});
-// 검사기가 주소 하나(refOf)와 파일 하나(localRefs)를 판정하는 함수. 모든 글자를 넣는 표처럼 횟수가 많을 때만 바로 부른다. main은 잘못된 인수로 끝나 파일을 읽지 않고, 워커는 여기에서도 실행하지 않는다.
-const {refOf, localRefs} = new Function('require', '__dirname', 'process', 'console', `${fs.readFileSync(script, 'utf8')}\nreturn {refOf, localRefs};`)(require, path.dirname(script), {argv: ['', '', '?']}, {error() {}});
+// 검사기의 실제 판정 함수만 읽는다. CLI의 main 선언부터 뒤는 평가하지 않으므로 인수 검증의 성공에 기대지 않는다.
+// 경계가 달라지면 실행하지 않고 시험을 멈춘다. 앞부분에도 파일 접근은 허용하지 않는다(실제 명령은 임시 사본의 run으로만 실행).
+function loadPredicates(entry) {
+  const source = fs.readFileSync(entry, 'utf8'), boundary = [...source.matchAll(/^function main\s*\(/gm)];
+  assert.equal(boundary.length, 1, '판정 함수와 CLI를 나누는 main 선언이 하나여야 한다');
+  const noFiles = new Proxy({}, {get: (_, name) => assert.fail(`판정 함수 로딩/호출은 파일에 접근하지 않는다: ${String(name)}`)});
+  const modules = new Map([['node:fs', noFiles], ['node:path', path], ['node:vm', vm]]);
+  const onlyModule = name => { assert.ok(modules.has(name), `판정 함수에 필요한 모듈이 아니다: ${name}`); return modules.get(name); };
+  return new Function('require', '__dirname', 'process', 'console', `${source.slice(0, boundary[0].index)}\nreturn {refOf, localRefs};`)(onlyModule, path.dirname(entry), undefined, undefined);
+}
+const {refOf, localRefs} = loadPredicates(script);
 // 판정 결과를 글로 적는다. 로컬 참조는 버전과 그 자리, 잘못된 참조는 알릴 원문이다.
 const verdict = refs => refs.map(ref => ref.version === undefined ? ref.source : `${ref.version}@${ref.start}~${ref.end}`).join('\n');
 // 시험이 읽는 참조를 판정 결과와 같은 글로 적는다.
@@ -306,6 +315,55 @@ test('서비스 워커에 더한 시험 코드는 그 파일의 이름·문법·
       assert.equal(failed.status, 1);
       assert.equal(failed.stderr, refused('push-sw.js', `${line}행 eval("1"); (${why.word})`));
     }
+  }
+});
+
+test('판정 함수 로딩은 CLI 인수 검증과 무관하고 원본 파일에 접근하지 않는다', t => {
+  const root = fixture(t), entry = path.join(root, 'scripts/bump-asset-version.cjs'), source = fs.readFileSync(script, 'utf8');
+  fs.mkdirSync(path.dirname(entry));
+  const snapshot = () => files.map(name => fs.readFileSync(path.join(root, name))), before = snapshot();
+  const invalid = "else throw Error('사용법: node scripts/bump-asset-version.cjs [--check] [--root <폴더>]');";
+  // 인수 거부 분기를 무시한 검사기 사본이나 이미 그 고장이 있는 소스도 로딩할 수 있어야 한다.
+  // 거부 분기의 문구와 무관하게 모든 인수를 버리는 대조 및 CLI 진입 여부의 대조도 둔다.
+  const unchecked = source.replace('function main(args) {', 'function main(args) { args = [];');
+  assert.notEqual(unchecked, source, 'CLI 인수 무시 대조의 위치가 있어야 한다');
+  for (const text of [source, source.replace(invalid, 'else continue;'), unchecked, source + '\nthrow Error("CLI에 닿았다");\n']) {
+    fs.writeFileSync(entry, text);
+    const loaded = loadPredicates(entry);
+    for (const name of files) {
+      const text = fs.readFileSync(path.join(root, name), 'utf8');
+      assert.deepEqual(loaded.localRefs(name, text), localRefs(name, text), name);
+    }
+    const value = 'js/a.js?v=907';
+    assert.deepEqual(loaded.refOf('src', value, 0, value, false), refOf('src', value, 0, value, false));
+    assert.deepEqual(snapshot(), before, 'CLI 실행으로 원본이 바뀌면 안 된다');
+  }
+  // 경계를 찾을 수 없거나 모호하면 평가 전에 멈춘다.
+  for (const text of [source.replace('function main(', 'function cli('), source + '\nfunction main(args) {}\n']) {
+    fs.writeFileSync(entry, text);
+    assert.throws(() => loadPredicates(entry), /main 선언이 하나여야 한다/);
+    assert.deepEqual(snapshot(), before);
+  }
+  // 경계 앞에 파일 읽기/쓰기가 추가되더라도 사본의 파일 접근부터 막는다.
+  for (const operation of ['readFileSync', 'writeFileSync']) {
+    const argument = operation === 'readFileSync' ? 'utf8' : 'loader';
+    const call = `fs.${operation}(${JSON.stringify(path.join(root, files[0]))}, ${JSON.stringify(argument)});\n`;
+    fs.writeFileSync(entry, source.replace('function main(', call + 'function main('));
+    assert.throws(() => loadPredicates(entry), /판정 함수 로딩\/호출은 파일에 접근하지 않는다/);
+    assert.deepEqual(snapshot(), before);
+  }
+  // 실제 판정 함수 안에서 파일을 읽거나 쓰도록 고장 내도 같은 보호가 적용된다.
+  for (const [name, operation] of [['refOf', 'readFileSync'], ['htmlRefs', 'writeFileSync']]) {
+    const argument = operation === 'readFileSync' ? 'utf8' : 'loader';
+    const call = `fs.${operation}(${JSON.stringify(path.join(root, files[0]))}, ${JSON.stringify(argument)});`;
+    const declaration = new RegExp(String.raw`(function ${name}\([^)]*\) \{)`);
+    const text = source.replace(declaration, `$1 ${call}`);
+    assert.notEqual(text, source, name);
+    fs.writeFileSync(entry, text);
+    const loaded = loadPredicates(entry);
+    const invoke = name === 'refOf' ? () => loaded.refOf('src', 'js/a.js?v=907', 0, 'ref', false) : () => loaded.localRefs('index.html', '<script src="js/a.js?v=907"></script>');
+    assert.throws(invoke, /판정 함수 로딩\/호출은 파일에 접근하지 않는다/);
+    assert.deepEqual(snapshot(), before);
   }
 });
 
