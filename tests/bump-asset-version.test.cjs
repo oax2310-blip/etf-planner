@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
+const {builtinModules} = require('node:module');
 const {spawnSync} = require('node:child_process');
 
 const repo = path.resolve(__dirname, '..');
@@ -70,17 +71,21 @@ function functionDeclaration(source, name, message = `${name} 함수 선언이 �
   return found[0];
 }
 // 검사기의 실제 판정 함수와 쓸 수 없는 이름 목록(forbidden)만 읽는다. CLI의 main 선언부터 뒤는 평가하지 않으므로 인수 검증의 성공에 기대지 않는다.
-// 경계가 달라지면 실행하지 않고 시험을 멈춘다. 앞부분에도 파일 접근은 허용하지 않는다(실제 명령은 임시 사본의 run으로만 실행).
+// 경계가 달라지면 실행하지 않고 시험을 멈춘다. 앞부분에도 파일 접근은 허용하지 않고, 판정만 하는 부분이므로 process와 console도 주지 않는다(실제 명령은 임시 사본의 run으로만 실행).
 function loadPredicates(entry) {
   const source = fs.readFileSync(entry, 'utf8');
   assert.ok(parses(source), '검사기 소스의 JS 문법이 맞아야 한다');
   const boundary = functionDeclaration(source, 'main', '판정 함수와 CLI를 나누는 main 선언이 하나여야 한다');
   const noFiles = new Proxy({}, {get: (_, name) => () => assert.fail(`판정 함수 로딩/호출은 파일에 접근하지 않는다: ${String(name)}`)});
-  const modules = new Map([['node:fs', noFiles], ['node:path', path], ['node:vm', vm]]);
+  // 검사기가 쓰는 세 내장 모듈만, node:를 붙인 표기와 붙이지 않은 표기로 준다.
+  const modules = new Map([['fs', noFiles], ['path', path], ['vm', vm]].flatMap(([name, module]) => [[name, module], [`node:${name}`, module]]));
   const onlyModule = name => { assert.ok(modules.has(name), `판정 함수에 필요한 모듈이 아니다: ${name}`); return modules.get(name); };
   // CLI의 첫 줄 해시뱅은 스크립트에서는 주석이지만 함수 본문에서는 문법 오류다. 위치와 줄 끝은 그대로 둔다.
   const prefix = source.slice(0, boundary.start).replace(/^#!/, '//');
-  return new Function('require', '__dirname', 'process', 'console', `${prefix}\nreturn {refOf, localRefs, forbidden};`)(onlyModule, path.dirname(entry), undefined, undefined);
+  const globals = Reflect.ownKeys(globalThis);
+  const loaded = new Function('require', '__filename', '__dirname', 'process', 'console', `${prefix}\nreturn {refOf, localRefs, forbidden};`)(onlyModule, entry, path.dirname(entry), undefined, undefined);
+  assert.deepEqual(Reflect.ownKeys(globalThis), globals, '판정 함수 로딩은 다른 시험과 함께 쓰는 전역에 아무것도 남기지 않는다');
+  return loaded;
 }
 const {refOf, localRefs, forbidden: checkerForbidden} = loadPredicates(script); // checkerForbidden은 검사기가 실제로 막는 이름이다. 워커 시험이 규칙대로 따로 적은 forbidden과 별개다
 // 판정 결과를 글로 적는다. 로컬 참조는 버전과 그 자리, 잘못된 참조는 알릴 원문이다.
@@ -435,19 +440,22 @@ test('판정 함수 로딩은 CLI 인수 검증과 무관하고 원본 파일에
     assert.throws(() => loadPredicates(entry), /main 선언이 하나여야 한다/);
     assert.deepEqual(changed(snapshot(root), before), []);
   }
-  // 로더가 돌려주는 이름 목록은 소스의 글자에서 뽑거나 따로 적은 것이 아니라 검사기의 forbidden 그 자체다. 목록을 고쳐 보지 않으므로 검사기가 동결한 목록이어도 같다.
-  const beforeMain = code => `${source.slice(0, mainDecl.start)}${code}\n${source.slice(mainDecl.start)}`, probe = 'bumpAssetVersionForbidden';
+  const beforeMain = code => `${source.slice(0, mainDecl.start)}${code}\n${source.slice(mainDecl.start)}`;
+  // 로더가 돌려주는 이름 목록은 소스의 글자에서 뽑거나 따로 적은 것이 아니라 검사기의 forbidden 그 자체다. 비교할 목록은 그 사본의 localRefs에 달아 함께 받는다(읽을 때마다 새로 생기는 함수라 전역을 쓰지 않는다).
+  // 목록을 고쳐 보지 않으므로 검사기가 동결한 목록이어도 같다.
   for (const freeze of ['', 'Object.freeze(forbidden);']) {
-    const text = beforeMain(`${freeze}globalThis.${probe} = forbidden;`);
-    try {
-      assertPredicatesMatch(text);
-      assert.equal(loadPredicates(entry).forbidden, globalThis[probe]);
-    } finally {
-      delete globalThis[probe];
-    }
+    assertPredicatesMatch(beforeMain(`${freeze}localRefs.list = forbidden;`));
+    const loaded = loadPredicates(entry);
+    assert.equal(loaded.forbidden, loaded.localRefs.list);
   }
-  // 파일 함수는 꺼내기만 하면 막지 않는다. 부르면 막는 것은 아래에서 본다.
-  assertPredicatesMatch(beforeMain('void function ({readFileSync, writeFileSync}) {}(require("node:fs"));'));
+  assertPredicatesMatch(beforeMain(`if (__filename !== ${JSON.stringify(entry)} || __dirname !== ${JSON.stringify(path.dirname(entry))}) throw Error("경로");`));
+  // 세 내장 모듈은 두 표기가 같은 것을 받고, 파일 함수도 꺼내기만 하면 막지 않는다. 부르면 막는 것은 아래에서 본다.
+  assertPredicatesMatch(beforeMain('for (const name of ["fs", "path", "vm"]) if (require(name) !== require(`node:${name}`)) throw Error(name);'));
+  for (const name of ['fs', 'node:fs']) assertPredicatesMatch(beforeMain(`void function ({readFileSync, writeFileSync}) {}(require("${name}"));`));
+  // 다른 내장 모듈과 파일은 어떤 표기로도 받지 못한다.
+  const requests = [...builtinModules.flatMap(name => [name, `node:${name}`, `node:node:${name}`]), './bump-asset-version.cjs', entry];
+  fs.writeFileSync(entry, beforeMain(`localRefs.given = ${JSON.stringify(requests)}.filter(name => { try { require(name); return true; } catch { return false; } });`));
+  assert.deepEqual(loadPredicates(entry).localRefs.given.sort(), ['fs', 'node:fs', 'node:path', 'node:vm', 'path', 'vm']);
   // 경계를 찾을 수 없거나 모호하거나 문법 오류면 평가 전에 멈춘다.
   const asyncMain = `${source.slice(0, mainDecl.start)}async ${source.slice(mainDecl.start)}`;
   const genMain = `${source.slice(0, mainDecl.start + 'function'.length)}*${source.slice(mainDecl.start + 'function'.length)}`;
@@ -468,22 +476,22 @@ test('판정 함수 로딩은 CLI 인수 검증과 무관하고 원본 파일에
     assert.deepEqual(changed(snapshot(root), before), []);
   }
   // 경계 앞에 파일 읽기/쓰기가 추가되더라도 사본의 파일 접근부터 막는다(공백·들여쓰기·블록 주석 편집 포함).
-  // 끼워 넣는 코드는 검사기가 fs를 어떤 이름으로 받아 두었는지에 기대지 않고 직접 불러온다.
+  // 끼워 넣는 코드는 검사기가 fs를 어떤 이름으로 받아 두었는지에 기대지 않고, 두 표기로 직접 불러와 바로 부르거나 꺼내서 부른다.
+  const fileCalls = operation => ['fs', 'node:fs'].flatMap(name => {
+    const args = `(${JSON.stringify(path.join(root, files[0]))}, ${JSON.stringify(operation === 'readFileSync' ? 'utf8' : 'loader')});`;
+    return [`require("${name}").${operation}${args}`, `{ const {${operation}: call} = require("${name}"); call${args} }`];
+  });
   for (const base of [source, edits.mainSpace, edits.indent, edits.comment, edits.hashbang]) {
     const boundary = functionDeclaration(base, 'main');
-    for (const operation of ['readFileSync', 'writeFileSync']) {
-      const argument = operation === 'readFileSync' ? 'utf8' : 'loader';
-      const call = `require("node:fs").${operation}(${JSON.stringify(path.join(root, files[0]))}, ${JSON.stringify(argument)});\n`;
-      fs.writeFileSync(entry, `${base.slice(0, boundary.start)}${call}${base.slice(boundary.start)}`);
+    for (const call of ['readFileSync', 'writeFileSync'].flatMap(fileCalls)) {
+      fs.writeFileSync(entry, `${base.slice(0, boundary.start)}${call}\n${base.slice(boundary.start)}`);
       assert.throws(() => loadPredicates(entry), /판정 함수 로딩\/호출은 파일에 접근하지 않는다/);
       assert.deepEqual(changed(snapshot(root), before), []);
     }
   }
   // 실제 판정 함수 안에서 파일을 읽거나 쓰도록 고장 내도 같은 보호가 적용된다(공백·블록 주석 편집 포함).
   for (const base of [source, edits.refSpace, edits.htmlSpace, edits.workerSpace, edits.refComment, edits.htmlComment, edits.hashbang]) {
-    for (const [name, operation] of [['refOf', 'readFileSync'], ['htmlRefs', 'writeFileSync'], ['workerRefs', 'readFileSync']]) {
-      const argument = operation === 'readFileSync' ? 'utf8' : 'loader';
-      const call = `require("node:fs").${operation}(${JSON.stringify(path.join(root, files[0]))}, ${JSON.stringify(argument)});`;
+    for (const [name, call] of ['refOf', 'htmlRefs', 'workerRefs'].flatMap(name => ['readFileSync', 'writeFileSync'].flatMap(fileCalls).map(call => [name, call]))) {
       const target = functionDeclaration(base, name);
       const text = `${base.slice(0, target.bodyStart)} ${call}${base.slice(target.bodyStart)}`;
       assert.notEqual(text, base, name);
