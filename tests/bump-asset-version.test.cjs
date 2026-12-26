@@ -32,15 +32,50 @@ const parses = code => quickly(() => { try { new vm.Script(code); return true; }
 // start~end가 주석·문자열·정규식이 아니라 코드인가. 코드에서만 ' #0'으로 바꾸면 문법 오류가 된다.
 const isCode = (text, start, end) => !parses(`${text.slice(0, start)} #0${text.slice(end)}`);
 const run = (entry, args, node = []) => spawnSync(process.execPath, [...node, entry, ...args], {cwd: os.tmpdir(), encoding: 'utf8', timeout: 20000});
+// 최상위 function 선언의 위치(start, nameStart~nameEnd, 본문 { 바로 뒤 bodyStart)를 JS 문법 해석으로 찾는다.
+// 주석·문자열·정규식 속 예시, 중첩 함수·블록, 함수 표현식, async·제너레이터 함수는 제외한다.
+function functionDeclarations(source, name) {
+  if (!parses(source)) return [];
+  const part = '[$\\u200c\\u200d\\p{ID_Continue}]';
+  const keyword = new RegExp(`(?<!${part}|#|\\\\u\\{[\\da-fA-F]+\\})function(?!${part}|\\\\u)`, 'gu');
+  const trivia = /(?:\s|\/\/[^\r\n\u2028\u2029]*|\/\*[^]*?\*\/)*/y;
+  const found = [];
+  for (const {index: start} of source.matchAll(keyword)) {
+    trivia.lastIndex = start + 'function'.length;
+    trivia.exec(source);
+    const nameStart = trivia.lastIndex, nameEnd = nameStart + name.length;
+    if (!source.startsWith(name, nameStart)) continue;
+    trivia.lastIndex = nameEnd;
+    trivia.exec(source);
+    const openParen = trivia.lastIndex;
+    if (source[openParen] !== '(') continue;
+    if (!isCode(source, start, start + 'function'.length)) continue;
+    const before = source.slice(0, start);
+    if (!parses(before) || !parses(`${before}if(0);${source.slice(start)}`)) continue;
+    for (let brace = source.indexOf('{', openParen + 1); brace >= 0; brace = source.indexOf('{', brace + 1)) {
+      if (parses(`${source.slice(start, brace + 1)}}`)) {
+        found.push({start, nameStart, nameEnd, bodyStart: brace + 1});
+        break;
+      }
+    }
+  }
+  return found;
+}
+function functionDeclaration(source, name, message = `${name} 함수 선언이 하나여야 한다`) {
+  const found = functionDeclarations(source, name);
+  assert.equal(found.length, 1, message);
+  return found[0];
+}
 // 검사기의 실제 판정 함수만 읽는다. CLI의 main 선언부터 뒤는 평가하지 않으므로 인수 검증의 성공에 기대지 않는다.
 // 경계가 달라지면 실행하지 않고 시험을 멈춘다. 앞부분에도 파일 접근은 허용하지 않는다(실제 명령은 임시 사본의 run으로만 실행).
 function loadPredicates(entry) {
-  const source = fs.readFileSync(entry, 'utf8'), boundary = [...source.matchAll(/^function main\s*\(/gm)];
-  assert.equal(boundary.length, 1, '판정 함수와 CLI를 나누는 main 선언이 하나여야 한다');
+  const source = fs.readFileSync(entry, 'utf8');
+  assert.ok(parses(source), '검사기 소스의 JS 문법이 맞아야 한다');
+  const boundary = functionDeclaration(source, 'main', '판정 함수와 CLI를 나누는 main 선언이 하나여야 한다');
   const noFiles = new Proxy({}, {get: (_, name) => assert.fail(`판정 함수 로딩/호출은 파일에 접근하지 않는다: ${String(name)}`)});
   const modules = new Map([['node:fs', noFiles], ['node:path', path], ['node:vm', vm]]);
   const onlyModule = name => { assert.ok(modules.has(name), `판정 함수에 필요한 모듈이 아니다: ${name}`); return modules.get(name); };
-  return new Function('require', '__dirname', 'process', 'console', `${source.slice(0, boundary[0].index)}\nreturn {refOf, localRefs};`)(onlyModule, path.dirname(entry), undefined, undefined);
+  return new Function('require', '__dirname', 'process', 'console', `${source.slice(0, boundary.start)}\nreturn {refOf, localRefs};`)(onlyModule, path.dirname(entry), undefined, undefined);
 }
 const {refOf, localRefs} = loadPredicates(script);
 // 판정 결과를 글로 적는다. 로컬 참조는 버전과 그 자리, 잘못된 참조는 알릴 원문이다.
@@ -322,49 +357,139 @@ test('판정 함수 로딩은 CLI 인수 검증과 무관하고 원본 파일에
   const root = fixture(t), entry = path.join(root, 'scripts/bump-asset-version.cjs'), source = fs.readFileSync(script, 'utf8');
   fs.mkdirSync(path.dirname(entry));
   const snapshot = () => files.map(name => fs.readFileSync(path.join(root, name))), before = snapshot();
+  const mainDecl = functionDeclaration(source, 'main', '판정 함수와 CLI를 나누는 main 선언이 하나여야 한다');
   const invalid = "else throw Error('사용법: node scripts/bump-asset-version.cjs [--check] [--root <폴더>]');";
-  // 인수 거부 분기를 무시한 검사기 사본이나 이미 그 고장이 있는 소스도 로딩할 수 있어야 한다.
-  // 거부 분기의 문구와 무관하게 모든 인수를 버리는 대조 및 CLI 진입 여부의 대조도 둔다.
-  const unchecked = source.replace('function main(args) {', 'function main(args) { args = [];');
-  assert.notEqual(unchecked, source, 'CLI 인수 무시 대조의 위치가 있어야 한다');
-  for (const text of [source, source.replace(invalid, 'else continue;'), unchecked, source + '\nthrow Error("CLI에 닿았다");\n']) {
+  const assertPredicatesMatch = text => {
     fs.writeFileSync(entry, text);
     const loaded = loadPredicates(entry);
     for (const name of files) {
-      const text = fs.readFileSync(path.join(root, name), 'utf8');
-      assert.deepEqual(loaded.localRefs(name, text), localRefs(name, text), name);
+      const content = fs.readFileSync(path.join(root, name), 'utf8');
+      assert.deepEqual(loaded.localRefs(name, content), localRefs(name, content), name);
     }
     const value = 'js/a.js?v=907';
     assert.deepEqual(loaded.refOf('src', value, 0, value, false), refOf('src', value, 0, value, false));
     assert.deepEqual(snapshot(), before, 'CLI 실행으로 원본이 바뀌면 안 된다');
+  };
+  const renameMain = text => {
+    const decl = functionDeclaration(text, 'main', '판정 함수와 CLI를 나누는 main 선언이 하나여야 한다');
+    return `${text.slice(0, decl.nameStart)}cli${text.slice(decl.nameEnd)}`;
+  };
+  // 인수 거부 분기를 무시한 검사기 사본이나 이미 그 고장이 있는 소스도 로딩할 수 있어야 한다.
+  // 거부 분기의 문구와 무관하게 모든 인수를 버리는 대조 및 CLI 진입 여부의 대조도 둔다.
+  const unchecked = `${source.slice(0, mainDecl.bodyStart)} args = [];${source.slice(mainDecl.bodyStart)}`;
+  assert.notEqual(unchecked, source, 'CLI 인수 무시 대조의 위치가 있어야 한다');
+  for (const text of [source, source.replace(invalid, 'else continue;'), unchecked, source + '\nthrow Error("CLI에 닿았다");\n']) assertPredicatesMatch(text);
+  // 의미가 같은 공백·들여쓰기·주석·예시 편집에서도 실제 선언 경계와 본문 시작을 정확히 찾는다.
+  const insertSpaceBeforeParen = (text, name) => {
+    const decl = functionDeclaration(text, name);
+    return `${text.slice(0, decl.nameEnd)} ${text.slice(decl.nameEnd)}`;
+  };
+  const prependBefore = (text, name, prefix) => {
+    const decl = functionDeclaration(text, name);
+    return `${text.slice(0, decl.start)}${prefix}${text.slice(decl.start)}`;
+  };
+  const semanticEdits = [
+    insertSpaceBeforeParen(source, 'main'),
+    prependBefore(source, 'main', '  '),
+    prependBefore(source, 'main', '/*\nfunction main(args) {}\n*/\n'),
+    prependBefore(source, 'main', '// function main(args) {}\nconst mainExample = "function main(args) {}";\nconst mainTpl = `function main(args) {}`;\nconst mainRx = /function main\\(args\\) \\{/;\n'),
+    prependBefore(source, 'main', 'function _nestedMain() { function main(args) {} }\n{ function main(args) {} }\nconst _exprMain = function main(args) {};\n'),
+    `${source.slice(0, mainDecl.start)}  function /* note */ main /* note */ \n${source.slice(mainDecl.nameEnd)}`,
+    insertSpaceBeforeParen(source, 'refOf'),
+    insertSpaceBeforeParen(source, 'htmlRefs'),
+    insertSpaceBeforeParen(source, 'workerRefs'),
+    prependBefore(insertSpaceBeforeParen(source, 'refOf'), 'refOf', '/* function refOf(a) { */\n'),
+    prependBefore(insertSpaceBeforeParen(source, 'htmlRefs'), 'htmlRefs', '/* function htmlRefs(a) { */\n'),
+  ];
+  for (const edited of semanticEdits) {
+    assertPredicatesMatch(edited);
+    // 실제 main을 바꾸면 주석·문자열·중첩·표현식 예시에 기대지 않고 경계 누락으로 멈춘다.
+    fs.writeFileSync(entry, renameMain(edited));
+    assert.throws(() => loadPredicates(entry), /main 선언이 하나여야 한다/);
+    assert.deepEqual(snapshot(), before);
   }
-  // 경계를 찾을 수 없거나 모호하면 평가 전에 멈춘다.
-  for (const text of [source.replace('function main(', 'function cli('), source + '\nfunction main(args) {}\n']) {
+  // 경계를 찾을 수 없거나 모호하거나 문법 오류면 평가 전에 멈춘다.
+  const asyncMain = `${source.slice(0, mainDecl.start)}async ${source.slice(mainDecl.start)}`;
+  const genMain = `${source.slice(0, mainDecl.start + 'function'.length)}*${source.slice(mainDecl.start + 'function'.length)}`;
+  for (const text of [
+    renameMain(source),
+    `${source}\nfunction main(args) {}\n`,
+    `${source}\n  function /* dup */ main (args) {}\n`,
+    asyncMain,
+    genMain,
+  ]) {
     fs.writeFileSync(entry, text);
     assert.throws(() => loadPredicates(entry), /main 선언이 하나여야 한다/);
     assert.deepEqual(snapshot(), before);
   }
-  // 경계 앞에 파일 읽기/쓰기가 추가되더라도 사본의 파일 접근부터 막는다.
-  for (const operation of ['readFileSync', 'writeFileSync']) {
-    const argument = operation === 'readFileSync' ? 'utf8' : 'loader';
-    const call = `fs.${operation}(${JSON.stringify(path.join(root, files[0]))}, ${JSON.stringify(argument)});\n`;
-    fs.writeFileSync(entry, source.replace('function main(', call + 'function main('));
-    assert.throws(() => loadPredicates(entry), /판정 함수 로딩\/호출은 파일에 접근하지 않는다/);
+  for (const broken of [`const broken = ;\n${source}`, `${source}\nconst broken = ;\n`]) {
+    fs.writeFileSync(entry, broken);
+    assert.throws(() => loadPredicates(entry), /JS 문법이 맞아야 한다/);
     assert.deepEqual(snapshot(), before);
   }
-  // 실제 판정 함수 안에서 파일을 읽거나 쓰도록 고장 내도 같은 보호가 적용된다.
-  for (const [name, operation] of [['refOf', 'readFileSync'], ['htmlRefs', 'writeFileSync']]) {
-    const argument = operation === 'readFileSync' ? 'utf8' : 'loader';
-    const call = `fs.${operation}(${JSON.stringify(path.join(root, files[0]))}, ${JSON.stringify(argument)});`;
-    const declaration = new RegExp(String.raw`(function ${name}\([^)]*\) \{)`);
-    const text = source.replace(declaration, `$1 ${call}`);
-    assert.notEqual(text, source, name);
-    fs.writeFileSync(entry, text);
-    const loaded = loadPredicates(entry);
-    const invoke = name === 'refOf' ? () => loaded.refOf('src', 'js/a.js?v=907', 0, 'ref', false) : () => loaded.localRefs('index.html', '<script src="js/a.js?v=907"></script>');
-    assert.throws(invoke, /판정 함수 로딩\/호출은 파일에 접근하지 않는다/);
-    assert.deepEqual(snapshot(), before);
+  // 경계 앞에 파일 읽기/쓰기가 추가되더라도 사본의 파일 접근부터 막는다(공백·들여쓰기·블록 주석 편집 포함).
+  for (const base of [source, ...semanticEdits.slice(0, 3)]) {
+    const boundary = functionDeclaration(base, 'main');
+    for (const operation of ['readFileSync', 'writeFileSync']) {
+      const argument = operation === 'readFileSync' ? 'utf8' : 'loader';
+      const call = `fs.${operation}(${JSON.stringify(path.join(root, files[0]))}, ${JSON.stringify(argument)});\n`;
+      fs.writeFileSync(entry, `${base.slice(0, boundary.start)}${call}${base.slice(boundary.start)}`);
+      assert.throws(() => loadPredicates(entry), /판정 함수 로딩\/호출은 파일에 접근하지 않는다/);
+      assert.deepEqual(snapshot(), before);
+    }
   }
+  // 실제 판정 함수 안에서 파일을 읽거나 쓰도록 고장 내도 같은 보호가 적용된다(공백·블록 주석 편집 포함).
+  for (const base of [source, semanticEdits[6], semanticEdits[7], semanticEdits[8], semanticEdits[9], semanticEdits[10]]) {
+    for (const [name, operation] of [['refOf', 'readFileSync'], ['htmlRefs', 'writeFileSync'], ['workerRefs', 'readFileSync']]) {
+      const argument = operation === 'readFileSync' ? 'utf8' : 'loader';
+      const call = `fs.${operation}(${JSON.stringify(path.join(root, files[0]))}, ${JSON.stringify(argument)});`;
+      const target = functionDeclaration(base, name);
+      const text = `${base.slice(0, target.bodyStart)} ${call}${base.slice(target.bodyStart)}`;
+      assert.notEqual(text, base, name);
+      fs.writeFileSync(entry, text);
+      const loaded = loadPredicates(entry);
+      const invoke = name === 'refOf'
+        ? () => loaded.refOf('src', 'js/a.js?v=907', 0, 'ref', false)
+        : name === 'htmlRefs'
+          ? () => loaded.localRefs('index.html', '<script src="js/a.js?v=907"></script>')
+          : () => loaded.localRefs('push-sw.js', 'importScripts("js/a.js?v=907");');
+      assert.throws(invoke, /판정 함수 로딩\/호출은 파일에 접근하지 않는다/);
+      assert.deepEqual(snapshot(), before);
+    }
+  }
+  // 함수 선언 위치 찾기의 경계: ECMAScript 공백 25개, 복잡한 기본값 매개변수, 비선언 구문 구분.
+  for (const gap of blank) {
+    const sample = `function${gap}main${gap}(args)${gap}{ return 1; }`;
+    const [decl] = functionDeclarations(sample, 'main');
+    assert.ok(decl, `공백 U+${gap.charCodeAt(0).toString(16).padStart(4, '0')}`);
+    assert.equal(sample.slice(decl.nameStart, decl.nameEnd), 'main');
+    assert.equal(sample[decl.bodyStart - 1], '{');
+    assert.ok(parses(`${sample.slice(0, decl.bodyStart)} args = [];${sample.slice(decl.bodyStart)}`));
+  }
+  const tricky = 'const a = 1\n/a/\nfunction main() {}\nfunction /* c */ main (x = ") {", y = /* { */ {k: () => { return 1; }}, z = /\\{/, t = `${1}{`) /* { */ { return x; }';
+  const [trickyDecl] = functionDeclarations(tricky, 'main');
+  assert.ok(trickyDecl);
+  assert.equal(tricky.slice(trickyDecl.bodyStart), ' return x; }');
+  for (const nonDecl of [
+    '/* function main(args) {} */',
+    '// function main(args) {}',
+    'const s = "function main(args) {}";',
+    'const f = function main(args) {};',
+    '(function main(args) {});',
+    'function outer() { function main(args) {} }',
+    '{ function main(args) {} }',
+    'if (1) function main(args) {}',
+    'lbl: function main(args) {}',
+    'async function main(args) {}',
+    'async /* c */ function main(args) {}',
+    'function* main(args) {}',
+    'functionmain(args)\n{}',
+    'function main2(args) {}',
+    'function main𠮷(args) {}',
+    'function main\\u0031(args) {}',
+  ]) assert.deepEqual(functionDeclarations(nonDecl, 'main'), [], nonDecl);
+  assert.equal(functionDeclarations('async\nfunction main(args) {}', 'main').length, 1);
+  assert.equal(functionDeclarations('async /*\n*/ function main(args) {}', 'main').length, 1);
 });
 
 test('기본 루트와 --root에서 네 파일의 모든 로컬 ?v=를 함께 +1 한다', t => {
