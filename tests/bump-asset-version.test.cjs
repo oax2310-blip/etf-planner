@@ -5,6 +5,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
+const {builtinModules} = require('node:module');
+const {inspect} = require('node:util');
 const {spawnSync} = require('node:child_process');
 
 const repo = path.resolve(__dirname, '..');
@@ -69,18 +71,50 @@ function functionDeclaration(source, name, message = `${name} 함수 선언이 �
   assert.equal(found.length, 1, message);
   return found[0];
 }
+// work를 하는 동안 target이 직접 가진 속성이 바뀌면 되돌리고, 바뀐 이름을 알리며 멈춘다. work도 실패했으면 그 오류를 함께 알린다(cause는 그 오류 그대로다). 바뀐 것이 없으면 work의 결과나 오류를 그대로 넘긴다.
+// 이름의 추가·삭제뿐 아니라 값이 바로 그 값인지와 읽기 전용·접근자 같은 설정까지 속성 기술자로 비교하므로 접근자를 부르지 않는다. 속성에 든 객체의 내용과 접근자가 따로 보관하는 값은 보지 않는다.
+// 다시 바꿀 수 없게 잠근 속성은 언어 규칙상 다 되돌리지 못하므로 그 이름을 따로 알린다. 잠겼어도 아직 쓸 수 있으면 값은 되돌린다.
+// target이 전역이어도 되돌릴 수 있게, 쓰는 함수는 미리 꺼내 둔다.
+const {ownKeys, getOwnPropertyDescriptor, defineProperty, deleteProperty} = Reflect, {is} = Object;
+function keepOwn(target, work) {
+  const read = () => ownKeys(target).reduce((state, key) => { state[key] = getOwnPropertyDescriptor(target, key); return state; }, {__proto__: null});
+  // Node는 FormData 같은 전역을 처음 볼 때 만들면서 자기 이름(undici)도 전역에 더한다. 먼저 한 번 읽어 그 변화가 비교에 섞이지 않게 한다. 더해진 이름은 Node가 지울 수 없게 만든 것이라 남는다.
+  read();
+  const before = read();
+  const altered = () => {
+    const now = read();
+    return ownKeys({...before, ...now}).filter(key => !['value', 'writable', 'get', 'set', 'enumerable', 'configurable'].every(part => is(before[key]?.[part], now[key]?.[part])));
+  };
+  let result, failed;
+  try { result = work(); } catch (error) { failed = {error}; }
+  const changed = altered();
+  for (const key of changed) {
+    if (!before[key]) deleteProperty(target, key);
+    else if (!defineProperty(target, key, before[key])) defineProperty(target, key, {...before[key], configurable: false, enumerable: getOwnPropertyDescriptor(target, key)?.enumerable});
+  }
+  if (changed.length) {
+    const names = keys => keys.map(key => key.toString()).join(', '), stuck = names(altered());
+    const problem = new assert.AssertionError({message: `판정 함수 로딩은 전역 속성을 바꾸지 않는다: ${names(changed)}${stuck && ` (되돌리지 못함: ${stuck})`}${failed ? `\n평가 오류: ${inspect(failed.error)}` : ''}`});
+    if (failed) problem.cause = failed.error;
+    throw problem;
+  }
+  if (failed) throw failed.error;
+  return result;
+}
 // 검사기의 실제 판정 함수와 쓸 수 없는 이름 목록(forbidden)만 읽는다. CLI의 main 선언부터 뒤는 평가하지 않으므로 인수 검증의 성공에 기대지 않는다.
-// 경계가 달라지면 실행하지 않고 시험을 멈춘다. 앞부분에도 파일 접근은 허용하지 않는다(실제 명령은 임시 사본의 run으로만 실행).
+// 경계가 달라지면 실행하지 않고 시험을 멈춘다. 앞부분에도 파일 접근은 허용하지 않고, 판정만 하는 부분이므로 process와 console도 주지 않는다(실제 명령은 임시 사본의 run으로만 실행).
 function loadPredicates(entry) {
   const source = fs.readFileSync(entry, 'utf8');
   assert.ok(parses(source), '검사기 소스의 JS 문법이 맞아야 한다');
   const boundary = functionDeclaration(source, 'main', '판정 함수와 CLI를 나누는 main 선언이 하나여야 한다');
-  const noFiles = new Proxy({}, {get: (_, name) => assert.fail(`판정 함수 로딩/호출은 파일에 접근하지 않는다: ${String(name)}`)});
-  const modules = new Map([['node:fs', noFiles], ['node:path', path], ['node:vm', vm]]);
+  const noFiles = new Proxy({}, {get: (_, name) => () => assert.fail(`판정 함수 로딩/호출은 파일에 접근하지 않는다: ${String(name)}`)});
+  // 검사기가 쓰는 세 내장 모듈만, node:를 붙인 표기와 붙이지 않은 표기로 준다.
+  const modules = new Map([['fs', noFiles], ['path', path], ['vm', vm]].flatMap(([name, module]) => [[name, module], [`node:${name}`, module]]));
   const onlyModule = name => { assert.ok(modules.has(name), `판정 함수에 필요한 모듈이 아니다: ${name}`); return modules.get(name); };
   // CLI의 첫 줄 해시뱅은 스크립트에서는 주석이지만 함수 본문에서는 문법 오류다. 위치와 줄 끝은 그대로 둔다.
   const prefix = source.slice(0, boundary.start).replace(/^#!/, '//');
-  return new Function('require', '__dirname', 'process', 'console', `${prefix}\nreturn {refOf, localRefs, forbidden};`)(onlyModule, path.dirname(entry), undefined, undefined);
+  // 평가하는 동안 다른 시험과 함께 쓰는 전역을 지킨다. 돌려준 판정 함수를 부를 때는 보지 않는다.
+  return keepOwn(globalThis, () => new Function('require', '__filename', '__dirname', 'process', 'console', `${prefix}\nreturn {refOf, localRefs, forbidden};`)(onlyModule, entry, path.dirname(entry), undefined, undefined));
 }
 const {refOf, localRefs, forbidden: checkerForbidden} = loadPredicates(script); // checkerForbidden은 검사기가 실제로 막는 이름이다. 워커 시험이 규칙대로 따로 적은 forbidden과 별개다
 // 판정 결과를 글로 적는다. 로컬 참조는 버전과 그 자리, 잘못된 참조는 알릴 원문이다.
@@ -435,9 +469,24 @@ test('판정 함수 로딩은 CLI 인수 검증과 무관하고 원본 파일에
     assert.throws(() => loadPredicates(entry), /main 선언이 하나여야 한다/);
     assert.deepEqual(changed(snapshot(root), before), []);
   }
-  // 쓸 수 없는 이름은 소스의 글자 모양이 아니라 배열의 실제 값으로 읽는다.
-  fs.writeFileSync(entry, `${source.slice(0, mainDecl.start)}forbidden.push("추가한 이름");\n${source.slice(mainDecl.start)}`);
-  assert.deepEqual(loadPredicates(entry).forbidden, [...checkerForbidden, '추가한 이름']);
+  const beforeMain = code => `${source.slice(0, mainDecl.start)}${code}\n${source.slice(mainDecl.start)}`;
+  // 사본 안의 값을 밖에서 본다. 실제 판정 부분은 안쪽 함수로 감싸고, 로더가 읽는 세 이름은 바깥에 따로 둔다. 바깥의 refOf는 이 시험이 만든 것이어서, 검사기의 함수를 부르거나 고치지 않고도 안쪽의 값을 돌려준다.
+  const answering = (code, value) => `const {refOf, localRefs, forbidden} = (() => {\n${source.slice(0, mainDecl.start).replace(/^#!/, '//')}${code}\nreturn {refOf: () => ${value}, localRefs, forbidden};\n})();\n${source.slice(mainDecl.start)}`;
+  // 로더가 돌려주는 이름 목록은 소스의 글자에서 뽑거나 따로 적은 것이 아니라 검사기의 forbidden 그 자체다. 검사기가 목록이나 함수를 동결해도 같다.
+  for (const code of ['', 'for (const value of [forbidden, localRefs, refOf]) Object.freeze(value);']) {
+    assertPredicatesMatch(beforeMain(code));
+    fs.writeFileSync(entry, answering(code, 'forbidden'));
+    const loaded = loadPredicates(entry);
+    assert.equal(loaded.forbidden, loaded.refOf());
+  }
+  assertPredicatesMatch(beforeMain(`if (__filename !== ${JSON.stringify(entry)} || __dirname !== ${JSON.stringify(path.dirname(entry))}) throw Error("경로");`));
+  // 세 내장 모듈은 두 표기가 같은 것을 받고, 파일 함수도 꺼내기만 하면 막지 않는다. 부르면 막는 것은 아래에서 본다.
+  assertPredicatesMatch(beforeMain('for (const name of ["fs", "path", "vm"]) if (require(name) !== require(`node:${name}`)) throw Error(name);'));
+  for (const name of ['fs', 'node:fs']) assertPredicatesMatch(beforeMain(`void function ({readFileSync, writeFileSync}) {}(require("${name}"));`));
+  // 다른 내장 모듈과 파일은 어떤 표기로도 받지 못한다.
+  const requests = [...builtinModules.flatMap(name => [name, `node:${name}`, `node:node:${name}`]), './bump-asset-version.cjs', entry];
+  fs.writeFileSync(entry, answering('', `${JSON.stringify(requests)}.filter(name => { try { require(name); return true; } catch { return false; } })`));
+  assert.deepEqual(loadPredicates(entry).refOf().sort(), ['fs', 'node:fs', 'node:path', 'node:vm', 'path', 'vm']);
   // 경계를 찾을 수 없거나 모호하거나 문법 오류면 평가 전에 멈춘다.
   const asyncMain = `${source.slice(0, mainDecl.start)}async ${source.slice(mainDecl.start)}`;
   const genMain = `${source.slice(0, mainDecl.start + 'function'.length)}*${source.slice(mainDecl.start + 'function'.length)}`;
@@ -458,21 +507,22 @@ test('판정 함수 로딩은 CLI 인수 검증과 무관하고 원본 파일에
     assert.deepEqual(changed(snapshot(root), before), []);
   }
   // 경계 앞에 파일 읽기/쓰기가 추가되더라도 사본의 파일 접근부터 막는다(공백·들여쓰기·블록 주석 편집 포함).
+  // 끼워 넣는 코드는 검사기가 fs를 어떤 이름으로 받아 두었는지에 기대지 않고, 두 표기로 직접 불러와 바로 부르거나 꺼내서 부른다.
+  const fileCalls = operation => ['fs', 'node:fs'].flatMap(name => {
+    const args = `(${JSON.stringify(path.join(root, files[0]))}, ${JSON.stringify(operation === 'readFileSync' ? 'utf8' : 'loader')});`;
+    return [`require("${name}").${operation}${args}`, `{ const {${operation}: call} = require("${name}"); call${args} }`];
+  });
   for (const base of [source, edits.mainSpace, edits.indent, edits.comment, edits.hashbang]) {
     const boundary = functionDeclaration(base, 'main');
-    for (const operation of ['readFileSync', 'writeFileSync']) {
-      const argument = operation === 'readFileSync' ? 'utf8' : 'loader';
-      const call = `fs.${operation}(${JSON.stringify(path.join(root, files[0]))}, ${JSON.stringify(argument)});\n`;
-      fs.writeFileSync(entry, `${base.slice(0, boundary.start)}${call}${base.slice(boundary.start)}`);
+    for (const call of ['readFileSync', 'writeFileSync'].flatMap(fileCalls)) {
+      fs.writeFileSync(entry, `${base.slice(0, boundary.start)}${call}\n${base.slice(boundary.start)}`);
       assert.throws(() => loadPredicates(entry), /판정 함수 로딩\/호출은 파일에 접근하지 않는다/);
       assert.deepEqual(changed(snapshot(root), before), []);
     }
   }
   // 실제 판정 함수 안에서 파일을 읽거나 쓰도록 고장 내도 같은 보호가 적용된다(공백·블록 주석 편집 포함).
   for (const base of [source, edits.refSpace, edits.htmlSpace, edits.workerSpace, edits.refComment, edits.htmlComment, edits.hashbang]) {
-    for (const [name, operation] of [['refOf', 'readFileSync'], ['htmlRefs', 'writeFileSync'], ['workerRefs', 'readFileSync']]) {
-      const argument = operation === 'readFileSync' ? 'utf8' : 'loader';
-      const call = `fs.${operation}(${JSON.stringify(path.join(root, files[0]))}, ${JSON.stringify(argument)});`;
+    for (const [name, call] of ['refOf', 'htmlRefs', 'workerRefs'].flatMap(name => ['readFileSync', 'writeFileSync'].flatMap(fileCalls).map(call => [name, call]))) {
       const target = functionDeclaration(base, name);
       const text = `${base.slice(0, target.bodyStart)} ${call}${base.slice(target.bodyStart)}`;
       assert.notEqual(text, base, name);
@@ -520,6 +570,83 @@ test('판정 함수 로딩은 CLI 인수 검증과 무관하고 원본 파일에
   ]) assert.deepEqual(functionDeclarations(nonDecl, 'main'), [], nonDecl);
   assert.equal(functionDeclarations('async\nfunction main(args) {}', 'main').length, 1);
   assert.equal(functionDeclarations('async /*\n*/ function main(args) {}', 'main').length, 1);
+});
+
+test('판정 함수 로딩 중에 전역 속성이 바뀌면 원래대로 되돌리고 멈춘다', t => {
+  const entry = path.join(fixture(t), 'scripts/bump-asset-version.cjs'), source = fs.readFileSync(script, 'utf8'), at = functionDeclaration(source, 'main').start;
+  fs.mkdirSync(path.dirname(entry));
+  let name = 'bumpAssetVersionProbe', calls = 0;
+  while (Object.hasOwn(globalThis, name)) name += '0';
+  const touch = () => { calls++; };
+  const plain = {writable: true, enumerable: true, configurable: true};
+  // 속성이 없는 것과 값이 undefined인 것은 다르다.
+  const states = {없음: undefined, 객체: {...plain, value: {}}, undefined: {...plain, value: undefined}, 읽기전용: {...plain, value: {}, writable: false}, 접근자: {get: touch, set: touch, enumerable: true, configurable: true}};
+  const define = value => `Object.defineProperty(globalThis, ${JSON.stringify(name)}, {configurable: true, ${value}});`;
+  const changes = {
+    그대로: '', 덮어씀: define('value: 123'), '값만 같은 새 객체': define('value: {}'), 'undefined로': define('value: undefined'), 삭제: `delete globalThis[${JSON.stringify(name)}];`,
+    '열거 설정만': define('enumerable: false'), '쓰기 설정만': define('writable: true'), 'getter만': define('get() {}'), 'setter만': define('set(value) {}'),
+  };
+  // 바꾸기 전과 같아지는 조합
+  const unchanged = ['없음 · 삭제', 'undefined · undefined로', '객체 · 쓰기 설정만', 'undefined · 쓰기 설정만'];
+  try {
+    for (const [state, descriptor] of Object.entries(states)) for (const [change, code] of Object.entries(changes)) for (const stop of ['', 'throw Error("평가 중단");']) {
+      const label = `${state} · ${change}`;
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor); else delete globalThis[name];
+      fs.writeFileSync(entry, `${source.slice(0, at)}${code}${stop}\n${source.slice(at)}`);
+      const altered = change !== '그대로' && !unchanged.includes(label);
+      let failure;
+      try { loadPredicates(entry); } catch (error) { failure = error; }
+      const [first, ...rest] = failure ? failure.message.split('\n') : [];
+      assert.equal(first, altered ? `판정 함수 로딩은 전역 속성을 바꾸지 않는다: ${name}` : stop ? '평가 중단' : undefined, label);
+      // 평가가 실패했으면 원래 오류도 남는다.
+      assert.equal((altered ? failure.cause : failure)?.message, stop ? '평가 중단' : undefined, label);
+      if (altered) assert.equal(rest.join().includes('평가 중단'), stop !== '', label);
+      const now = Object.getOwnPropertyDescriptor(globalThis, name);
+      assert.deepEqual(now, descriptor, label);
+      assert.equal(now?.value, descriptor?.value, label);
+    }
+  } finally {
+    delete globalThis[name];
+  }
+  // 비교하고 되돌리는 데 쓰는 전역 자체가 망가져도 되돌린다.
+  const world = globalThis;
+  for (const [broken, value] of Object.entries({Object, Reflect, globalThis})) {
+    fs.writeFileSync(entry, `${source.slice(0, at)}globalThis.${broken} = undefined;\n${source.slice(at)}`);
+    try {
+      assert.throws(() => loadPredicates(entry), new RegExp(`전역 속성을 바꾸지 않는다: ${broken}$`));
+      assert.equal(world[broken], value);
+    } finally {
+      world[broken] = value;
+    }
+  }
+  // 잠근 속성은 전역에 남기지 않으려고 보통 객체에서 본다. 되돌리지 못한 이름과 평가 오류를 함께 알리고, 되돌릴 수 있는 것은 모두 되돌린다.
+  const old = {}, stopped = Error('평가 중단');
+  const locks = {
+    '덮어쓰고 잠금': [{value: 123, writable: false, configurable: false}, 123],
+    '덮어쓰고 쓸 수 있게 잠금': [{value: 123, writable: true, configurable: false}, old],
+    '접근자로 바꿔 잠금': [{get: touch, configurable: false}],
+    '잠그기만': [{configurable: false}, old],
+  };
+  for (const [lock, [descriptor, left]] of Object.entries(locks)) for (const key of ['kept', 'added']) for (const failed of [false, true]) {
+    const label = `${lock} · ${key} · ${failed}`, box = {kept: old, value: old, gone: old};
+    assert.throws(() => keepOwn(box, () => {
+      Object.defineProperty(box, key, descriptor);
+      box.value = {};
+      delete box.gone;
+      box.extra = 1;
+      if (failed) throw stopped;
+    }), error => {
+      const names = key === 'kept' ? 'kept, value, gone, extra' : 'value, gone, added, extra';
+      assert.equal(error.message.split('\n')[0], `판정 함수 로딩은 전역 속성을 바꾸지 않는다: ${names} (되돌리지 못함: ${key})`, label);
+      assert.equal(error.message.includes('평가 오류: Error: 평가 중단'), failed, label);
+      assert.equal(error.cause, failed ? stopped : undefined, label);
+      return true;
+    });
+    assert.deepEqual(Object.keys(box).filter(name => name !== key).sort(), ['gone', 'kept', 'value'].filter(name => name !== key), label);
+    for (const name of ['value', 'gone']) assert.equal(box[name], old, label);
+    if (key === 'kept') assert.equal(Object.getOwnPropertyDescriptor(box, key).value, left, label);
+  }
+  assert.equal(calls, 0, '접근자를 부르지 않는다');
 });
 
 test('인수 무시 대조군은 실제 CLI에서 의도한 인수만 버리고 임시 파일을 갱신한다', t => {
@@ -1357,13 +1484,13 @@ fs.writeFileSync = (file, data) => {
 });
 
 test('서비스 워커에서 쓸 수 없는 문법을 스크립트와 push-sw.js의 머리 주석에 모두 적는다', () => {
-  const source = fs.readFileSync(script, 'utf8');
-  assert.ok(checkerForbidden.length >= 15);
+  const source = fs.readFileSync(script, 'utf8'), names = [...checkerForbidden];
+  assert.ok(names.length >= 15);
   // 스크립트는 siteHost, push-sw.js는 importScripts보다 앞에 있는 주석이다.
   for (const [file, {notes: text, problems}] of [['스크립트', notesBefore(source, 'siteHost')], ['push-sw.js', notesBefore(fs.readFileSync(path.join(repo, 'push-sw.js'), 'utf8'), 'importScripts')]]) {
     assert.ok(!problems.length, `${file}: ${problems.join(', ')}`);
     const words = new Set(text.match(/[\w$]+/g));
-    assert.deepEqual(checkerForbidden.filter(name => !words.has(name)), [], file);
+    assert.deepEqual(names.filter(name => !words.has(name)), [], file);
     for (const form of ['x[k]', '{[k]: v}', 'x[0]', 'x[ 0 ]', 'x[/* 첫째 */0]']) assert.ok(text.includes(form), `${file}: ${form}`);
   }
 });
