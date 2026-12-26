@@ -73,7 +73,7 @@ function functionDeclaration(source, name, message = `${name} 함수 선언이 �
 }
 // work를 하는 동안 target이 직접 가진 속성이 바뀌면 되돌리고, 바뀐 이름을 알리며 멈춘다. work도 실패했으면 그 오류를 함께 알린다(cause는 그 오류 그대로다). 바뀐 것이 없으면 work의 결과나 오류를 그대로 넘긴다.
 // 이름의 추가·삭제뿐 아니라 값이 바로 그 값인지와 읽기 전용·접근자 같은 설정까지 속성 기술자로 비교하므로 접근자를 부르지 않는다. 속성에 든 객체의 내용과 접근자가 따로 보관하는 값은 보지 않는다.
-// 다시 바꿀 수 없게 잠근 속성은 언어 규칙상 다 되돌리지 못하므로 그 이름을 따로 알린다. 잠겼어도 아직 쓸 수 있으면 값은 되돌린다.
+// 다시 바꿀 수 없게 잠근 속성은 언어 규칙상 다 되돌리지 못하므로 그 이름을 따로 알린다. 잠겼어도 아직 쓸 수 있으면 값은 되돌린다. 이름은 비어 있거나 쉼표·줄바꿈이 들어 있어도 구분되게 적는다.
 // target이 전역이어도 되돌릴 수 있게, 쓰는 함수는 미리 꺼내 둔다.
 const {ownKeys, getOwnPropertyDescriptor, defineProperty, deleteProperty} = Reflect, {is} = Object;
 function keepOwn(target, work) {
@@ -85,21 +85,32 @@ function keepOwn(target, work) {
     const now = read();
     return ownKeys({...before, ...now}).filter(key => !['value', 'writable', 'get', 'set', 'enumerable', 'configurable'].every(part => is(before[key]?.[part], now[key]?.[part])));
   };
-  let result, failed;
+  // 바뀐 것을 되돌리고 그 이름을 돌려준다.
+  const restore = () => {
+    const keys = altered();
+    for (const key of keys) {
+      if (!before[key]) deleteProperty(target, key);
+      else if (!defineProperty(target, key, before[key])) defineProperty(target, key, {...before[key], configurable: false, enumerable: getOwnPropertyDescriptor(target, key)?.enumerable});
+    }
+    return keys;
+  };
+  let result, failed, told = '';
   try { result = work(); } catch (error) { failed = {error}; }
-  const changed = altered();
-  for (const key of changed) {
-    if (!before[key]) deleteProperty(target, key);
-    else if (!defineProperty(target, key, before[key])) defineProperty(target, key, {...before[key], configurable: false, enumerable: getOwnPropertyDescriptor(target, key)?.enumerable});
+  const changed = restore();
+  if (!changed.length) {
+    if (failed) throw failed.error;
+    return result;
   }
-  if (changed.length) {
-    const names = keys => keys.map(key => key.toString()).join(', '), stuck = names(altered());
-    const problem = new assert.AssertionError({message: `판정 함수 로딩은 전역 속성을 바꾸지 않는다: ${names(changed)}${stuck && ` (되돌리지 못함: ${stuck})`}${failed ? `\n평가 오류: ${inspect(failed.error)}` : ''}`});
-    if (failed) problem.cause = failed.error;
-    throw problem;
+  if (failed) {
+    // 오류를 글로 적을 때 그 오류에 든 코드(접근자 등)가 돌 수 있다. 사용자 정의 출력 함수는 부르지 않고, 적지 못해도 나머지는 알리며, 그사이 바뀐 것은 다시 되돌린다.
+    try { told = inspect(failed.error, {customInspect: false}); } catch { told = '글로 적지 못했다(cause에 있다)'; }
+    told = `\n평가 오류: ${told}`;
+    restore();
   }
-  if (failed) throw failed.error;
-  return result;
+  const stuck = altered(), names = keys => keys.map(key => typeof key === 'string' && /^[\w$]+$/.test(key) ? key : inspect(key)).join(', ');
+  const problem = new assert.AssertionError({message: `판정 함수 로딩은 전역 속성을 바꾸지 않는다: ${names(changed)}${stuck.length ? ` (되돌리지 못함: ${names(stuck)})` : ''}${told}`});
+  if (failed) problem.cause = failed.error;
+  throw problem;
 }
 // 검사기의 실제 판정 함수와 쓸 수 없는 이름 목록(forbidden)만 읽는다. CLI의 main 선언부터 뒤는 평가하지 않으므로 인수 검증의 성공에 기대지 않는다.
 // 경계가 달라지면 실행하지 않고 시험을 멈춘다. 앞부분에도 파일 접근은 허용하지 않고, 판정만 하는 부분이므로 process와 console도 주지 않는다(실제 명령은 임시 사본의 run으로만 실행).
@@ -627,8 +638,16 @@ test('판정 함수 로딩 중에 전역 속성이 바뀌면 원래대로 되돌
     '접근자로 바꿔 잠금': [{get: touch, configurable: false}],
     '잠그기만': [{configurable: false}, old],
   };
-  for (const [lock, [descriptor, left]] of Object.entries(locks)) for (const key of ['kept', 'added']) for (const failed of [false, true]) {
-    const label = `${lock} · ${key} · ${failed}`, box = {kept: old, value: old, gone: old};
+  // 잠글 이름, 알릴 때의 모양, 바뀐 이름 모두. 이름이 비었거나 구분 글자·심볼이어도 알아볼 수 있어야 한다.
+  const keys = [
+    ['kept', 'kept', 'kept, value, gone, extra'],
+    ['added', 'added', 'value, gone, added, extra'],
+    ['', "''", "value, gone, '', extra"],
+    ['a, b\n', "'a, b\\n'", "value, gone, 'a, b\\n', extra"],
+    [Symbol('심볼'), 'Symbol(심볼)', 'value, gone, extra, Symbol(심볼)'],
+  ];
+  for (const [lock, [descriptor, left]] of Object.entries(locks)) for (const [key, shown, names] of keys) for (const failed of [false, true]) {
+    const label = `${lock} · ${shown} · ${failed}`, box = {kept: old, value: old, gone: old};
     assert.throws(() => keepOwn(box, () => {
       Object.defineProperty(box, key, descriptor);
       box.value = {};
@@ -636,8 +655,7 @@ test('판정 함수 로딩 중에 전역 속성이 바뀌면 원래대로 되돌
       box.extra = 1;
       if (failed) throw stopped;
     }), error => {
-      const names = key === 'kept' ? 'kept, value, gone, extra' : 'value, gone, added, extra';
-      assert.equal(error.message.split('\n')[0], `판정 함수 로딩은 전역 속성을 바꾸지 않는다: ${names} (되돌리지 못함: ${key})`, label);
+      assert.equal(error.message.split('\n')[0], `판정 함수 로딩은 전역 속성을 바꾸지 않는다: ${names} (되돌리지 못함: ${shown})`, label);
       assert.equal(error.message.includes('평가 오류: Error: 평가 중단'), failed, label);
       assert.equal(error.cause, failed ? stopped : undefined, label);
       return true;
@@ -645,6 +663,42 @@ test('판정 함수 로딩 중에 전역 속성이 바뀌면 원래대로 되돌
     assert.deepEqual(Object.keys(box).filter(name => name !== key).sort(), ['gone', 'kept', 'value'].filter(name => name !== key), label);
     for (const name of ['value', 'gone']) assert.equal(box[name], old, label);
     if (key === 'kept') assert.equal(Object.getOwnPropertyDescriptor(box, key).value, left, label);
+  }
+  // 평가 오류를 글로 적는 동안 그 오류에 든 코드가 되돌린 것을 또 바꾸거나 실패해도, 알릴 이름과 원래 오류는 남고 전역도 그대로다.
+  let box;
+  const damage = () => { box.value = {}; box.extra = 1; throw Error('표시 실패'); };
+  const withDamage = (error, key) => Object.defineProperty(error, key, {get: damage});
+  const thrown = {
+    '보통 오류': [stopped, 'Error: 평가 중단'],
+    '사용자 정의 출력': [Object.assign(Error('평가 중단'), {[inspect.custom]: damage}), 'Error: 평가 중단'],
+    'cause의 사용자 정의 출력': [Error('평가 중단', {cause: {[inspect.custom]: damage}}), 'Error: 평가 중단'],
+    'stack 접근자': [withDamage(Error('평가 중단'), 'stack'), ''],
+    'message 접근자': [withDamage(Error('평가 중단'), 'message'), ''],
+    '글로 적지 못함': [withDamage(() => {}, 'name'), '글로 적지 못했다(cause에 있다)'],
+    문자열: ['평가 중단', "'평가 중단'"], 심볼: [Symbol('평가 중단'), 'Symbol(평가 중단)'], undefined: [undefined, 'undefined'], null: [null, 'null'],
+    '원형 없는 객체': [Object.create(null), '[Object: null prototype] {}'],
+  };
+  for (const [label, [error, told]] of Object.entries(thrown)) {
+    box = {value: old};
+    assert.throws(() => keepOwn(box, () => {
+      for (const key of ['added', '']) Object.defineProperty(box, key, {value: 1});
+      box.value = {};
+      throw error;
+    }), problem => {
+      const [first, second] = problem.message.split('\n');
+      assert.equal(first, "판정 함수 로딩은 전역 속성을 바꾸지 않는다: value, added, '' (되돌리지 못함: added, '')", label);
+      assert.ok(second.startsWith(`평가 오류: ${told}`), `${label}: ${second}`);
+      assert.ok(Object.hasOwn(problem, 'cause') && Object.is(problem.cause, error), label);
+      return true;
+    });
+    assert.equal(box.value, old, label);
+    assert.deepEqual(Object.getOwnPropertyNames(box).sort(), ['', 'added', 'value'], label);
+    // 바뀐 것이 없으면 글로 적지 않고 원래 오류를 그대로 넘긴다.
+    box = {value: old};
+    let passed = {};
+    try { keepOwn(box, () => { throw error; }); } catch (same) { passed = same; }
+    assert.ok(Object.is(passed, error), label);
+    assert.deepEqual(box, {value: old}, label);
   }
   assert.equal(calls, 0, '접근자를 부르지 않는다');
 });
