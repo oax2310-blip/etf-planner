@@ -75,7 +75,7 @@ function loadPredicates(entry) {
   const source = fs.readFileSync(entry, 'utf8');
   assert.ok(parses(source), '검사기 소스의 JS 문법이 맞아야 한다');
   const boundary = functionDeclaration(source, 'main', '판정 함수와 CLI를 나누는 main 선언이 하나여야 한다');
-  const noFiles = new Proxy({}, {get: (_, name) => assert.fail(`판정 함수 로딩/호출은 파일에 접근하지 않는다: ${String(name)}`)});
+  const noFiles = new Proxy({}, {get: (_, name) => () => assert.fail(`판정 함수 로딩/호출은 파일에 접근하지 않는다: ${String(name)}`)});
   const modules = new Map([['node:fs', noFiles], ['node:path', path], ['node:vm', vm]]);
   const onlyModule = name => { assert.ok(modules.has(name), `판정 함수에 필요한 모듈이 아니다: ${name}`); return modules.get(name); };
   // CLI의 첫 줄 해시뱅은 스크립트에서는 주석이지만 함수 본문에서는 문법 오류다. 위치와 줄 끝은 그대로 둔다.
@@ -435,9 +435,19 @@ test('판정 함수 로딩은 CLI 인수 검증과 무관하고 원본 파일에
     assert.throws(() => loadPredicates(entry), /main 선언이 하나여야 한다/);
     assert.deepEqual(changed(snapshot(root), before), []);
   }
-  // 쓸 수 없는 이름은 소스의 글자 모양이 아니라 배열의 실제 값으로 읽는다.
-  fs.writeFileSync(entry, `${source.slice(0, mainDecl.start)}forbidden.push("추가한 이름");\n${source.slice(mainDecl.start)}`);
-  assert.deepEqual(loadPredicates(entry).forbidden, [...checkerForbidden, '추가한 이름']);
+  // 로더가 돌려주는 이름 목록은 소스의 글자에서 뽑거나 따로 적은 것이 아니라 검사기의 forbidden 그 자체다. 목록을 고쳐 보지 않으므로 검사기가 동결한 목록이어도 같다.
+  const beforeMain = code => `${source.slice(0, mainDecl.start)}${code}\n${source.slice(mainDecl.start)}`, probe = 'bumpAssetVersionForbidden';
+  for (const freeze of ['', 'Object.freeze(forbidden);']) {
+    const text = beforeMain(`${freeze}globalThis.${probe} = forbidden;`);
+    try {
+      assertPredicatesMatch(text);
+      assert.equal(loadPredicates(entry).forbidden, globalThis[probe]);
+    } finally {
+      delete globalThis[probe];
+    }
+  }
+  // 파일 함수는 꺼내기만 하면 막지 않는다. 부르면 막는 것은 아래에서 본다.
+  assertPredicatesMatch(beforeMain('void function ({readFileSync, writeFileSync}) {}(require("node:fs"));'));
   // 경계를 찾을 수 없거나 모호하거나 문법 오류면 평가 전에 멈춘다.
   const asyncMain = `${source.slice(0, mainDecl.start)}async ${source.slice(mainDecl.start)}`;
   const genMain = `${source.slice(0, mainDecl.start + 'function'.length)}*${source.slice(mainDecl.start + 'function'.length)}`;
@@ -458,11 +468,12 @@ test('판정 함수 로딩은 CLI 인수 검증과 무관하고 원본 파일에
     assert.deepEqual(changed(snapshot(root), before), []);
   }
   // 경계 앞에 파일 읽기/쓰기가 추가되더라도 사본의 파일 접근부터 막는다(공백·들여쓰기·블록 주석 편집 포함).
+  // 끼워 넣는 코드는 검사기가 fs를 어떤 이름으로 받아 두었는지에 기대지 않고 직접 불러온다.
   for (const base of [source, edits.mainSpace, edits.indent, edits.comment, edits.hashbang]) {
     const boundary = functionDeclaration(base, 'main');
     for (const operation of ['readFileSync', 'writeFileSync']) {
       const argument = operation === 'readFileSync' ? 'utf8' : 'loader';
-      const call = `fs.${operation}(${JSON.stringify(path.join(root, files[0]))}, ${JSON.stringify(argument)});\n`;
+      const call = `require("node:fs").${operation}(${JSON.stringify(path.join(root, files[0]))}, ${JSON.stringify(argument)});\n`;
       fs.writeFileSync(entry, `${base.slice(0, boundary.start)}${call}${base.slice(boundary.start)}`);
       assert.throws(() => loadPredicates(entry), /판정 함수 로딩\/호출은 파일에 접근하지 않는다/);
       assert.deepEqual(changed(snapshot(root), before), []);
@@ -472,7 +483,7 @@ test('판정 함수 로딩은 CLI 인수 검증과 무관하고 원본 파일에
   for (const base of [source, edits.refSpace, edits.htmlSpace, edits.workerSpace, edits.refComment, edits.htmlComment, edits.hashbang]) {
     for (const [name, operation] of [['refOf', 'readFileSync'], ['htmlRefs', 'writeFileSync'], ['workerRefs', 'readFileSync']]) {
       const argument = operation === 'readFileSync' ? 'utf8' : 'loader';
-      const call = `fs.${operation}(${JSON.stringify(path.join(root, files[0]))}, ${JSON.stringify(argument)});`;
+      const call = `require("node:fs").${operation}(${JSON.stringify(path.join(root, files[0]))}, ${JSON.stringify(argument)});`;
       const target = functionDeclaration(base, name);
       const text = `${base.slice(0, target.bodyStart)} ${call}${base.slice(target.bodyStart)}`;
       assert.notEqual(text, base, name);
@@ -1357,13 +1368,13 @@ fs.writeFileSync = (file, data) => {
 });
 
 test('서비스 워커에서 쓸 수 없는 문법을 스크립트와 push-sw.js의 머리 주석에 모두 적는다', () => {
-  const source = fs.readFileSync(script, 'utf8');
-  assert.ok(checkerForbidden.length >= 15);
+  const source = fs.readFileSync(script, 'utf8'), names = [...checkerForbidden];
+  assert.ok(names.length >= 15);
   // 스크립트는 siteHost, push-sw.js는 importScripts보다 앞에 있는 주석이다.
   for (const [file, {notes: text, problems}] of [['스크립트', notesBefore(source, 'siteHost')], ['push-sw.js', notesBefore(fs.readFileSync(path.join(repo, 'push-sw.js'), 'utf8'), 'importScripts')]]) {
     assert.ok(!problems.length, `${file}: ${problems.join(', ')}`);
     const words = new Set(text.match(/[\w$]+/g));
-    assert.deepEqual(checkerForbidden.filter(name => !words.has(name)), [], file);
+    assert.deepEqual(names.filter(name => !words.has(name)), [], file);
     for (const form of ['x[k]', '{[k]: v}', 'x[0]', 'x[ 0 ]', 'x[/* 첫째 */0]']) assert.ok(text.includes(form), `${file}: ${form}`);
   }
 });
