@@ -70,6 +70,22 @@ function functionDeclaration(source, name, message = `${name} 함수 선언이 �
   assert.equal(found.length, 1, message);
   return found[0];
 }
+// 대상이 직접 가진 속성을 지금 상태로 지킨다. 돌려준 함수를 부르면 그동안 달라진 속성을 되돌리고 그 이름들을 알린다.
+// 이름의 추가·삭제뿐 아니라 값이 바로 그 값인지와 읽기 전용·접근자 같은 설정까지 속성 기술자로 비교하므로 접근자를 부르지 않는다. 속성에 든 객체의 내용과 접근자가 따로 보관하는 값은 보지 않고, 다시 바꿀 수 없게 잠근 속성은 되돌리지 못하고 알리기만 한다.
+// 대상이 전역이어도 되돌릴 수 있게, 쓰는 함수는 미리 꺼내 둔다.
+const {ownKeys, getOwnPropertyDescriptor, defineProperty, deleteProperty} = Reflect, {is} = Object;
+function keepOwn(target) {
+  const read = () => ownKeys(target).reduce((state, key) => { state[key] = getOwnPropertyDescriptor(target, key); return state; }, {__proto__: null});
+  // Node는 FormData 같은 전역을 처음 볼 때 만들면서 자기 이름(undici)도 전역에 더한다. 먼저 한 번 읽어 그 변화가 비교에 섞이지 않게 한다. 더해진 이름은 Node가 지울 수 없게 만든 것이라 남는다.
+  read();
+  const before = read();
+  return () => {
+    const now = read();
+    const altered = ownKeys({...before, ...now}).filter(key => !['value', 'writable', 'get', 'set', 'enumerable', 'configurable'].every(part => is(before[key]?.[part], now[key]?.[part])));
+    for (const key of altered) before[key] ? defineProperty(target, key, before[key]) : deleteProperty(target, key);
+    return altered.map(String);
+  };
+}
 // 검사기의 실제 판정 함수와 쓸 수 없는 이름 목록(forbidden)만 읽는다. CLI의 main 선언부터 뒤는 평가하지 않으므로 인수 검증의 성공에 기대지 않는다.
 // 경계가 달라지면 실행하지 않고 시험을 멈춘다. 앞부분에도 파일 접근은 허용하지 않고, 판정만 하는 부분이므로 process와 console도 주지 않는다(실제 명령은 임시 사본의 run으로만 실행).
 function loadPredicates(entry) {
@@ -82,9 +98,15 @@ function loadPredicates(entry) {
   const onlyModule = name => { assert.ok(modules.has(name), `판정 함수에 필요한 모듈이 아니다: ${name}`); return modules.get(name); };
   // CLI의 첫 줄 해시뱅은 스크립트에서는 주석이지만 함수 본문에서는 문법 오류다. 위치와 줄 끝은 그대로 둔다.
   const prefix = source.slice(0, boundary.start).replace(/^#!/, '//');
-  const globals = Reflect.ownKeys(globalThis);
-  const loaded = new Function('require', '__filename', '__dirname', 'process', 'console', `${prefix}\nreturn {refOf, localRefs, forbidden};`)(onlyModule, entry, path.dirname(entry), undefined, undefined);
-  assert.deepEqual(Reflect.ownKeys(globalThis), globals, '판정 함수 로딩은 다른 시험과 함께 쓰는 전역에 아무것도 남기지 않는다');
+  // 평가하는 동안 다른 시험과 함께 쓰는 전역 속성이 바뀌면, 평가가 실패해도 되돌리고 멈춘다. 돌려준 판정 함수를 부를 때는 보지 않는다.
+  const restoreGlobals = keepOwn(globalThis);
+  let loaded, altered;
+  try {
+    loaded = new Function('require', '__filename', '__dirname', 'process', 'console', `${prefix}\nreturn {refOf, localRefs, forbidden};`)(onlyModule, entry, path.dirname(entry), undefined, undefined);
+  } finally {
+    altered = restoreGlobals();
+  }
+  assert.ok(!altered.length, `판정 함수 로딩은 전역 속성을 바꾸지 않는다: ${altered.join(', ')}`);
   return loaded;
 }
 const {refOf, localRefs, forbidden: checkerForbidden} = loadPredicates(script); // checkerForbidden은 검사기가 실제로 막는 이름이다. 워커 시험이 규칙대로 따로 적은 forbidden과 별개다
@@ -441,12 +463,13 @@ test('판정 함수 로딩은 CLI 인수 검증과 무관하고 원본 파일에
     assert.deepEqual(changed(snapshot(root), before), []);
   }
   const beforeMain = code => `${source.slice(0, mainDecl.start)}${code}\n${source.slice(mainDecl.start)}`;
-  // 로더가 돌려주는 이름 목록은 소스의 글자에서 뽑거나 따로 적은 것이 아니라 검사기의 forbidden 그 자체다. 비교할 목록은 그 사본의 localRefs에 달아 함께 받는다(읽을 때마다 새로 생기는 함수라 전역을 쓰지 않는다).
-  // 목록을 고쳐 보지 않으므로 검사기가 동결한 목록이어도 같다.
-  for (const freeze of ['', 'Object.freeze(forbidden);']) {
-    assertPredicatesMatch(beforeMain(`${freeze}localRefs.list = forbidden;`));
+  // 사본 안의 값은 그 사본의 refOf를 인수 없이 불러 받는다(판정할 때는 늘 인수가 있다). 검사기의 객체나 전역에 아무것도 붙이지 않으므로 검사기가 무엇을 동결하든 같다.
+  const answering = (text, value) => { const at = functionDeclaration(text, 'refOf').bodyStart; return `${text.slice(0, at)} if (arguments.length === 0) return ${value};${text.slice(at)}`; };
+  // 로더가 돌려주는 이름 목록은 소스의 글자에서 뽑거나 따로 적은 것이 아니라 검사기의 forbidden 그 자체다.
+  for (const code of ['', 'for (const value of [forbidden, localRefs, refOf]) Object.freeze(value);']) {
+    assertPredicatesMatch(answering(beforeMain(code), 'forbidden'));
     const loaded = loadPredicates(entry);
-    assert.equal(loaded.forbidden, loaded.localRefs.list);
+    assert.equal(loaded.forbidden, loaded.refOf());
   }
   assertPredicatesMatch(beforeMain(`if (__filename !== ${JSON.stringify(entry)} || __dirname !== ${JSON.stringify(path.dirname(entry))}) throw Error("경로");`));
   // 세 내장 모듈은 두 표기가 같은 것을 받고, 파일 함수도 꺼내기만 하면 막지 않는다. 부르면 막는 것은 아래에서 본다.
@@ -454,8 +477,8 @@ test('판정 함수 로딩은 CLI 인수 검증과 무관하고 원본 파일에
   for (const name of ['fs', 'node:fs']) assertPredicatesMatch(beforeMain(`void function ({readFileSync, writeFileSync}) {}(require("${name}"));`));
   // 다른 내장 모듈과 파일은 어떤 표기로도 받지 못한다.
   const requests = [...builtinModules.flatMap(name => [name, `node:${name}`, `node:node:${name}`]), './bump-asset-version.cjs', entry];
-  fs.writeFileSync(entry, beforeMain(`localRefs.given = ${JSON.stringify(requests)}.filter(name => { try { require(name); return true; } catch { return false; } });`));
-  assert.deepEqual(loadPredicates(entry).localRefs.given.sort(), ['fs', 'node:fs', 'node:path', 'node:vm', 'path', 'vm']);
+  fs.writeFileSync(entry, answering(source, `${JSON.stringify(requests)}.filter(name => { try { require(name); return true; } catch { return false; } })`));
+  assert.deepEqual(loadPredicates(entry).refOf().sort(), ['fs', 'node:fs', 'node:path', 'node:vm', 'path', 'vm']);
   // 경계를 찾을 수 없거나 모호하거나 문법 오류면 평가 전에 멈춘다.
   const asyncMain = `${source.slice(0, mainDecl.start)}async ${source.slice(mainDecl.start)}`;
   const genMain = `${source.slice(0, mainDecl.start + 'function'.length)}*${source.slice(mainDecl.start + 'function'.length)}`;
@@ -539,6 +562,54 @@ test('판정 함수 로딩은 CLI 인수 검증과 무관하고 원본 파일에
   ]) assert.deepEqual(functionDeclarations(nonDecl, 'main'), [], nonDecl);
   assert.equal(functionDeclarations('async\nfunction main(args) {}', 'main').length, 1);
   assert.equal(functionDeclarations('async /*\n*/ function main(args) {}', 'main').length, 1);
+});
+
+test('판정 함수 로딩 중에 전역 속성이 바뀌면 원래대로 되돌리고 멈춘다', t => {
+  const entry = path.join(fixture(t), 'copy.cjs'), source = fs.readFileSync(script, 'utf8'), at = functionDeclaration(source, 'main').start;
+  let name = 'bumpAssetVersionProbe', calls = 0;
+  while (Object.hasOwn(globalThis, name)) name += '0';
+  const touch = () => { calls++; };
+  const plain = {writable: true, enumerable: true, configurable: true};
+  // 속성이 없는 것과 값이 undefined인 것은 다르다.
+  const states = {없음: undefined, 객체: {...plain, value: {}}, undefined: {...plain, value: undefined}, 읽기전용: {...plain, value: {}, writable: false}, 접근자: {get: touch, set: touch, enumerable: true, configurable: true}};
+  const define = value => `Object.defineProperty(globalThis, ${JSON.stringify(name)}, {configurable: true, ${value}});`;
+  const changes = {
+    그대로: '', 덮어씀: define('value: 123'), '값만 같은 새 객체': define('value: {}'), 'undefined로': define('value: undefined'), 삭제: `delete globalThis[${JSON.stringify(name)}];`,
+    '열거 설정만': define('enumerable: false'), '쓰기 설정만': define('writable: true'), 'getter만': define('get() {}'), 'setter만': define('set(value) {}'),
+  };
+  // 바꾸기 전과 같아지는 조합
+  const unchanged = ['없음 · 삭제', 'undefined · undefined로', '객체 · 쓰기 설정만', 'undefined · 쓰기 설정만'];
+  try {
+    for (const [state, descriptor] of Object.entries(states)) for (const [change, code] of Object.entries(changes)) for (const stop of ['', 'throw Error("평가 중단");']) {
+      const label = `${state} · ${change}`;
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor); else delete globalThis[name];
+      fs.writeFileSync(entry, `${source.slice(0, at)}${code}${stop}\n${source.slice(at)}`);
+      if (stop) assert.throws(() => loadPredicates(entry), /^Error: 평가 중단$/, label);
+      else if (change === '그대로' || unchanged.includes(label)) loadPredicates(entry);
+      else assert.throws(() => loadPredicates(entry), new RegExp(`전역 속성을 바꾸지 않는다: ${name}$`), label);
+      const now = Object.getOwnPropertyDescriptor(globalThis, name);
+      assert.deepEqual(now, descriptor, label);
+      assert.equal(now?.value, descriptor?.value, label);
+    }
+  } finally {
+    delete globalThis[name];
+  }
+  assert.equal(calls, 0, '접근자를 부르지 않는다');
+  // 비교하고 되돌리는 데 쓰는 전역 자체가 망가져도 되돌린다.
+  const world = globalThis;
+  for (const [broken, value] of Object.entries({Object, Reflect, globalThis})) {
+    fs.writeFileSync(entry, `${source.slice(0, at)}globalThis.${broken} = undefined;\n${source.slice(at)}`);
+    try {
+      assert.throws(() => loadPredicates(entry), new RegExp(`전역 속성을 바꾸지 않는다: ${broken}$`));
+      assert.equal(world[broken], value);
+    } finally {
+      world[broken] = value;
+    }
+  }
+  // 다시 바꿀 수 없게 잠그면 되돌리지는 못해도 알린다.
+  const box = {kept: 1}, restore = keepOwn(box);
+  Object.seal(box);
+  assert.deepEqual(restore(), ['kept']);
 });
 
 test('인수 무시 대조군은 실제 CLI에서 의도한 인수만 버리고 임시 파일을 갱신한다', t => {
