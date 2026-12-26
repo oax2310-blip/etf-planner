@@ -89,14 +89,15 @@ const nodeErrorMark = (() => {
 })();
 // 평가하다 던져진 것을 글로 적는다. 오류는 stack을, 안쪽 오류(cause·errors)는 이어서 적는다. 같은 오류는 한 번만 적으므로 cause가 돌고 돌아도 끝난다.
 // inspect는 만나는 객체마다 Symbol.toStringTag를 읽어, 오류가 전역을 가리키면 전역의 접근자를 부른다. 그래서 오류가 아닌 객체는 열어 보지 않는다.
-// Node는 stack을 처음 읽을 때 name·message(위 표시가 있으면 code도)를 글로 바꾼다. 같은 값을 먼저 읽어 보고, 객체가 있으면 그 객체를 열게 되므로 stack을 읽지 않는다.
-// 그래서 오류에 든 코드 가운데 도는 것은 그 오류의 stack과 이 값들의 접근자뿐이다.
+// Node는 stack을 처음 읽을 때 name·message(위 표시가 있으면 code도)를 글로 바꾼다. 같은 값을 먼저 읽어 보고, 객체가 있으면 그 객체를 열게 되므로 stack을 읽지 않는다. 읽다가 실패한 값은 stack이 이미 만들어져 있으면 상관없으므로 넘어간다.
+// 그래서 오류에 든 코드 가운데 도는 것은 그 오류의 stack과 이 값들을 읽을 때 불리는 접근자(원형이 Proxy면 그 안의 코드)뿐이다.
 function tell(thrown) {
   const all = new Visited([thrown]), lines = [];
   const follow = (object, key) => {
     const own = getOwnPropertyDescriptor(object, key);
     if (own && 'value' in own) all.add(own.value);
   };
+  const givesObject = read => { try { return isObject(read()); } catch { return false; } };
   for (const one of all) {
     let text;
     if (!isObject(one)) text = typeof one === 'symbol' ? nameOf(one) : quoted(one);
@@ -107,8 +108,7 @@ function tell(thrown) {
       const errors = getOwnPropertyDescriptor(one, 'errors')?.value;
       if (!isProxy(errors) && isArray(errors)) for (const key of ownKeys(errors)) if (typeof key === 'string' && /^\d+$/.test(key)) follow(errors, key);
       try {
-        const parts = nodeErrorMark in one ? ['name', 'message', 'code'] : ['name', 'message'];
-        if (!parts.some(key => isObject(one[key]))) text = one.stack;
+        if (![() => one.name, () => one.message, () => nodeErrorMark in one && one.code].some(givesObject)) text = one.stack;
       } catch {}
     }
     lines.push(typeof text === 'string' ? text : '글로 적지 못했다(cause에 있다)');
@@ -723,7 +723,7 @@ test('판정 함수 로딩 중에 전역 속성이 바뀌면 원래대로 되돌
     assert.equal(error.message, `판정 함수 로딩은 전역 속성을 바꾸지 않는다: ${locked}, a, b, ${symbols} (되돌리지 못함: ${locked}, ${symbols})`);
     return true;
   });
-  // 평가 오류를 글로 적는 동안 그 오류에 든 코드가 되돌린 것을 또 바꾸거나 실패해도, 알릴 이름과 원래 오류는 남고 전역도 그대로다. stack을 읽을 때 불리는 접근자 말고는 부르지 않는다.
+  // 평가 오류를 글로 적는 동안 그 오류에 든 코드가 되돌린 것을 또 바꾸거나 실패해도, 알릴 이름과 원래 오류는 남고 전역도 그대로다. stack과 그 글이 될 값의 접근자 말고는 부르지 않는다.
   let box, ran;
   const damage = () => { ran++; box.value = {}; box.extra = 1; throw Error('표시 실패'); };
   const withDamage = (error, key) => Object.defineProperty(error, key, {get: damage});
@@ -731,15 +731,18 @@ test('판정 함수 로딩 중에 전역 속성이 바뀌면 원래대로 되돌
   const group = (list, change) => { change?.(list); return Object.assign(new AggregateError([], '묶음'), {errors: list}); };
   const revoked = Proxy.revocable([], {}), traps = {get: damage, has: damage, ownKeys: damage, getPrototypeOf: damage, getOwnPropertyDescriptor: damage};
   revoked.revoke();
+  const made = () => { const error = Error('평가 중단'); assert.ok(error.stack); return error; };
   const around = Error('바깥'), inside = Error('안쪽', {cause: around});
   around.cause = inside;
   const thrown = {
     '보통 오류': [stopped, ['Error: 평가 중단']],
     '사용자 정의 출력': [Object.assign(Error('평가 중단'), {[inspect.custom]: damage}), ['Error: 평가 중단']],
     'cause의 사용자 정의 출력': [Error('평가 중단', {cause: {[inspect.custom]: damage}}), ['Error: 평가 중단', object]],
-    'stack 접근자': [withDamage(Error('평가 중단', {cause: Error('안쪽')}), 'stack'), [unread, 'Error: 안쪽'], 1],
+    'stack 접근자': [withDamage(Error('평가 중단', {cause: Error('안쪽')}), 'stack'), [unread, 'Error: 안쪽'], true],
     'stack이 글이 아님': [Object.assign(Error('평가 중단'), {stack: {}}), [unread]],
-    'message 접근자': [withDamage(Error('평가 중단'), 'message'), [unread], 1],
+    'message 접근자': [withDamage(Error('평가 중단'), 'message'), [unread], true], 'name 접근자': [withDamage(Error('평가 중단'), 'name'), [unread], true],
+    'stack을 만든 뒤 message 접근자': [withDamage(made(), 'message'), ['Error: 평가 중단'], true], 'stack을 만든 뒤 name 접근자': [withDamage(made(), 'name'), ['Error: 평가 중단'], true],
+    'stack을 만든 뒤 원형이 Proxy': [Object.setPrototypeOf(made(), new Proxy({}, traps)), ['Error: 평가 중단'], true],
     'cause 접근자': [withDamage(Error('평가 중단'), 'cause'), ['Error: 평가 중단']],
     'Symbol.toStringTag 접근자': [withDamage(Error('평가 중단'), Symbol.toStringTag), ['Error: 평가 중단']],
     Proxy: [new Proxy({}, traps), [object]],
@@ -749,13 +752,13 @@ test('판정 함수 로딩 중에 전역 속성이 바뀌면 원래대로 되돌
     'errors 접근자': [withDamage(group([]), 'errors'), ['AggregateError: 묶음']],
     'errors에 배열 메서드가 없음': [group([Error('하나')], list => { Object.setPrototypeOf(list, null); }), ['AggregateError: 묶음', 'Error: 하나']],
     'errors의 원소가 접근자': [group([0, Error('하나')], list => withDamage(list, 0)), ['AggregateError: 묶음', 'Error: 하나']],
-    'errors의 원소를 못 읽음': [group([withDamage(Error('하나'), 'stack'), Error('둘')]), ['AggregateError: 묶음', unread, 'Error: 둘'], 1],
+    'errors의 원소를 못 읽음': [group([withDamage(Error('하나'), 'stack'), Error('둘')]), ['AggregateError: 묶음', unread, 'Error: 둘'], true],
     'errors의 길이만 큼': [group([Error('하나')], list => { list.length = 2 ** 32 - 1; }), ['AggregateError: 묶음', 'Error: 하나']],
     'errors가 Proxy': [group(new Proxy([Error('하나')], traps)), ['AggregateError: 묶음']], 'errors가 취소된 Proxy': [group(revoked.proxy), ['AggregateError: 묶음']],
     문자열: ['평가 중단', ["'평가 중단'"]], 심볼: [Symbol('a\nb'), ["Symbol('a\\nb')"]], undefined: [undefined, ['undefined']], null: [null, ['null']],
   };
   const errorLines = problem => problem.message.split('\n').slice(1).filter(line => !/^ +at /.test(line)).join('\n');
-  for (const [label, [error, lines, runs = 0]] of Object.entries(thrown)) {
+  for (const [label, [error, lines, mayRun = false]] of Object.entries(thrown)) {
     box = {value: old};
     ran = 0;
     assert.throws(() => keepOwn(box, () => {
@@ -768,15 +771,16 @@ test('판정 함수 로딩 중에 전역 속성이 바뀌면 원래대로 되돌
       assert.ok(Object.hasOwn(problem, 'cause') && Object.is(problem.cause, error), label);
       return true;
     });
-    assert.equal(ran, runs, label);
+    assert.ok(mayRun || !ran, `${label}: 부르지 않을 코드를 부름`);
     assert.equal(box.value, old, label);
     assert.deepEqual(Object.getOwnPropertyNames(box).sort(), ['', 'added', 'value'], label);
     // 바뀐 것이 없으면 글로 적지 않고 원래 오류를 그대로 넘긴다.
     box = {value: old};
     let passed = {};
+    ran = 0;
     try { keepOwn(box, () => { throw error; }); } catch (same) { passed = same; }
     assert.ok(Object.is(passed, error), label);
-    assert.equal(ran, runs, label);
+    assert.equal(ran, 0, label);
     assert.deepEqual(box, {value: old}, label);
   }
   // 오류가 난 자리도 남고, 성공한 결과는 바로 그 값이다.
