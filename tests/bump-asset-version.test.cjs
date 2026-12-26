@@ -18,6 +18,9 @@ function fixture(t) {
   return root;
 }
 const readFiles = root => Object.fromEntries(files.map(name => [name, fs.readFileSync(path.join(root, name), 'utf8')]));
+// 네 파일의 바이트와, 기대와 한 바이트라도 다른 파일의 이름. Buffer를 단언에 바로 넘기면 내용이 크게 다를 때 바이트마다 차이를 적다가 메모리가 모자라 시험 전체가 이름도 남기지 못하고 죽는다.
+const snapshot = root => files.map(name => fs.readFileSync(path.join(root, name)));
+const changed = (actual, expected) => files.filter((name, i) => !actual[i].equals(expected[i]));
 const versionOf = contents => {
   const [ref] = refsOf('index.html', contents['index.html']);
   assert.ok(ref, 'index.html에 버전을 읽을 로컬 참조가 있어야 한다');
@@ -66,7 +69,7 @@ function functionDeclaration(source, name, message = `${name} 함수 선언이 �
   assert.equal(found.length, 1, message);
   return found[0];
 }
-// 검사기의 실제 판정 함수만 읽는다. CLI의 main 선언부터 뒤는 평가하지 않으므로 인수 검증의 성공에 기대지 않는다.
+// 검사기의 실제 판정 함수와 쓸 수 없는 이름 목록(forbidden)만 읽는다. CLI의 main 선언부터 뒤는 평가하지 않으므로 인수 검증의 성공에 기대지 않는다.
 // 경계가 달라지면 실행하지 않고 시험을 멈춘다. 앞부분에도 파일 접근은 허용하지 않는다(실제 명령은 임시 사본의 run으로만 실행).
 function loadPredicates(entry) {
   const source = fs.readFileSync(entry, 'utf8');
@@ -77,9 +80,9 @@ function loadPredicates(entry) {
   const onlyModule = name => { assert.ok(modules.has(name), `판정 함수에 필요한 모듈이 아니다: ${name}`); return modules.get(name); };
   // CLI의 첫 줄 해시뱅은 스크립트에서는 주석이지만 함수 본문에서는 문법 오류다. 위치와 줄 끝은 그대로 둔다.
   const prefix = source.slice(0, boundary.start).replace(/^#!/, '//');
-  return new Function('require', '__dirname', 'process', 'console', `${prefix}\nreturn {refOf, localRefs};`)(onlyModule, path.dirname(entry), undefined, undefined);
+  return new Function('require', '__dirname', 'process', 'console', `${prefix}\nreturn {refOf, localRefs, forbidden};`)(onlyModule, path.dirname(entry), undefined, undefined);
 }
-const {refOf, localRefs} = loadPredicates(script);
+const {refOf, localRefs, forbidden: checkerForbidden} = loadPredicates(script); // checkerForbidden은 검사기가 실제로 막는 이름이다. 워커 시험이 규칙대로 따로 적은 forbidden과 별개다
 // 판정 결과를 글로 적는다. 로컬 참조는 버전과 그 자리, 잘못된 참조는 알릴 원문이다.
 const verdict = refs => refs.map(ref => ref.version === undefined ? ref.source : `${ref.version}@${ref.start}~${ref.end}`).join('\n');
 // 시험이 읽는 참조를 판정 결과와 같은 글로 적는다.
@@ -408,7 +411,7 @@ function argumentControls(source) {
 test('판정 함수 로딩은 CLI 인수 검증과 무관하고 원본 파일에 접근하지 않는다', t => {
   const root = fixture(t), entry = path.join(root, 'scripts/bump-asset-version.cjs'), source = fs.readFileSync(script, 'utf8');
   fs.mkdirSync(path.dirname(entry));
-  const snapshot = () => files.map(name => fs.readFileSync(path.join(root, name))), before = snapshot();
+  const before = snapshot(root);
   const mainDecl = functionDeclaration(source, 'main', '판정 함수와 CLI를 나누는 main 선언이 하나여야 한다');
   const assertPredicatesMatch = text => {
     fs.writeFileSync(entry, text);
@@ -419,7 +422,8 @@ test('판정 함수 로딩은 CLI 인수 검증과 무관하고 원본 파일에
     }
     const value = 'js/a.js?v=907';
     assert.deepEqual(loaded.refOf('src', value, 0, value, false), refOf('src', value, 0, value, false));
-    assert.deepEqual(snapshot(), before, 'CLI 실행으로 원본이 바뀌면 안 된다');
+    assert.deepEqual(loaded.forbidden, checkerForbidden);
+    assert.deepEqual(changed(snapshot(root), before), [], 'CLI 실행으로 원본이 바뀌면 안 된다');
   };
   // 실제 CLI에서 효과를 따로 확인하는 대조군도 로더에서는 실행하지 않는다. 원본의 인수 판단이 이미 고장 나도 로딩은 성공해야 한다.
   for (const text of [source, ...Object.values(argumentControls(source)), source + '\nthrow Error("CLI에 닿았다");\n']) assertPredicatesMatch(text);
@@ -429,8 +433,11 @@ test('판정 함수 로딩은 CLI 인수 검증과 무관하고 원본 파일에
     // 실제 main을 바꾸면 주석·문자열·중첩·표현식 예시에 기대지 않고 경계 누락으로 멈춘다.
     fs.writeFileSync(entry, renameMain(edited));
     assert.throws(() => loadPredicates(entry), /main 선언이 하나여야 한다/);
-    assert.deepEqual(snapshot(), before);
+    assert.deepEqual(changed(snapshot(root), before), []);
   }
+  // 쓸 수 없는 이름은 소스의 글자 모양이 아니라 배열의 실제 값으로 읽는다.
+  fs.writeFileSync(entry, `${source.slice(0, mainDecl.start)}forbidden.push("추가한 이름");\n${source.slice(mainDecl.start)}`);
+  assert.deepEqual(loadPredicates(entry).forbidden, [...checkerForbidden, '추가한 이름']);
   // 경계를 찾을 수 없거나 모호하거나 문법 오류면 평가 전에 멈춘다.
   const asyncMain = `${source.slice(0, mainDecl.start)}async ${source.slice(mainDecl.start)}`;
   const genMain = `${source.slice(0, mainDecl.start + 'function'.length)}*${source.slice(mainDecl.start + 'function'.length)}`;
@@ -443,12 +450,12 @@ test('판정 함수 로딩은 CLI 인수 검증과 무관하고 원본 파일에
   ]) {
     fs.writeFileSync(entry, text);
     assert.throws(() => loadPredicates(entry), /main 선언이 하나여야 한다/);
-    assert.deepEqual(snapshot(), before);
+    assert.deepEqual(changed(snapshot(root), before), []);
   }
   for (const broken of [`const broken = ;\n${source}`, `${source}\nconst broken = ;\n`]) {
     fs.writeFileSync(entry, broken);
     assert.throws(() => loadPredicates(entry), /JS 문법이 맞아야 한다/);
-    assert.deepEqual(snapshot(), before);
+    assert.deepEqual(changed(snapshot(root), before), []);
   }
   // 경계 앞에 파일 읽기/쓰기가 추가되더라도 사본의 파일 접근부터 막는다(공백·들여쓰기·블록 주석 편집 포함).
   for (const base of [source, edits.mainSpace, edits.indent, edits.comment, edits.hashbang]) {
@@ -458,7 +465,7 @@ test('판정 함수 로딩은 CLI 인수 검증과 무관하고 원본 파일에
       const call = `fs.${operation}(${JSON.stringify(path.join(root, files[0]))}, ${JSON.stringify(argument)});\n`;
       fs.writeFileSync(entry, `${base.slice(0, boundary.start)}${call}${base.slice(boundary.start)}`);
       assert.throws(() => loadPredicates(entry), /판정 함수 로딩\/호출은 파일에 접근하지 않는다/);
-      assert.deepEqual(snapshot(), before);
+      assert.deepEqual(changed(snapshot(root), before), []);
     }
   }
   // 실제 판정 함수 안에서 파일을 읽거나 쓰도록 고장 내도 같은 보호가 적용된다(공백·블록 주석 편집 포함).
@@ -477,7 +484,7 @@ test('판정 함수 로딩은 CLI 인수 검증과 무관하고 원본 파일에
           ? () => loaded.localRefs('index.html', '<script src="js/a.js?v=907"></script>')
           : () => loaded.localRefs('push-sw.js', 'importScripts("js/a.js?v=907");');
       assert.throws(invoke, /판정 함수 로딩\/호출은 파일에 접근하지 않는다/);
-      assert.deepEqual(snapshot(), before);
+      assert.deepEqual(changed(snapshot(root), before), []);
     }
   }
   // 함수 선언 위치 찾기의 경계: ECMAScript 공백 25개, 복잡한 기본값 매개변수, 비선언 구문 구분.
@@ -519,10 +526,13 @@ test('인수 무시 대조군은 실제 CLI에서 의도한 인수만 버리고 
   const root = fixture(t), other = fixture(t), entry = path.join(root, 'scripts/bump-asset-version.cjs'), source = fs.readFileSync(script, 'utf8');
   fs.mkdirSync(path.dirname(entry));
   const before = readFiles(root), current = versionOf(before), next = String(BigInt(current) + 1n);
-  const snapshot = folder => files.map(name => fs.readFileSync(path.join(folder, name))), bytes = snapshot(root);
+  const bytes = snapshot(root);
   const bumped = files.map(name => Buffer.from(withVersion(before[name], refsOf(name, before[name]), next)));
-  assert.ok(bumped.every((buffer, i) => !buffer.equals(bytes[i])), '정상 CLI는 네 파일을 갱신한다');
-  assert.deepEqual(snapshot(other), bytes);
+  assert.deepEqual(changed(bumped, bytes), files, '정상 CLI는 네 파일을 갱신한다');
+  assert.deepEqual(changed(snapshot(other), bytes), []);
+  // 비교는 마지막 한 바이트와 길이까지 보고, 그 파일의 이름만 알린다.
+  const lastByte = buffer => Buffer.concat([buffer.subarray(0, -1), Buffer.from([buffer.at(-1) ^ 1])]), shorter = buffer => buffer.subarray(0, -1);
+  for (const [i, name] of files.entries()) for (const edit of [lastByte, shorter]) assert.deepEqual(changed(bytes.with(i, edit(bytes[i])), bytes), [name]);
   const restore = () => [root, other].forEach(folder => files.forEach((name, i) => fs.writeFileSync(path.join(folder, name), bytes[i])));
   const check = (text, args, writes, rejects = false, target = root) => {
     fs.writeFileSync(entry, text);
@@ -532,11 +542,11 @@ test('인수 무시 대조군은 실제 CLI에서 의도한 인수만 버리고 
         assert.deepEqual([result.status, result.stdout], [1, ''], JSON.stringify(args));
         assert.ok(result.stderr, '정상 CLI는 잘못된 인수를 거부한다');
       } else assert.deepEqual([result.status, result.stdout, result.stderr], [0, writes ? `${current} → ${next}\n` : `${current} (일치)\n`, ''], JSON.stringify(args));
-      for (const folder of [root, other]) assert.deepEqual(snapshot(folder), writes && folder === target ? bumped : bytes, JSON.stringify(args));
+      for (const folder of [root, other]) assert.deepEqual(changed(snapshot(folder), writes && folder === target ? bumped : bytes), [], JSON.stringify(args));
     } finally {
       restore();
     }
-    for (const folder of [root, other]) assert.deepEqual(snapshot(folder), bytes);
+    for (const folder of [root, other]) assert.deepEqual(changed(snapshot(folder), bytes), []);
   };
   // 원본과, 다른 매개변수 이름·달라진 선언 표기를 쓰는 실제 CLI의 전달 함수에서 모두 같은 효과여야 한다.
   // 이 전달 함수도 실제 main으로 넘기므로 다른 조건 때문에 성공하거나 실패하는 가짜 CLI가 아니다.
@@ -577,29 +587,29 @@ test('선언 위치 대조군은 원본 이름과 무관하고 실제 CLI의 출
   // 위의 구문 견본과 달리 실제 편집은 CLI의 두 경로와도 대조한다. 쓰는 경우에도 임시 사본만 바꾼다.
   const root = fixture(t), entry = path.join(root, 'scripts/bump-asset-version.cjs'), source = fs.readFileSync(script, 'utf8');
   fs.mkdirSync(path.dirname(entry));
-  const snapshot = () => files.map(name => fs.readFileSync(path.join(root, name))), before = snapshot();
+  const before = snapshot(root);
   const restore = () => files.forEach((name, i) => fs.writeFileSync(path.join(root, name), before[i]));
   const current = versionOf(readFiles(root)), next = String(BigInt(current) + 1n);
   const check = text => {
     fs.writeFileSync(entry, text);
     const result = run(entry, ['--check', '--root', root]);
     assert.deepEqual([result.status, result.stdout, result.stderr], [0, `${current} (일치)\n`, '']);
-    assert.deepEqual(snapshot(), before);
+    assert.deepEqual(changed(snapshot(root), before), []);
   };
   const bump = () => {
     const result = run(entry, []);
     assert.deepEqual([result.status, result.stdout, result.stderr], [0, `${current} → ${next}\n`, '']);
-    const after = snapshot();
+    const after = snapshot(root);
     restore();
     return after;
   };
   check(source);
   const expected = bump();
-  assert.ok(expected.every((buffer, i) => !buffer.equals(before[i])), '정상 CLI는 네 파일을 갱신한다');
+  assert.deepEqual(changed(expected, before), files, '정상 CLI는 네 파일을 갱신한다');
   for (const [name, edited] of Object.entries(declarationEdits(source))) {
     check(edited);
-    assert.deepEqual(bump(), expected, name);
-    assert.deepEqual(snapshot(), before, name);
+    assert.deepEqual(changed(bump(), expected), [], name);
+    assert.deepEqual(changed(snapshot(root), before), [], name);
   }
 });
 
@@ -1347,13 +1357,13 @@ fs.writeFileSync = (file, data) => {
 });
 
 test('서비스 워커에서 쓸 수 없는 문법을 스크립트와 push-sw.js의 머리 주석에 모두 적는다', () => {
-  const source = fs.readFileSync(script, 'utf8'), names = [...source.match(/^const forbidden = \[(.*)\];$/m)[1].matchAll(/'([^']+)'/g)].map(match => match[1]);
-  assert.ok(names.length >= 15);
+  const source = fs.readFileSync(script, 'utf8');
+  assert.ok(checkerForbidden.length >= 15);
   // 스크립트는 siteHost, push-sw.js는 importScripts보다 앞에 있는 주석이다.
   for (const [file, {notes: text, problems}] of [['스크립트', notesBefore(source, 'siteHost')], ['push-sw.js', notesBefore(fs.readFileSync(path.join(repo, 'push-sw.js'), 'utf8'), 'importScripts')]]) {
     assert.ok(!problems.length, `${file}: ${problems.join(', ')}`);
     const words = new Set(text.match(/[\w$]+/g));
-    assert.deepEqual(names.filter(name => !words.has(name)), [], file);
+    assert.deepEqual(checkerForbidden.filter(name => !words.has(name)), [], file);
     for (const form of ['x[k]', '{[k]: v}', 'x[0]', 'x[ 0 ]', 'x[/* 첫째 */0]']) assert.ok(text.includes(form), `${file}: ${form}`);
   }
 });
