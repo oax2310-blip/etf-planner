@@ -209,8 +209,8 @@
 .alloc-link:has(.purchase-target-inline:focus-within)+.purchase-target-hint{display:block}
 .bp-meta:has(.purchase-target-inline:focus-within)+.purchase-target-hint{display:block}
 /* 분할매수 요약·곡선(js/purchases.js purchaseAccountBox·purchaseCurveCard·card). 색은 .bp 변수로 두고 다크는 사용자 시안 값을 쓴다. */
-.bp{--bp-blue:#3d6be0;--bp-blue-2:#2f5bd6;--bp-mint:#13a36b;--bp-orange:#c97a12;--bp-red:var(--danger);--bp-loss:var(--accent);--bp-card:var(--surface);--bp-line:var(--line);--bp-inset:var(--surface-2);--bp-inset-shadow:inset 0 2px 5px rgba(15,23,41,.12),inset 0 -1px 0 rgba(255,255,255,.7);--bp-track:var(--surface-3);--bp-btn:var(--surface-2);--bp-tip:var(--surface);--bp-tip-line:var(--line-strong)}
-@media screen{:root[data-theme=dark] .bp{--bp-blue:#5282ff;--bp-blue-2:#6694ff;--bp-mint:#46dba0;--bp-orange:#f2a541;--bp-red:#ff5a52;--bp-loss:#7e9bff;--bp-card:linear-gradient(180deg,rgba(22,27,40,.92),rgba(16,20,30,.96));--bp-line:rgba(255,255,255,.08);--bp-inset:linear-gradient(180deg,#05070b,#090c12);--bp-inset-shadow:inset 0 4px 12px rgba(0,0,0,.92),inset 0 1px 3px rgba(0,0,0,.95),inset 0 -1px 0 rgba(255,255,255,.04),0 1px 0 rgba(255,255,255,.06);--bp-track:rgba(255,255,255,.07);--bp-btn:linear-gradient(180deg,#2d3444,#1d222e);--bp-tip:rgba(20,26,39,.94);--bp-tip-line:rgba(255,255,255,.13)}}
+.bp{--bp-blue:#3d6be0;--bp-blue-2:#2f5bd6;--bp-mint:#13a36b;--bp-orange:#b92a17;--bp-due-mark:#e64a35;--bp-due-top:rgba(230,74,53,.14);--bp-due-bot:rgba(230,74,53,.05);--bp-due-pill:rgba(230,74,53,.17);--bp-act-bg:#b92a17;--bp-act-text:#fff;--bp-red:var(--danger);--bp-loss:var(--accent);--bp-card:var(--surface);--bp-line:var(--line);--bp-inset:var(--surface-2);--bp-inset-shadow:inset 0 2px 5px rgba(15,23,41,.12),inset 0 -1px 0 rgba(255,255,255,.7);--bp-track:var(--surface-3);--bp-btn:var(--surface-2);--bp-tip:var(--surface);--bp-tip-line:var(--line-strong)}
+@media screen{:root[data-theme=dark] .bp{--bp-blue:#5282ff;--bp-blue-2:#6694ff;--bp-mint:#46dba0;--bp-orange:#ff6f5c;--bp-due-mark:#ff6f5c;--bp-due-top:rgba(255,111,92,.12);--bp-due-bot:rgba(255,111,92,.04);--bp-due-pill:rgba(255,111,92,.15);--bp-act-bg:#ff6f5c;--bp-act-text:#210d09;--bp-red:#ff5a52;--bp-loss:#7e9bff;--bp-card:linear-gradient(180deg,rgba(22,27,40,.92),rgba(16,20,30,.96));--bp-line:rgba(255,255,255,.08);--bp-inset:linear-gradient(180deg,#05070b,#090c12);--bp-inset-shadow:inset 0 4px 12px rgba(0,0,0,.92),inset 0 1px 3px rgba(0,0,0,.95),inset 0 -1px 0 rgba(255,255,255,.04),0 1px 0 rgba(255,255,255,.06);--bp-track:rgba(255,255,255,.07);--bp-btn:linear-gradient(180deg,#2d3444,#1d222e);--bp-tip:rgba(20,26,39,.94);--bp-tip-line:rgba(255,255,255,.13)}}
 .bp .card.bp-sum,.bp .card.bp-chart{background:var(--bp-card);border-color:var(--bp-line);border-radius:22px;margin-bottom:14px}
 .bp-sum{display:flex;flex-direction:column;gap:8px;padding:15px 18px 14px;font-variant-numeric:tabular-nums}
 .bp-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
@@ -237,8 +237,8 @@
 .bp-now{min-width:0;max-width:100%;font-size:31px;font-weight:800;letter-spacing:-.03em;line-height:1.1;overflow-wrap:anywhere}
 .bp-next{font-size:14px;font-weight:600;color:var(--bp-blue-2);letter-spacing:-.02em;white-space:nowrap}
 .bp-badge{align-self:center;display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:13px;font-weight:700;white-space:nowrap}
-.bp-badge.due{background:color-mix(in srgb,var(--bp-orange) 15%,transparent);color:var(--bp-orange)}.bp-badge.ok{background:color-mix(in srgb,var(--bp-mint) 16%,transparent);color:var(--bp-mint)}.bp-badge.muted{background:var(--surface-2);color:var(--text-3)}
-.bp-pulse{flex:none;width:7px;height:7px;border-radius:50%;background:var(--bp-orange);box-shadow:0 0 0 3px color-mix(in srgb,var(--bp-orange) 22%,transparent)}
+.bp-badge.due{background:var(--bp-due-pill);color:var(--bp-orange)}.bp-badge.ok{background:color-mix(in srgb,var(--bp-mint) 16%,transparent);color:var(--bp-mint)}.bp-badge.muted{background:var(--surface-2);color:var(--text-3)}
+.bp-pulse{flex:none;width:7px;height:7px;border-radius:50%;background:var(--bp-due-mark);box-shadow:0 0 0 3px color-mix(in srgb,var(--bp-due-mark) 22%,transparent)}
 .bp-bar{height:7px;margin-top:2px;border-radius:999px;background:var(--bp-track);overflow:hidden}
 .bp-bar i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,#4b7bff,#44dba0);background:linear-gradient(in oklab 90deg,#4b7bff,#3fb2d6 50%,#44dba0);box-shadow:0 0 12px rgba(70,219,160,.35)}
 .bp-bar i.warm{background:linear-gradient(90deg,#4b7bff,#44dba0 var(--edge),#f39a3c);background:linear-gradient(in oklab 90deg,#4b7bff 0%,#3fb2d6 calc(var(--edge) * .5),#44dba0 calc(var(--edge) - 6%),#f2c766 calc(var(--edge) + 4%),#f39a3c 100%);box-shadow:0 0 12px rgba(242,165,65,.4)}
@@ -248,8 +248,8 @@
 .bp-sum{
   position:relative;isolation:isolate;overflow:hidden;
   --bp-weight-color:var(--bp-blue-2);--bp-weight-gap:var(--bp-blue-2);
-  --bp-weight-fill:linear-gradient(90deg,#4a88f5,#24d39e);
-  --bp-weight-glow:rgba(36,211,158,.16);
+  --bp-weight-fill:linear-gradient(90deg,rgba(74,136,245,.75),rgba(36,211,158,.75));
+  --bp-weight-glow:rgba(36,211,158,.11);
 }
 :root[data-theme=dark] .bp-sum{--bp-weight-gap:#93c5fd}
 .bp-sum.weight-near{--bp-weight-color:var(--bp-mint)}
@@ -291,13 +291,13 @@
   .bp-goal .purchase-target-inline:hover .bp-weight{text-decoration:underline dashed;text-underline-offset:3px}
 }
 /* 도달 미체결 상자 */
-.bp-due{border-radius:16px;background:linear-gradient(180deg,color-mix(in srgb,var(--bp-orange) 12%,transparent),color-mix(in srgb,var(--bp-orange) 4%,transparent));border:1px solid color-mix(in srgb,var(--bp-orange) 30%,transparent);overflow:hidden}
+.bp-due{border-radius:16px;background:linear-gradient(180deg,var(--bp-due-top),var(--bp-due-bot));border:1px solid color-mix(in srgb,var(--bp-orange) 30%,transparent);overflow:hidden}
 .bp-due-head{display:flex;align-items:center;gap:8px;padding:11px 14px 9px}.bp-due-head b{font-size:13.5px;font-weight:800;color:var(--bp-orange)}.bp-due-head span{margin-left:auto;font-size:12px;color:var(--text-2);white-space:nowrap}.bp-due-head em{font-style:normal;color:var(--text);font-weight:700}
 .bp-due-row{display:flex;align-items:center;gap:10px;padding:9px 10px 9px 14px;border-top:1px solid color-mix(in srgb,var(--bp-orange) 14%,transparent)}
 .bp-due-row>div{flex:1;min-width:0}.bp-due-row b{display:block;font-size:13.5px;font-weight:700}.bp-due-row small{font-size:11.5px;color:var(--text-2)}.bp-due-row small i{font-style:normal;color:var(--bp-orange);font-weight:700}
 .bp-due-row .q{font-size:14px;font-weight:800;white-space:nowrap}
-.bp .bp-act-btn{min-height:32px;padding:0 13px;border-radius:10px;border:1px solid rgba(130,170,255,.45);background:linear-gradient(180deg,#5684ff,#3d6bf2);color:#fff;font-size:12.5px;font-weight:700}
-.bp-due-more,.bp-due-foot{margin:0;padding:9px 14px 11px;border-top:1px solid color-mix(in srgb,var(--bp-orange) 14%,transparent);font-size:12px;color:var(--text-3)}.bp-due-foot b{color:var(--bp-blue-2);font-weight:700}
+.bp .bp-act-btn{min-height:32px;padding:0 13px;border-radius:10px;border:1px solid transparent;background:var(--bp-act-bg);color:var(--bp-act-text);font-size:12.5px;font-weight:700}
+.bp-due-more,.bp-due-foot{margin:0;padding:9px 14px 11px;border-top:1px solid color-mix(in srgb,var(--bp-orange) 14%,transparent);font-size:12px;color:var(--text-3)}.bp-due-foot b{color:var(--bp-orange);font-weight:700}
 /* 계좌 줄(음각)과 펼침 목록 */
 .bp-acc{position:relative;display:flex;flex-direction:column;gap:0;margin-top:2px;padding:6px 9px 6px 12px;border-radius:16px;background:var(--bp-inset);box-shadow:var(--bp-inset-shadow)}
 .bp-acc-main{display:flex;align-items:center;justify-content:space-between;gap:6px}
@@ -348,9 +348,9 @@
 .bp-memo-foot{display:flex;align-items:center;gap:6px}.bp-memo-foot .accent{color:var(--bp-blue-2)}.bp-memo-foot .memo-count{margin-right:auto;font-size:11.5px;color:var(--text-3)}
 /* 곡선 카드 */
 /* 곡선 카드: 곡선(세로 22~83px, 높이 91~111px)과 회차 칩. 직접 입력은 제목 한 줄을 둔다. 색은 --bpc-* 변수(다크는 시안 값, 라이트는 앱 토큰). */
-.bp-chart{--bpc-bg:var(--bp-card);--bpc-line:var(--bp-line);--bpc-mint:var(--bp-mint);--bpc-orange:var(--bp-orange);--bpc-blue:var(--bp-blue);--bpc-done-top:color-mix(in srgb,var(--bp-mint) 22%,transparent);--bpc-next-top:color-mix(in srgb,var(--bp-blue) 20%,transparent);--bpc-tip-top:var(--surface,#fff);--bpc-tip-bot:var(--surface-2,#f3f5f9);--bpc-tip-line:var(--line);--bpc-tip-text:var(--text);--bpc-title:var(--text);
+.bp-chart{--bpc-bg:var(--bp-card);--bpc-line:var(--bp-line);--bpc-mint:var(--bp-mint);--bpc-orange:var(--bpc-blue);--bpc-blue:var(--bp-blue);--bpc-done-top:color-mix(in srgb,var(--bp-mint) 17%,transparent);--bpc-next-top:color-mix(in srgb,var(--bp-blue) 15%,transparent);--bpc-tip-top:var(--surface,#fff);--bpc-tip-bot:var(--surface-2,#f3f5f9);--bpc-tip-line:var(--line);--bpc-tip-text:var(--text);--bpc-title:var(--text);
   position:relative;display:flex;flex-direction:column;gap:9px;padding:14px 18px 11px;font-variant-numeric:tabular-nums}
-@media screen{:root[data-theme=dark] .bp .bp-chart{--bpc-bg:#111520;--bpc-line:#22293d;--bpc-mint:#34d399;--bpc-orange:#f59e0b;--bpc-blue:#5b8cff;--bpc-done-top:rgba(57,208,139,.30);--bpc-next-top:rgba(57,119,246,.42);--bpc-tip-top:#252f49;--bpc-tip-bot:#161d30;--bpc-tip-line:rgba(255,255,255,.16);--bpc-tip-text:#f8fafc;--bpc-title:#f8fafc}}
+@media screen{:root[data-theme=dark] .bp .bp-chart{--bpc-bg:#111520;--bpc-line:#22293d;--bpc-mint:#34d399;--bpc-orange:var(--bpc-blue);--bpc-blue:#5b8cff;--bpc-done-top:rgba(57,208,139,.22);--bpc-next-top:rgba(57,119,246,.28);--bpc-tip-top:#252f49;--bpc-tip-bot:#161d30;--bpc-tip-line:rgba(255,255,255,.16);--bpc-tip-text:#f8fafc;--bpc-title:#f8fafc}}
 .bp .card.bp-chart{background:var(--bpc-bg);border:1px solid var(--bpc-line);border-radius:20px;padding:14px 18px 11px}
 .bp-chart-title{margin:0;color:var(--bpc-title);font-size:15px;font-weight:700;line-height:18px;letter-spacing:-.02em}
 /* 현재가 버튼은 카드 전체를 덮고 회차 칩은 그 위에서 각각 누를 수 있게 둔다. */
@@ -690,6 +690,16 @@
 /* 분할매수 휴대폰 상자 안 좌우 여백 15px: 시작 */
 @media(max-width:700px){:where(#buysView) .bp .card:is(.bp-sum,.bp-chart),:where(#buysView) .card.buy-track.buy-wait{padding-left:14px;padding-right:14px}}
 /* 분할매수 휴대폰 상자 안 좌우 여백 15px: 끝 */
+/* 분할매수 수익이면 붉은 계열: 시작 */
+/* js/purchases.js card가 매수 중이고 요약 상자의 합산 손익률(소수 첫째 자리)이 0보다 크면 .bp에 bp-gain을 붙인다. 그래프의 예정 구간(도달 표시 포함)·비중 막대·다음 회차 글자만 장미색, 도달 상자·회차 번호·버튼·상자 바탕은 그대로. 매수 완료 막대는 파랑 없이 민트만. 비중 초과 빨강과 근접 민트 알약도 그대로. */
+.bp.bp-gain{--bp-gain-line:#d93a5c;--bp-gain-text:#c12547;--bp-gain-top:rgba(217,58,92,.13);--bp-gain-fill:linear-gradient(90deg,rgba(217,58,92,.75),rgba(207,122,69,.75));--bp-gain-glow:rgba(217,58,92,.12)}
+@media screen{:root[data-theme=dark] .bp.bp-gain{--bp-gain-line:#ff5f7e;--bp-gain-text:#ff5f7e;--bp-gain-top:rgba(255,95,126,.24);--bp-gain-fill:linear-gradient(90deg,rgba(255,95,126,.75),rgba(255,180,140,.75));--bp-gain-glow:rgba(255,95,126,.12)}}
+.bp-gain .bp-next{color:var(--bp-gain-text)}
+.bp-gain .bp-sum:not(.weight-over){--bp-weight-gap:var(--bp-gain-text);--bp-weight-fill:var(--bp-gain-fill);--bp-weight-glow:var(--bp-gain-glow)}
+.bp-gain .bp-sum:not(.weight-over):not(.weight-near){--bp-weight-color:var(--bp-gain-text)}
+:root .bp.bp-gain .card.bp-chart{--bpc-blue:var(--bp-gain-line);--bpc-next-top:var(--bp-gain-top)}
+.bp-gain .purchase-fold-fill{background:linear-gradient(90deg,rgba(36,211,158,.14),rgba(36,211,158,.30))}
+/* 분할매수 수익이면 붉은 계열: 끝 */
 /* 분할매수 테두리 연하게·카드 외곽선 없앰: 시작 */
 :where(#buysView,#purchaseDialog,#purchaseAccountDialog,#purchaseLinkDialog,#purchaseNoteDialog){--buys-hairline:rgba(15,23,41,.06);--buys-row-line:rgba(15,23,41,.05);--buys-box-accent:color-mix(in srgb,var(--accent) 22%,transparent)}
 @media screen{:root[data-theme=dark] :where(#buysView,#purchaseDialog,#purchaseAccountDialog,#purchaseLinkDialog,#purchaseNoteDialog){--buys-hairline:rgba(255,255,255,.05);--buys-row-line:rgba(255,255,255,.04)}}

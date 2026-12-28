@@ -4140,6 +4140,35 @@ test('좁은 폭·고액: 현재가와 계좌 금액도 줄바꿈하고, 손익 
   const r=setup({price:10166,end:12000});Object.assign(r.item,{shares:84,averagePrice:10000});r.render();
   assert.match(r.html(),/<span class="bp-acc-sum-r"><span class="bp-acc-sum-pl profit-gain"[^>]*>\+1.4만원<\/span><small class="profit-gain">\(\+1\.7%\)<\/small><\/span>/,'손익 금액·손익률 한 묶음');
 });
+test('수익 색(bp-gain): 매수 중이고 요약 상자에 보이는 합산 손익률이 0보다 클 때만 붙는다',()=>{
+  const r=setup({price:10000,end:12000}),cls=()=>r.html().match(/<div data-purchase-item="a" class="([^"]*)">/)[1];
+  const shown=()=>r.html().match(/<span class="bp-acc-sum-r">[\s\S]*?<small class="([^"]*)">\(([^)]*)\)<\/small>/)?.slice(1);
+  Object.assign(r.item,{shares:100});r.render();
+  assert.equal(shown(),undefined);assert.equal(cls(),'bp','평균매수가가 없어 손익을 계산할 수 없음');
+  r.item.averagePrice=10000;
+  // 같은 화면에서 시세만 바뀌어도 다시 그릴 때마다 새 손익률로 판단한다.
+  for(const [price,tone,text,want] of [
+    [10170,'profit-gain','+1.7%','bp bp-gain'],[9830,'profit-loss','−1.7%','bp'],[10000,'','0%','bp'],
+    [10004,'','0%','bp'],[10005,'profit-gain','+0.1%','bp bp-gain'],[9996,'','0%','bp'],[9995,'profit-loss','−0.1%','bp'],
+  ]){
+    r.prices.stocks['111111'].close=price;r.render();
+    assert.deepEqual(shown(),[tone,text],`${price}원 손익률`);
+    assert.equal(cls(),want,`${price}원 ${text}`);
+  }
+});
+test('수익 색(bp-gain): 일부만 체결했으면 붙고 매수를 모두 마치면 수익이어도 붙지 않는다',()=>{
+  const r=setup({manual:true,price:10500}),cls=()=>r.html().match(/<div data-purchase-item="a" class="([^"]*)">/)[1];
+  Object.assign(r.item,{shares:16,averagePrice:9500});
+  const done=(id,price)=>({id,price,shares:8,amount:price*8/1e4,done:true,actual:price*8/1e4});
+  r.item.buyPlan.stages=[done('s1',10000),{id:'s2',price:9000,shares:8,amount:7.2}];r.render();
+  assert.match(r.html(),/<small class="profit-gain">\(\+10\.5%\)<\/small>/);
+  assert.equal(cls(),'bp bp-gain','1 / 2회');
+  r.item.buyPlan.stages[1]={id:'s2',price:9000,shares:3,plannedShares:8,amount:7.2,partial:true,actual:2.7};r.render();
+  assert.match(r.html(),/부분 체결/);assert.equal(cls(),'bp bp-gain','둘째 회차 부분 체결');
+  r.item.buyPlan.stages[1]=done('s2',9000);r.render();
+  assert.match(r.html(),/✓ 매수 완료/);assert.match(r.html(),/<small class="profit-gain">\(\+10\.5%\)<\/small>/,'수익은 그대로');
+  assert.equal(cls(),'bp','2 / 2회');
+});
 test('모바일: 저장된 계획 목록은 종목 이름(▾) 안으로 들어가, 이름을 누르면 펼치고 계획 선택·바깥 탭으로 닫으며 PC에서는 옆 목록으로 초점을 옮긴다',()=>{
   const r=setup();r.doc.allocation.groups[0].items.push({id:'k',name:'다른 종목',ticker:'222222',shares:1,buyPlan:{stages:[{id:'s',price:100,shares:1,amount:0.01}]}});r.render();
   const layout=()=>r.html().match(/<div class="layout([^"]*)">/)[1],toggle=()=>r.element('purchasePlansToggle');
@@ -4274,7 +4303,7 @@ test('곡선 카드 겹: 위 자리 말풍선(z-index 1)은 곡선 SVG(z-index 2
   const curve=c.match(/<path d="([^"]+)" class="bp-line"/)[1];
   assert.ok(areaPath[3].startsWith(curve+' L'),'차트 면은 실제 기준가 곡선을 따라 잘림');
   const css=fs.readFileSync(path.join(__dirname,'../css/purchases.css'),'utf8');
-  assert.match(css,/:root\[data-theme=dark\] \.bp \.bp-chart\{--bpc-bg:#111520;--bpc-line:#22293d;--bpc-mint:#34d399;--bpc-orange:#f59e0b;--bpc-blue:#5b8cff;--bpc-done-top:rgba\(57,208,139,\.30\);--bpc-next-top:rgba\(57,119,246,\.42\);--bpc-tip-top:#252f49;--bpc-tip-bot:#161d30;--bpc-tip-line:rgba\(255,255,255,\.16\);--bpc-tip-text:#f8fafc;--bpc-title:#f8fafc\}/);
+  assert.match(css,/:root\[data-theme=dark\] \.bp \.bp-chart\{--bpc-bg:#111520;--bpc-line:#22293d;--bpc-mint:#34d399;--bpc-orange:var\(--bpc-blue\);--bpc-blue:#5b8cff;--bpc-done-top:rgba\(57,208,139,\.22\);--bpc-next-top:rgba\(57,119,246,\.28\);--bpc-tip-top:#252f49;--bpc-tip-bot:#161d30;--bpc-tip-line:rgba\(255,255,255,\.16\);--bpc-tip-text:#f8fafc;--bpc-title:#f8fafc\}/);
   assert.match(css,/\.bp \.card\.bp-chart\{background:var\(--bpc-bg\);border:1px solid var\(--bpc-line\);border-radius:20px;padding:14px 18px 11px\}/);
   assert.match(css,/\.bp-plot\{position:relative;margin-top:10px;margin-bottom:2px\}/);
   assert.match(css,/\.bp-plot \.bp-svg\{position:relative;z-index:2;/,'곡선 SVG는 z-index 2');
