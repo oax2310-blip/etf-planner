@@ -1905,6 +1905,7 @@ function renderPurchases(replay){
     const complete=p.count>0&&p.done===p.count,focus=partialRows[0]||dueRows[0]||next||null,pctDone=p.count?Math.round(p.done/p.count*100):0;
     const history=complete?plannerPurchaseHistory(it.ticker):null,unit=purchaseChartData.defaultPeriod(history);
     const sum=allocLink.holdingsProfit(accountItems,s.fx);
+    const gain=!complete&&bpRound1(sum?.rate??null)>0; // 매수 중 수익: 요약 상자에 보이는 합산 손익률과 같은 반올림·부호(css .bp-gain)
     if(unit){
       priceChartState??={id:it.id,ticker:it.ticker,unit,ranges:{}};
       if(!Array.isArray(history[priceChartState.unit]))priceChartState.unit=unit;
@@ -1935,7 +1936,7 @@ function renderPurchases(replay){
         <div class="bp-price"><strong class="bp-now">${now!==null?rowPt(now):"시세 대기"}</strong>${badge}</div>${bar}
         <div class="bp-meta"><div class="bp-meta-line"><span class="bp-shares">${shareLine}</span>${weight.text?`<span class="bp-gap">${weight.text}</span>`:""}</div><p class="alloc-link bp-goal" title="자산 배분 · 연결된 전체 계좌 합계 비중"><span>${parts.control}<span class="bp-gap-desktop">${parts.gapText}</span></span></p>${parts.weightScope?`<small class="bp-weight-scope">${parts.weightScope}</small>`:""}</div>${parts.hint}
       </div>${goldNote(it,lines?q:undefined)}${notes.map(t=>`<p class="buy-track-note">${t}</p>`).join("")}${purchaseNoteButtons(it,waits)}${dueBox}${purchaseAccountBox(it,s,accounts,sum)}${chartCard?"":fallback}</section>${parts.warnings}`;
-    return `<div data-purchase-item="${id}" class="bp">${summary}${chartCard}
+    return `<div data-purchase-item="${id}" class="bp${gain?" bp-gain":""}">${summary}${chartCard}
       <div class="section-heading"><h2 id="purchaseCheckTitle">분할매수 체크</h2>${complete&&!alertOn&&typeof purchaseAvgDropButton==="function"?(purchaseAvgDropButton(doc.allocation,it.id,prices)||alertLine):alertLine}</div>
       <section class="purchase-table${completedOpen?"":" hide-completed"} no-alert${btcTable?" btc":""}" id="purchaseTable" aria-labelledby="purchaseCheckTitle">
         ${buyTarget}
