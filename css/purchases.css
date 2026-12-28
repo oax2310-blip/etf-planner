@@ -382,7 +382,9 @@
 .bp-xaxis{position:relative;height:34px;border-top:1px solid var(--bpc-line)}
 .bp .bp-x{position:absolute;z-index:5;top:6px;transform:translateX(-50%);min-height:0;padding:4px 10px;border:0;border-radius:999px;background:none;font:inherit;font-size:12.5px;font-weight:700;color:var(--text-3);white-space:nowrap;cursor:pointer}
 .bp .bp-x.first{transform:translateX(-25%)}.bp .bp-x.last{transform:translateX(-75%)}
-.bp .bp-x.done{color:var(--bpc-mint)}.bp .bp-x.sel.mint{background:color-mix(in srgb,var(--bpc-mint) 18%,transparent)}.bp .bp-x.sel.warn{background:color-mix(in srgb,var(--bpc-orange) 20%,transparent);color:var(--bpc-orange)}.bp .bp-x.sel.blue{background:color-mix(in srgb,var(--bpc-blue) 24%,transparent);color:color-mix(in srgb,var(--bpc-blue) 70%,#fff)}
+.bp .bp-x.done{color:var(--bpc-mint)}.bp .bp-x.sel.mint{background:color-mix(in srgb,var(--bpc-mint) 18%,transparent)}.bp .bp-x.sel.warn{background:color-mix(in srgb,var(--bpc-orange) 20%,transparent);color:var(--bpc-orange)}.bp .bp-x.sel.blue{background:color-mix(in srgb,var(--bpc-blue) 24%,transparent);color:var(--bpc-blue)}
+/* 누른 예정 회차 글자: 라이트는 도달·완료 회차처럼 선과 같은 색, 다크만 흰색을 섞어 밝힌다(라이트에서 섞으면 알약 바탕에 묻힌다). */
+@media screen{:root[data-theme=dark] .bp .bp-x.sel.blue{color:color-mix(in srgb,var(--bpc-blue) 70%,#fff)}}
 /* 매수 완료 가격 차트 */
 .bp .card.purchase-price-chart{--chart-up:var(--bp-red);--chart-down:#286cc7;--chart-ma25:#806019;--chart-ma60:#207d63;--chart-ma120:#7551b7;
   position:relative;min-width:0;margin-bottom:14px;padding:6px 8px 5px 12px;border:1px solid var(--bp-line);border-radius:20px;background:var(--bp-card);font-variant-numeric:tabular-nums}
