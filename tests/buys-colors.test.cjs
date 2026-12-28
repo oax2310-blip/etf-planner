@@ -109,6 +109,36 @@ test('수익 색은 테두리 블록 바로 앞 한 블록에서 그래프·비�
   assert.deepEqual(sum,{'--bp-weight-gap':'var(--bp-gain-text)','--bp-weight-fill':'var(--bp-gain-fill)','--bp-weight-glow':'var(--bp-gain-glow)'});
   assert.equal(rule('.bp-gain .purchase-fold-fill','',rules).background,'linear-gradient(90deg,rgba(36,211,158,.14),rgba(36,211,158,.30))','매수 완료 막대는 민트만');
 });
+test('확정한 수익 색 다섯 값은 라이트·다크 각각 유지되고 곡선·면·비중 표시까지 전달된다',()=>{
+  // 사용자 확정 색을 CSS와 독립된 기대값으로 둔다. 대비가 충분한 옛 파랑도 통과해서는 안 된다.
+  const expected=[
+    ['라이트','.bp.bp-gain','',{
+      '--bp-gain-line':'#d93a5c','--bp-gain-text':'#c12547','--bp-gain-top':'rgba(217,58,92,.13)',
+      '--bp-gain-fill':'linear-gradient(90deg,rgba(217,58,92,.75),rgba(207,122,69,.75))','--bp-gain-glow':'rgba(217,58,92,.12)'
+    }],
+    ['다크',':root[data-theme=dark] .bp.bp-gain',DARK,{
+      '--bp-gain-line':'#ff5f7e','--bp-gain-text':'#ff5f7e','--bp-gain-top':'rgba(255,95,126,.24)',
+      '--bp-gain-fill':'linear-gradient(90deg,rgba(255,95,126,.75),rgba(255,180,140,.75))','--bp-gain-glow':'rgba(255,95,126,.12)'
+    }]
+  ];
+  // 각 모드에서 직접 선언한 값을 본다. 다크 선언 누락을 라이트 상속으로 채우지 않는다.
+  for(const [name,selector,media,want] of expected){
+    const actual=rule(selector,media);
+    for(const [key,value] of Object.entries(want))assert.equal(actual[key],value,`${name} ${key}`);
+  }
+  // 앞 시험의 수익→차트·요약 변수 연결에 이어, 실제 표시가 그 변수를 읽는지도 고정한다.
+  for(const [selector,key,value] of [
+    ['.bp-core','fill','var(--bpc-blue)'],
+    ['.bp-core.warn','fill','var(--bpc-orange)'],
+    ['.bp-t.blue','fill','var(--bpc-blue)'],
+    ['.bp-area-next','--bp-area-color','var(--bpc-next-top)'],
+    ['.bp-area>span','background','linear-gradient(var(--bp-area-color),transparent)'],
+    ['.bp-meta .bp-goal','color','var(--bp-weight-color)'],
+    ['.bp-gap b','color','var(--bp-weight-gap)'],
+    ['.bp-weight-track::after','background','var(--bp-weight-fill)'],
+    ['.bp-weight-track.has-target::before','background','radial-gradient(ellipse94%100%atcalc(18%+var(--bp-weight-progress)*.32)0%,var(--bp-weight-glow),transparent)']
+  ])assert.equal(rule(selector)[key],value,`${selector} ${key}`);
+});
 test('수익 글자는 요약 상자 바탕과 10% 비중 알약 위에서 4.5:1 이상으로 읽힌다',()=>{
   const gain=rule('.bp.bp-gain'),gainDark={...gain,...rule(':root[data-theme=dark] .bp.bp-gain',DARK)};
   assert.equal(rule('.bp-gain .bp-next').color,'var(--bp-gain-text)');
