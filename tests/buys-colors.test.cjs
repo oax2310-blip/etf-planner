@@ -97,6 +97,20 @@ test('누른 회차 글자는 라이트에서 상태마다 그래프 선과 같�
   const colored=all.filter(r=>/\.bp-x\b/.test(r.selector)&&r.decls.some(([k])=>k==='color')).map(r=>`${r.media}${r.selector}`);
   assert.deepEqual(colored,['.bp .bp-x','.bp .bp-x.done','.bp .bp-x.sel.warn','.bp .bp-x.sel.blue',DARK+':root[data-theme=dark] .bp .bp-x.sel.blue'],'회차 글자색을 다른 곳에서 덮지 않는다');
 });
+test('회차를 누르지 않을 때의 글자색과 예정·도달·완료 알약 바탕은 두 테마에서 그대로다',()=>{
+  // 선택 글자색만 변경했다. BASE의 바탕·미선택 글자색을 현재 CSS와 독립된 기대값으로 둔다.
+  const chip=rule('.bp .bp-x');
+  assert.equal(chip.color,'var(--text-3)','미선택 글자');
+  assert.equal(chip.background,'none','미선택 바탕');
+  for(const [tone,value] of [
+    ['mint','color-mix(insrgb,var(--bpc-mint)18%,transparent)'],
+    ['warn','color-mix(insrgb,var(--bpc-orange)20%,transparent)'],
+    ['blue','color-mix(insrgb,var(--bpc-blue)24%,transparent)']
+  ])assert.equal(rule(`.bp .bp-x.sel.${tone}`).background,value,`누른 ${tone} 회차 바탕`);
+  const backgrounds=all.filter(r=>/\.bp-x\b/.test(r.selector)&&r.decls.some(([k])=>/^background(?:-|$)/.test(k)))
+    .map(r=>[`${r.media}${r.selector}`,r.decls.filter(([k])=>/^background(?:-|$)/.test(k)).map(([k])=>k)]);
+  assert.deepEqual(backgrounds,['.bp .bp-x','.bp .bp-x.sel.mint','.bp .bp-x.sel.warn','.bp .bp-x.sel.blue'].map(selector=>[selector,['background']]),'다크와 수익 상태에서도 바탕을 따로 덮지 않는다');
+});
 test('수익 색은 테두리 블록 바로 앞 한 블록에서 그래프·비중 막대·다음 회차 글자·매수 완료 막대만 바꾼다',()=>{
   assert.equal(source.split(start).length,2);
   assert.equal(source.split(end).length,2);
