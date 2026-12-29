@@ -249,7 +249,7 @@
   position:relative;isolation:isolate;overflow:hidden;
   --bp-weight-color:var(--bp-blue-2);--bp-weight-gap:var(--bp-blue-2);
   --bp-weight-fill:linear-gradient(90deg,rgba(74,136,245,.75),rgba(36,211,158,.75));
-  --bp-weight-glow:rgba(36,211,158,.11);
+  --bp-weight-glow:rgba(36,211,158,.13);
 }
 @media screen{:root[data-theme=dark] .bp-sum{--bp-weight-gap:#93c5fd}}
 .bp-sum.weight-near{--bp-weight-color:var(--bp-mint)}
@@ -694,8 +694,8 @@
 /* 분할매수 휴대폰 상자 안 좌우 여백 15px: 끝 */
 /* 분할매수 수익이면 붉은 계열: 시작 */
 /* js/purchases.js card가 매수 중이고 요약 상자의 합산 손익률(소수 첫째 자리)이 0보다 크면 .bp에 bp-gain을 붙인다. 그래프의 예정 구간(도달 표시 포함)·비중 막대·다음 회차 글자만 장미색, 도달 상자·회차 번호·버튼·상자 바탕은 그대로. 매수 완료 막대는 파랑 없이 민트만. 비중 초과 빨강과 근접 민트 알약도 그대로. */
-.bp.bp-gain{--bp-gain-line:#d93a5c;--bp-gain-text:#c12547;--bp-gain-top:rgba(217,58,92,.13);--bp-gain-fill:linear-gradient(90deg,rgba(217,58,92,.75),rgba(207,122,69,.75));--bp-gain-glow:rgba(217,58,92,.12)}
-@media screen{:root[data-theme=dark] .bp.bp-gain{--bp-gain-line:#ff5f7e;--bp-gain-text:#ff5f7e;--bp-gain-top:rgba(255,95,126,.24);--bp-gain-fill:linear-gradient(90deg,rgba(255,95,126,.75),rgba(255,180,140,.75));--bp-gain-glow:rgba(255,95,126,.12)}}
+.bp.bp-gain{--bp-gain-line:#d93a5c;--bp-gain-text:#c12547;--bp-gain-top:rgba(217,58,92,.13);--bp-gain-fill:linear-gradient(90deg,rgba(217,58,92,.75),rgba(207,122,69,.75));--bp-gain-glow:rgba(217,58,92,.13)}
+@media screen{:root[data-theme=dark] .bp.bp-gain{--bp-gain-line:#ff5f7e;--bp-gain-text:#ff5f7e;--bp-gain-top:rgba(255,95,126,.24);--bp-gain-fill:linear-gradient(90deg,rgba(255,95,126,.75),rgba(255,180,140,.75));--bp-gain-glow:rgba(255,95,126,.13)}}
 .bp-gain .bp-next{color:var(--bp-gain-text)}
 .bp-gain .bp-sum:not(.weight-over){--bp-weight-gap:var(--bp-gain-text);--bp-weight-fill:var(--bp-gain-fill);--bp-weight-glow:var(--bp-gain-glow)}
 .bp-gain .bp-sum:not(.weight-over):not(.weight-near){--bp-weight-color:var(--bp-gain-text)}
