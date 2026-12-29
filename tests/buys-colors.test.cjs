@@ -1,4 +1,4 @@
-// 분할매수 색: 도달 상자 다홍, 그래프·비중 막대 연하게, 매수 중 수익이면 장미색(css/purchases.css). bp-gain을 붙이는 판단은 tests/purchases.test.cjs가 본다.
+// 분할매수 색: 도달 상자 다홍, 그래프·비중 막대 연하게, 매수 중 수익이면 장미색, 누른 회차 글자(css/purchases.css). 여기서는 선택자별 규칙과 값을 본다. bp-gain을 붙이는 판단과, 다른 선택자가 덮는 경우까지 포함해 실제 요소에 적용되는 색은 tests/purchases.test.cjs가 본다.
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {readFileSync}=require('node:fs');
@@ -86,6 +86,30 @@ test('그래프의 도달 표시는 예정 선과 같은 색이고 면·비중 �
   assert.equal(sum['--bp-weight-glow'],'rgba(36,211,158,.11)');
   assert.deepEqual(rule('.bp-sum.weight-over'),{'--bp-weight-color':'#fb7185','--bp-weight-fill':'linear-gradient(90deg,#ef4444,#f43f5e)','--bp-weight-glow':'rgba(244,63,94,.22)'});
   assert.deepEqual(rule('.bp-sum.weight-near'),{'--bp-weight-color':'var(--bp-mint)'});
+});
+test('누른 회차 글자는 라이트에서 상태마다 그래프 선과 같은 색이고 예정 회차에 흰색을 섞는 것은 다크뿐이다',()=>{
+  // 라이트에서 흰색을 섞으면 옅은 알약 바탕에 묻힌다(대비 약 2:1). 수익이면 --bpc-blue가 장미색이라 글자도 따라간다.
+  assert.equal(rule('.bp .bp-x.sel.blue').color,'var(--bpc-blue)','예정');
+  assert.equal(rule('.bp .bp-x.sel.warn').color,'var(--bpc-orange)','도달');
+  assert.equal(rule('.bp .bp-x.done').color,'var(--bpc-mint)','매수 완료');
+  assert.equal(rule('.bp .bp-x.sel.mint').color,undefined,'누른 완료 회차는 완료 글자색 그대로');
+  assert.deepEqual(rule(':root[data-theme=dark] .bp .bp-x.sel.blue',DARK),{color:'color-mix(insrgb,var(--bpc-blue)70%,#fff)'},'다크는 글자색만 바꾼다');
+  const colored=all.filter(r=>/\.bp-x\b/.test(r.selector)&&r.decls.some(([k])=>k==='color')).map(r=>`${r.media}${r.selector}`);
+  assert.deepEqual(colored,['.bp .bp-x','.bp .bp-x.done','.bp .bp-x.sel.warn','.bp .bp-x.sel.blue',DARK+':root[data-theme=dark] .bp .bp-x.sel.blue'],'회차 글자색을 다른 곳에서 덮지 않는다');
+});
+test('회차를 누르지 않을 때의 글자색과 예정·도달·완료 알약 바탕은 두 테마에서 그대로다',()=>{
+  // 선택 글자색만 변경했다. BASE의 바탕·미선택 글자색을 현재 CSS와 독립된 기대값으로 둔다.
+  const chip=rule('.bp .bp-x');
+  assert.equal(chip.color,'var(--text-3)','미선택 글자');
+  assert.equal(chip.background,'none','미선택 바탕');
+  for(const [tone,value] of [
+    ['mint','color-mix(insrgb,var(--bpc-mint)18%,transparent)'],
+    ['warn','color-mix(insrgb,var(--bpc-orange)20%,transparent)'],
+    ['blue','color-mix(insrgb,var(--bpc-blue)24%,transparent)']
+  ])assert.equal(rule(`.bp .bp-x.sel.${tone}`).background,value,`누른 ${tone} 회차 바탕`);
+  const backgrounds=all.filter(r=>/\.bp-x\b/.test(r.selector)&&r.decls.some(([k])=>/^background(?:-|$)/.test(k)))
+    .map(r=>[`${r.media}${r.selector}`,r.decls.filter(([k])=>/^background(?:-|$)/.test(k)).map(([k])=>k)]);
+  assert.deepEqual(backgrounds,['.bp .bp-x','.bp .bp-x.sel.mint','.bp .bp-x.sel.warn','.bp .bp-x.sel.blue'].map(selector=>[selector,['background']]),'다크와 수익 상태에서도 바탕을 따로 덮지 않는다');
 });
 test('수익 색은 테두리 블록 바로 앞 한 블록에서 그래프·비중 막대·다음 회차 글자·매수 완료 막대만 바꾼다',()=>{
   assert.equal(source.split(start).length,2);
