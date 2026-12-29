@@ -1,4 +1,4 @@
-// 분할매수 색: 도달 상자 다홍, 그래프·비중 막대 연하게, 매수 중 수익이면 장미색, 누른 회차 글자(css/purchases.css). bp-gain을 붙이는 판단은 tests/purchases.test.cjs가 본다.
+// 분할매수 색: 도달 상자 다홍, 그래프·비중 막대 연하게, 매수 중 수익이면 장미색, 누른 회차 글자(css/purchases.css). 여기서는 선택자별 규칙과 값을 본다. bp-gain을 붙이는 판단과, 다른 선택자가 덮는 경우까지 포함해 실제 요소에 적용되는 색은 tests/purchases.test.cjs가 본다.
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {readFileSync}=require('node:fs');

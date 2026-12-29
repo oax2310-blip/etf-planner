@@ -5,6 +5,7 @@ const path=require('node:path');
 const vm=require('node:vm');
 const {renderedRows}=require('./helpers/last-done.cjs');
 const {cssRule}=require('./helpers/css-rule.cjs');
+const {openPage}=require('./helpers/css-cascade.cjs');
 const visibleText=html=>html.replace(/<[^>]*>/g,'');
 const averageNotice=/보유 포함 예상 평단|지난 평단 ·|예상 평단 ·|data-completed-average|bp-avg-dot estimated/;
 const historyGroups=r=>Array.from(r.ctx.historyGroups||[]);
@@ -4203,6 +4204,104 @@ const curveFixture=()=>{
   const tip=()=>chart().match(/<div class="bp-tip ([lcr]|s[lr])(?: below| front)?" style="left:([\d.]+)%;top:([\d.]+)%"><b>([^<]+)<\/b>(?:<span>([^<]+)<\/span>)?/);
   return {r,chart,chip,tip};
 };
+// 실제로 그린 카드에 페이지의 CSS 전부를 적용해 이기는 색을 본다. 규칙의 선택자가 무엇이든 같은 요소의 색이 바뀌면 잡힌다.
+// 확정한 색은 앱 공통 색(--text-3·--warn)까지 CSS와 독립된 기대값으로 둔다(선택자별 규칙은 tests/buys-colors.test.cjs가 본다).
+const BUY_COLORS={
+  light:{loss:{line:'#3d6be0',text:'#2f5bd6',gap:'#2f5bd6'},gain:{line:'#d93a5c',text:'#c12547',gap:'#c12547'},done:'#13a36b',near:'#13a36b',rest:'#6f798c',picked:line=>line,
+    due:'#b92a17',mark:'#e64a35',act:'#fff',box:['rgba(230,74,53,.14)','rgba(230,74,53,.05)','rgba(230,74,53,.17)'],warn:['#b25a06','#fdf3e4'],
+    area:{done:'color-mix(in srgb,#13a36b 17%,transparent)',loss:'color-mix(in srgb,#3d6be0 15%,transparent)',gain:'rgba(217,58,92,.13)'},
+    fill:{loss:'rgba(74,136,245,.75),rgba(36,211,158,.75)',gain:'rgba(217,58,92,.75),rgba(207,122,69,.75)'},glow:{loss:'rgba(36,211,158,.11)',gain:'rgba(217,58,92,.12)'}},
+  dark:{loss:{line:'#5b8cff',text:'#6694ff',gap:'#93c5fd'},gain:{line:'#ff5f7e',text:'#ff5f7e',gap:'#ff5f7e'},done:'#34d399',near:'#46dba0',rest:'#7d8798',picked:line=>`color-mix(in srgb,${line} 70%,#fff)`,
+    due:'#ff6f5c',mark:'#ff6f5c',act:'#210d09',box:['rgba(255,111,92,.12)','rgba(255,111,92,.04)','rgba(255,111,92,.15)'],warn:['#f0a43a','rgba(240,164,58,.12)'],
+    area:{done:'rgba(57,208,139,.22)',loss:'rgba(57,119,246,.28)',gain:'rgba(255,95,126,.24)'},
+    fill:{loss:'rgba(74,136,245,.75),rgba(36,211,158,.75)',gain:'rgba(255,95,126,.75),rgba(255,180,140,.75)'},glow:{loss:'rgba(36,211,158,.11)',gain:'rgba(255,95,126,.12)'}},
+};
+const mixed=(color,percent)=>`color-mix(in srgb,${color} ${percent}%,transparent)`;
+// 요소 하나를 휴대폰·PC·인쇄와 누르거나 가리키는 중에 모두 본다. 다크도 인쇄는 라이트 색이다.
+const colorStates=node=>[['휴대폰',{}],['휴대폰 누름',{active:node,focus:node}],['PC',{width:1280,touch:false}],['PC 가리킴',{width:1280,touch:false,hover:node}],['PC 누름',{width:1280,touch:false,hover:node,active:node,focus:node}],['인쇄',{media:'print',width:794,touch:false}]];
+const buyPage=(r,theme)=>openPage('index.html',{buysView:r.html()},theme);
+function assertBuyPaint(page,theme,node,want,what,element=null){
+  for(const [state,env] of colorStates(node)){
+    const expected=want(BUY_COLORS[env.media==='print'?'light':theme],env.media==='print');
+    if(expected)assert.deepEqual(page.paint(node,env,element),expected,`${what} · ${theme} ${state}`);
+  }
+}
+test('회차 알약의 글자·바탕은 어떤 규칙이 적용돼도 정한 색이다: 두 테마 × 손실·수익 × 도달·대기 × 누른 회차, 누른 채 시세 갱신',()=>{
+  const seen=new Set();
+  for(const picked of [null,'25일','80일','32주','25월']){
+    const {r,chip}=curveFixture();
+    if(picked)chip(picked).onclick();
+    // 회차를 누른 채로 손익 부호와 도달 여부만 바꿔 다시 그린다.
+    for(const [average,price] of [[13000,11500],[11000,11500],[11000,12080],[13000,12080]]){
+      r.item.averagePrice=average;r.prices.stocks['111111'].close=price;r.render();
+      const tone=price>average?'gain':'loss';
+      for(const theme of ['light','dark']){
+        const page=buyPage(r,theme),chips=page.all('.bp-xaxis>button');
+        assert.equal(chips.length,4);
+        for(const [i,name] of ['25일','80일','32주','25월'].entries()){
+          const chosen=name===picked,done=i<2,reached=name==='32주'&&price===12080;
+          assert.equal(chips[i].attrs['aria-pressed'],String(chosen),`${name} 선택`);
+          const want=c=>{
+            const line=done?c.done:c[tone].line;
+            if(!chosen)return {color:done?c.done:c.rest,background:'none'};
+            return {color:done||reached?line:c.picked(line),background:mixed(line,done?18:reached?20:24)};
+          };
+          assertBuyPaint(page,theme,chips[i],want,`${name} ${picked??'안 누름'} ${tone} ${price}원`);
+          // 글자는 버튼이 직접 갖고, 가상 요소로 덧칠하지 않는다.
+          assert.equal(chips[i].children.length,0);
+          for(const layer of ['before','after'])assertBuyPaint(page,theme,chips[i],()=>({}),`${name} ::${layer}`,layer);
+          seen.add([theme,tone,done?'완료':reached?'도달':'예정',chosen].join());
+        }
+      }
+    }
+  }
+  assert.equal(seen.size,24,'테마 2 × 손익 2 × 상태 3 × 누름 2');
+});
+test('도달 상자·그래프·비중 막대·다음 회차도 어떤 규칙이 적용돼도 정한 색이다: 두 테마 × 손실·수익 × 비중 상태',()=>{
+  const checked=new Set();
+  const look=(r,tone,weight)=>{
+    for(const theme of ['light','dark']){
+      const page=buyPage(r,theme),sum=page.one('.bp-sum');
+      assert.equal(page.one('.bp').attrs.class,tone==='gain'?'bp bp-gain':'bp');
+      assert.equal(/weight-(\w+)/.exec(sum.attrs.class)?.[1]??'',weight);
+      const over=weight==='over',weightText=c=>over?'#fb7185':weight==='near'?c.near:c[tone].text;
+      const progress=/--bp-weight-progress:([\d.]+%)/.exec(page.one('.bp-weight-track').attrs.style)[1];
+      const table=[
+        ['.bp-badge.due',c=>({color:c.due,background:c.box[2]})],
+        ['.bp-pulse',c=>({background:c.mark,'box-shadow':`0 0 0 3px ${mixed(c.mark,22)}`})],
+        ['.bp-due',c=>({background:`linear-gradient(180deg,${c.box[0]},${c.box[1]})`})],
+        ['.bp-due-head b, .bp-due-row small i, .bp-due-foot b',c=>({color:c.due})],
+        ['.bp-act-btn',c=>({color:c.act,background:c.due})],
+        ['.purchase-row.due',c=>({background:c.warn[1],'box-shadow':`inset 3px 0 ${c.warn[0]}`})],
+        ['.bp-next',c=>({color:c[tone].text})],
+        ['.bp-goal',c=>({color:weightText(c)})],
+        ['.bp-weight',c=>({background:mixed(weightText(c),10)})],
+        // 다크 손실은 인쇄에서도 다크 색이 남는다(css/purchases.css의 `:root[data-theme=dark] .bp-sum`이 @media screen 밖). 그 색을 기대값으로 굳히지 않고 화면만 본다.
+        ['.bp-gap b',(c,print)=>print&&theme==='dark'&&tone==='loss'?null:{color:c[tone].gap}],
+        ['.bp-core',c=>({fill:c[tone].line})],
+        ['.bp-halo',c=>({fill:mixed(c[tone].line,30)})],
+        ['.bp-t.blue',c=>({fill:c[tone].line})],
+        ['.bp-t.mint',c=>({fill:c.done})],
+        ['.bp-area-done',c=>({background:`linear-gradient(${c.area.done},transparent)`})],
+        ['.bp-area-next',c=>({background:`linear-gradient(${c.area[tone]},transparent)`})],
+        ['.purchase-fold-fill',()=>({background:tone==='gain'?'linear-gradient(90deg,rgba(36,211,158,.14),rgba(36,211,158,.30))':'linear-gradient(90deg,rgba(90,135,255,.24) 0%,rgba(60,211,159,.26) 100%)'})],
+        ['.bp-weight-track',c=>({background:over?'linear-gradient(90deg,#ef4444,#f43f5e)':`linear-gradient(90deg,${c.fill[tone]})`}),'after'],
+        ['.bp-weight-track',c=>({background:`radial-gradient(ellipse 94% 100% at calc(18% + ${progress} * .32) 0%,${over?'rgba(244,63,94,.22)':c.glow[tone]},transparent)`}),'before'],
+      ];
+      for(const [selector,want,element] of table)for(const node of page.all(selector)){assertBuyPaint(page,theme,node,want,`${selector} ${tone} ${weight||'보통'}`,element);checked.add([theme,tone,weight,selector,element].join());}
+    }
+  };
+  for(const [target,weight] of [[10,''],[7.5,'near']])for(const [average,tone] of [[13000,'loss'],[11000,'gain']])for(const price of [11500,12080]){
+    const {r}=curveFixture();r.doc.allocation.total=1000;Object.assign(r.item,{target,averagePrice:average});r.prices.stocks['111111'].close=price;r.render();look(r,tone,weight);
+  }
+  // 비중 초과는 수익이어도 빨강이다.
+  for(const [average,tone] of [[11000,'loss'],[9500,'gain']]){
+    const r=setup({manual:true,price:10500});r.doc.allocation.total=1000;Object.assign(r.item,{shares:16,averagePrice:average,target:1});
+    r.item.buyPlan.stages=[{id:'s1',price:10000,shares:8,amount:8,done:true,actual:8},{id:'s2',price:9000,shares:8,amount:7.2}];r.render();look(r,tone,'over');
+  }
+  for(const theme of ['light','dark'])for(const tone of ['loss','gain'])for(const [weight,count] of [['',19],['near',13],['over',11]])
+    assert.equal([...checked].filter(k=>k.startsWith([theme,tone,weight,''].join())).length,count,`${theme} ${tone} ${weight||'보통'}: 화면에 나와 확인한 항목 수`);
+});
 test('시세 갱신으로 기준선 순서가 바뀌어도 선택한 곡선 칩은 같은 회차를 보여 준다',()=>{
   const r=setup({price:9000,end:16000,budget:100,names:['25일선','55일선'],
     ma:{'25일선':10000,'55일선':13000}});
