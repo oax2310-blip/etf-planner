@@ -6,7 +6,6 @@ const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const {spawn,spawnSync}=require('node:child_process');
-const {once}=require('node:events');
 const root=path.join(__dirname,'../..');
 function executable(){
   const candidates=process.env.CHROMIUM_BIN?[process.env.CHROMIUM_BIN]:['google-chrome','google-chrome-stable','chromium','chromium-browser','/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -14,12 +13,32 @@ function executable(){
   for(const bin of candidates){const r=spawnSync(bin,['--version'],{timeout:5000,encoding:'utf8'});if(r.status===0&&/Chrome|Chromium/i.test(r.stdout+r.stderr))return bin;}
   assert.fail('Chromium 시험에는 설치된 Chrome/Chromium 또는 CHROMIUM_BIN이 필요합니다.');
 }
+// Browser.close 응답과 실제 프로세스 종료는 별개다. 정상 종료를 먼저 기다려 소켓까지 정리하게 한다.
+function ended(child){
+  return new Promise(resolve=>{child.once('exit',resolve);child.once('error',()=>{if(child.pid===undefined)resolve();});});
+}
+async function finished(exit,ms){
+  let timer;
+  try{return await Promise.race([exit.then(()=>true),new Promise(resolve=>{timer=setTimeout(()=>resolve(false),ms);})]);}
+  finally{clearTimeout(timer);}
+}
+async function finishProcess(child,exit,requestClose){
+  await requestClose().catch(()=>{});
+  if(await finished(exit,4000))return;
+  child.kill();
+  if(await finished(exit,1500))return;
+  child.kill('SIGKILL');
+  if(!await finished(exit,1500))throw Error('Chromium 프로세스 종료 시간 초과');
+}
 async function withBrowser(fn){
   const bin=executable(),dir=fs.mkdtempSync(path.join(os.tmpdir(),'planner-paint-'));
-  const args=['--headless','--remote-debugging-pipe','--disable-gpu','--disable-dev-shm-usage','--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4','--disable-background-networking','--disable-component-update','--disable-sync','--no-first-run','--no-default-browser-check','--host-resolver-rules=MAP * ~NOTFOUND', '--user-data-dir='+dir,'about:blank'];
+  // 강제 종료가 필요한 경우에도 다른 프로세스의 임시 파일에 닿지 않는다.
+  const tmp=path.join(dir,'tmp');fs.mkdirSync(tmp);
+  const args=['--headless','--remote-debugging-pipe','--disable-gpu','--disable-dev-shm-usage','--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4','--disable-background-networking','--disable-component-update','--disable-sync','--no-first-run','--no-default-browser-check','--host-resolver-rules=MAP * ~NOTFOUND', '--user-data-dir='+path.join(dir,'profile'),'about:blank'];
   // 제한된 로컬 검토 컨테이너에서만 명시적으로 사용한다. CI 기본값은 sandbox를 유지한다.
   if(process.env.CHROMIUM_NO_SANDBOX==='1')args.unshift('--no-sandbox');
-  const child=spawn(bin,args,{stdio:['ignore','ignore','pipe','pipe','pipe'],windowsHide:true});
+  const child=spawn(bin,args,{stdio:['ignore','ignore','pipe','pipe','pipe'],windowsHide:true,env:{...process.env,TMPDIR:tmp,TMP:tmp,TEMP:tmp}});
+  const exit=ended(child);
   let serial=0,buffer='',failure=null,stderr='';
   const pending=new Map(),rejectAll=err=>{failure=err;for(const v of pending.values())v.reject(err);pending.clear();};
   child.stderr.on('data',b=>{stderr=(stderr+b.toString()).slice(-2000);});
@@ -72,7 +91,13 @@ async function withBrowser(fn){
         links.forEach((link,i)=>{const style=doc.createElement('style');style.dataset.sheet=String(i);style.media=link.media;link.replaceWith(style);});
         doc.querySelectorAll('script,link,iframe,object,embed,meta[http-equiv]').forEach(n=>n.remove());
         doc.documentElement.dataset.theme=theme;
-        const host=doc.getElementById('buysView');host.classList.remove('hidden');host.innerHTML=html;
+        // 실제 openTab('buys') 직후의 탭/화면 껍데기. 초기 분할매도 탭이 남으면 상위 선택자를 놓친다.
+        for(const tab of doc.querySelectorAll('nav.tabs .tab[data-tab]')){
+          const active=tab.dataset.tab==='buys';tab.classList.toggle('active',active);
+          if(active)tab.setAttribute('aria-current','page');else tab.removeAttribute('aria-current');
+          doc.getElementById(tab.dataset.tab+'View').classList.toggle('hidden',!active);
+        }
+        doc.getElementById('buysView').innerHTML=html;
         for(const attr of [...document.documentElement.attributes])document.documentElement.removeAttribute(attr.name);
         for(const attr of doc.documentElement.attributes)document.documentElement.setAttribute(attr.name,attr.value);
         document.documentElement.replaceChildren(...doc.documentElement.childNodes);
@@ -173,10 +198,8 @@ async function withBrowser(fn){
     };
     return await fn({open,all,check,evaluate,env});
   }finally{
-    // 먼저 종료를 요청하고 파이프·프로필을 반드시 치운다.
-    if(!failure)await call('Browser.close').catch(()=>{});
-    if(child.exitCode===null&&child.signalCode===null){const stop=once(child,'exit').catch(()=>{});child.kill();await stop;}
-    fs.rmSync(dir,{recursive:true,force:true});
+    try{await finishProcess(child,exit,()=>failure?Promise.reject(failure):call('Browser.close'));}
+    finally{fs.rmSync(dir,{recursive:true,force:true});}
   }
 }
-module.exports={withBrowser};
+module.exports={withBrowser,ended,finishProcess};
