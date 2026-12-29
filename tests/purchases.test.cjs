@@ -4210,11 +4210,11 @@ const BUY_COLORS={
   light:{loss:{line:'#3d6be0',text:'#2f5bd6',gap:'#2f5bd6'},gain:{line:'#d93a5c',text:'#c12547',gap:'#c12547'},done:'#13a36b',near:'#13a36b',rest:'#6f798c',picked:line=>line,
     due:'#b92a17',mark:'#e64a35',act:'#fff',box:['rgba(230,74,53,.14)','rgba(230,74,53,.05)','rgba(230,74,53,.17)'],warn:['#b25a06','#fdf3e4'],
     area:{done:'color-mix(in srgb,#13a36b 17%,transparent)',loss:'color-mix(in srgb,#3d6be0 15%,transparent)',gain:'rgba(217,58,92,.13)'},
-    fill:{loss:'rgba(74,136,245,.75),rgba(36,211,158,.75)',gain:'rgba(217,58,92,.75),rgba(207,122,69,.75)'},glow:{loss:'rgba(36,211,158,.11)',gain:'rgba(217,58,92,.12)'}},
+    fill:{loss:'rgba(74,136,245,.75),rgba(36,211,158,.75)',gain:'rgba(217,58,92,.75),rgba(207,122,69,.75)'},glow:{loss:'rgba(36,211,158,.13)',gain:'rgba(217,58,92,.13)'}},
   dark:{loss:{line:'#5b8cff',text:'#6694ff',gap:'#93c5fd'},gain:{line:'#ff5f7e',text:'#ff5f7e',gap:'#ff5f7e'},done:'#34d399',near:'#46dba0',rest:'#7d8798',picked:line=>`color-mix(in srgb,${line} 70%,#fff)`,
     due:'#ff6f5c',mark:'#ff6f5c',act:'#210d09',box:['rgba(255,111,92,.12)','rgba(255,111,92,.04)','rgba(255,111,92,.15)'],warn:['#f0a43a','rgba(240,164,58,.12)'],
     area:{done:'rgba(57,208,139,.22)',loss:'rgba(57,119,246,.28)',gain:'rgba(255,95,126,.24)'},
-    fill:{loss:'rgba(74,136,245,.75),rgba(36,211,158,.75)',gain:'rgba(255,95,126,.75),rgba(255,180,140,.75)'},glow:{loss:'rgba(36,211,158,.11)',gain:'rgba(255,95,126,.12)'}},
+    fill:{loss:'rgba(74,136,245,.75),rgba(36,211,158,.75)',gain:'rgba(255,95,126,.75),rgba(255,180,140,.75)'},glow:{loss:'rgba(36,211,158,.13)',gain:'rgba(255,95,126,.13)'}},
 };
 const mixed=(color,percent)=>`color-mix(in srgb,${color} ${percent}%,transparent)`;
 // 요소마다 휴대폰·PC·인쇄, 실제 CSS 가리킴·누름·초점 상태를 본다. 인쇄는 라이트 팔레트다.

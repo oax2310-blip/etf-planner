@@ -83,7 +83,7 @@ test('그래프의 도달 표시는 예정 선과 같은 색이고 면·비중 �
   assert.equal(chartDark['--bpc-done-top'],'rgba(57,208,139,.22)');
   assert.equal(chartDark['--bpc-next-top'],'rgba(57,119,246,.28)');
   assert.equal(sum['--bp-weight-fill'],'linear-gradient(90deg,rgba(74,136,245,.75),rgba(36,211,158,.75))');
-  assert.equal(sum['--bp-weight-glow'],'rgba(36,211,158,.11)');
+  assert.equal(sum['--bp-weight-glow'],'rgba(36,211,158,.13)');
   assert.deepEqual(rule('.bp-sum.weight-over'),{'--bp-weight-color':'#fb7185','--bp-weight-fill':'linear-gradient(90deg,#ef4444,#f43f5e)','--bp-weight-glow':'rgba(244,63,94,.22)'});
   assert.deepEqual(rule('.bp-sum.weight-near'),{'--bp-weight-color':'var(--bp-mint)'});
 });
@@ -138,11 +138,11 @@ test('확정한 수익 색 다섯 값은 라이트·다크 각각 유지되고 �
   const expected=[
     ['라이트','.bp.bp-gain','',{
       '--bp-gain-line':'#d93a5c','--bp-gain-text':'#c12547','--bp-gain-top':'rgba(217,58,92,.13)',
-      '--bp-gain-fill':'linear-gradient(90deg,rgba(217,58,92,.75),rgba(207,122,69,.75))','--bp-gain-glow':'rgba(217,58,92,.12)'
+      '--bp-gain-fill':'linear-gradient(90deg,rgba(217,58,92,.75),rgba(207,122,69,.75))','--bp-gain-glow':'rgba(217,58,92,.13)'
     }],
     ['다크',':root[data-theme=dark] .bp.bp-gain',DARK,{
       '--bp-gain-line':'#ff5f7e','--bp-gain-text':'#ff5f7e','--bp-gain-top':'rgba(255,95,126,.24)',
-      '--bp-gain-fill':'linear-gradient(90deg,rgba(255,95,126,.75),rgba(255,180,140,.75))','--bp-gain-glow':'rgba(255,95,126,.12)'
+      '--bp-gain-fill':'linear-gradient(90deg,rgba(255,95,126,.75),rgba(255,180,140,.75))','--bp-gain-glow':'rgba(255,95,126,.13)'
     }]
   ];
   // 각 모드에서 직접 선언한 값을 본다. 다크 선언 누락을 라이트 상속으로 채우지 않는다.
