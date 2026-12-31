@@ -475,6 +475,17 @@ function bindPurchaseAccountAction(button,action,{checkbox=false,...options}={})
   if(press!==button)press.onclick=e=>{if(e.target===button||button.disabled||!focusedPurchaseEdit())return;e.preventDefault();button.click();};
   button[checkbox?"onchange":"onclick"]=purchaseAccountAction(button,action,options);
 }
+// 도달 상자의 [체결]과 [가격 확인]은 누르면 사라지고 다음 회차의 같은 버튼이 그 자리에 온다. 실수로 빠르게 두 번 누른 것이 다음 회차에 닿지 않게,
+// 같은 종류의 버튼을 PURCHASE_REPEAT_MS 안에 다시 누르면 버린다. 화면이 바빠 늦게 전해져도 누른 때로 재고, 코드가 부른 것(Enter 확인 등)은 막지 않는다.
+const PURCHASE_REPEAT_MS=300;let purchaseTapped=null;
+function ignoreRepeatTap(button,kind){
+  const run=button.onclick;
+  button.onclick=e=>{
+    const at=e?.timeStamp,last=purchaseTapped;
+    if(Number.isFinite(at)){purchaseTapped={kind,at};if(last?.kind===kind&&at>=last.at&&at-last.at<PURCHASE_REPEAT_MS)return;}
+    return run();
+  };
+}
 // 버튼 하나의 동작을 실행하는 함수를 만든다. 클릭이 아닌 길게 누르기도 이 함수로 실행한다(gesture로 구분). 동작을 바로 부르면 고치던 칸에 초점이 남은 채
 // 창이 열리고, 창을 닫을 때 초점이 그 칸으로 돌아가 저장한 결과가 화면에 그려지지 않는다(redrawIdle).
 // 고치던 바로 그 줄의 버튼은 수량을 저장하면 사라지거나(도달 상자의 [체결]) 표시가 달라진다(체크의 부분 체결). 그때는 새 렌더에서 같은 동작(does)을 하는 버튼으로 이어서 체결한다.
@@ -810,7 +821,7 @@ function purchaseMemoLine(it){
   const text=editing&&purchaseMemoDrafts.has(it.id)?purchaseMemoDrafts.get(it.id):note; // 편집 중 다시 그려도(다른 입력의 blur 저장 등) 작성 중 메모를 잃지 않는다
   return `<div class="bp-memo"${editing?" hidden":""}><span class="bp-memo-text${first?"":" is-empty"}">${first?`메모: ${escA(first)}`:"메모 없음"}</span><button class="btn bp-memo-edit" type="button" id="purchaseMemoEdit" data-purchase-memo="${escA(it.id)}" aria-expanded="${editing}" aria-controls="purchaseMemoEditor">편집 ›</button></div><div class="bp-memo-editor" id="purchaseMemoEditor"${editing?"":" hidden"}><textarea id="purchaseMemo" maxlength="4000" rows="3" aria-label="분할매수 메모">${escA(text)}</textarea><div class="bp-memo-foot"><span id="purchaseMemoCount" class="memo-count">${noteCount(text)}</span><button class="btn bp-pill" type="button" id="purchaseMemoCancel">취소</button><button class="btn bp-pill accent" id="savePurchaseNote" type="button">저장</button></div></div>`;
 }
-// 계좌 상자(음각): 맨 윗줄은 연결 계좌 평가액(비중)과 합산 손익(alloc-link.js holdingsProfit, 한 줄에 들도록 손익률은 소수 첫째 자리)·(펼침 때) [⇅]. 상자를 누르면 펼친다(라벨·펼침 표시 없이 금액만 한 줄).
+// 계좌 상자(음각): 맨 윗줄은 연결 계좌 평가액(현재 비중은 같은 카드의 비중 알약에만)과 합산 손익(alloc-link.js holdingsProfit, 한 줄에 들도록 손익률은 소수 첫째 자리)·(펼침 때) [⇅]. 상자를 누르면 펼친다(라벨·펼침 표시 없이 금액만 한 줄).
 // 펼치면 계좌마다 왼쪽에 종목 이름·계좌 꼬리표와 '수량 · 평가액', 오른쪽에 손익 금액·손익률(alloc-link.js holdingProfit)을 둔다.
 // [⇅] 순서 바꾸기 모드에서는 손익 자리에 우선순위 화살표(평소에는 hidden으로 숨김), 삭제 모드에서는 삭제 버튼이 온다. 펼침·순서 바꾸기 모드는 화면 상태로만 둔다.
 // 화살표·계좌 추가·삭제·계획 수정은 기존 data 속성과 id를 그대로 써서 기존 동작(bindPurchasePriority·bindPurchaseAccounts)을 탄다.
@@ -820,7 +831,7 @@ function purchaseAccountBox(it,s,ordered,sum){
   const parts=r=>stockNames.titleParts(r.it.name),qty=r=>infos.get(r.it.id).quantityText.replace(/^보유 /,"");
   const sumRate=bpRound1(sum?.rate??null),sumTone=sumRate>0?"profit-gain":sumRate<0?"profit-loss":""; // 금액은 alloc-link가 0.1만원으로 반올림한 값
   const profitTip=escA(sum?.tip);
-  const top=ordered.length?`<span class="bp-acc-value"><b>${total.valueText}</b></span><small>(${total.pctText})</small>${sum?`<span class="bp-acc-sum-r"><span class="bp-acc-sum-pl ${sum.amountTone}" title="${profitTip}">${sum.amountText}</span><small class="${sumTone}">(${sumRate===null?"—":`${bpSign(sumRate)}${nf1.format(Math.abs(sumRate))}%`})</small></span>`:""}`:"<b>연결된 계좌 없음</b>";
+  const top=ordered.length?`<span class="bp-acc-value"><b>${total.valueText}</b></span>${sum?`<span class="bp-acc-sum-r"><span class="bp-acc-sum-pl ${sum.amountTone}" title="${profitTip}">${sum.amountText}</span><small class="${sumTone}">(${sumRate===null?"—":`${bpSign(sumRate)}${nf1.format(Math.abs(sumRate))}%`})</small></span>`:""}`:"<b>연결된 계좌 없음</b>";
   const profitOf=p=>{if(!p)return "";
     return `<div class="bp-acc-pl">${p.amountText?`<b class="${p.amountTone}">${p.amountText}</b>`:`<b class="bp-muted">${p.status}</b>`}${p.rateText?`<small class="${p.rateTone}">${p.rateText}</small>`:""}</div>`;};
   const rows=ordered.map((r,j)=>{
@@ -1796,8 +1807,9 @@ function renderPurchases(replay){
     const upcoming=now!==null?rows.filter(r=>!r.done&&r.plannedShares>0&&r.price>0&&!due(r)):[];
     const next=lines?upcoming[0]:upcoming.sort((a,b)=>Math.abs(a.price-now)-Math.abs(b.price-now))[0], open=rows.filter(r=>!r.done);
     const sharesKnown=rows.length>0&&rows.every(r=>r.plannedShares!==null&&(!r.recorded||r.shares!==null)),filledShares=rows.reduce((n,r)=>n+(r.shares||0),0),remainingShares=open.reduce((n,r)=>n+Math.max(0,(r.plannedShares||0)-(r.shares||0)),0);
+    const gapText=r=>{const gap=(r.price/now-1)*100;return `${bpSign(gap)}${(Math.abs(gap)<1?nf2:nf1).format(Math.abs(gap))}%`;}; // 현재가에서 그 회차 기준가까지. '다음 회차'와 회차표 상태 칸이 같은 값을 쓴다
     const gap=next?(next.price/now-1)*100:0;
-    const nextGap=now!==null&&next?{label:`다음 ${escA(movingLineText(next.label))}까지`,text:`${gap>0?"+":""}${(Math.abs(gap)<1?nf2:nf1).format(gap)}%`,dir:gap>0?"up":gap<0?"down":""}:null;
+    const nextGap=now!==null&&next?{label:`다음 ${escA(movingLineText(next.label))}까지`,text:gapText(next),dir:gap>0?"up":gap<0?"down":""}:null;
     const names=lines?purchaseLineNames(lines):[],waitingLast=!!lines&&!plus(lines.end)&&!lineKnown(lines,entry).includes(names.at(-1));
     const partialCount=rows.filter(r=>r.recorded&&!r.done).length;
     // 회차표만 현재 범위 밖 체결을 맨 위로 모은다. 각 묶음 안의 순서와 계산·곡선·체결 대기 상자의 rows는 유지한다.
@@ -1879,7 +1891,7 @@ function renderPurchases(replay){
         <div class="stage-price">${(t=>`<span class="price${t.length>9?" xlong":t.length>7?" long":""}">${escA(t)}</span>`)(r.price>0?rowPt(r.price):"—")}${exec||krw}</div>
         <div class="purchase-qty">${left?`<small class="qty-left">남은</small>${escA(qtyNum(remaining,actualItem))}`:shown===null?"—":escA(btcTable?qtyNum(shown,actualItem):qtyText(shown,actualItem))}</div>
         <div class="purchase-fill">${r.plannedShares!==null||r.unknownTarget||r.recorded&&!r.stage?.partial?`<input type="number" min="0" ${r.plannedShares!==null&&!(r.line&&r.done&&!purchaseReflectionKnown(doc.allocation?.trades?.[r.key]))?`max="${r.plannedShares}"`:""} step="${unitOf(actualItem)}" inputmode="${unitOf(actualItem)<1?"decimal":"numeric"}" ${r.line?"data-purchase-buy-shares":"data-purchase-shares"}="${id}" ${r.attr} value="${escA(r.shares??"")}" placeholder="0"${blocked||blockedFill?" disabled":""} aria-label="${escA(name)} 누적 체결 수량 (${qtyUnit(actualItem).trim()})">`:""}</div>
-        <div class="status${r.done?" done":partial?" partial":reached?" due":""}">${r.done?confirmPrice||"체결":partial?leftText?`<span class="status-sr">부분 체결 · 남은 예상 </span>${escA(leftText)}`:"부분 체결":reached?"도달":"대기"}</div>${sub?`<small class="purchase-sub">${sub}</small>`:""}${blockedClear?`<small class="purchase-sub purchase-order-note">${escA(blockedClear)}</small>`:""}</div>`;
+        <div class="status${r.done?" done":partial?" partial":reached?" due":""}">${r.done?confirmPrice||"체결":partial?leftText?`<span class="status-sr">부분 체결 · 남은 예상 </span>${escA(leftText)}`:"부분 체결":reached?"도달":upcoming.includes(r)?`<span class="status-sr">대기 · 기준가까지 </span>${gapText(r)}`:"대기"}</div>${sub?`<small class="purchase-sub">${sub}</small>`:""}</div>`;
     };
     const bounds=lines?availableLevels:rows,first=rows.find(r=>r.recorded)||bounds[0],last=waitingLast?null:bounds.at(-1);
     const mixedTickers=new Set(rows.map(r=>linkTicker(r.tradeTicker||assetTradeTicker(r.tradeItem)))).size>1;
@@ -1888,6 +1900,7 @@ function renderPurchases(replay){
     // 계획 진행 카드: 회차 띠(계산 회차 순서, 완료·부분 체결·도달·다음·대기 색) 위에 현재가 이름표, 양 끝은 첫·마지막 기준가와 선 이름(회차 번호 생략), 가운데 상태·완료 회차,
     // 그 아래 카드 너비 한 줄에 체결/남은 수량. 카드의 가격(이름표·양 끝·다음 회차)은 회차표와 같은 rowPt(비트코인 달러는 센트 없이)로 보인다.
     // 이름표는 다음 회차 칸 앞에 둔다. 다음 회차가 없으면 현재가가 지난(도달 방향) 기준가 회차 수만큼 뒤에 둔다. 화면 표시만 하며 기록에 필드를 만들지 않는다.
+    const orderBlocked=rows.filter(r=>orderReason(r,"clear")); // 더 높은 체결이 있어 아직 취소할 수 없는 회차
     const dueRows=rows.filter(r=>!r.recorded&&due(r)),partialRows=rows.filter(r=>r.recorded&&!r.done),qtyOf=(v,item)=>qtyText(Number(Math.max(0,v).toFixed(8)),item);
     const shareLine=!rows.length?emptyText:sharesKnown&&!mixedTickers?`체결 <b>${qtyOf(filledShares,summaryItem)}</b> · 남은 <b>${qtyOf(remainingShares,summaryItem)}</b>`:`부분 체결 ${partialCount}회 · 미완료 ${open.length}회`;
     // 도달 회차는 칩·띠·범례로만 표시하고 안내 문장은 부분 체결에만 둔다.
@@ -1921,9 +1934,17 @@ function renderPurchases(replay){
     // 진행 막대: 완료 + (도달 미체결 회차 수 + 부분 체결 비율). 완료 구간은 파랑→민트, 도달·부분 구간은 노랑→주황으로 이어진다(--edge가 경계).
     const warm=dueRows.length+partialRows.reduce((n,r)=>n+(r.plannedShares>0&&r.shares>0?Math.min(1,r.shares/r.plannedShares):0),0),fillN=Math.min(p.count,p.done+warm),edge=fillN>0?p.done/fillN*100:0;
     const bar=p.count?`<div class="bp-bar" role="img" aria-label="${p.count}회 중 ${p.done}회 완료${dueRows.length?`, 도달 ${dueRows.length}회`:""}${partialRows.length?`, 부분 체결 ${partialRows.length}회`:""}"><i class="${complete?"done":warm?"warm":""}" style="width:${(fillN/p.count*100).toFixed(2)}%${warm?`;--edge:${edge.toFixed(1)}%`:""}"></i></div>`:"";
-    const gapOf=r=>{const g=Math.abs((orderNow/r.price-1)*100);return Math.round(g*10)===0?"기준가와 같음":`${up?"+":"−"}${nf1.format(g)}% ${up?"위":"아래"}`;}; // 소수 첫째 자리에서 0이면 부호 없이
-    const dueBox=dueRows.length?(()=>{const sum=dueRows.reduce((n,r)=>n+(r.plannedShares||0),0),amtOf=r=>r.fill?.actual>0?r.fill.actual:r.amount>0?r.amount:null,amt=dueRows.every(r=>amtOf(r)!==null)?dueRows.reduce((n,r)=>n+amtOf(r),0):null; // 반영 예정액, 없으면 회차 예정액(직접 입력의 수량 있는 회차)
-      return `<div class="bp-due"><div class="bp-due-head"><i class="bp-pulse"></i><b>기준가 도달 · 체결 대기</b><span><em>${qtyOf(sum,dueRows[0].tradeItem)}</em>${amt!==null?` · 약 ${wonAmount(amt)}`:""}</span></div>${dueRows.slice(0,3).map(r=>`<div class="bp-due-row"><div><b>${label(r)}</b><small>기준가 ${rowPt(r.price)} · 현재 <i>${gapOf(r)}</i></small></div><span class="q">${qtyOf(r.plannedShares||0,r.tradeItem)}</span><button class="btn bp-act-btn" type="button" data-purchase-act="${id}" ${r.attr}${blockedOf(r)||orderReason(r,"fill")?" disabled":""}>체결</button></div>`).join("")}${dueRows.length>3?`<p class="bp-due-more">외 ${dueRows.length-3}회는 아래 회차표에서 체결하세요</p>`:""}${next&&nextGap?`<p class="bp-due-foot">그다음 <b>${escA(movingLineText(next.label))} ${rowPt(next.price)}</b> · ${nextGap.text} 남음</p>`:""}</div>`;})():"";
+    // 기준가와 현재가의 차이. 소수 첫째 자리에서 0이면 부호 없이 '같음'으로 둔다. 금액이 길면 이 묶음째 다음 줄로 넘긴다(%만 떨어지지 않게).
+    const gapOf=r=>{const g=Math.abs((orderNow/r.price-1)*100),price=rowPt(r.price);return Math.round(g*10)===0?`<span>기준가 ${price} · <i>현재가와 같음</i></span>`:`<span>기준가 ${price}보다 <i>${up?"+":"−"}${nf1.format(g)}%</i></span>`;};
+    // 도달 상자: 순서상 지금 체결할 수 있는 회차만 [체결]을 두고, 앞 회차를 먼저 체결해야 하는 회차는 '이어서' 목록에 둔다(합쳐서 3회까지).
+    // 직접 입력은 순서 제한이 없어 모두 [체결]을 둔다. 수량·환율이 없어 막힌 회차는 회차표처럼 비활성 버튼으로 남긴다.
+    const dueBox=dueRows.length?(()=>{
+      const amtOf=r=>r.fill?.actual>0?r.fill.actual:r.amount>0?r.amount:null; // 반영 예정액, 없으면 회차 예정액(직접 입력의 수량 있는 회차)
+      const total=list=>`${qtyOf(list.reduce((n,r)=>n+(r.plannedShares||0),0),list[0].tradeItem)}${list.every(r=>amtOf(r)!==null)?` · 약 ${wonAmount(list.reduce((n,r)=>n+amtOf(r),0))}`:""}`;
+      const later=dueRows.filter(r=>orderReason(r,"fill")),ready=dueRows.filter(r=>!later.includes(r)),readyShown=ready.slice(0,3),laterShown=later.slice(0,3-readyShown.length),hidden=dueRows.length-readyShown.length-laterShown.length;
+      const readyRow=r=>`<div class="bp-due-row"><div><b><i class="bp-pulse"></i>${label(r)} <em>${qtyOf(r.plannedShares||0,r.tradeItem)}</em></b><small>${amtOf(r)!==null?`약 ${wonAmount(amtOf(r))} · `:""}${gapOf(r)}</small></div><button class="btn bp-act-btn" type="button" data-purchase-act="${id}" ${r.attr}${blockedOf(r)?" disabled":""}>체결</button></div>`;
+      const laterBox=laterShown.length?`<div class="bp-due-later"><p><span>이어서 체결할 ${later.length}회</span><span>${total(later)}</span></p>${laterShown.map(r=>`<p><span><b>${label(r)}</b> ${rowPt(r.price)}</span><b>${qtyOf(r.plannedShares||0,r.tradeItem)}</b></p>`).join("")}</div>`:"";
+      return `<div class="bp-due" role="group" aria-label="기준가 도달 · 체결 대기">${readyShown.map(readyRow).join("")}${laterBox}${hidden?`<p class="bp-due-more">외 ${hidden}회는 아래 회차표에서 체결하세요</p>`:""}${next&&nextGap?`<p class="bp-due-foot">그다음 <b>${escA(movingLineText(next.label))} ${rowPt(next.price)}</b> · ${nextGap.text} 남음</p>`:""}</div>`;})():"";
     const fallback=complete&&!unit?`<p class="price-chart-fallback">${escA(purchaseChartData.fallbackMessage(history))}</p>`:"";
     const avg=unit?{}:purchaseAverages({rows,items:accountItems,it,sum,now:reference,cur,fx:s.fx,trades:doc.allocation?.trades});
     if(purchaseCurvePick.has(it.id)&&!rows.some(r=>r.key===purchaseCurvePick.get(it.id)))purchaseCurvePick.delete(it.id);
@@ -1945,6 +1966,7 @@ function renderPurchases(replay){
           <span class="purchase-fold-label">매수 완료 <b>${p.done} / ${p.count}회</b></span>
           <span class="purchase-fold-end"><b>${pctDone}%</b><span class="purchase-fold-arrow" aria-hidden="true"></span>${canFold?`<span class="sync-status" data-completed-action>${completedOpen?"접기":"펼치기"}</span>`:""}</span>
         </button>`:`<p class="purchase-fold-wait">${budgetMissing?"예산 입력 대기":targetReached?"목표 도달":"회차 시세 대기"}</p>`}
+        ${orderBlocked.length?`<p class="purchase-order-note${orderBlocked.some(r=>!r.done||r.execPending)?" keep":""}">취소는 가장 높은 체결 회차부터 할 수 있어요.</p>`:""}
         <div id="purchaseRows">${tableRows.map(row).join("")||`<div class="empty">${emptyText}</div>`}${complete&&!completed.some(r=>r.execPending)?'<p class="completed-fold-empty">모든 회차의 매수가 완료되었습니다.</p>':""}</div>
       </section>
       </div>`;
@@ -2409,7 +2431,7 @@ function renderPurchases(replay){
     return fillShares(id,r,r.plannedShares);
   };
   all("[data-purchase-act]").forEach(b=>{const rowKey=inputKey(b.dataset.purchaseAct,b,planOf(b.dataset.purchaseAct));bindPurchaseAccountAction(b,()=>actPurchaseRow?.(b.dataset.purchaseAct,b.dataset.key,b.dataset.stage),
-    {read:()=>true,row:rowKey,saves:true,does:`fill:${rowKey}`});});
+    {read:()=>true,row:rowKey,saves:true,does:`fill:${rowKey}`});ignoreRepeatTap(b,"fill");});
   // 체결가는 당시 실제 매수 종목(tradeTicker, 없으면 계획 종목) 1주·1 BTC의 회차 평균이며 통화는 tradeCurrency → 계획 통화다.
   // 표시는 execPrice → tradePrice → price. 입력 때만 양수를 execPrice에 저장하고 빈칸·기본값(tradePrice → price)은 delete한다.
   // 기준가·수량·배분용 금액·자산 보유는 재계산하지 않고 평균매수가만 allocLink.reprice로 맞춘다. 수량 정정은 기존 execPrice를 유지한다(fillShares의 old 복사).
@@ -2423,7 +2445,7 @@ function renderPurchases(replay){
     const id=button.dataset.purchaseExecConfirm,r=inputRow(id,button),item=activeFound(id)?.it;
     const stamp=r&&item?purchaseRowStamp(item,r):null;
     if(r)confirmButtons.set(inputSlot(button),button);
-    bindPurchaseAccountAction(button,()=>confirmExecPrice(button,id,r,stamp),{row:r?.key,saves:true});
+    bindPurchaseAccountAction(button,()=>confirmExecPrice(button,id,r,stamp),{row:r?.key,saves:true});ignoreRepeatTap(button,"confirm");
   });
   all(execInputSelector).forEach(x=>{
     const original=x.value;

@@ -147,12 +147,12 @@ function holdingProfitLine(it,fx){
   return `<small class="sale-holding-profit">${average} · ${result}</small>`;
 }
 // ---------- 알림 줄 ----------
-let toastEl=null,toastTimer=0,toastMotion=null,toastMoved=null,toastPress=null,toastWait=false;
+let toastEl=null,toastTimer=0,toastMotion=null,toastMoved=null,toastPress=null,toastPressAt=-Infinity,toastWait=false;
 let toastSeen=null,toastEnd=false,toastHeld=false,toastTurn=false,toastSizes=null; // 끝을 보고 있는지: 아래 toastEnd 설명
 // 분할매수 탭은 아래 여백이 좁아 페이지 끝의 마지막 회차·안내 글이 알림 자리에 온다. 떠 있는 동안만 알림 높이를 아래 여백에 더하고(--toast-lift, css/purchases.css),
 // 페이지 끝을 보고 있을 때만 그만큼 올렸다가 사라질 때 되돌린다. 알림이 이어지면 올린 채로 두어 다시 움직이지 않는다.
 const TOAST_GAP=4,TOAST_PAD=15; // 상자와 알림 사이 간격, 상자 안쪽 아래 여백(여기까지는 화면 밖이어도 마지막 줄이 다 보인다)
-const TOAST_MOVE_MS=200,TOAST_AIM_MS=250; // 올리고 내리는 시간, 옮겨진 자리를 보고 다시 겨누는 데 걸리는 시간
+const TOAST_MOVE_MS=200,TOAST_AIM_MS=250,TOAST_REST_MS=700; // 올리고 내리는 시간, 옮겨진 자리를 보고 다시 겨누는 데 걸리는 시간, 이어 누르기가 끝났다고 보는 시간
 // 분할매수 화면이 없는 페이지(자산)에서는 알림만 띄운다.
 const toastRoot=()=>document.getElementById?.("buysView")&&document.documentElement||null;
 const toastShown=()=>!!toastEl?.classList.contains("show");
@@ -236,7 +236,7 @@ if(typeof addEventListener==="function"&&toastRoot()){ // 화면 없이 계산�
   on(["pointerdown","keydown","wheel"],event=>{
     if(!toastRaising())toastEnd&&=toastVisible(); // 누른 것만으로 켜지는 않는다. 올리는 중에는 마지막 줄이 아직 올라오지 않았을 수 있다
     toastHeld=toastEnd||toastVisible();
-    toastTurn=false;if(event.type==="pointerdown")toastPress={stale:!!toastMoved&&event.timeStamp-toastMoved.at<TOAST_AIM_MS}; // 화면이 바빠 늦게 전해져도 누른 때로 판정
+    toastTurn=false;if(event.type==="pointerdown"){toastPressAt=event.timeStamp;toastPress={stale:!!toastMoved&&event.timeStamp-toastMoved.at<TOAST_AIM_MS};} // 화면이 바빠 늦게 전해져도 누른 때로 판정
   });
   // 터치는 뗄 때 mousedown(입력 칸 초점)과 click이 뗀 자리로 온다. 키보드·보조 기기의 클릭(detail 0)은 자리를 겨눈 것이 아니라 그대로 둔다.
   for(const type of ["mousedown","click"])addEventListener(type,event=>{
@@ -270,11 +270,17 @@ if(typeof addEventListener==="function"&&toastRoot()){ // 화면 없이 계산�
     toastSizes.observe(document.getElementById("buysView"));
   }
 }
+// 이어 누르는 중(가격 확인을 연달아 누를 때 등)에 화면을 내리면 옮겨진 자리의 누르기가 버려지므로(toastPress.stale), 내려야 하는 경우에는 손을 멈출 때까지 알림을 그대로 둔다.
+function toastHide(){
+  const rest=toastRoot()&&toastLastBox()&&scrollY-toastBottom()>=1?toastPressAt+TOAST_REST_MS-performance.now():0;
+  if(rest>0){toastTimer=setTimeout(toastHide,rest);return;}
+  toastEl.classList.remove("show");if(toastRoot())toastLower();
+}
 function toast(text){
   if(!toastEl){toastEl=document.createElement("div");toastEl.className="link-toast";toastEl.setAttribute("role","status");document.body.append(toastEl);
     toastSizes?.observe(toastEl);}
   if(toastRoot()&&!toastShown())toastMotion=null; // 앞 알림이 사라져 내려오던 중이면 그만둔다
-  toastEl.textContent=text;toastEl.classList.add("show");clearTimeout(toastTimer);toastTimer=setTimeout(()=>{toastEl.classList.remove("show");if(toastRoot())toastLower();},4500);
+  toastEl.textContent=text;toastEl.classList.add("show");clearTimeout(toastTimer);toastTimer=setTimeout(toastHide,4500);
   if(toastRoot()){toastFit();toastWait=true;(document.hidden?setTimeout:requestAnimationFrame)(toastFollow);} // 체결 뒤 다시 그린 화면으로 잰다
 }
 // 반영 기록 설명: 종목 이름 + 바꾼 양(금액 종목은 지금 평가액 기준으로 환산). 셋 이상이면 개수만.
