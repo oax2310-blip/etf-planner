@@ -967,7 +967,7 @@ test('요약 카드: 진행 막대는 완료와 도달·부분 체결을 이어 
   assert.match(card(r),/<span class="bp-badge due"><i class="bp-pulse"><\/i>도달 2회 · 미체결<\/span>/);
   assert.match(card(r),/aria-label="4회 중 0회 완료, 도달 2회"><i class="warm" style="width:50\.00%;--edge:0\.0%"><\/i>/,'도달 2회만큼 따뜻한 구간');
   assert.match(card(r),/<div class="bp-due" role="group" aria-label="기준가 도달 · 체결 대기"><div class="bp-due-row">/,'제목 줄 없이 지금 체결할 회차부터 시작하고 이름은 보조 기술에만');
-  assert.deepEqual(Array.from(card(r).matchAll(/<div class="bp-due-row"><div><b><i class="bp-pulse"><\/i>([^<]+) <em>(\d+주)<\/em><\/b><small>약 [^<·]+ · 기준가 (\S+)보다 <i>([^<]+)<\/i><\/small>/g),m=>m.slice(1)),[['25일선 1차','25주','₩10000','+25%']]);
+  assert.deepEqual(Array.from(card(r).matchAll(/<div class="bp-due-row"><div><b><i class="bp-pulse"><\/i>([^<]+) <em>(\d+주)<\/em><\/b><small>약 [^<·]+ · <span>기준가 (\S+)보다 <i>([^<]+)<\/i><\/span><\/small>/g),m=>m.slice(1)),[['25일선 1차','25주','₩10000','+25%']]);
   assert.match(card(r),/<div class="bp-due-later"><p><span>이어서 체결할 1회<\/span><span>\d+주 · 약 [^<]+<\/span><\/p><p><span><b>25일선 2차<\/b> ₩12000<\/span><b>\d+주<\/b><\/p><\/div>/);
   assert.deepEqual(Array.from(card(r).matchAll(/data-purchase-act="a" data-key="([^"]+)"([^>]*)>/g),m=>[m[1],/disabled/.test(m[2])]),[['25일선:0',false]],'순서가 안 된 회차에는 버튼을 두지 않는다');
   assert.match(card(r),/<p class="bp-due-foot">그다음 <b>25일선 3차 ₩14000<\/b> · \+12% 남음<\/p>/);
@@ -3973,7 +3973,7 @@ test('대표 계좌를 지우면 삭제 모드·메모 편집을 끝내고 펼�
   assert.equal(r.inputs('[data-purchase-account-delete]').length,0,'옛 삭제 모드 없음');assert.match(r.html(),/id="purchaseMemoEditor" hidden>/,'옛 메모 편집 없음');
 });
 test('현재가가 기준가와 같은 도달 회차는 부호 없이 "현재가와 같음"으로 보인다',()=>{
-  const r=setup();assert.match(r.html(),/기준가 ₩10000 · <i>현재가와 같음<\/i><\/small>/);assert.doesNotMatch(r.html(),/보다 <i>[+−-]0%/);
+  const r=setup();assert.match(r.html(),/<span>기준가 ₩10000 · <i>현재가와 같음<\/i><\/span><\/small>/);assert.doesNotMatch(r.html(),/보다 <i>[+−-]0%/);
   r.prices.stocks['111111'].close=10100;r.render();assert.match(r.html(),/기준가 ₩10000보다 <i>\+1%<\/i>/);
 });
 test('0에 가까운 손익은 반올림한 값으로 계좌 상자에서 "−0%"·"−0만원"을 보이지 않는다',()=>{
@@ -4128,9 +4128,10 @@ test('도달 미체결 상자: 환율이 없어 기록할 수 없는 회차는 �
 test('도달 미체결 상자: 수량이 있는 직접 입력 회차도 회차마다 예정액을 보인다',()=>{
   const r=setup({manual:true,price:10000});r.item.buyPlan.stages=[{id:'s1',price:10000,shares:8,amount:8},{id:'s2',price:9000,shares:8,amount:7.2}];r.render();
   const rows=()=>Array.from(r.html().matchAll(/<div class="bp-due-row">[\s\S]*?<\/button><\/div>/g),m=>m[0]);
-  assert.equal(rows().length,1);assert.match(rows()[0],/<em>8주<\/em><\/b><small>약 [^<·]*80[,]?000[^<·]* · 기준가 \S+ · <i>현재가와 같음<\/i>/,'8주 · 약 80,000원');
+  assert.equal(rows().length,1);assert.match(rows()[0],/<em>8주<\/em><\/b><small>약 [^<·]*80[,]?000[^<·]* · <span>기준가 \S+ · <i>현재가와 같음<\/i>/,'8주 · 약 80,000원');
   r.prices.stocks['111111'].close=9000;r.render();
   assert.equal(rows().length,2,'직접 입력은 순서 제한이 없어 두 회차 모두 버튼을 둔다');assert.ok(rows().every(html=>!/ disabled>/.test(html)));
+  r.item.buyPlan.stages.push({id:'s3',price:8000,shares:8,amount:6.4});r.prices.stocks['111111'].close=8900;r.render();assert.match(r.html(),/−11%<\/i>/);assert.match(r.html(),/· −10\.1% 남음/,'같은 상자의 빼기 기호가 같다');r.item.buyPlan.stages.pop();r.prices.stocks['111111'].close=9000;r.render();
   assert.ok(rows().some(html=>/약 [^<·]*72[,]?000/.test(html)));assert.ok(rows().some(html=>/보다 <i>−10%<\/i>/.test(html)));assert.doesNotMatch(r.html(),/bp-due-later/);
 });
 test('보유 평단이 있으면 수량 없는 옛 완료 회차를 건너뛰고, 남은 회차에 수량이 없으면 평단을 계산하지 않는다',()=>{
@@ -8302,6 +8303,21 @@ const orderLadderFixture=options=>setup({budget:100,end:null,names:['25일선','
 const orderBox=key=>`[data-purchase-buy][data-key="${key}"]`;
 const orderQty=key=>`[data-purchase-buy-shares][data-key="${key}"]`;
 const orderKeys=r=>r.inputs('[data-purchase-buy]').map(field=>field.dataset.key);
+test('[체결]·[가격 확인]을 빠르게 두 번 눌러도 한 회차만 처리하고, 0.35초 간격으로 이어 누르면 차례로 처리한다',()=>{
+  const act=r=>r.input('[data-purchase-act]'),confirm=r=>r.input('[data-purchase-exec-confirm]'),filled=r=>Object.keys(r.item.buyPlan.buys||{}),pending=r=>r.inputs('[data-purchase-exec-confirm]').length;
+  for(const gap of [60,120,250]){
+    const r=orderLadderFixture();act(r).onclick({timeStamp:1000});act(r).onclick({timeStamp:1000+gap});act(r).onclick({timeStamp:1000+gap*2});
+    assert.deepEqual(filled(r),['25일선:0'],`${gap}ms 간격 체결`);
+    act(r).onclick({timeStamp:2000});assert.deepEqual(filled(r),['25일선:0','25일선:1'],'잠시 뒤에는 다음 회차를 체결');
+    // 종류가 다른 버튼은 막지 않는다.
+    confirm(r).onclick({timeStamp:2050});assert.equal(pending(r),1,'체결 직후 가격 확인');
+    confirm(r).onclick({timeStamp:2050+gap});assert.equal(pending(r),1,`${gap}ms 간격 가격 확인`);
+  }
+  const r=orderLadderFixture();for(let i=0;i<3;i++)act(r).onclick({timeStamp:1000+350*i});
+  assert.deepEqual(filled(r),['25일선:0','25일선:1','25일선:2'],'이어서 체결');
+  for(let i=0;i<3;i++)confirm(r).onclick({timeStamp:5000+350*i});
+  assert.equal(pending(r),0,'이어서 가격 확인');
+});
 // 시험 브라우저는 외부 글꼴을 받지 않고 한글 글꼴이 없을 수도 있어, 한글을 더 넓은 W로 바꿔 어절 길이를 넉넉하게 잡고 겹침·넘침만 본다(글자 크기·줄 수는 보지 않는다).
 test('도달 상자·회차표 상태 칸·취소 안내·계좌 상자 실제 Chromium 배치: 393px 터치에서 겹치거나 넘치지 않는다',async()=>withBrowser(async browser=>{
   const layout=()=>browser.evaluate(()=>{
@@ -8323,6 +8339,7 @@ test('도달 상자·회차표 상태 칸·취소 안내·계좌 상자 실제 C
     const due=document.querySelector('.bp-due');
     if(due)inside(due,'도달 상자');
     for(const row of document.querySelectorAll('.bp-due-row'))apart(ink(row.firstElementChild),[box(row.querySelector('.bp-act-btn'))],'회차 글자와 [체결]');
+    for(const n of document.querySelectorAll('.bp-due-row small span')){const tops=new Set(ink(n).map(t=>Math.round(t.bottom)));if(tops.size!==1)bad.push(`기준가 비교가 ${tops.size}줄로 끊김: ${n.textContent}`);}
     for(const line of document.querySelectorAll('.bp-due-later>p'))apart(ink(line.firstElementChild),ink(line.lastElementChild),'이어서 목록');
     let status=0;
     for(const row of document.querySelectorAll('.purchase-row')){
@@ -8345,6 +8362,9 @@ test('도달 상자·회차표 상태 칸·취소 안내·계좌 상자 실제 C
   await look('도달 1회와 대기',held(orderLadderFixture({price:10500})),{buttons:1,later:0,note:0});
   const big=orderLadderFixture({budget:999999});big.doc.allocation.total=9999990;big.item.shares=500000;
   await look('99억 원대 금액',held(big),{buttons:1,later:2,note:0});
+  // 비교 문장만 보면 한 줄에 들지만 앞 금액과 합치면 넘치는 길이: %만 떨어지지 않고 묶음째 넘어간다.
+  const split=orderLadderFixture({price:153400,budget:4800,ma:{'25일선':123400,'32일선':196000}});split.doc.allocation.total=99999;
+  await look('비교 문장이 넘어가는 길이',held(split),{buttons:1,later:1,note:0});
   const manual=setup({manual:true,price:9000});manual.item.buyPlan.stages=[{id:'s1',price:10000,shares:8,amount:8},{id:'s2',price:9000,shares:8,amount:7.2}];
   await look('직접 입력 2회',held(manual),{buttons:2,later:0,note:0});
   const done=held(orderLadderFixture());for(const key of ['25일선:0','25일선:1'])done.change(orderBox(key),true);

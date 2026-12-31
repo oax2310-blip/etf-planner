@@ -180,6 +180,14 @@ test('누르기는 코드가 마지막으로 옮긴 때부터 0.25초 동안만 
   const busy=screen();busy.notice();busy.wait(600);busy.fire('pointerdown',{timeStamp:300});assert.equal(busy.click(),true,'움직인 직후 눌렀지만 화면이 바빠 늦게 전해짐');
 });
 
+test('화면을 내려야 하면 이어 누르는 동안은 알림을 두고, 손을 멈춘 뒤 0.7초에 내린다',()=>{
+  const s=screen();s.notice();s.wait(3800);const n=s.scrolls.length,lift=s.lift();
+  for(let i=0;i<6;i++){s.press();s.wait(50);assert.equal(s.click(),false,`${i+1}번째 누르기는 버려지지 않는다`);s.wait(300);}
+  assert.deepEqual([s.scrolls.length,s.lift()],[n,lift],'누르는 동안 화면을 옮기지 않는다');
+  s.wait(1200);assert.ok(s.scrolls.length>n);assert.equal(s.lift(),undefined,'멈추면 되돌린다');
+  // 화면을 옮길 일이 없으면 누르고 있어도 제때 사라진다.
+  const still=screen({content:400});still.notice();still.wait(4400);still.press();still.wait(200);assert.equal(still.lift(),undefined);
+});
 test('사용자가 직접 한 스크롤은 막는 시간을 늘리지 않고, 알림이 옮긴 만큼 이상 올리면 바로 끝낸다',()=>{
   const s=screen({content:2000});s.notice();s.wait(70);
   const y=s.context.scrollY;assert.equal(s.held(),true);
@@ -211,7 +219,7 @@ test('움직이기 전이나 움직이는 중에 시작한 누르기는 나중�
   const s=screen();s.press();s.notice();s.wait(700);
   assert.equal(s.click({detail:0}),false,'키보드로 누른 체크');assert.equal(s.click(),true,'키보드 뒤에도 누르고 있던 손가락은 버린다');
   assert.equal(s.click(),false,'버린 표시는 한 번만 쓴다');
-  const down=screen();down.notice();down.wait(4400);down.press();down.wait(700);assert.equal(down.click(),true,'내려올 때');
+  const down=screen();down.notice();down.wait(4400);down.press();down.wait(900);assert.equal(down.click(),true,'누른 채 0.7초가 지나 내려올 때');
   const label=screen();label.press();assert.equal(label.click(),false);label.notice();label.wait(100);
   assert.equal(label.click(),false,'움직임보다 먼저 끝난 누르기는 어긋난 것이 아니다');
 });
