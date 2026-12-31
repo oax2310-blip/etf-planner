@@ -57,7 +57,7 @@ test('도달 표시는 다홍이고 상자·알약 글자와 체결 버튼 글�
   assert.equal(pulse.background,'var(--bp-due-mark)');
   assert.equal(pulse['box-shadow'],'0003pxcolor-mix(insrgb,var(--bp-due-mark)22%,transparent)');
   assert.equal(rule('.bp-due').background,'linear-gradient(180deg,var(--bp-due-top),var(--bp-due-bot))');
-  for(const selector of ['.bp-due-head b','.bp-due-row small i','.bp-due-foot b'])assert.equal(rule(selector).color,'var(--bp-orange)',selector);
+  for(const selector of ['.bp-due-row b','.bp-due-row small i','.bp-due-foot b'])assert.equal(rule(selector).color,'var(--bp-orange)',selector);
   const button=rule('.bp .bp-act-btn');
   assert.deepEqual([button.border,button.background,button.color],['1pxsolidtransparent','var(--bp-act-bg)','var(--bp-act-text)']);
   for(const [name,vars,box] of themes){

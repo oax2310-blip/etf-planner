@@ -558,11 +558,11 @@ test('연결 보유 목록은 추종 ETF·실제 코드 보유 계좌 모두를 
   r.doc.allocation.groups.push({id:'g2',name:'다른 계좌',items:[other,direct,unrelated]});r.prices.stocks['333333']={kind:'국내',close:30000,asOf:'2026-01-02'};r.prices.stocks.A222222={kind:'국내',close:10000,asOf:'2026-01-02'};
   const before=JSON.stringify(r.doc);r.render();r.initialize();
   const ids=()=>Array.from(r.html().matchAll(/data-purchase-holding="([^"]+)"/g),m=>m[1]);assert.deepEqual(ids(),['a','b','c']);
-  assert.equal((r.html().match(/data-purchase-holding=/g)||[]).length,3);assert.match(r.html(),/다른 계좌 &lt;보유&gt;/);assert.match(r.html(),/<button class="bp-acc-sum bp-acc-toggle"[^>]*><span class="sr-only">[^<]+<\/span><span class="bp-acc-value"><b>[^<]+<\/b><\/span><small>\(45%\)<\/small>/);assert.equal(JSON.stringify(r.doc),before);
-  r.change('[data-purchase-buy-shares]',7);assert.match(r.html(),/<button class="bp-acc-sum bp-acc-toggle"[^>]*><span class="sr-only">[^<]+<\/span><span class="bp-acc-value"><b>[^<]+<\/b><\/span><small>\(52%\)<\/small>/);assert.match(r.html(),/보유 17주/);assert.equal(other.shares,5);assert.equal(direct.shares,20);
+  assert.equal((r.html().match(/data-purchase-holding=/g)||[]).length,3);assert.match(r.html(),/다른 계좌 &lt;보유&gt;/);assert.match(r.html(),/<span class="bp-weight">45\.0% \/ /);assert.equal(JSON.stringify(r.doc),before);
+  r.change('[data-purchase-buy-shares]',7);assert.match(r.html(),/<span class="bp-weight">52\.0% \/ /);assert.match(r.html(),/보유 17주/);assert.equal(other.shares,5);assert.equal(direct.shares,20);
   r.change('[data-purchase-buy-shares]',0);assert.equal(JSON.stringify(r.doc),before);
-  other.shares=10;r.emit();assert.match(r.html(),/<button class="bp-acc-sum bp-acc-toggle"[^>]*><span class="sr-only">[^<]+<\/span><span class="bp-acc-value"><b>[^<]+<\/b><\/span><small>\(60%\)<\/small>/);
-  r.prices.stocks['333333'].close=40000;r.emit();assert.match(r.html(),/<button class="bp-acc-sum bp-acc-toggle"[^>]*><span class="sr-only">[^<]+<\/span><span class="bp-acc-value"><b>[^<]+<\/b><\/span><small>\(70%\)<\/small>/);
+  other.shares=10;r.emit();assert.match(r.html(),/<span class="bp-weight">60\.0% \/ /);
+  r.prices.stocks['333333'].close=40000;r.emit();assert.match(r.html(),/<span class="bp-weight">70\.0% \/ /);
 });
 test('연결 보유 목록은 금액 보유를 주수로 오인하지 않고 0주·시세 누락·매수대기에서도 조회만 한다',()=>{
   const r=setup({wait:'25일선'});delete r.item.shares;r.item.amount=7;r.prices.stocks={};
@@ -578,7 +578,7 @@ test('연결 보유 손익은 itemProfit의 평균가·현재가로 합산하고
   const r=setup({price:10166,end:12000});Object.assign(r.item,{shares:84,averagePrice:10000});
   r.ctx.priceText=(v,cur)=>cur==='USD'?`$${v.toFixed(2)}`:`${new Intl.NumberFormat('ko-KR').format(v)}원`;
   const before=JSON.stringify(r.doc);r.render();const card=purchaseLinkedCard(r);
-  assert.match(card,/<button class="bp-acc-sum bp-acc-toggle"[^>]*><span class="sr-only">[^<]+<\/span><span class="bp-acc-value"><b>[^<]+<\/b><\/span><small>\([^)]+\)<\/small><span class="bp-acc-sum-r"><span class="bp-acc-sum-pl profit-gain" title="평균매수가·수량·현재가가 있는 보유 1개 중 1개 합산">\+1.4만원<\/span><small class="profit-gain">\(\+1\.7%\)<\/small><\/span><\/button>/,'맨 윗줄: 평가액(비중)·합산 손익');
+  assert.match(card,/<button class="bp-acc-sum bp-acc-toggle"[^>]*><span class="sr-only">[^<]+<\/span><span class="bp-acc-value"><b>[^<]+<\/b><\/span><span class="bp-acc-sum-r"><span class="bp-acc-sum-pl profit-gain" title="평균매수가·수량·현재가가 있는 보유 1개 중 1개 합산">\+1.4만원<\/span><small class="profit-gain">\(\+1\.7%\)<\/small><\/span><\/button>/,'맨 윗줄: 평가액·합산 손익(현재 비중은 비중 알약에만)');
   assert.match(card,/class="sale-linked-profit" title="평균매수가·수량·현재가가 있는 보유 1개 중 1개 합산">손익 <b class="profit-gain">\+1.4만원<\/b> <b class="profit-gain">\+1.66%<\/b>/);
   assert.match(card,/<div class="bp-acc-pl"><b class="profit-gain">\+1.4만원<\/b><small class="profit-gain">\+1.66%<\/small><\/div>/);
   assert.equal(JSON.stringify(r.doc),before);
@@ -741,10 +741,10 @@ test('분할매수 현재·목표·회차는 모든 계좌 기준으로 표시�
   const other={id:'b',name:'같은 ETF의 다른 계좌',ticker:'A222222',amount:15};
   r.doc.allocation.groups.push({id:'g2',name:'다른 계좌',items:[other,{id:'x',name:r.item.name,ticker:'333333',amount:50}]});
   const before=JSON.stringify(r.doc);r.render();r.initialize();assert.equal(JSON.stringify(r.doc),before);
-  assert.match(visibleText(r.html()),/목표 40% · 목표까지 15만원/);assert.match(visibleText(r.html()),/만원\(25%\)/);assert.doesNotMatch(r.html(),/<b>자산 배분<\/b>|전체 계좌 · 현재/,'제목 아래 줄은 꼬리표·계좌 글자 없이 현재 비중부터');assert.match(r.html(),/purchase-qty">15주</);
-  other.amount=20;r.emit();assert.match(visibleText(r.html()),/목표 40% · 목표까지 10만원/);assert.match(visibleText(r.html()),/만원\(30%\)/);assert.match(r.html(),/purchase-qty">10주</);
-  r.prices.stocks['222222'].close=20000;r.emit();assert.match(visibleText(r.html()),/목표 40% · 목표 도달/);assert.match(visibleText(r.html()),/만원\(40%\)/);assert.equal(r.inputs('[data-purchase-buy]').length,0);assert.equal(r.rules().length,0);
-  r.doc.allocation.total=200;r.emit();assert.match(visibleText(r.html()),/목표 40% · 목표까지 40만원/);assert.match(visibleText(r.html()),/만원\(20%\)/);assert.match(r.html(),/purchase-qty">20주</);assert.equal(r.item.buyPlan.lines.budget,50);
+  assert.match(visibleText(r.html()),/목표 40% · 목표까지 15만원/);assert.match(visibleText(r.html()),/25\.0% \/ 40%/);assert.doesNotMatch(r.html(),/<b>자산 배분<\/b>|전체 계좌 · 현재/,'제목 아래 줄은 꼬리표·계좌 글자 없이 현재 비중부터');assert.match(r.html(),/purchase-qty">15주</);
+  other.amount=20;r.emit();assert.match(visibleText(r.html()),/목표 40% · 목표까지 10만원/);assert.match(visibleText(r.html()),/30\.0% \/ 40%/);assert.match(r.html(),/purchase-qty">10주</);
+  r.prices.stocks['222222'].close=20000;r.emit();assert.match(visibleText(r.html()),/목표 40% · 목표 도달/);assert.match(visibleText(r.html()),/40\.0% \/ 40%/);assert.equal(r.inputs('[data-purchase-buy]').length,0);assert.equal(r.rules().length,0);
+  r.doc.allocation.total=200;r.emit();assert.match(visibleText(r.html()),/목표 40% · 목표까지 40만원/);assert.match(visibleText(r.html()),/20\.0% \/ 40%/);assert.match(r.html(),/purchase-qty">20주</);assert.equal(r.item.buyPlan.lines.budget,50);
 });
 test('분할매수 계획 창의 기본 목표·다시 계산·미리보기는 전체 계좌 합을 쓰고 체결은 고른 계좌에만 반영한다',()=>{
   const r=setup({budget:50,tracking:true});r.doc.allocation.groups[0].target=40;
@@ -755,20 +755,20 @@ test('분할매수 계획 창의 기본 목표·다시 계산·미리보기는 �
   assert.match(r.element('purchasePicked').innerHTML,/선택 항목 10%.*전체 계좌 25%/);
   r.element('lineBudgetReset').onclick();assert.equal(r.form.lineBudget.value,'15');assert.match(r.element('lineBudgetNote').textContent,/전체 계좌 보유 25만원/);assert.match(r.element('linePreview').innerHTML,/15주/);
   r.submit();assert.equal(r.item.buyPlan.lines.budget,15);r.change('[data-purchase-buy]',true);
-  assert.equal(r.item.shares,25);assert.equal(other.amount,15);assert.equal(r.doc.allocation.trades['buy:a:end'].items[0].id,'a');assert.match(visibleText(r.html()),/목표 40%/);assert.match(visibleText(r.html()),/만원\(40%\)/);
-  r.change('[data-purchase-buy]',false);assert.equal(r.item.shares,10);assert.equal(other.amount,15);assert.match(r.html(),/<small>\(25%\)<\/small>/);
+  assert.equal(r.item.shares,25);assert.equal(other.amount,15);assert.equal(r.doc.allocation.trades['buy:a:end'].items[0].id,'a');assert.match(visibleText(r.html()),/목표 40%/);assert.match(visibleText(r.html()),/40\.0% \/ 40%/);
+  r.change('[data-purchase-buy]',false);assert.equal(r.item.shares,10);assert.equal(other.amount,15);assert.match(r.html(),/<span class="bp-weight">25\.0% \/ 40%<\/span>/);
 });
 
 test('자산 배분 목표 21%→21.5%: 분할매수 제목·총 매수 금액·회차·알림·계획 창이 함께 바뀌고 체결 기록은 그대로 둔다',()=>{
   const r=setup({budget:200,end:null,names:['25일선','32일선'],ma:{'25일선':10000,'32일선':20000}});
   r.doc.allocation.total=1000;r.item.target=21;r.item.buyPlan.lines.target=21;r.item.buyPlan.notify={stages:true};r.initialize();r.render();
-  assert.match(visibleText(r.html()),/목표 21% · 목표까지 200만원/);assert.match(visibleText(r.html()),/만원\(1%\)/);
+  assert.match(visibleText(r.html()),/목표 21% · 목표까지 200만원/);assert.match(r.html(),/bp-weight">1(?:\.0)?% \/ /);
   const first=r.inputs('[data-purchase-buy-shares]')[0];first.value='10';first.onchange();assert.equal(r.item.shares,20);
   const buys=JSON.stringify(r.item.buyPlan.buys),trades=JSON.stringify(r.doc.allocation.trades),rules=r.rules().length,before=JSON.parse(JSON.stringify(r.doc.allocation));
   const open=()=>r.inputs('[data-purchase-buy-shares]').filter(x=>!x.attrs.value||x.attrs.value==='0').map(x=>Number(x.attrs.max)).reduce((n,v)=>n+v,0),planned=open();
   r.item.target=21.5;assert.deepEqual([...r.sync(before)],['a']);r.emit();
   assert.equal(r.item.buyPlan.lines.budget,205,'21.5% × 1,000만원 − 보유 20만원 + 체결 10만원');assert.equal(Object.hasOwn(r.item.buyPlan.lines,'target'),false);
-  assert.match(visibleText(r.html()),/목표 21\.5% · 목표까지 195만원/);assert.match(visibleText(r.html()),/만원\(2%\)/);
+  assert.match(visibleText(r.html()),/목표 21\.5% · 목표까지 195만원/);assert.match(r.html(),/bp-weight">2(?:\.0)?% \/ /);
   assert.ok(open()>planned,'미체결 회차 수량이 새 목표만큼 늘어남');assert.equal(r.rules().length,rules);
   assert.equal(JSON.stringify(r.item.buyPlan.buys),buys,'부분 체결 기록 유지');assert.equal(JSON.stringify(r.doc.allocation.trades),trades,'자산 반영 기록 유지');
   r.edit();assert.equal(r.form.lineTarget.value,21.5);assert.equal(r.form.lineBudget.value,'205');assert.match(r.element('lineBudgetNote').textContent,/목표 21\.5%/);assert.doesNotMatch(r.element('lineBudgetNote').textContent,/직접 고친 금액/);
@@ -966,8 +966,10 @@ test('요약 카드: 진행 막대는 완료와 도달·부분 체결을 이어 
   const before=JSON.stringify(r.doc);r.prices.stocks['111111'].close=12500;r.render();
   assert.match(card(r),/<span class="bp-badge due"><i class="bp-pulse"><\/i>도달 2회 · 미체결<\/span>/);
   assert.match(card(r),/aria-label="4회 중 0회 완료, 도달 2회"><i class="warm" style="width:50\.00%;--edge:0\.0%"><\/i>/,'도달 2회만큼 따뜻한 구간');
-  assert.deepEqual(Array.from(card(r).matchAll(/<div class="bp-due-row"><div><b>([^<]+)<\/b><small>기준가 ([^ ]+) · 현재 <i>([^<]+)<\/i>/g),m=>m.slice(1)),[['25일선 1차','₩10000','+25% 위'],['25일선 2차','₩12000','+4.2% 위']]);
-  assert.deepEqual(Array.from(card(r).matchAll(/data-purchase-act="a" data-key="([^"]+)"/g),m=>m[1]),['25일선:0','25일선:1']);
+  assert.match(card(r),/<div class="bp-due" role="group" aria-label="기준가 도달 · 체결 대기"><div class="bp-due-row">/,'제목 줄 없이 지금 체결할 회차부터 시작하고 이름은 보조 기술에만');
+  assert.deepEqual(Array.from(card(r).matchAll(/<div class="bp-due-row"><div><b><i class="bp-pulse"><\/i>([^<]+) <em>(\d+주)<\/em><\/b><small>약 [^<·]+ · 기준가 (\S+)보다 <i>([^<]+)<\/i><\/small>/g),m=>m.slice(1)),[['25일선 1차','25주','₩10000','+25%']]);
+  assert.match(card(r),/<div class="bp-due-later"><p><span>이어서 체결할 1회<\/span><span>\d+주 · 약 [^<]+<\/span><\/p><p><span><b>25일선 2차<\/b> ₩12000<\/span><b>\d+주<\/b><\/p><\/div>/);
+  assert.deepEqual(Array.from(card(r).matchAll(/data-purchase-act="a" data-key="([^"]+)"([^>]*)>/g),m=>[m[1],/disabled/.test(m[2])]),[['25일선:0',false]],'순서가 안 된 회차에는 버튼을 두지 않는다');
   assert.match(card(r),/<p class="bp-due-foot">그다음 <b>25일선 3차 ₩14000<\/b> · \+12% 남음<\/p>/);
   assert.match(card(r),/<div class="bp-tip (?:[lcr](?: below)?|s[lr])"[^>]*><b>₩12500<\/b>/,'기본 말풍선은 현재가');assert.match(card(r),/class="bp-core warn"/,'강조 회차가 도달이면 표식은 주황');assert.match(card(r),/<button class="bp-x first"[^>]*>25일<\/button>/,'칩: ·다음 없음');
   assert.match(card(r),/<button class="bp-x last"[^>]*>32일<\/button>/);
@@ -3670,11 +3672,11 @@ test('계획 수량 없는 옛 추적 ETF 부분 체결의 실제 수량을 보�
   assert.doesNotMatch(r.html(),/남은 예상 ₩0|class="bp-avg"/,'남은 수량·평단은 계속 모르는 상태');
 });
 
-test('계좌 상자: 맨 윗줄은 평가액(비중)·합산 손익을 보여 주는 펼침 버튼, 펼치면 계좌마다 종목·꼬리표·수량·평가액과 오른쪽 손익, [⇅]일 때만 우선순위 화살표를 보이며 펼침·모드는 저장하지 않는다',()=>{
+test('계좌 상자: 맨 윗줄은 평가액·합산 손익을 보여 주는 펼침 버튼, 펼치면 계좌마다 종목·꼬리표·수량·평가액과 오른쪽 손익, [⇅]일 때만 우선순위 화살표를 보이며 펼침·모드는 저장하지 않는다',()=>{
   const r=setup();r.doc.allocation.groups[0].items.push({id:'b',name:'테스트 종목 (연금저축)',ticker:r.item.ticker,shares:3,averagePrice:9000});r.render();
   const before=JSON.stringify(r.doc),toggle=()=>r.element('purchaseAccountToggle'),list=()=>r.html().split('id="purchaseLinkedHoldings"')[1].split('bp-acc-actions')[0];let writes=0;r.store.saveSection=()=>writes++;
   assert.match(r.html(),/id="purchaseAccountDrawer" hidden>/);assert.equal(toggle().getAttribute('aria-expanded'),'false');assert.doesNotMatch(r.html(),/id="purchaseAccountSort"/,'접혀 있으면 ⇅ 없음');
-  assert.match(r.html(),/<div class="bp-acc-main"><button class="bp-acc-sum bp-acc-toggle" type="button" id="purchaseAccountToggle" data-purchase-accounts="[^"]+" aria-expanded="false" aria-controls="purchaseAccountDrawer"[^>]*><span class="sr-only">연결 계좌 및 설정<\/span><span class="bp-acc-value"><b>[^<]+만원<\/b><\/span><small>\(\d+%\)<\/small><span class="bp-acc-sum-r"><span class="bp-acc-sum-pl profit-gain" title="[^"]*보유 2개 중 1개 합산">\+0\.3만원<\/span><small class="profit-gain">\(\+11\.1%\)<\/small><\/span><\/button><\/div>/,'맨 윗줄 한 줄 전체가 펼침 버튼(설정 버튼 없음)');assert.doesNotMatch(r.html(),/>설정 <span|bp-acc-label|bp-acc-chev|>보유<\/small>/,'설정 버튼·보유 라벨·펼침 표시 없음');
+  assert.match(r.html(),/<div class="bp-acc-main"><button class="bp-acc-sum bp-acc-toggle" type="button" id="purchaseAccountToggle" data-purchase-accounts="[^"]+" aria-expanded="false" aria-controls="purchaseAccountDrawer"[^>]*><span class="sr-only">연결 계좌 및 설정<\/span><span class="bp-acc-value"><b>[^<]+만원<\/b><\/span><span class="bp-acc-sum-r"><span class="bp-acc-sum-pl profit-gain" title="[^"]*보유 2개 중 1개 합산">\+0\.3만원<\/span><small class="profit-gain">\(\+11\.1%\)<\/small><\/span><\/button><\/div>/,'맨 윗줄 한 줄 전체가 펼침 버튼(설정 버튼 없음)');assert.doesNotMatch(r.html(),/>설정 <span|bp-acc-label|bp-acc-chev|>보유<\/small>/,'설정 버튼·보유 라벨·펼침 표시 없음');
   toggle().onclick();assert.match(r.html(),/id="purchaseAccountDrawer">/);assert.equal(toggle().getAttribute('aria-expanded'),'true');assert.equal(r.element('purchaseAccountSort').getAttribute('aria-pressed'),'false');
   assert.match(r.html(),/<button[^>]*id="purchaseAccountToggle"[^>]*><span class="sr-only">연결 계좌 및 설정<\/span>/,'펼쳐도 같은 접근성 이름으로 시작');
   assert.match(list(),/<span class="bp-acc-name">테스트 종목<\/span><span class="bp-acc-tag">연금저축<\/span><\/div><div class="bp-acc-l2">3주 · [^<]+만원<\/div><\/div><div class="bp-acc-ctrl" hidden>[\s\S]*?<\/div><div class="bp-acc-pl"><b class="profit-gain">\+0\.3만원<\/b><small class="profit-gain">\+11\.11%<\/small><\/div>/);
@@ -3970,9 +3972,9 @@ test('대표 계좌를 지우면 삭제 모드·메모 편집을 끝내고 펼�
   r.doc.allocation.groups[0].items.find(x=>x.buyPlan).id='a';r.render();
   assert.equal(r.inputs('[data-purchase-account-delete]').length,0,'옛 삭제 모드 없음');assert.match(r.html(),/id="purchaseMemoEditor" hidden>/,'옛 메모 편집 없음');
 });
-test('현재가가 기준가와 같은 도달 회차는 부호 없이 "기준가와 같음"으로 보인다',()=>{
-  const r=setup();assert.match(r.html(),/<small>기준가 ₩10000 · 현재 <i>기준가와 같음<\/i><\/small>/);assert.doesNotMatch(r.html(),/[+−-]0% (?:위|아래)/);
-  r.prices.stocks['111111'].close=10100;r.render();assert.match(r.html(),/현재 <i>\+1% 위<\/i>/);
+test('현재가가 기준가와 같은 도달 회차는 부호 없이 "현재가와 같음"으로 보인다',()=>{
+  const r=setup();assert.match(r.html(),/기준가 ₩10000 · <i>현재가와 같음<\/i><\/small>/);assert.doesNotMatch(r.html(),/보다 <i>[+−-]0%/);
+  r.prices.stocks['111111'].close=10100;r.render();assert.match(r.html(),/기준가 ₩10000보다 <i>\+1%<\/i>/);
 });
 test('0에 가까운 손익은 반올림한 값으로 계좌 상자에서 "−0%"·"−0만원"을 보이지 않는다',()=>{
   const r=setup({price:9998,end:12000});Object.assign(r.item,{shares:84,averagePrice:10000});r.render();
@@ -4100,10 +4102,36 @@ test('계좌 펼침 행: 오른쪽 손익 자리에 같은 대기 문구가 보�
   const fx=setup({currency:'USD',price:110,fx:null});fx.item.averagePrice=100;fx.element('purchaseAccountToggle').onclick();
   const f=rowOf(fx,'a');assert.equal(f.split('환율 대기').length-1,1,'환율 대기 한 번');assert.match(f,/<b class="bp-muted">환율 대기<\/b><small class="profit-gain">\+10%<\/small>/);assert.doesNotMatch(f,/bp-acc-l2">[^<]*환율 대기/);
 });
-test('도달 미체결 상자: 수량이 있는 직접 입력 회차도 회차 예정액으로 합계 예상액을 보인다',()=>{
+test('회차표 상태 칸: 대기 회차는 기준가까지 남은 %를 다음 회차 표시와 같은 값으로, 계산할 수 없으면 대기로 둔다',()=>{
+  const status=r=>renderedRows(r.html(),'purchaseTable','data-key').map(row=>row.html.match(/<div class="status[^"]*">([\s\S]*?)<\/div>/)[1].replace('<span class="status-sr">대기 · 기준가까지 </span>','~'));
+  const r=setup({budget:100,end:null,names:['25일선','32일선'],price:11900,ma:{'25일선':10000,'32일선':16000}});
+  assert.deepEqual(Array.from(status(r)),['도달','~+0.84%','~+17.6%','~+34.5%']);
+  assert.match(summaryCard(r),/· \+0\.84% 남음/);
+  delete r.prices.stocks['111111'].close;r.render();assert.ok(status(r).every(text=>text==='대기'),'현재가가 없으면 대기');
+  const poor=setup({budget:.5,end:null,names:['25일선'],price:9000,ma:{'25일선':10000}});assert.ok(status(poor).every(text=>text==='대기'),'살 수 없는 회차는 대기');
+});
+test('취소 순서 안내는 완료 막대 아래 한 번: 막힌 회차가 접혀 안 보이면 숨기고, 체결가 확인 대기·부분 체결로 보이면 남긴다',()=>{
+  const css='css/purchases.css';
+  assert.equal(cssRule(css,'#purchaseTable.hide-completed .purchase-order-note:not(.keep)').display,'none');
+  const note=r=>r.html().match(/<\/button>\s*<p class="([^"]+)">취소는 가장 높은 체결 회차부터 할 수 있어요\.<\/p>\s*<div id="purchaseRows">/)?.[1];
+  const r=orderLadderFixture();for(const key of ['25일선:0','25일선:1'])r.change(orderBox(key),true);
+  assert.match(r.html(),/hide-completed/);assert.equal(note(r),'purchase-order-note keep','가격 확인 전인 완료 회차는 접어도 보인다');
+  r.input('[data-purchase-exec-confirm][data-key="25일선:0"]').onclick();
+  assert.equal(note(r),'purchase-order-note','막힌 회차가 접히면 안내도 접힌다');
+});
+test('도달 미체결 상자: 환율이 없어 기록할 수 없는 회차는 회차표와 같이 비활성 버튼으로 남긴다',()=>{
+  const r=setup({manual:true,currency:'USD',price:100,fx:null});r.item.buyPlan.stages=[{id:'s1',price:100,shares:8}];r.render();
+  const button=()=>r.html().match(/<button class="btn bp-act-btn"[^>]*>/)[0];
+  assert.match(button(),/ disabled>/);
+  r.item.buyPlan.stages[0].amount=112;r.render();assert.doesNotMatch(button(),/ disabled>/);
+});
+test('도달 미체결 상자: 수량이 있는 직접 입력 회차도 회차마다 예정액을 보인다',()=>{
   const r=setup({manual:true,price:10000});r.item.buyPlan.stages=[{id:'s1',price:10000,shares:8,amount:8},{id:'s2',price:9000,shares:8,amount:7.2}];r.render();
-  const head=r.html().match(/<div class="bp-due-head">[\s\S]*?<\/span><\/div>/)[0];assert.match(head,/<em>8주<\/em> · 약 [^<]*80[,]?000/,'8주 · 약 80,000원');
-  r.prices.stocks['111111'].close=9000;r.render();assert.match(r.html().match(/<div class="bp-due-head">[\s\S]*?<\/span><\/div>/)[0],/<em>16주<\/em> · 약 [^<]*152[,]?000/,'두 회차 합 15.2만원');
+  const rows=()=>Array.from(r.html().matchAll(/<div class="bp-due-row">[\s\S]*?<\/button><\/div>/g),m=>m[0]);
+  assert.equal(rows().length,1);assert.match(rows()[0],/<em>8주<\/em><\/b><small>약 [^<·]*80[,]?000[^<·]* · 기준가 \S+ · <i>현재가와 같음<\/i>/,'8주 · 약 80,000원');
+  r.prices.stocks['111111'].close=9000;r.render();
+  assert.equal(rows().length,2,'직접 입력은 순서 제한이 없어 두 회차 모두 버튼을 둔다');assert.ok(rows().every(html=>!/ disabled>/.test(html)));
+  assert.ok(rows().some(html=>/약 [^<·]*72[,]?000/.test(html)));assert.ok(rows().some(html=>/보다 <i>−10%<\/i>/.test(html)));assert.doesNotMatch(r.html(),/bp-due-later/);
 });
 test('보유 평단이 있으면 수량 없는 옛 완료 회차를 건너뛰고, 남은 회차에 수량이 없으면 평단을 계산하지 않는다',()=>{
   const r=setup({currency:'USD',manual:true,price:130,fx:1000});
@@ -4272,7 +4300,7 @@ test('도달 상자·그래프·비중 막대·다음 회차 실제 Chromium 색
         ['.bp-badge.due',c=>({color:c.due,background:c.box[2]})],
         ['.bp-pulse',c=>({background:c.mark,'box-shadow':`0 0 0 3px ${mixed(c.mark,22)}`})],
         ['.bp-due',c=>({background:`linear-gradient(180deg,${c.box[0]},${c.box[1]})`})],
-        ['.bp-due-head b, .bp-due-row small i, .bp-due-foot b',c=>({color:c.due})],
+        ['.bp-due-row b, .bp-due-row small i, .bp-due-foot b',c=>({color:c.due})],
         ['.bp-act-btn',c=>({color:c.act,background:c.due})],
         ['.purchase-row.due',c=>({background:c.warn[1],'box-shadow':`inset 3px 0 ${c.warn[0]}`})],
         ['.bp-next',c=>({color:c[tone].text})],
@@ -5145,7 +5173,7 @@ test('비트코인이 아닌 회차표는 한 줄: 달러 원화는 만·억 축
   assert.match(row(),/<div class="status partial"><span class="status-sr">부분 체결 · 남은 예상 <\/span>약 27\.6만원<\/div>/,'체결액 13.8만원 × 남은 2주 ÷ 체결 1주');
   assert.match(row(),/aria-hidden="true">\$100<\/span>/,'체결가는 금액만');
   r.change('[data-purchase-buy-shares]',3);
-  assert.doesNotMatch(r.html(),/style="--fill:|status-sr/,'완료하면 알약·남은 예상액을 지운다');
+  assert.doesNotMatch(r.html(),/style="--fill:|남은 예상/,'완료하면 알약·남은 예상액을 지운다');
   const btc=setup({manual:true,bitcoin:true,currency:'USD',price:90000.12,manualShares:0.00012345,manualAmount:1});btc.change('[data-purchase-shares]','0.00006');
   assert.match(btc.html(),/<div class="status partial">부분 체결<\/div>/,'비트코인 표는 기존 상태 글자');assert.doesNotMatch(btc.html(),/--fill:/);
 });
@@ -5193,14 +5221,14 @@ test('비트코인이 아닌 회차표의 남은 예상액은 반올림으로 �
   assert.doesNotMatch(u.html(),/회차표에서/);
 });
 
-test('분할매수 회차표 PC: 보유 포함 평단 등 보조 줄을 가격 옆 열로 올려 한 회차를 한 줄로 보이고, 폰·비트코인 표·순서 안내는 그대로 둔다',()=>{
+test('분할매수 회차표 PC: 보유 포함 평단 등 보조 줄을 가격 옆 열로 올려 한 회차를 한 줄로 보이고, 폰·비트코인 표는 그대로 둔다',()=>{
   const css='css/purchases.css',PC='@media(min-width:701px)',row='#purchaseTable.no-alert:not(.btc) .purchase-row';
   const cols=cssRule(css,row,PC)['grid-template-columns'];
   assert.match(cols,/^minmax\(var\(--check-round\),1fr\)minmax\(80px,auto\)minmax\(0,1\.3fr\)minmax\(58px,\.7fr\)minmax\(84px,\.6fr\)$/,'회차·수량·상태 비율은 그대로, 가격은 내용 폭, 보조 열이 남는 폭');
   assert.equal(cssRule(css,`${row}>:is(.purchase-qty,.purchase-fill)`,PC)['grid-column'],'4','수량과 투명 입력은 보조 열 다음 같은 칸');
-  const sub=cssRule(css,`${row}>.purchase-sub:not(.purchase-order-note)`,PC);
+  const sub=cssRule(css,`${row}>.purchase-sub`,PC);
   assert.equal(sub['grid-column'],'3');assert.equal(sub['grid-row'],'1','보조 줄이 첫 줄로 올라온다');
-  assert.equal(cssRule(css,'.purchase-sub')['grid-column'],'2/-1','순서 안내와 폰은 기존처럼 아래 줄 전체');
+  assert.equal(cssRule(css,'.purchase-sub')['grid-column'],'2/-1','폰은 기존처럼 아래 줄 전체');
   assert.match(cssRule(css,row)['grid-template-columns'],/^minmax\(var\(--check-round\),1fr\)minmax\(0,1\.3fr\)minmax\(58px,\.7fr\)minmax\(84px,\.6fr\)$/,'폰(기본) 열은 그대로');
   assert.equal(cssRule(css,'#purchaseTable:not(.btc) .purchase-row>:is(.purchase-qty,.purchase-fill)')['grid-column'],'3','폰은 수량이 셋째 칸');
   const src=fs.readFileSync(path.join(__dirname,'..',css),'utf8').replace(/\/\*[\s\S]*?\*\//g,''),pc=src.slice(src.indexOf('@media(min-width:701px){\n  #purchaseTable.no-alert'));
@@ -8274,16 +8302,68 @@ const orderLadderFixture=options=>setup({budget:100,end:null,names:['25일선','
 const orderBox=key=>`[data-purchase-buy][data-key="${key}"]`;
 const orderQty=key=>`[data-purchase-buy-shares][data-key="${key}"]`;
 const orderKeys=r=>r.inputs('[data-purchase-buy]').map(field=>field.dataset.key);
+// 시험 브라우저는 외부 글꼴을 받지 않고 한글 글꼴이 없을 수도 있어, 한글을 더 넓은 W로 바꿔 어절 길이를 넉넉하게 잡고 겹침·넘침만 본다(글자 크기·줄 수는 보지 않는다).
+test('도달 상자·회차표 상태 칸·취소 안내·계좌 상자 실제 Chromium 배치: 393px 터치에서 겹치거나 넘치지 않는다',async()=>withBrowser(async browser=>{
+  const layout=()=>browser.evaluate(()=>{
+    const walk=document.createTreeWalker(document.getElementById('buysView'),NodeFilter.SHOW_TEXT);
+    for(let n;(n=walk.nextNode());)n.data=n.data.replace(/[가-힣]/g,'W');
+    // 눈에 보이는 글자의 실제 영역. 화면 낭독용 글자는 뺀다.
+    const ink=root=>{
+      const out=[],texts=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+      for(let n;(n=texts.nextNode());){
+        if(n.parentElement.closest('.sr-only,.status-sr'))continue;
+        const range=document.createRange();range.selectNodeContents(n);
+        for(const r of range.getClientRects())if(r.width&&r.height)out.push({left:r.left,right:r.right,top:r.top,bottom:r.bottom,text:n.data.trim()});
+      }
+      return out;
+    };
+    const box=n=>n.getBoundingClientRect(),bad=[],round=v=>Math.round(v*10)/10;
+    const inside=(root,name)=>{const r=box(root);for(const t of ink(root))if(t.left<r.left-.5||t.right>r.right+.5)bad.push(`${name} 넘침: ${t.text} ${round(t.left)}~${round(t.right)} / ${round(r.left)}~${round(r.right)}`);};
+    const apart=(a,b,name)=>{for(const x of a)for(const y of b)if(x.left<y.right-.5&&y.left<x.right-.5&&x.top<y.bottom-.5&&y.top<x.bottom-.5)bad.push(`${name} 겹침: ${x.text??''} ${round(x.left)}~${round(x.right)} / ${y.text??''} ${round(y.left)}~${round(y.right)}`);};
+    const due=document.querySelector('.bp-due');
+    if(due)inside(due,'도달 상자');
+    for(const row of document.querySelectorAll('.bp-due-row'))apart(ink(row.firstElementChild),[box(row.querySelector('.bp-act-btn'))],'회차 글자와 [체결]');
+    for(const line of document.querySelectorAll('.bp-due-later>p'))apart(ink(line.firstElementChild),ink(line.lastElementChild),'이어서 목록');
+    let status=0;
+    for(const row of document.querySelectorAll('.purchase-row')){
+      if(!row.getClientRects().length)continue;
+      const cell=row.querySelector('.status');inside(row,'회차 줄');apart(ink(cell),ink(row.querySelector('.purchase-qty')),'상태와 수량');status+=ink(cell).length?1:0;
+    }
+    const account=document.querySelector('.bp-acc-sum');inside(account,'계좌 상자');
+    apart(ink(account.querySelector('.bp-acc-value')),ink(account.querySelector('.bp-acc-sum-r')??document.createElement('i')),'평가액과 손익');
+    const note=[...document.querySelectorAll('.purchase-order-note')].filter(n=>n.getClientRects().length);
+    for(const n of note)inside(n,'취소 안내');
+    return {bad,status,buttons:document.querySelectorAll('.bp-act-btn').length,later:document.querySelectorAll('.bp-due-later>p+p').length,note:note.length,page:document.documentElement.scrollWidth-innerWidth};
+  });
+  const look=async(name,r,want)=>{
+    await browser.open(r.html(),'dark');await browser.env({width:393,touch:true});
+    const {bad,status,page,...seen}=await layout();
+    assert.deepEqual(bad,[],name);assert.ok(status>0,`${name}: 상태 칸을 실제로 봄`);assert.ok(page<=0,`${name}: 가로 스크롤 ${page}px`);assert.deepEqual(seen,want,name);
+  };
+  const held=r=>{Object.assign(r.item,{averagePrice:9000});r.ctx.priceText=roundedWon;r.render();return r;};
+  await look('도달 여러 회',held(orderLadderFixture()),{buttons:1,later:2,note:0});
+  await look('도달 1회와 대기',held(orderLadderFixture({price:10500})),{buttons:1,later:0,note:0});
+  const big=orderLadderFixture({budget:999999});big.doc.allocation.total=9999990;big.item.shares=500000;
+  await look('99억 원대 금액',held(big),{buttons:1,later:2,note:0});
+  const manual=setup({manual:true,price:9000});manual.item.buyPlan.stages=[{id:'s1',price:10000,shares:8,amount:8},{id:'s2',price:9000,shares:8,amount:7.2}];
+  await look('직접 입력 2회',held(manual),{buttons:2,later:0,note:0});
+  const done=held(orderLadderFixture());for(const key of ['25일선:0','25일선:1'])done.change(orderBox(key),true);
+  await look('체결가 확인 대기',done,{buttons:1,later:1,note:1});
+  for(const key of ['25일선:0','25일선:1'])done.input(`[data-purchase-exec-confirm][data-key="${key}"]`).onclick();
+  assert.match(done.html(),/hide-completed/);await look('완료 접힘',done,{buttons:1,later:1,note:0});
+  await browser.evaluate(()=>document.getElementById('purchaseTable').classList.remove('hide-completed'));
+  const open=await layout();assert.deepEqual([open.bad,open.note],[[],1],'완료 펼침');
+}));
 test('돌파 체결은 낮은 도달 회차부터 기록하고 완료·0주 취소는 높은 기록부터 허용한다',()=>{
   const r=orderLadderFixture(), high='32일선:0', low='25일선:0', rest=['25일선:1','25일선:2',high];
   assert.deepEqual(orderKeys(r),[low,...rest]);
   assert.equal(r.input(orderBox(high)).disabled,true);
   assert.equal(r.input(orderQty(high)).disabled,true);
-  assert.doesNotMatch(r.html(),/class="purchase-sub purchase-order-note"[^>]*>더 낮은 도달 회차부터 체결하세요/);
+  assert.doesNotMatch(r.html(),/purchase-order-note/,'취소가 막힌 회차가 없으면 안내도 없다');
   const blockedRow=renderedRows(r.html(),'purchaseTable','data-key').find(row=>row.key===high);
   assert.match(blockedRow.html,/<label class="check" title="더 낮은 도달 회차부터 체결하세요\."/);
-  const dueButton=r.input('[data-purchase-act][data-key="25일선:1"]');
-  assert.ok(dueButton?.disabled,'체결 대기 상자의 뒤 회차도 비활성');
+  assert.equal(r.input('[data-purchase-act][data-key="25일선:1"]'),undefined,'체결 대기 상자의 뒤 회차에는 버튼이 없다');
+  assert.match(r.html(),/이어서 체결할 3회/);assert.match(r.html(),/<p class="bp-due-more">외 1회는 아래 회차표에서 체결하세요<\/p>/,'상자에는 합쳐서 3회까지');
   const before=JSON.stringify(r.doc);
   r.change(orderBox(high),true); // disabled UI 외에 실제 핸들러도 거부
   r.change(orderQty(high),1);
@@ -8297,7 +8377,8 @@ test('돌파 체결은 낮은 도달 회차부터 기록하고 완료·0주 취�
   }
   const filled=JSON.stringify(r.doc);
   assert.equal(r.input(orderBox(low)).disabled,true);
-  assert.match(r.html(),/class="purchase-sub purchase-order-note">가장 높은 체결 회차부터 취소하세요/);
+  assert.equal(r.html().split('취소는 가장 높은 체결 회차부터 할 수 있어요.').length-1,1,'취소 순서 안내는 회차마다 되풀이하지 않는다');
+  assert.ok(renderedRows(r.html(),'purchaseTable','data-key').every(row=>!/purchase-order-note/.test(row.html)));
   r.change(orderBox(low),false);r.change(orderQty(low),0);
   assert.equal(JSON.stringify(r.doc),filled);
   assert.equal(r.alerts.filter(text=>text.includes('가장 높은 체결')).length,1);
@@ -8333,7 +8414,7 @@ test('높은 미도달·숫자 체결도 낮은 도달 회차를 건너뛸 수 �
   const r=orderLadderFixture({price:10500}), high='32일선:0';
   const snapshot=JSON.stringify(r.doc);
   const waitingRow=renderedRows(r.html(),'purchaseTable','data-key').find(row=>row.key===high);
-  assert.match(waitingRow.html,/<div class="status">대기<\/div>/);
+  assert.match(waitingRow.html,/<div class="status"><span class="status-sr">대기 · 기준가까지 <\/span>\+52\.4%<\/div>/);
   assert.doesNotMatch(waitingRow.html,/purchase-order-note/);
   r.change(orderQty(high),1);
   assert.equal(JSON.stringify(r.doc),snapshot);

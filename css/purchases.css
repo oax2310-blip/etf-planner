@@ -292,10 +292,12 @@
 }
 /* 도달 미체결 상자 */
 .bp-due{border-radius:16px;background:linear-gradient(180deg,var(--bp-due-top),var(--bp-due-bot));border:1px solid color-mix(in srgb,var(--bp-orange) 30%,transparent);overflow:hidden}
-.bp-due-head{display:flex;align-items:center;gap:8px;padding:11px 14px 9px}.bp-due-head b{font-size:13.5px;font-weight:800;color:var(--bp-orange)}.bp-due-head span{margin-left:auto;font-size:12px;color:var(--text-2);white-space:nowrap}.bp-due-head em{font-style:normal;color:var(--text);font-weight:700}
-.bp-due-row{display:flex;align-items:center;gap:10px;padding:9px 10px 9px 14px;border-top:1px solid color-mix(in srgb,var(--bp-orange) 14%,transparent)}
-.bp-due-row>div{flex:1;min-width:0}.bp-due-row b{display:block;font-size:13.5px;font-weight:700}.bp-due-row small{font-size:11.5px;color:var(--text-2)}.bp-due-row small i{font-style:normal;color:var(--bp-orange);font-weight:700}
-.bp-due-row .q{font-size:14px;font-weight:800;white-space:nowrap}
+.bp-due-row{display:flex;align-items:center;gap:10px;padding:11px 10px 11px 14px;border-top:1px solid color-mix(in srgb,var(--bp-orange) 14%,transparent)}.bp-due-row:first-child{border-top:0}
+.bp-due-row>div{flex:1;min-width:0}.bp-due-row b{display:flex;flex-wrap:wrap;align-items:center;gap:0 8px;font-size:14.5px;font-weight:800;color:var(--bp-orange)}.bp-due-row em{font-style:normal;color:var(--text)}.bp-due-row small{display:block;font-size:11.5px;color:var(--text-2);word-break:keep-all}.bp-due-row small i{font-style:normal;color:var(--bp-orange);font-weight:700}
+.bp-due-row .bp-pulse{margin:0 3px}
+/* 앞 회차를 먼저 체결해야 하는 도달 회차: 버튼 없이 이름·기준가·수량만 */
+.bp-due-later{display:grid;gap:3px;padding:9px 14px 10px;border-top:1px solid color-mix(in srgb,var(--bp-orange) 8%,transparent);font-size:12px;color:var(--text-2)}
+.bp-due-later p{display:flex;justify-content:space-between;gap:10px;margin:0}.bp-due-later b{font-size:13px;font-weight:700;color:var(--text)}
 .bp .bp-act-btn{min-height:32px;padding:0 13px;border-radius:10px;border:1px solid transparent;background:var(--bp-act-bg);color:var(--bp-act-text);font-size:12.5px;font-weight:700}
 .bp-due-more,.bp-due-foot{margin:0;padding:9px 14px 11px;border-top:1px solid color-mix(in srgb,var(--bp-orange) 14%,transparent);font-size:12px;color:var(--text-3)}.bp-due-foot b{color:var(--bp-orange);font-weight:700}
 /* 계좌 줄(음각)과 펼침 목록 */
@@ -303,9 +305,10 @@
 .bp-acc-main{display:flex;align-items:center;justify-content:space-between;gap:6px}
 .bp-acc-sum{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 3px;overflow-wrap:anywhere}
 /* 긴 평가액은 평가액 묶음 안에서 줄을 넘긴다. */
-.bp-acc-value{display:inline-flex;align-items:baseline;gap:3px;min-width:0;max-width:100%}.bp-acc-value b{min-width:0}
+.bp-acc-value{display:inline-flex;align-items:baseline;gap:3px;min-width:0;max-width:100%;margin-right:7px} /* 손익과의 간격은 앞 묶음 오른쪽 여백으로 둬 넘긴 줄이 왼쪽에 맞는다 */
+.bp-acc-value b{min-width:0}
 /* 손익은 묶음째 줄을 넘기고, 묶음이 가용 폭보다 길면 금액과 손익률 사이에서도 줄을 넘긴다. */
-.bp-acc-sum-r{display:inline-flex;flex-wrap:wrap;min-width:0;max-width:100%;align-items:baseline;gap:1px 3px}.bp-acc-sum>small{margin-right:4px} /* 묶음 앞 간격은 비율 쪽 여백으로 둬 넘긴 줄이 왼쪽에 맞는다 */
+.bp-acc-sum-r{display:inline-flex;flex-wrap:wrap;min-width:0;max-width:100%;align-items:baseline;gap:1px 3px}
 .bp-acc-sum b,.bp-acc-sum .bp-acc-sum-pl{font-size:14px;font-weight:700;letter-spacing:-.02em}
 .bp-acc-sum small{font-size:11px;font-weight:600;color:var(--text-2)}
 .bp-acc-sum .profit-gain,.bp-acc-pl .profit-gain{color:var(--bp-red)}.bp-acc-sum .profit-loss,.bp-acc-pl .profit-loss{color:var(--bp-loss)}
@@ -548,6 +551,10 @@
 #purchaseTable .status.done{color:var(--planner-mint)}
 #purchaseTable .status:is(.partial,.due){color:var(--warn)}
 #purchaseTable .purchase-sub{margin:0}
+/* 취소 순서 안내: 완료 막대 아래 한 번만 두고, 취소가 막힌 회차가 접혀 안 보이는 동안은 숨긴다. 접어도 보이는 부분 체결·체결가 확인 대기 회차가 막혔으면 .keep으로 남긴다.
+   막힌 회차의 이유는 체크칸 title과 입력 때의 알림창에도 있다. */
+#purchaseTable .purchase-order-note{margin:8px 0 0;font-size:11px;line-height:1.5;color:var(--text-3);word-break:keep-all}
+#purchaseTable.hide-completed .purchase-order-note:not(.keep){display:none}
 #purchaseTable:not(.btc) .purchase-row>.check{align-self:baseline;display:flex;align-items:baseline;font-size:13px}
 #purchaseTable:not(.btc) .purchase-row>.check input{align-self:center;width:15px;height:15px}
 /* 부분 체결 '−'는 칠한 상자라 빈 상자보다 커 보여 13px로 줄이고, 줄인 만큼 좌우 여백을 둬 회차 이름 위치를 맞춘다. */
@@ -567,11 +574,11 @@
 #purchaseTable:not(.btc) .purchase-row>:is(.purchase-qty,.purchase-fill){grid-column:3;grid-row:1}
 /* PC(701px 이상)는 회차 줄 아래로 내려가던 보조 줄(보유 포함 평단·계좌·안내, js/purchases.js renderPurchases의 sub)을 가격 바로 옆 열로 올려 한 회차를 한 줄로 보인다.
    회차·수량·상태 칸의 비율은 그대로 두고, 가격 열은 내용 폭만 쓰되 최소 80px로 둬 보통 길이의 원화 가격은 회차마다 보조 줄이 같은 자리에서 시작하게 하며(이보다 긴 가격·달러의 원화 환산은 그 회차만 넓어진다), 남는 폭은 보조 열이 가진다(긴 안내는 이 열 안에서 줄을 바꾼다).
-   순서 안내(.purchase-order-note)는 경고라 지금처럼 아래 줄에 둔다. 폰(700px 이하)과 비트코인 표는 그대로다. */
+   폰(700px 이하)과 비트코인 표는 그대로다. */
 @media(min-width:701px){
   #purchaseTable.no-alert:not(.btc) .purchase-row{grid-template-columns:minmax(var(--check-round),1fr) minmax(80px,auto) minmax(0,1.3fr) minmax(58px,.7fr) minmax(84px,.6fr)}
   #purchaseTable.no-alert:not(.btc) .purchase-row>:is(.purchase-qty,.purchase-fill){grid-column:4}
-  #purchaseTable.no-alert:not(.btc) .purchase-row>.purchase-sub:not(.purchase-order-note){grid-column:3;grid-row:1;padding-left:6px}
+  #purchaseTable.no-alert:not(.btc) .purchase-row>.purchase-sub{grid-column:3;grid-row:1;padding-left:6px}
 }
 #purchaseTable:not(.btc) .purchase-qty{justify-self:end;border-bottom:1.5px solid transparent;font-size:13px;font-weight:700;color:var(--text);white-space:nowrap}
 /* 고칠 수 있는 대기·도달 수량만 점선을 보이고, 체결 회차도 같은 두께의 투명한 밑줄을 둬 줄 높이를 맞춘다(알약은 밑줄 없이 18px). */
