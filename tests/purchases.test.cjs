@@ -8318,6 +8318,63 @@ test('[체결]·[가격 확인]을 빠르게 두 번 눌러도 한 회차만 처
   for(let i=0;i<3;i++)confirm(r).onclick({timeStamp:5000+350*i});
   assert.equal(pending(r),0,'이어서 가격 확인');
 });
+// 두 종류 모두 시간 간격만 다르도록 각각 새 기록에서 300ms의 양쪽·정각을 비교한다.
+test('[체결]·[가격 확인]은 299ms에는 막고 300ms부터 허용한다',()=>{
+  for(const [gap,want] of [[299,1],[300,2],[301,2]]){
+    const fill=orderLadderFixture(),act=r=>r.input('[data-purchase-act]'),confirm=r=>r.input('[data-purchase-exec-confirm]');
+    act(fill).onclick({timeStamp:1000});act(fill).onclick({timeStamp:1000+gap});
+    assert.deepEqual(Object.keys(fill.item.buyPlan.buys||{}),['25일선:0','25일선:1'].slice(0,want),`체결 ${gap}ms`);
+    const price=orderLadderFixture();
+    for(const at of [1000,1500])act(price).onclick({timeStamp:at});
+    assert.equal(price.inputs('[data-purchase-exec-confirm]').length,2,'확인할 두 회차');
+    confirm(price).onclick({timeStamp:2000});confirm(price).onclick({timeStamp:2000+gap});
+    assert.equal(price.inputs('[data-purchase-exec-confirm]').length,2-want,`가격 확인 ${gap}ms`);
+  }
+});
+// 실제 제품의 글자와 CSS를 그대로 쓰고 Chromium에서 잰 자연 폭으로 줄이 넘어가는 조건을 만든다.
+// 시스템 글꼴 차이로 393px의 특정 예시가 우연히 한 줄에 들어가도 줄바꿈 보호를 검증한다.
+test('도달 비교 문장은 실제 Chromium에서 앞 금액과 함께 들어가거나 묶음째 다음 줄로 간다',async()=>withBrowser(async browser=>{
+  const r=orderLadderFixture({price:153400,budget:4800,ma:{'25일선':123400,'32일선':196000}});
+  r.doc.allocation.total=99999;r.ctx.priceText=roundedWon;r.render();
+  for(const theme of ['dark','light']){
+    await browser.open(r.html(),theme);await browser.env({width:393,touch:true});
+    const got=await browser.evaluate(()=>{
+      const small=document.querySelector('.bp-due-row small'),phrase=small.querySelector('span'),prefix=small.firstChild;
+      const rects=node=>{
+        const out=[],walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT);
+        for(let n=node.nodeType===Node.TEXT_NODE?node:walker.nextNode();n; n=walker.nextNode()){
+          const range=document.createRange();range.selectNodeContents(n);
+          for(const box of range.getClientRects())if(box.width&&box.height)out.push(box);
+        }
+        return out;
+      };
+      const width=node=>{const boxes=rects(node);return Math.max(...boxes.map(b=>b.right))-Math.min(...boxes.map(b=>b.left));};
+      // 같은 줄의 글꼴·굵기가 달라 실제 글자 상자 높이가 1px 달라도, 줄 자체는 같다.
+      const lines=node=>{
+        const top=small.getBoundingClientRect().top,step=parseFloat(getComputedStyle(small).lineHeight);
+        return [...new Set(rects(node).map(b=>Math.floor(((b.top+b.bottom)/2-top)/step)))];
+      };
+      const position=()=>({prefix:lines(prefix),phrase:lines(phrase)});
+      const saved=small.style.cssText;
+      try{
+        // 폭 측정용으로만 한 줄을 만들고, 실제 배치 판정에서는 제품의 줄바꿈 규칙을 되돌린다.
+        small.style.width='max-content';small.style.whiteSpace='nowrap';
+        const a=width(prefix),b=width(phrase);
+        small.style.cssText=saved;
+        small.style.width=Math.ceil(a+b+4)+'px';
+        const wide=position();
+        small.style.width=Math.ceil(Math.max(a,b)+Math.min(a,b)/2)+'px';
+        const narrow=position();
+        return {a,b,wide,narrow,whiteSpace:getComputedStyle(phrase).whiteSpace};
+      }finally{small.style.cssText=saved;}
+    });
+    assert.ok(got.a>0&&got.b>0,`${theme}: 금액·비교 문장을 실제로 잼`);
+    assert.equal(got.wide.prefix.length,1,theme);assert.deepEqual(got.wide.phrase,got.wide.prefix,`${theme}: 한 줄에 들면 같은 줄`);
+    assert.equal(got.narrow.prefix.length,1,theme);assert.equal(got.narrow.phrase.length,1,`${theme}: 비교 문장이 잘리지 않음`);
+    assert.ok(got.narrow.phrase[0]>got.narrow.prefix[0],`${theme}: 비교 문장 전체가 다음 줄`);
+    assert.equal(got.whiteSpace,'nowrap',`${theme}: 실제 적용된 줄바꿈 보호`);
+  }
+}));
 // 시험 브라우저는 외부 글꼴을 받지 않고 한글 글꼴이 없을 수도 있어, 한글을 더 넓은 W로 바꿔 어절 길이를 넉넉하게 잡고 겹침·넘침만 본다(글자 크기·줄 수는 보지 않는다).
 test('도달 상자·회차표 상태 칸·취소 안내·계좌 상자 실제 Chromium 배치: 393px 터치에서 겹치거나 넘치지 않는다',async()=>withBrowser(async browser=>{
   const layout=()=>browser.evaluate(()=>{
@@ -8339,7 +8396,9 @@ test('도달 상자·회차표 상태 칸·취소 안내·계좌 상자 실제 C
     const due=document.querySelector('.bp-due');
     if(due)inside(due,'도달 상자');
     for(const row of document.querySelectorAll('.bp-due-row'))apart(ink(row.firstElementChild),[box(row.querySelector('.bp-act-btn'))],'회차 글자와 [체결]');
-    for(const n of document.querySelectorAll('.bp-due-row small span')){const tops=new Set(ink(n).map(t=>Math.round(t.bottom)));if(tops.size!==1)bad.push(`기준가 비교가 ${tops.size}줄로 끊김: ${n.textContent}`);}
+    for(const n of document.querySelectorAll('.bp-due-row small span')){
+      const small=n.closest('small'),top=box(small).top,step=parseFloat(getComputedStyle(small).lineHeight);
+      const tops=new Set(ink(n).map(t=>Math.floor(((t.top+t.bottom)/2-top)/step)));if(tops.size!==1)bad.push(`기준가 비교가 ${tops.size}줄로 끊김: ${n.textContent}`);}
     for(const line of document.querySelectorAll('.bp-due-later>p'))apart(ink(line.firstElementChild),ink(line.lastElementChild),'이어서 목록');
     let status=0;
     for(const row of document.querySelectorAll('.purchase-row')){
