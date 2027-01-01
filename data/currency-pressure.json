@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-31T02:50:46.023Z",
+  "generatedAt": "2027-01-01T02:53:59.419Z",
   "series": {
     "usGdp": {
       "code": "GDPC1",
@@ -12,26 +12,6 @@
       "seasonalAdjustment": "SAAR",
       "sourceUrl": "https://fred.stlouisfed.org/series/GDPC1",
       "observations": [
-        {
-          "period": "2015-Q1",
-          "value": 18666.621,
-          "firstSeenAt": "2026-10-12"
-        },
-        {
-          "period": "2015-Q2",
-          "value": 18782.243,
-          "firstSeenAt": "2026-10-12"
-        },
-        {
-          "period": "2015-Q3",
-          "value": 18857.418,
-          "firstSeenAt": "2026-10-12"
-        },
-        {
-          "period": "2015-Q4",
-          "value": 18892.206,
-          "firstSeenAt": "2026-10-12"
-        },
         {
           "period": "2016-Q1",
           "value": 19001.69,
@@ -251,8 +231,8 @@
       "sourceUpdatedAt": "2026-12-23 07:57:12-06",
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-31T02:50:46.023Z",
-      "lastAttemptAt": "2026-12-31T02:50:46.023Z",
+      "fetchedAt": "2027-01-01T02:53:59.419Z",
+      "lastAttemptAt": "2027-01-01T02:53:59.419Z",
       "revisedPeriods": [],
       "lastRevisionAt": "2026-12-24T02:46:15.540Z"
     },
@@ -267,66 +247,6 @@
       "basis": "period-average",
       "sourceUrl": "https://fred.stlouisfed.org/series/M2SL",
       "observations": [
-        {
-          "period": "2015-01",
-          "value": 11806.2,
-          "firstSeenAt": "2026-10-12"
-        },
-        {
-          "period": "2015-02",
-          "value": 11920.7,
-          "firstSeenAt": "2026-10-12"
-        },
-        {
-          "period": "2015-03",
-          "value": 11919.1,
-          "firstSeenAt": "2026-10-12"
-        },
-        {
-          "period": "2015-04",
-          "value": 11953.4,
-          "firstSeenAt": "2026-10-12"
-        },
-        {
-          "period": "2015-05",
-          "value": 11981.9,
-          "firstSeenAt": "2026-10-12"
-        },
-        {
-          "period": "2015-06",
-          "value": 12020.9,
-          "firstSeenAt": "2026-10-12"
-        },
-        {
-          "period": "2015-07",
-          "value": 12063.5,
-          "firstSeenAt": "2026-10-12"
-        },
-        {
-          "period": "2015-08",
-          "value": 12110.1,
-          "firstSeenAt": "2026-10-12"
-        },
-        {
-          "period": "2015-09",
-          "value": 12172.7,
-          "firstSeenAt": "2026-10-12"
-        },
-        {
-          "period": "2015-10",
-          "value": 12228.4,
-          "firstSeenAt": "2026-10-12"
-        },
-        {
-          "period": "2015-11",
-          "value": 12322.7,
-          "firstSeenAt": "2026-10-12"
-        },
-        {
-          "period": "2015-12",
-          "value": 12393.6,
-          "firstSeenAt": "2026-10-12"
-        },
         {
           "period": "2016-01",
           "value": 12522.2,
@@ -986,8 +906,8 @@
       "sourceUpdatedAt": "2026-12-22 12:02:04-06",
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-31T02:50:46.023Z",
-      "lastAttemptAt": "2026-12-31T02:50:46.023Z",
+      "fetchedAt": "2027-01-01T02:53:59.419Z",
+      "lastAttemptAt": "2027-01-01T02:53:59.419Z",
       "revisedPeriods": [],
       "lastRevisionAt": "2026-12-23T02:37:00.783Z"
     },
@@ -1002,66 +922,6 @@
       "basis": "monthly-average",
       "sourceUrl": "https://fred.stlouisfed.org/series/EXKOUS",
       "observations": [
-        {
-          "period": "2015-01",
-          "value": 1088.13,
-          "firstSeenAt": "2026-10-12"
-        },
-        {
-          "period": "2015-02",
-          "value": 1101.4605,
-          "firstSeenAt": "2026-10-12"
-        },
-        {
-          "period": "2015-03",
-          "value": 1112.9005,
-          "firstSeenAt": "2026-10-12"
-        },
-        {
-          "period": "2015-04",
-          "value": 1084.6709,
-          "firstSeenAt": "2026-10-12"
-        },
-        {
-          "period": "2015-05",
-          "value": 1092.6365,
-          "firstSeenAt": "2026-10-12"
-        },
-        {
-          "period": "2015-06",
-          "value": 1112.8832,
-          "firstSeenAt": "2026-10-12"
-        },
-        {
-          "period": "2015-07",
-          "value": 1146.5468,
-          "firstSeenAt": "2026-10-12"
-        },
-        {
-          "period": "2015-08",
-          "value": 1178.1438,
-          "firstSeenAt": "2026-10-12"
-        },
-        {
-          "period": "2015-09",
-          "value": 1184.33,
-          "firstSeenAt": "2026-10-12"
-        },
-        {
-          "period": "2015-10",
-          "value": 1143.199,
-          "firstSeenAt": "2026-10-12"
-        },
-        {
-          "period": "2015-11",
-          "value": 1153.4721,
-          "firstSeenAt": "2026-10-12"
-        },
-        {
-          "period": "2015-12",
-          "value": 1169.9464,
-          "firstSeenAt": "2026-10-12"
-        },
         {
           "period": "2016-01",
           "value": 1203.3179,
@@ -1721,8 +1581,8 @@
       "sourceUpdatedAt": "2026-12-21 15:16:52-06",
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-31T02:50:46.023Z",
-      "lastAttemptAt": "2026-12-31T02:50:46.023Z",
+      "fetchedAt": "2027-01-01T02:53:59.419Z",
+      "lastAttemptAt": "2027-01-01T02:53:59.419Z",
       "revisedPeriods": [],
       "lastRevisionAt": "2026-12-22T03:22:52.859Z"
     },
@@ -1737,66 +1597,6 @@
       "basis": "monthly-average",
       "sourceUrl": "https://fred.stlouisfed.org/series/FEDFUNDS",
       "observations": [
-        {
-          "period": "2015-01",
-          "value": 0.11,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-02",
-          "value": 0.11,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-03",
-          "value": 0.11,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-04",
-          "value": 0.12,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-05",
-          "value": 0.12,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-06",
-          "value": 0.13,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-07",
-          "value": 0.13,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-08",
-          "value": 0.14,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-09",
-          "value": 0.14,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-10",
-          "value": 0.12,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-11",
-          "value": 0.12,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-12",
-          "value": 0.24,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
         {
           "period": "2016-01",
           "value": 0.34,
@@ -2456,8 +2256,8 @@
       "sourceUpdatedAt": "2026-12-01 15:16:55-06",
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-31T02:50:46.023Z",
-      "lastAttemptAt": "2026-12-31T02:50:46.023Z",
+      "fetchedAt": "2027-01-01T02:53:59.419Z",
+      "lastAttemptAt": "2027-01-01T02:53:59.419Z",
       "revisedPeriods": [],
       "lastRevisionAt": null
     },
@@ -2479,66 +2279,6 @@
       "sourceName": "한국은행 · ECOS",
       "sourceUrl": "https://ecos.bok.or.kr/",
       "observations": [
-        {
-          "period": "2015-01",
-          "value": 1949424.5,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-02",
-          "value": 1966543.7,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-03",
-          "value": 1983317.2,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-04",
-          "value": 2006484.3,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-05",
-          "value": 2018864.2,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-06",
-          "value": 2028091.1,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-07",
-          "value": 2046768,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-08",
-          "value": 2058804.8,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-09",
-          "value": 2069757.1,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-10",
-          "value": 2076050.9,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-11",
-          "value": 2084185.5,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-12",
-          "value": 2094647.7,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
         {
           "period": "2016-01",
           "value": 2112089.3,
@@ -3193,8 +2933,8 @@
       "sourceUpdatedAt": null,
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-31T02:50:46.023Z",
-      "lastAttemptAt": "2026-12-31T02:50:46.023Z",
+      "fetchedAt": "2027-01-01T02:53:59.419Z",
+      "lastAttemptAt": "2027-01-01T02:53:59.419Z",
       "revisedPeriods": [],
       "lastRevisionAt": "2026-12-15T16:04:26.543Z"
     },
@@ -3215,66 +2955,6 @@
       "sourceName": "한국은행 · ECOS",
       "sourceUrl": "https://ecos.bok.or.kr/",
       "observations": [
-        {
-          "period": "2015-01",
-          "value": 2,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-02",
-          "value": 2,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-03",
-          "value": 1.75,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-04",
-          "value": 1.75,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-05",
-          "value": 1.75,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-06",
-          "value": 1.5,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-07",
-          "value": 1.5,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-08",
-          "value": 1.5,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-09",
-          "value": 1.5,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-10",
-          "value": 1.5,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-11",
-          "value": 1.5,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
-        {
-          "period": "2015-12",
-          "value": 1.5,
-          "firstSeenAt": "2026-10-12T06:28:34.324Z"
-        },
         {
           "period": "2016-01",
           "value": 1.5,
@@ -3934,8 +3614,8 @@
       "sourceUpdatedAt": null,
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-31T02:50:46.023Z",
-      "lastAttemptAt": "2026-12-31T02:50:46.023Z",
+      "fetchedAt": "2027-01-01T02:53:59.419Z",
+      "lastAttemptAt": "2027-01-01T02:53:59.419Z",
       "revisedPeriods": [],
       "lastRevisionAt": null
     },
@@ -3955,26 +3635,6 @@
       "sourceName": "한국은행 · ECOS",
       "sourceUrl": "https://ecos.bok.or.kr/",
       "observations": [
-        {
-          "period": "2015-Q1",
-          "value": 454302.8,
-          "firstSeenAt": "2026-10-12T06:39:23.509Z"
-        },
-        {
-          "period": "2015-Q2",
-          "value": 456256.6,
-          "firstSeenAt": "2026-10-12T06:39:23.509Z"
-        },
-        {
-          "period": "2015-Q3",
-          "value": 463025.5,
-          "firstSeenAt": "2026-10-12T06:39:23.509Z"
-        },
-        {
-          "period": "2015-Q4",
-          "value": 466604,
-          "firstSeenAt": "2026-10-12T06:39:23.509Z"
-        },
         {
           "period": "2016-Q1",
           "value": 468400.3,
@@ -4194,8 +3854,8 @@
       "sourceUpdatedAt": null,
       "releaseDate": null,
       "status": "ready",
-      "fetchedAt": "2026-12-31T02:50:46.023Z",
-      "lastAttemptAt": "2026-12-31T02:50:46.023Z",
+      "fetchedAt": "2027-01-01T02:53:59.419Z",
+      "lastAttemptAt": "2027-01-01T02:53:59.419Z",
       "revisedPeriods": [],
       "lastRevisionAt": "2026-12-09T06:50:23.103Z"
     }
