@@ -4614,7 +4614,7 @@ function planSheetSetup(){
   Object.assign(r.prices.stocks,{100001:quote(100),100002:quote(100),100003:quote(1000,980),100004:quote(102),100006:quote(100),100007:quote(950,980),100008:quote(100)});
   r.ctx.matchMedia=()=>({matches:true});r.render();
   const sheet=()=>r.html().match(/<section class="plan-sheet[\s\S]*?<\/section>/)?.[0];
-  const cells=()=>[...sheet().matchAll(/<div class="plan-cell" data-plan-search="[^"]*" data-plan-group="(\w+)"><button class="ps-row([^"]*)"[^>]*data-purchase-select="([^"]+)"[^>]*>([\s\S]*?)<\/button>/g)].map(([,group,cls,id,body])=>({group,cls,id,text:visibleText(body.replace(/<\/(?:strong|em|span|b)>/g,'$&|')).split('|').map(t=>t.trim()).filter(Boolean)}));
+  const cells=()=>[...sheet().matchAll(/<div class="plan-cell" data-plan-search="[^"]*" data-plan-group="(\w+)"(?: style="--ps-fill:([\d.]+)%")?><button class="ps-row([^"]*)"[^>]*data-purchase-select="([^"]+)"[^>]*>([\s\S]*?)<\/button>/g)].map(([,group,fill,cls,id,body])=>({group,fill:Number(fill||0),cls,id,text:visibleText(body.replace(/<\/(?:strong|em|span|b)>/g,'$&|')).split('|').map(t=>t.trim()).filter(Boolean)}));
   return {r,sheet,cells,open:()=>r.element('purchasePlansToggle').onclick(),pick:id=>r.inputs('[data-purchase-select]').find(b=>b.dataset.purchaseSelect===id)};
 }
 test('모바일 계획 목록 창: 살 차례 → 기준가에 가까운 순 → 완료로 보이고, 줄마다 도달·남은 %·다음 회차·대기 선을 적으며 기록과 PC 목록은 그대로다',()=>{
@@ -4627,6 +4627,7 @@ test('모바일 계획 목록 창: 살 차례 → 기준가에 가까운 순 →
     dip:['wait','기다리는 ETF','25선까지 기다림','−2%','내리면 매수'],up:['run','오르는 ETF','다음 2차 · 1/3회','+2.9%','오르면 매수'],
     a:['run','테스트 종목','다음 1차 · 0/2회','−10%','내리면 매수'],part:['run','일부 체결 ETF','다음 2차 · 0/2회 · 부분 체결 1회','−20%','내리면 매수'],
     none:['run','시세 없는 ETF','0/1회','시세 대기'],goal:['done','목표 채운 ETF','보는 중','목표 도달'],full:['done','다 산 ETF','매수 완료']});
+  assert.deepEqual(Object.fromEntries(cells().filter(c=>c.fill).map(c=>[c.id,c.fill])),{up:33.3},'카드 윗줄은 다 산 회차의 비율이고 부분 체결은 세지 않음');
   assert.match(sheet(),/id="purchaseSheetCount">9</);assert.equal(r.element('purchaseMain').inert,true,'뒤 화면은 누르거나 초점을 둘 수 없음');
   r.element('purchasePlansBackdrop').onclick();assert.equal(sheet(),undefined);assert.equal(side(),pc,'닫으면 옆 목록은 같은 모양');assert.equal(r.element('purchaseMain').inert,false);
   assert.equal(JSON.stringify(r.doc),before,'열고 닫기는 기록과 순서를 바꾸지 않음');
@@ -4640,6 +4641,7 @@ test('모바일 계획 목록 창: 도달 회차는 같은 선의 3회까지 묶
   w.ctx.matchMedia=()=>({matches:true});w.element('purchasePlansToggle').onclick();
   assert.equal(names(10001),'25일선 1차 · 0/4회');assert.equal(names(12500),'25일선 1·2·3차 · 0/4회');assert.equal(names(13000),'25일선 1차 외 3회 · 0/4회','선이 섞임');
   w.item.buyPlan.buys=Object.fromEntries([0,1].map(i=>[`25일선:${i}`,{done:true,price:10000+i*1000,shares:1,actual:1}]));assert.equal(names(13000),'25일선 3차 외 1회 · 2/4회','둘이어도 선이 다르면 묶지 않음');
+  assert.match(w.html(),/data-plan-group="due" style="--ps-fill:50\.0%"/,'살 차례여도 완료 비율을 보임');
 });
 test('모바일 계획 목록 창: 화면 순서가 자산 배분 순서와 달라도 누른 줄의 계획을 열고 길게 누르면 그 계획의 이름을 바꾼다',()=>{
   for(const id of ['due','hit','dip','up','a','part','none','goal','full']){
@@ -4664,7 +4666,7 @@ test('모바일 계획 목록 창: 거르기는 있는 묶음만 보이고, 검�
   const chips=()=>[...sheet().matchAll(/data-plan-filter="(\w+)" aria-pressed="(\w+)">([^<]*)<b>(\d+)</g)].map(([,key,on,label,n])=>`${label.trim()} ${n}${on==='true'?'*':''}`);
   assert.deepEqual(chips(),['전체 9*','살 차례 2','진행 4','대기 1','완료 2']);
   const hidden=new Map(),orig=r.ctx.document.querySelectorAll;
-  r.ctx.document.querySelectorAll=sel=>sel==='[data-plan-search]'?[...(sheet()||'').matchAll(/data-plan-search="([^"]*)" data-plan-group="(\w+)"><button[^>]*data-purchase-select="([^"]+)"/g)].map(([,words,group,id])=>({dataset:{planSearch:words,planGroup:group},set hidden(v){hidden.set(id,v);}})):orig(sel);
+  r.ctx.document.querySelectorAll=sel=>sel==='[data-plan-search]'?[...(sheet()||'').matchAll(/data-plan-search="([^"]*)" data-plan-group="(\w+)"[^>]*><button[^>]*data-purchase-select="([^"]+)"/g)].map(([,words,group,id])=>({dataset:{planSearch:words,planGroup:group},set hidden(v){hidden.set(id,v);}})):orig(sel);
   const shown=()=>[...hidden].filter(([,h])=>!h).map(([id])=>id),filter=key=>r.inputs('[data-plan-filter]').find(b=>b.dataset.planFilter===key).onclick();
   filter('due');assert.deepEqual(shown(),['due','hit']);assert.equal(chips()[1],'살 차례 2*');
   const search=r.element('purchasePlanSearch');search.value='etf 오르는';search.oninput();assert.deepEqual(shown(),['up'],'거르던 묶음 밖에서도 찾음');

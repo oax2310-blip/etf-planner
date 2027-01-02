@@ -1758,16 +1758,16 @@ function purchasePlanGlance(it,s,p,showGoal){
     return {group:"wait",rank:Math.abs((info.price/info.current-1)*100),sub:waiting,end:"gap",text:purchaseGapText(info.price,info.current),way:"내리면 매수"};
   }
   if(showGoal)return {group:"done",rank:0,sub:"",end:"done",text:"목표 도달"};
-  const count=p.count?`${p.done}/${p.count}회`:"";
+  const count=p.count?`${p.done}/${p.count}회`:"",fill=p.count?p.done/p.count:0;
   if(p.count&&p.done===p.count)return {group:"done",rank:0,sub:"",end:"done",text:"매수 완료"};
   const lines=plan.lines,entry=lines?lineEntry(it):null,trade=lineOptions(it),cur=planCurrency(plan,it);
   const q=lines?purchaseLineCurrentQuote(it,entry,cur):currentQuote(it),now=q&&q.currency===cur?q.close:null,up=purchaseDirection(plan)==="up";
   const selection=lines?purchaseLineSelection(plan,entry,trade):{rows:[],skipped:[]},rows=purchaseRowsFor(it,s,selection,trade,cur);
   const {next,dueRows}=purchaseRoundState(rows,now,up,lines),partial=rows.filter(r=>r.recorded&&!r.done).length;
   const sub=(...parts)=>[...parts,count,partial?`부분 체결 ${partial}회`:""].filter(Boolean).join(" · ");
-  if(dueRows.length)return {group:"due",rank:0,sub:sub(purchaseDueNames(dueRows)),end:"due",text:`${dueRows.length}회 도달`};
-  if(next)return {group:"run",rank:Math.abs((next.price/now-1)*100),sub:sub(`다음 ${movingLineText(next.label)}`),end:"gap",text:purchaseGapText(next.price,now),way:next.price>=now?"오르면 매수":"내리면 매수"};
-  return {group:"run",rank:Infinity,sub:sub(),end:"note",text:lines&&!(lines.budget>0)?"예산 대기":now===null||!p.count?"시세 대기":"대기"};
+  if(dueRows.length)return {group:"due",rank:0,fill,sub:sub(purchaseDueNames(dueRows)),end:"due",text:`${dueRows.length}회 도달`};
+  if(next)return {group:"run",rank:Math.abs((next.price/now-1)*100),fill,sub:sub(`다음 ${movingLineText(next.label)}`),end:"gap",text:purchaseGapText(next.price,now),way:next.price>=now?"오르면 매수":"내리면 매수"};
+  return {group:"run",rank:Infinity,fill,sub:sub(),end:"note",text:lines&&!(lines.budget>0)?"예산 대기":now===null||!p.count?"시세 대기":"대기"};
 }
 const PLAN_GROUPS=[["all","전체"],["due","살 차례"],["run","진행"],["wait","대기"],["done","완료"]];
 const PLAN_CHECK='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12.5 9.5 18 20 6.5"/></svg>';
@@ -1776,17 +1776,17 @@ const PLAN_CHECK='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12.5 9
 function purchasePlanSheet(rows){
   const size=group=>group==="all"?rows.length:rows.filter(r=>r.glance.group===group).length;
   if(!size(purchasePlanGroup))purchasePlanGroup="all"; // 거르던 묶음이 시세로 비면 전체로 돌아간다
-  const end=({end:kind,text,way})=>kind==="due"?`<b class="ps-pill">${text}</b>`:kind==="done"?`<span class="ps-done">${PLAN_CHECK}${text}</span>`:kind==="gap"?`<b class="ps-gap">${text}</b><small>${way}</small>`:`<span class="ps-note">${text}</span>`;
+  const end=({end:kind,text,way})=>kind==="due"?`<b class="ps-pill"><i></i>${text}</b>`:kind==="done"?`<span class="ps-done">${PLAN_CHECK}${text}</span>`:kind==="gap"?`<b class="ps-gap">${text}</b><small>${way}</small>`:`<span class="ps-note">${text}</span>`;
   const row=({it,name,code,words,title,active,glance})=>{
     const sub=[code,glance.sub].filter(Boolean).join(" · ");
-    return `<div class="plan-cell" data-plan-search="${escA(words)}" data-plan-group="${glance.group}"><button class="ps-row${active?" active":""}${glance.group==="done"?" is-done":""}" type="button" data-purchase-select="${escA(it.id)}" aria-pressed="${active}" aria-controls="purchaseMain" title="${escA(title)}"><span class="ps-main"><span class="ps-name"><strong>${escA(name)}</strong>${active?'<em>보는 중</em>':""}</span>${sub?`<span class="ps-sub">${escA(sub)}</span>`:""}</span><span class="ps-end">${end(glance)}</span></button></div>`;
+    return `<div class="plan-cell" data-plan-search="${escA(words)}" data-plan-group="${glance.group}"${glance.fill?` style="--ps-fill:${(glance.fill*100).toFixed(1)}%"`:""}><button class="ps-row${active?" active":""}${glance.group==="done"?" is-done":""}" type="button" data-purchase-select="${escA(it.id)}" aria-pressed="${active}" aria-controls="purchaseMain" title="${escA(title)}"><span class="ps-main"><span class="ps-name"><strong>${escA(name)}</strong>${active?'<em>보는 중</em>':""}</span>${sub?`<span class="ps-sub">${escA(sub).replace(/선 ([\d·]+)차/g,"선 <i>$1<s>차</s></i>")}</span>`:""}</span><span class="ps-end">${end(glance)}</span></button></div>`;
   };
   const chips=PLAN_GROUPS.filter(([key])=>size(key)).map(([key,label])=>`<button type="button" data-plan-filter="${key}" aria-pressed="${key===purchasePlanGroup}">${label} <b>${size(key)}</b></button>`).join("");
   return `<section class="plan-sheet${purchaseSheetEnter?" enter":""}" id="purchasePlans" role="dialog" aria-modal="true" aria-labelledby="purchaseSheetTitle" tabindex="-1">
-    <div class="ps-head" id="purchaseSheetHead"><button class="ps-grab" type="button" id="purchaseSheetClose" aria-label="계획 목록 닫기"><i></i></button><h2 id="purchaseSheetTitle"><span id="purchaseSheetName">분할매수</span> <b id="purchaseSheetCount">${rows.length}</b></h2></div>
+    <div class="ps-head" id="purchaseSheetHead"><button class="ps-grab" type="button" id="purchaseSheetClose" aria-label="계획 목록 닫기"><i></i></button><div class="ps-title"><h2 id="purchaseSheetTitle"><span id="purchaseSheetName">분할매수</span> <b id="purchaseSheetCount">${rows.length}</b></h2><button class="ps-add" type="button" id="addPurchase" aria-label="새 분할매수 계획 추가">＋ 추가</button></div></div>
     <div class="ps-chips" role="group" aria-label="계획 거르기">${chips}</div>
     <div class="ps-body" id="purchaseSheetBody"><div id="purchaseList" class="ps-list">${rows.map(row).join("")}</div>${rows.length>1?'<p class="plan-none" id="purchasePlanNone" hidden>검색한 계획이 없습니다.</p>':""}<p class="hint purchase-save-status" id="purchaseSaveStatus" role="status"></p></div>
-    <div class="ps-foot">${rows.length>1?`<label class="ps-search"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 3.5a7 7 0 1 0 0 14a7 7 0 1 0 0-14M15.8 15.8 21 21"/></svg><input type="search" id="purchasePlanSearch" value="${escA(purchasePlanQuery)}" placeholder="종목·계좌·코드 검색" aria-label="저장된 계획 검색" autocomplete="off" enterkeyhint="search"></label><button class="ps-round ps-clear" type="button" id="purchasePlanClear" aria-label="검색어 지우기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5 19 19M19 5 5 19"/></svg></button>`:""}<button class="ps-round ps-add" type="button" id="addPurchase" aria-label="새 분할매수 계획 추가"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg></button></div></section>`;
+    <div class="ps-foot">${rows.length>1?`<label class="ps-search"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 3.5a7 7 0 1 0 0 14a7 7 0 1 0 0-14M15.8 15.8 21 21"/></svg><input type="search" id="purchasePlanSearch" value="${escA(purchasePlanQuery)}" placeholder="종목·계좌·코드 검색" aria-label="저장된 계획 검색" autocomplete="off" enterkeyhint="search"><button class="ps-clear" type="button" id="purchasePlanClear" aria-label="검색어 지우기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5 19 19M19 5 5 19"/></svg></button></label>`:""}</div></section>`;
 }
 // 검색어와 맞은 이름 글자를 <mark>로 감싼다. 이름은 글자로만 넣는다(HTML로 읽지 않음).
 function markPlanName(cell,words){

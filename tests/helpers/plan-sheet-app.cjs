@@ -20,7 +20,7 @@ function planSheetStorage({plans=null}={}){
   add('none','시세 없는 ETF','100011',null,{stages:[{id:'n',price:100,shares:1}]});
   add('nobudget','예산 없는 ETF','100012',1000,{lines:{names}},{ma:ma(1100,1200,1300)});
   add('far','많이 먼 중국 ETF','100013',10000,ladder(names),{ma:ma(10540,11200,12000)});
-  add('stage','직접 입력 ETF','100014',100,{stages:[{id:'s1',price:97,shares:1},{id:'s2',price:90,shares:1}]});
+  add('stage','직접 입력 ETF','100014',100,{stages:[{id:'s0',price:99,shares:1,done:true,actual:.01},{id:'s1',price:97,shares:1},{id:'s2',price:90,shares:1}]});
   const doc={version:1,allocation:{total:100000,groups:[{id:'grp',name:'합성 계좌',target:100,items:plans?items.filter(it=>plans.includes(it.id)):items}]}};
   const prices={fx:{close:1400,asOf:day},stocks,futures:{}};
   return {'etf-planner-assets-v1':JSON.stringify(doc),'etf-planner-assets-prices':JSON.stringify({...prices,format:2}),'etf-planner-prices':JSON.stringify(prices)};
