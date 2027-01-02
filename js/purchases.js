@@ -10,11 +10,13 @@ const PEN=PENCIL;
 const numIn=moneyInputNumber;
 const setNum=(obj,key,v)=>{const n=numIn(v);if(n===null)delete obj[key];else obj[key]=n;};
 const setText=(obj,key,v)=>{const t=String(v??"").trim();if(t)obj[key]=t;else delete obj[key];};
-let doc=assetStore.doc,prices=assetStore.prices,redrawLater=false,initialized=false,selectedPurchaseId=null,purchasePointerDown=false,purchaseEditRejected=false,purchaseAccountDeletingId=null,purchasePlansOpen=false,purchasePlanQuery="",purchasePlotW=325,purchasePlotFixing=false; // purchasePlotW: 곡선 그래프의 실제 폭(px, 렌더 뒤 잰 값) // purchasePlansOpen: 모바일 제목 ▾로 연 저장된 계획 목록(화면 상태)
+let doc=assetStore.doc,prices=assetStore.prices,redrawLater=false,initialized=false,selectedPurchaseId=null,purchasePointerDown=false,purchaseEditRejected=false,purchaseAccountDeletingId=null,purchasePlansOpen=false,purchasePlanQuery="",purchasePlanGroup="all",purchaseSheetEnter=false,purchaseSheetTop=0,purchaseSheetWatcher=null,purchasePlotW=325,purchasePlotFixing=false; // purchasePlotW: 곡선 그래프의 실제 폭(px, 렌더 뒤 잰 값) // purchasePlansOpen: 모바일 제목 ▾로 연 계획 목록 창(화면 상태, purchasePlanGroup: 거르기 · purchaseSheetEnter: 방금 열어 올라오는 움직임 · purchaseSheetTop: 보던 위치 · purchaseSheetWatcher: 뒤로 가기·Esc)
 // 완료 회차는 기본 접기하되 새 체결의 가격 확인이 남은 줄만 보인다. execPending은 회차 기록이며 펼침 상태는 저장하지 않는다.
 let purchaseHandoff=null; // 회차표에서 저장을 기다리는 포커스 이동(화면 상태)
 const purchaseRowInputs=new WeakMap(); // 그릴 때의 회차 근거. 다른 탭의 기록이 오면 새 입력과 대조한다.
 let purchaseSavingTab=null,purchaseWritingRow=null,purchasePendingSave=null,purchaseActionRequest=null,purchaseActions=new Map();
+const purchaseListRows=new WeakMap(); // 목록 행과 그린 당시의 계획 근거(화면 상태)
+let purchaseListSession={}; // 외부 이동이나 다시 연 창에서 이전 목록의 늦은 누름을 받지 않는다
 function trackPurchaseSave(result){
   if(!result?.then)return result;
   purchasePendingSave=result;
@@ -470,7 +472,7 @@ function focusedPurchaseEdit(){
 // 버튼의 동작은 보기 변경으로 알리고, 체결을 저장하는 버튼만 saves를 켠다(viewAction).
 function bindPurchaseAccountAction(button,action,{checkbox=false,...options}={}){
   const press=checkbox?button.closest?.("label")||button:button;
-  press.onpointerdown=e=>{if(!button.disabled&&e.button===0){purchasePointerDown=true;if(focusedPurchaseEdit())e.preventDefault();}};
+  press.onpointerdown=e=>{if(!button.disabled&&e.button===0){purchasePointerDown=options.list?"list":true;if(focusedPurchaseEdit())e.preventDefault();}};
   // 이름을 누르면 브라우저가 체크보다 먼저 초점을 옮겨 고치던 칸을 확정하므로, 거부된 값인지 체크가 알 수 없다. 칸을 고치던 중에는 체크를 직접 누른 것과 같은 순서로 바꾼다.
   if(press!==button)press.onclick=e=>{if(e.target===button||button.disabled||!focusedPurchaseEdit())return;e.preventDefault();button.click();};
   button[checkbox?"onchange":"onclick"]=purchaseAccountAction(button,action,options);
@@ -490,34 +492,50 @@ function ignoreRepeatTap(button,kind){
 // 창이 열리고, 창을 닫을 때 초점이 그 칸으로 돌아가 저장한 결과가 화면에 그려지지 않는다(redrawIdle).
 // 고치던 바로 그 줄의 버튼은 수량을 저장하면 사라지거나(도달 상자의 [체결]) 표시가 달라진다(체크의 부분 체결). 그때는 새 렌더에서 같은 동작(does)을 하는 버튼으로 이어서 체결한다.
 // 체크 해제는 잇지 않는다. 완료 회차의 수량을 줄인 직후 해제했으면 고친 수량(부분 체결)을 지킨다.
-function purchaseAccountAction(button,action,{read=()=>undefined,row,saves=false,gesture,does}={}){
-  const owner=purchaseSelection?.record,boundDoc=doc;
-  const key=JSON.stringify([button.id||button.getAttribute?.("id"),button.getAttribute?.("class"),button.dataset,row,gesture]);
-  const entry={button,action,does};
+// 목록 조작의 대상은 보고 있던 상세 계획이 아니라 누른 행(선택·이름) 또는 목록 자체(닫기·추가·검색·거르기)다.
+// 다시 그린 행은 같은 ID·종목이고 양쪽에서 ID가 유일할 때만 잇는다. 현재 화면에서 직접 고른 옛 무ID/중복 행은 기존 객체로 그대로 고른다.
+function purchaseListTarget(record){
+  return record?{record,id:record.id,ticker:purchaseCardTicker(record),unique:uniqueItem(record.id)?.it===record}:null;
+}
+function samePurchaseListTarget(target,record){
+  if(!target||!record?.buyPlan||record.id!==target.id||purchaseCardTicker(record)!==target.ticker)return false;
+  return target.id?target.unique&&uniqueItem(target.id)?.it===record:target.record===record;
+}
+function purchaseAccountAction(button,action,{read=()=>undefined,row,saves=false,gesture,does,list=false,target=null}={}){
+  const owner=purchaseSelection?.record,boundDoc=doc,listTarget=list?purchaseListTarget(target):null,listSession=list?purchaseListSession:null;
+  const key=JSON.stringify([button.id||button.getAttribute?.("id"),list?"목록":button.getAttribute?.("class"),button.dataset,row,gesture]);
+  const entry={button,action,does,target};
   if(purchaseActions.has(key))purchaseActions.set(key,null);else purchaseActions.set(key,entry);
   return ()=>{
     if(button.disabled)return;
     purchasePointerDown=false;purchaseEditRejected=false;
-    const request={};purchaseActionRequest=request;
+    const request={list};purchaseActionRequest=request;
     const value=read();
     // 실행하지 않았는데 다시 그리지 않으면(거부된 칸에 초점이 돌아온 경우) 브라우저가 바꾼 체크를 되돌린다.
     const restore=()=>{if(button.type==="checkbox"&&button.isConnected){button.checked=!value;button.indeterminate=button.dataset.purchasePartial!==undefined;}};
-    const allowed=()=>purchaseActionRequest===request&&!purchaseEditRejected&&state.tab==="buys"&&
+    const allowed=()=>purchaseActionRequest===request&&!purchaseEditRejected&&state.tab==="buys"&&(!listSession||listSession===purchaseListSession)&&
       !el("linkDialog")?.open&&!el("purchaseDialog")?.open&&!document.querySelector("dialog[open]");
     const finish=(ok,waited)=>{
       try{
         if(ok===false||!allowed()||waited&&focusedPurchaseEdit()){restore();return false;}
         if(waited||boundDoc!==assetStore.doc){
           doc=assetStore.doc;
-          const live=pickPurchase()?.it;
-          if(live!==owner&&(!owner?.id||!live||owner.id!==live.id||purchaseCardTicker(owner)!==purchaseCardTicker(live)||uniqueItem(owner.id)?.it!==live))return false;
+          if(!list){
+            const live=pickPurchase()?.it;
+            if(live!==owner&&(!owner?.id||!live||owner.id!==live.id||purchaseCardTicker(owner)!==purchaseCardTicker(live)||uniqueItem(owner.id)?.it!==live))return false;
+          }
           render();
           const next=purchaseActions.has(key)||!does||!value?purchaseActions.get(key):[...purchaseActions.values()].find(other=>other?.does===does);
-          if(!next||next.button.disabled)return false;
+          if(!next||next.button.disabled||list&&purchaseActionRequest!==request||listTarget&&!samePurchaseListTarget(listTarget,next.target))return false;
           return trackPurchaseSave(viewAction(()=>next.action(value),saves));
         }
         // 저장할 것이 없는 편집(20 → 20.0)은 기다리지 않고 바로 다시 그린다. 같은 버튼이 새로 그려졌으면 그 버튼의 동작을 쓴다.
-        return trackPurchaseSave(viewAction(()=>(purchaseActions.get(key)||entry).action(value),saves));
+        const next=purchaseActions.get(key)||entry;
+        if(list){
+          if(next!==entry){if(listTarget&&!samePurchaseListTarget(listTarget,next.target))return false;}
+          else if(button.isConnected===false||listTarget&&(!findItemByRef(target)||!target.buyPlan||target.id!==listTarget.id||purchaseCardTicker(target)!==listTarget.ticker||listTarget.unique&&uniqueItem(target.id)?.it!==target))return false;
+        }
+        return trackPurchaseSave(viewAction(()=>next.action(value),saves));
       }finally{
         if(purchaseActionRequest===request)purchaseActionRequest=null;
         if(redrawLater)redrawIdle();
@@ -810,7 +828,7 @@ function purchaseWeightStatus(holding){
 }
 // 메모 한 줄(계좌 · 설정 펼침 안): 첫 줄만 '메모: …'로 보이고 [편집 ›]을 누르면 그 자리에서 입력칸이 열린다(열림은 화면 상태).
 // 입력칸·글자 수·저장 버튼은 기존 id(purchaseMemo·purchaseMemoCount·savePurchaseNote)를 그대로 써서 기존 저장(setText note)을 탄다.
-// 모바일(700px 이하)에서는 저장된 계획 목록을 따로 두지 않고 종목 이름 안으로 넣는다: 이름(▾)을 누르면 이름 바로 아래에 목록을 펼친다.
+// 모바일(700px 이하)에서는 저장된 계획 목록을 따로 두지 않고 종목 이름 안으로 넣는다: 이름(▾)을 누르면 아래에서 계획 목록 창(purchasePlanSheet)이 올라온다.
 // PC에서는 옆 목록이 늘 보이므로 이름은 그 목록의 선택된 계획으로 초점을 옮긴다.
 const purchaseTitleButton=(head)=>`<button class="bp-title-btn" type="button" id="purchasePlansToggle" data-purchase-plans aria-expanded="${purchasePlansOpen}" aria-controls="purchasePlans"><span class="bp-title-text">${escA(head.main)}${head.tag?` <span class="title-tag">${escA(head.tag)}</span>`:""}</span><span class="bp-dd" aria-hidden="true">▾</span></button>`;
 const clearPurchaseMemoEdit=id=>{editingPurchaseMemos.delete(id);purchaseMemoDrafts.delete(id);}; // 인라인 메모 편집 상태·초안 정리(계획 삭제·계획 창 저장)
@@ -1732,6 +1750,144 @@ function purchaseRowsFor(it,s,selection,trade,cur){
         const saved=recorded?recordedTarget(it,x,key):{targetId:target?.it.id,found:target,tradeItem:trade.target};
         const row={key,attr:`data-stage="${i}"`,label:`${i+1}차`,price:finite(x.price),shares,plannedShares,amount:purchaseStageRemaining(x),done:!!x.done,execPending:!!x.done&&x.execPending===true,recorded,actual:recorded?finite(x.actual)??Math.max(0,finite(x.amount)||0):0,stage:x,unknownTarget,fill:inferred,tradeTicker:x.tradeTicker||inferred?.tradeTicker,...saved};return row;});
 }
+// 현재가에서 기준가까지 남은 %(부호 포함). 요약 카드의 다음 회차, 회차표 상태 칸, 모바일 계획 목록이 같은 값을 쓴다.
+const purchaseGapText=(price,now)=>{const gap=(price/now-1)*100;return `${bpSign(gap)}${(Math.abs(gap)<1?nf2:nf1).format(Math.abs(gap))}%`;};
+// 현재가 기준 회차 상태(도달 판정과 다음 회차). 상세 화면과 모바일 계획 목록이 같은 판단을 쓴다.
+// 다음 회차: 미완료·미도달이며 수량·가격이 있는 회차 중 이동평균선 돌파는 가격 순서의 첫 회차, 직접 입력은 현재가에 가장 가까운 가격.
+function purchaseRoundState(rows,now,up,lines){
+  const due=r=>now!==null&&!r.done&&r.plannedShares>0&&r.price>0&&(up?now>=r.price:now<=r.price);
+  const upcoming=now!==null?rows.filter(r=>!r.done&&r.plannedShares>0&&r.price>0&&!due(r)):[];
+  const next=lines?upcoming[0]:upcoming.sort((a,b)=>Math.abs(a.price-now)-Math.abs(b.price-now))[0];
+  return {due,upcoming,next,dueRows:rows.filter(r=>!r.recorded&&due(r))};
+}
+// 도달 회차 이름: 같은 선(직접 입력은 전체)의 3회까지는 '125일선 1·2차'로 묶고, 그 밖에는 첫 회차와 나머지 수로 줄인다.
+function purchaseDueNames(rows){
+  const names=rows.map(r=>movingLineText(r.label)),parts=names.map(name=>/^(.*?)(\d+)차$/.exec(name));
+  if(names.length>1&&names.length<=3&&parts.every(m=>m&&m[1]===parts[0][1]))return `${parts[0][1]}${parts.map(m=>m[2]).join("·")}차`;
+  return `${names[0]}${names.length>1?` 외 ${names.length-1}회`:""}`;
+}
+// 모바일 계획 목록 한 줄에 쓸 상태. group: due 살 차례·run 진행·wait 매수대기·done 완료, rank: 기준가까지 가까운 순서, end: 오른쪽 내용의 종류.
+function purchasePlanGlance(it,s,p,showGoal){
+  const plan=it.buyPlan;
+  if(plan.wait){
+    const info=purchaseWaitInfo(plan,waitEntry(it)),line=movingLineText(info.line),waiting=line?`${line}까지 기다림`:"기준선 미입력";
+    if(info.reached)return {group:"due",rank:0,sub:`${line} 도달`,end:"due",text:"도달"};
+    if(info.gapPct===null)return {group:"wait",rank:Infinity,sub:waiting,end:"note",text:"시세 대기"};
+    return {group:"wait",rank:Math.abs((info.price/info.current-1)*100),sub:waiting,end:"gap",text:purchaseGapText(info.price,info.current),way:"내리면 매수"};
+  }
+  if(showGoal)return {group:"done",rank:0,sub:"",end:"done",text:"목표 도달"};
+  const count=p.count?`${p.done}/${p.count}회`:"",fill=p.count?p.done/p.count:0;
+  if(p.count&&p.done===p.count)return {group:"done",rank:0,sub:"",end:"done",text:"매수 완료"};
+  const lines=plan.lines,entry=lines?lineEntry(it):null,trade=lineOptions(it),cur=planCurrency(plan,it);
+  const q=lines?purchaseLineCurrentQuote(it,entry,cur):currentQuote(it),now=q&&q.currency===cur?q.close:null,up=purchaseDirection(plan)==="up";
+  const selection=lines?purchaseLineSelection(plan,entry,trade):{rows:[],skipped:[]},rows=purchaseRowsFor(it,s,selection,trade,cur);
+  const {next,dueRows}=purchaseRoundState(rows,now,up,lines),partial=rows.filter(r=>r.recorded&&!r.done).length;
+  const sub=(...parts)=>[...parts,count,partial?`부분 체결 ${partial}회`:""].filter(Boolean).join(" · ");
+  if(dueRows.length)return {group:"due",rank:0,fill,sub:sub(purchaseDueNames(dueRows)),end:"due",text:`${dueRows.length}회 도달`};
+  if(next)return {group:"run",rank:Math.abs((next.price/now-1)*100),fill,sub:sub(`다음 ${movingLineText(next.label)}`),end:"gap",text:purchaseGapText(next.price,now),way:next.price>=now?"오르면 매수":"내리면 매수"};
+  return {group:"run",rank:Infinity,fill,sub:sub(),end:"note",text:lines&&!(lines.budget>0)?"예산 대기":now===null||!p.count?"시세 대기":"대기"};
+}
+const PLAN_GROUPS=[["all","전체"],["due","살 차례"],["run","진행"],["wait","대기"],["done","완료"]];
+const PLAN_CHECK='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12.5 9.5 18 20 6.5"/></svg>';
+// 모바일 계획 목록 창. 순서는 살 차례 → 기준가에 가까운 순 → 완료이고, 묶음 안에서는 자산 배분 순서를 유지한다. 저장된 순서는 바꾸지 않는다.
+// PC 옆 목록과 같은 id(purchasePlans·addPurchase·purchasePlanSearch·purchaseList·purchasePlanNone·purchaseSaveStatus)를 써서 누르기·검색·저장 상태를 같은 코드로 잇는다.
+function purchasePlanSheet(rows){
+  const size=group=>group==="all"?rows.length:rows.filter(r=>r.glance.group===group).length;
+  if(!size(purchasePlanGroup))purchasePlanGroup="all"; // 거르던 묶음이 시세로 비면 전체로 돌아간다
+  const end=({end:kind,text,way})=>kind==="due"?`<b class="ps-pill"><i></i>${text}</b>`:kind==="done"?`<span class="ps-done">${PLAN_CHECK}${text}</span>`:kind==="gap"?`<b class="ps-gap">${text}</b><small>${way}</small>`:`<span class="ps-note">${text}</span>`;
+  // 묶음(살 차례·완료 등)은 칸(.plan-cell)에만 적는다. 버튼의 클래스로 적으면 누르는 사이 기록이 바뀌었을 때 같은 버튼으로 이어지지 않는다(purchaseAccountAction의 key).
+  const row=({it,name,code,words,title,active,glance})=>{
+    const sub=[code,glance.sub].filter(Boolean).join(" · ");
+    return `<div class="plan-cell" data-plan-search="${escA(words)}" data-plan-group="${glance.group}"${glance.fill?` style="--ps-fill:${(glance.fill*100).toFixed(1)}%"`:""}><button class="ps-row${active?" active":""}" type="button" data-purchase-select="${escA(it.id)}" aria-pressed="${active}" aria-controls="purchaseMain" title="${escA(title)}"><span class="ps-main"><span class="ps-name"><strong>${escA(name)}</strong>${active?'<em>보는 중</em>':""}</span>${sub?`<span class="ps-sub">${escA(sub).replace(/선 ([\d·]+)차/g,"선 <i>$1<s>차</s></i>")}</span>`:""}</span><span class="ps-end">${end(glance)}</span></button></div>`;
+  };
+  const chips=PLAN_GROUPS.filter(([key])=>size(key)).map(([key,label])=>`<button type="button" data-plan-filter="${key}" aria-pressed="${key===purchasePlanGroup}">${label} <b>${size(key)}</b></button>`).join("");
+  return `<section class="plan-sheet${purchaseSheetEnter?" enter":""}" id="purchasePlans" role="dialog" aria-modal="true" aria-labelledby="purchaseSheetTitle" tabindex="-1">
+    <div class="ps-head" id="purchaseSheetHead"><button class="ps-grab" type="button" id="purchaseSheetClose" aria-label="계획 목록 닫기"><i></i></button><div class="ps-title"><h2 id="purchaseSheetTitle"><span id="purchaseSheetName">분할매수</span> <b id="purchaseSheetCount">${rows.length}</b></h2><button class="ps-add" type="button" id="addPurchase" aria-label="새 분할매수 계획 추가">＋ 추가</button></div></div>
+    <div class="ps-chips" role="group" aria-label="계획 거르기">${chips}</div>
+    <div class="ps-body" id="purchaseSheetBody"><div id="purchaseList" class="ps-list">${rows.map(row).join("")}</div>${rows.length>1?'<p class="plan-none" id="purchasePlanNone" hidden>검색한 계획이 없습니다.</p>':""}<p class="hint purchase-save-status" id="purchaseSaveStatus" role="status"></p></div>
+    <div class="ps-foot">${rows.length>1?`<label class="ps-search"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 3.5a7 7 0 1 0 0 14a7 7 0 1 0 0-14M15.8 15.8 21 21"/></svg><input type="search" id="purchasePlanSearch" value="${escA(purchasePlanQuery)}" placeholder="종목·계좌·코드 검색" aria-label="저장된 계획 검색" autocomplete="off" enterkeyhint="search"><button class="ps-clear" type="button" id="purchasePlanClear" aria-label="검색어 지우기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5 19 19M19 5 5 19"/></svg></button></label>`:""}</div></section>`;
+}
+// 검색어와 맞은 이름 글자를 <mark>로 감싼다. 이름은 글자로만 넣는다(HTML로 읽지 않음).
+function markPlanName(cell,words){
+  const box=cell.querySelector?.(".ps-name strong");if(!box?.replaceChildren)return;
+  const name=box.textContent,low=name.toLowerCase(),hit=Array(name.length).fill(false);
+  if(low.length===name.length)for(const w of words)for(let at=low.indexOf(w);at>=0;at=low.indexOf(w,at+1))hit.fill(true,at,at+w.length);
+  const parts=[];for(let i=0;i<name.length;){let end=i+1;while(end<name.length&&hit[end]===hit[i])end++;
+    const text=name.slice(i,end);if(hit[i]){const mark=document.createElement("mark");mark.textContent=text;parts.push(mark);}else parts.push(text);i=end;}
+  box.replaceChildren(...parts);
+}
+// 창을 닫을 때 쓰는 화면 상태만 되돌린다(다시 그리기는 부른 쪽). 거르기·검색어·보던 위치는 다음에 열 때 처음부터 시작한다.
+function endPurchasePlans(){
+  purchasePlansOpen=false;purchaseListSession={};purchasePlanQuery="";purchasePlanGroup="all";purchaseSheetTop=0;
+  const watcher=purchaseSheetWatcher;purchaseSheetWatcher=null;watcher?.destroy();
+}
+// 창이 열린 동안 초점은 창 안에만 둔다(aria-modal). Tab은 창의 처음과 끝을 잇고, 창 밖으로 간 초점은 창으로 되돌린다. 창 위에 뜬 대화상자(이름 변경 등)는 막지 않는다.
+function keepPurchaseSheetFocus(e){
+  if(!purchasePlansOpen||e.type==="keydown"&&e.key!=="Tab"||document.querySelector("dialog[open]"))return;
+  const sheet=el("purchasePlans");if(!sheet?.contains)return;
+  if(e.type==="focusin"){if(!sheet.contains(e.target))sheet.focus({preventScroll:true});return;}
+  const stops=[...sheet.querySelectorAll("button,input")].filter(n=>n.getClientRects().length),at=stops.indexOf(document.activeElement);
+  const next=e.shiftKey?at<=0&&stops.at(-1):(at<0||at===stops.length-1)&&stops[0];
+  if(next){e.preventDefault();next.focus();}
+}
+// 열린 창을 다시 그리거나 PC 옆 목록으로 바꾸면 초점도 잇는다. 숨겨진 버튼·삭제되거나 모호해진 행에는 초점을 두지 않는다.
+function purchaseSheetSpot(){
+  const sheet=el("purchasePlans"),active=document.activeElement;if(!active||!sheet?.contains?.(active))return null;
+  return {id:active.id,filter:active.dataset?.planFilter,target:purchaseListRows.get(active),scrollTop:el("purchaseSheetBody")?.scrollTop,from:active.selectionStart,to:active.selectionEnd};
+}
+function restorePurchaseSheetSpot(spot,fallback,desktop=false){
+  const sheet=el("purchasePlans"),visible=n=>!!n&&(!n.getClientRects||n.getClientRects().length>0);
+  // 모바일 목록은 보던 스크롤 위치를 우선한다. 정렬로 행이 목록의 가시 범위 밖에 갔으면 창에 초점을 둔다.
+  const rowVisible=n=>{
+    if(!visible(n))return false;
+    if(desktop)return true;
+    const body=el("purchaseSheetBody")?.getBoundingClientRect?.(),r=n.getBoundingClientRect?.();
+    return !body||!r||r.bottom>body.top&&r.top<body.bottom;
+  };
+  let next=null;
+  if(spot?.target){
+    const rows=[...sheet.querySelectorAll("[data-purchase-select]")].filter(n=>rowVisible(n)&&samePurchaseListTarget(spot.target,purchaseListRows.get(n)?.record));
+    if(rows.length===1)next=rows[0];
+  }else if(spot?.id&&(!desktop||spot.id==="purchasePlanSearch"||spot.id==="addPurchase")){
+    const control=el(spot.id);if(sheet?.contains?.(control)&&visible(control))next=control;
+  }else if(!desktop&&spot?.filter)next=[...sheet.querySelectorAll("[data-plan-filter]")].find(n=>visible(n)&&n.dataset.planFilter===spot.filter);
+  if(desktop&&spot?.target&&next){
+    // 옆 목록의 스크롤만 옮겨 초점 행을 보이게 한다(keepPlanListView와 같은 경계). 페이지 스크롤은 건드리지 않는다.
+    const list=el("purchaseList");
+    if(list.scrollHeight>list.clientHeight){
+      const box=list.getBoundingClientRect(),r=next.getBoundingClientRect(),pad=parseFloat(getComputedStyle(list).paddingTop)||0;
+      if(r.top<box.top+pad)list.scrollTop-=box.top+pad-r.top;
+      else if(r.bottom>box.bottom-pad)list.scrollTop+=r.bottom-box.bottom+pad;
+    }
+    const r=next.getBoundingClientRect?.();if(r&&typeof innerHeight==="number"&&(r.bottom<=0||r.top>=innerHeight))next=null;
+  }
+  (next||fallback)?.focus?.({preventScroll:true});
+  if(next?.id==="purchasePlanSearch"&&spot.from!==null&&spot.from!==undefined)next.setSelectionRange?.(spot.from,spot.to);
+}
+// PC에서 좁힌 창을 넓히면 목록 창을 닫고 옆 목록으로 돌아간다(찾던 검색어와 초점은 그대로). 휴대폰을 가로로 돌려 넓어진 것은 닫지 않는다.
+function leavePurchaseSheetOnPC(){
+  if(!purchasePlansOpen||matchMedia("(max-width:700px)").matches||!matchMedia("(hover:hover) and (pointer:fine)").matches)return;
+  const query=purchasePlanQuery,spot=purchaseSheetSpot();
+  endPurchasePlans();purchasePlanQuery=query;purchasePointerDown=false;render();
+  if(document.querySelector("dialog[open]"))return;
+  restorePurchaseSheetSpot(spot,el("purchasePlansToggle")||el("addPurchase"),true);
+}
+// 화면 키보드가 올라오면 아래 검색칸이 가려지지 않게 창 아래를 키보드 위로 올린다. 두 손가락으로 확대한 동안은 키보드로 보지 않는다.
+function fitPurchaseSheet(){
+  const sheet=el("purchasePlans"),view=typeof visualViewport==="undefined"?null:visualViewport;
+  if(!purchasePlansOpen||!view||!sheet?.style?.setProperty)return;
+  const zoomed=view.scale>1.01,hidden=zoomed?0:Math.max(0,innerHeight-view.height-view.offsetTop);
+  sheet.style.setProperty("--ps-keyboard",`${hidden>80?Math.round(hidden):0}px`);
+  sheet.style.setProperty("--ps-shift",`${zoomed?0:Math.max(0,Math.round(view.offsetTop))}px`);
+}
+// 손잡이·제목을 아래로 끌면 창이 따라 내려오고, 90px 넘게 내리면 그 자리에서 닫는다.
+function bindPurchaseSheetDrag(close){
+  const head=el("purchaseSheetHead"),sheet=el("purchasePlans");if(!head||!sheet?.style)return;
+  let from=null,dy=0;const reset=()=>{from=null;dy=0;sheet.style.transform="";};
+  head.ontouchstart=e=>{if(e.touches.length===1)from=e.touches[0].clientY;else reset();};
+  head.ontouchmove=e=>{if(from===null)return;dy=Math.max(0,e.touches[0].clientY-from);if(dy&&e.cancelable)e.preventDefault();sheet.style.transform=dy?`translateY(${dy}px)`:"";};
+  head.ontouchcancel=reset;head.ontouchend=()=>{if(dy>90)close();else reset();};
+}
 function purchaseRowStamp(record,r){
   const plan=record.buyPlan,{stages,buys,...settings}=plan;
   return JSON.stringify([record.ticker,record.tradeTicker,settings,r.line?purchaseBuys(plan)[r.line.key]:r.stage,
@@ -1753,7 +1909,7 @@ function currentPurchaseEditRows(item,summary=allocationSummary(doc.allocation,p
   const plan=item.buyPlan,trade=lineOptions(item);
   return purchaseRowsFor(item,summary,plan.lines?purchaseLineSelection(plan,lineEntry(item),trade):null,trade,planCurrency(plan,item));
 }
-function renderPurchases(replay){
+function renderPurchases(replay,priorSheetSpot){
   if(!replay){
     if(typeof goldEstimate==="object")goldEstimate.check();
     // 터치·차트 조작 중에는 그리기를 미뤄 누른 버튼을 보존한다.
@@ -1798,16 +1954,14 @@ function renderPurchases(replay){
     const availableLevels=lines?purchaseLineLevels(lines,entry).filter(r=>!skippedKeys.has(r.key)):[];
     const rows=purchaseRowsFor(it,s,selection,trade,cur);
     for(const r of rows)rowData.set(r.key,r);
-    const orderNow=now;
+    const orderNow=now,{due,upcoming,next,dueRows}=purchaseRoundState(rows,now,up,lines);
     const orderReason=(r,action)=>lines?purchaseOrderReason(rows,r,orderNow,action,lines):"";
-    const due=r=>orderNow!==null&&!r.done&&r.plannedShares>0&&r.price>0&&(up?orderNow>=r.price:orderNow<=r.price), priced=rows.some(r=>r.price>0);
+    const priced=rows.some(r=>r.price>0);
     const budgetMissing=!!lines&&!(lines.budget>0),targetReached=!!lines&&p.remaining===0&&purchaseAllocationSummary(doc.allocation,prices,it,plan,s).buyable===0;
     const status=p.count&&p.done===p.count?"매수 완료":p.done||p.actual>0||rows.some(r=>r.recorded)?"진행 중":targetReached?"목표 도달":budgetMissing?"예산 확인 필요":!priced?"기준가 대기":"매수 전";
-    // 다음 회차: 미완료·미도달이며 수량·가격이 있는 회차 중 이동평균선 돌파는 가격 순서의 첫 회차, 직접 입력은 현재가에 가장 가까운 가격.
-    const upcoming=now!==null?rows.filter(r=>!r.done&&r.plannedShares>0&&r.price>0&&!due(r)):[];
-    const next=lines?upcoming[0]:upcoming.sort((a,b)=>Math.abs(a.price-now)-Math.abs(b.price-now))[0], open=rows.filter(r=>!r.done);
+    const open=rows.filter(r=>!r.done);
     const sharesKnown=rows.length>0&&rows.every(r=>r.plannedShares!==null&&(!r.recorded||r.shares!==null)),filledShares=rows.reduce((n,r)=>n+(r.shares||0),0),remainingShares=open.reduce((n,r)=>n+Math.max(0,(r.plannedShares||0)-(r.shares||0)),0);
-    const gapText=r=>{const gap=(r.price/now-1)*100;return `${bpSign(gap)}${(Math.abs(gap)<1?nf2:nf1).format(Math.abs(gap))}%`;}; // 현재가에서 그 회차 기준가까지. '다음 회차'와 회차표 상태 칸이 같은 값을 쓴다
+    const gapText=r=>purchaseGapText(r.price,now);
     const gap=next?(next.price/now-1)*100:0;
     const nextGap=now!==null&&next?{label:`다음 ${escA(movingLineText(next.label))}까지`,text:gapText(next),dir:gap>0?"up":gap<0?"down":""}:null;
     const names=lines?purchaseLineNames(lines):[],waitingLast=!!lines&&!plus(lines.end)&&!lineKnown(lines,entry).includes(names.at(-1));
@@ -1901,7 +2055,7 @@ function renderPurchases(replay){
     // 그 아래 카드 너비 한 줄에 체결/남은 수량. 카드의 가격(이름표·양 끝·다음 회차)은 회차표와 같은 rowPt(비트코인 달러는 센트 없이)로 보인다.
     // 이름표는 다음 회차 칸 앞에 둔다. 다음 회차가 없으면 현재가가 지난(도달 방향) 기준가 회차 수만큼 뒤에 둔다. 화면 표시만 하며 기록에 필드를 만들지 않는다.
     const orderBlocked=rows.filter(r=>orderReason(r,"clear")); // 더 높은 체결이 있어 아직 취소할 수 없는 회차
-    const dueRows=rows.filter(r=>!r.recorded&&due(r)),partialRows=rows.filter(r=>r.recorded&&!r.done),qtyOf=(v,item)=>qtyText(Number(Math.max(0,v).toFixed(8)),item);
+    const partialRows=rows.filter(r=>r.recorded&&!r.done),qtyOf=(v,item)=>qtyText(Number(Math.max(0,v).toFixed(8)),item);
     const shareLine=!rows.length?emptyText:sharesKnown&&!mixedTickers?`체결 <b>${qtyOf(filledShares,summaryItem)}</b> · 남은 <b>${qtyOf(remainingShares,summaryItem)}</b>`:`부분 체결 ${partialCount}회 · 미완료 ${open.length}회`;
     // 도달 회차는 칩·띠·범례로만 표시하고 안내 문장은 부분 체결에만 둔다.
     // 부분 체결 안내: 한 회차면 체결·남은 수량. 여러 회차면 비트코인 표는 회차표 수량 칸에 '남은'이 보이므로 회차표로 안내하고,
@@ -1981,6 +2135,10 @@ function renderPurchases(replay){
     const subClash=stockNames.clashes(displayRows.map(({name,sub,code})=>({name:`${name}\0${sub}`,code})));
     displayRows.forEach(r=>{if(r.card&&r.clashed&&r.code&&r.sub!==r.code&&subClash(`${r.name}\0${r.sub}`)){r.sub=r.code;changed=true;}});
   }
+  // 모바일 계획 목록 창은 열려 있을 때만 그린다(회차 계산은 이때만 한다). PC 옆 목록과 닫힌 상태는 그대로다.
+  if(purchasePlansOpen&&!selected)endPurchasePlans(); // 동기화로 계획이 모두 없어지면 창을 닫는다(뒤로 가기 감시가 남지 않게)
+  if(purchasePlansOpen&&plans.length<2)purchasePlanQuery=""; // 계획이 하나면 검색칸이 없으므로 남은 검색어로 숨기지 않는다
+  const plansMobile=()=>typeof matchMedia==="function"&&matchMedia("(max-width:700px)").matches,sheetRows=!!selected&&purchasePlansOpen?[]:null;
   const list=plans.map(({g,it},i)=>{
     const p=summaries[i],wait=it.buyPlan.wait?purchaseWaitInfo(it.buyPlan,waitEntry(it)):null;
     const comparison=!wait&&(p.count===0||p.done===p.count)
@@ -1991,32 +2149,54 @@ function renderPurchases(replay){
       :it.buyPlan.lines&&!(it.buyPlan.lines.budget>0)?"예산 대기":"시세 대기",reached=!!wait?.reached;
     const context=[g.name,it.section,it.ticker].filter(Boolean).join(" · "),mode=wait?"매수대기":it.buyPlan.lines?"이동평균선 돌파":"직접 입력",{card,code,name,sub,clashed}=displayRows[i],showCode=!!sub&&sub!==name&&clashed;
     const words=[name,sub,autoName(it),g.name,it.section,it.ticker,it.name,mode].filter(Boolean).join(" ").toLowerCase();
+    sheetRows?.push({it,name,code:showCode?sub:"",words,title:`${name}${card&&sub?` · ${sub}`:""} · ${context} · ${mode}`,active:it===selected?.it,glance:purchasePlanGlance(it,s,p,showGoal)});
     return `<div class="plan-cell" data-plan-search="${escA(words)}"><button class="plan-item${it===selected?.it?" active":""}${showCode?" show-code":""}" type="button" data-purchase-select="${escA(it.id)}" aria-pressed="${it===selected?.it}" aria-controls="purchaseMain" title="${escA(`${name}${card&&sub?` · ${sub}`:""} · ${context} · ${mode} · ${progress}${showCount?"회 완료":""}`)}"><span class="plan-row"><strong>${escA(name)}</strong><span class="plan-count${reached?" due":""}">${progress}${showCount?'<span class="plan-unit">회</span>':""}</span></span><span class="plan-title">${sub&&sub!==name?escA(sub):""}</span>${wait?"":`<span class="plan-bar"><i style="width:${Math.round(p.done/Math.max(p.count,1)*100)}%"></i></span>`}</button><button class="plan-rename" type="button" data-purchase-rename="${escA(it.id)}" aria-label="${escA(name)} 카드 이름 변경" title="카드 이름 변경">${PEN}</button></div>`;
   }).join("");
   const empty=plans.length?emptyCard("목록에서 분할매수 계획을 선택하세요","왼쪽 저장된 계획에서 확인할 종목을 고르세요.",""):items.length?emptyCard("아직 분할매수 계획이 없습니다","저장된 계획의 ＋ 추가를 눌러 종목과 매수 방식을 고르세요.",""):emptyCard("분할매수할 종목을 추가하세요","자산 배분에서 종목을 등록하면 목표 비중과 연결해 분할매수 계획을 만들 수 있습니다.",`<button class="btn primary" id="purchaseGoAlloc" type="button">자산 배분으로</button>`);
+  if(sheetRows){const order={due:0,run:1,wait:1,done:2};sheetRows.sort((a,b)=>order[a.glance.group]-order[b.glance.group]||(a.glance.rank===b.glance.rank?0:a.glance.rank-b.glance.rank));}
+  const shownItems=sheetRows?sheetRows.map(r=>r.it):plans.map(({it})=>it); // 화면에 그린 순서. 아래 목록 버튼은 이 순서로 잇는다
+  const sheetSpot=sheetRows?(priorSheetSpot??purchaseSheetSpot()):null;
   unmountPriceChart?.();unmountPriceChart=null;
-  view.innerHTML=`<div class="layout${selected?" has-plans":""}${selected&&purchasePlansOpen?" plans-open":""}"><aside class="side card" id="purchasePlans" aria-label="저장된 분할매수 계획"><div class="side-head"><h2>저장된 계획</h2><button class="btn primary mini" id="addPurchase" type="button" aria-label="새 분할매수 계획 추가">＋ 추가</button></div>${plans.length>1?`<label class="plan-search"><span aria-hidden="true">⌕</span><input type="search" id="purchasePlanSearch" value="${escA(purchasePlanQuery)}" placeholder="종목·계좌·코드 검색" aria-label="저장된 계획 검색" autocomplete="off" enterkeyhint="search"></label>`:""}<div id="purchaseList" class="plan-list">${list||"<div class='empty'>계획 없음</div>"}</div>${plans.length>1?'<p class="plan-none" id="purchasePlanNone" hidden>검색한 계획이 없습니다.</p>':""}<p class="hint purchase-save-status" id="purchaseSaveStatus" role="status"></p></aside>${selected&&purchasePlansOpen?'<button class="bp-plans-backdrop" type="button" id="purchasePlansBackdrop" tabindex="-1" aria-label="저장된 계획 목록 닫기"></button>':""}
+  view.innerHTML=`<div class="layout${selected?" has-plans":""}${selected&&purchasePlansOpen?" plans-open":""}">${sheetRows?purchasePlanSheet(sheetRows):`<aside class="side card" id="purchasePlans" aria-label="저장된 분할매수 계획"><div class="side-head"><h2>저장된 계획</h2><button class="btn primary mini" id="addPurchase" type="button" aria-label="새 분할매수 계획 추가">＋ 추가</button></div>${plans.length>1?`<label class="plan-search"><span aria-hidden="true">⌕</span><input type="search" id="purchasePlanSearch" value="${escA(purchasePlanQuery)}" placeholder="종목·계좌·코드 검색" aria-label="저장된 계획 검색" autocomplete="off" enterkeyhint="search"></label>`:""}<div id="purchaseList" class="plan-list">${list||"<div class='empty'>계획 없음</div>"}</div>${plans.length>1?'<p class="plan-none" id="purchasePlanNone" hidden>검색한 계획이 없습니다.</p>':""}<p class="hint purchase-save-status" id="purchaseSaveStatus" role="status"></p></aside>`}${selected&&purchasePlansOpen?'<button class="bp-plans-backdrop" type="button" id="purchasePlansBackdrop" tabindex="-1" aria-label="저장된 계획 목록 닫기"></button>':""}
     <section id="purchaseMain">${selected?card(selected):empty}</section></div>`;
   const drawn=selected?.it.id??null;if(drawnPurchase!==undefined&&drawnPurchase!==drawn&&typeof allocLink==="object")allocLink.leaveView?.();drawnPurchase=drawn;
   if(chartOptions){const host=view.querySelector("[data-purchase-price-chart]");if(host)unmountPriceChart=purchaseChartView.mount(host,chartOptions,bindPurchaseAccountAction,startPurchaseChartInteraction);}
   const plotNow=view.querySelector?.(".bp-plot")?.clientWidth; // 곡선 그래프 실제 폭이 그린 폭과 다르면(첫 렌더·화면 폭 변경) 그 폭으로 한 번 다시 그린다
-  if(plotNow>0&&Math.abs(plotNow-purchasePlotW)>1&&!purchasePlotFixing){purchasePlotW=plotNow;purchasePlotFixing=true;try{return renderPurchases();}finally{purchasePlotFixing=false;}}
+  if(plotNow>0&&Math.abs(plotNow-purchasePlotW)>1&&!purchasePlotFixing){purchasePlotW=plotNow;purchasePlotFixing=true;try{return renderPurchases(undefined,sheetSpot);}finally{purchasePlotFixing=false;}}
   watchPurchaseFlow();
   if(selected&&purchaseSelection?.confirmed&&typeof visitAlertCard==="function")visitAlertCard("buy",selected.it.ticker);
   updateStatus();if(typeof keepPlanListView==="function")keepPlanListView(el("purchaseList"),activeId); // 새로 만든 목록도 보던 위치 유지(core.js)
-  bindPurchaseAccountAction(el("addPurchase"),()=>{if(items.length)openPurchase(null);else location.href="assets.html#alloc";});
+  el("purchaseMain").inert=!!sheetRows; // 창이 열린 동안 뒤 화면은 누르거나 초점을 둘 수 없다
+  // 계획 목록 창: 다시 그려도 보던 위치를 유지하고, 새로 열 때만 올라오는 움직임을 준다.
+  // 손잡이를 누른 채 끌어 닫을 때도 바로 그린다. 누름 표시가 남으면 그리기가 미뤄지고, 검색칸에 초점이 있으면 창이 닫히지 않는다.
+  const closePlans=()=>{endPurchasePlans();purchasePointerDown=false;render();el("purchasePlansToggle")?.focus?.({preventScroll:true});};
+  if(sheetRows){
+    const body=el("purchaseSheetBody");purchaseSheetEnter=false;
+    if(body){body.scrollTop=sheetSpot?.target&&Number.isFinite(sheetSpot.scrollTop)?sheetSpot.scrollTop:purchaseSheetTop;purchaseSheetTop=body.scrollTop;body.onscroll=()=>{purchaseSheetTop=body.scrollTop;};}
+    all("[data-plan-filter]").forEach(b=>bindPurchaseAccountAction(b,()=>{purchasePlanGroup=b.dataset.planFilter;purchaseSheetTop=0;render();[...all("[data-plan-filter]")].find(x=>x.dataset.planFilter===purchasePlanGroup)?.focus?.({preventScroll:true});},{list:true}));
+    bindPurchaseAccountAction(el("purchaseSheetClose"),closePlans,{list:true});bindPurchaseSheetDrag(closePlans);
+    el("purchasePlans").onkeydown=e=>{if(e.key==="Escape"&&!purchaseSheetWatcher){e.preventDefault();closePlans();}};
+    fitPurchaseSheet();
+  }
+  bindPurchaseAccountAction(el("addPurchase"),()=>{if(purchasePlansOpen)closePlans();if(items.length)openPurchase(null);else location.href="assets.html#alloc";},{list:true});
   if(!items.length)el("purchaseGoAlloc").onclick=()=>{location.href="assets.html#alloc";};
-  // 모바일 제목 ▾: 목록을 이름 바로 아래에 펼친다(위치는 제목 버튼 아래로 맞춤). 편집 입력의 blur 저장 뒤 실행한다.
-  const plansToggle=el("purchasePlansToggle"),plansMobile=()=>typeof matchMedia==="function"&&matchMedia("(max-width:700px)").matches;
+  // 모바일 제목 ▾: 아래에서 계획 목록 창을 올린다. 편집 입력의 blur 저장 뒤 실행한다. 안드로이드 뒤로 가기와 Esc는 CloseWatcher가 있으면 창만 닫는다.
+  const plansToggle=el("purchasePlansToggle");
   if(plansToggle?.dataset?.purchasePlans!==undefined)bindPurchaseAccountAction(plansToggle,()=>{
     if(!plansMobile()){const idx=plans.findIndex(({it})=>it===selected?.it);if(idx>=0)[...all("[data-purchase-select]")][idx]?.focus?.();return;}
-    purchasePlansOpen=!purchasePlansOpen;render();el("purchasePlansToggle")?.focus?.({preventScroll:true});
-  });
+    if(purchasePlansOpen){closePlans();return;}
+    endPurchasePlans();purchasePlansOpen=purchaseSheetEnter=true;render();el("purchasePlans")?.focus?.({preventScroll:true});
+    if(typeof CloseWatcher==="function"){const watcher=new CloseWatcher();purchaseSheetWatcher=watcher;watcher.onclose=()=>{if(purchaseSheetWatcher!==watcher)return;purchaseSheetWatcher=null;closePlans();};}
+  },{list:true});
   // 저장된 계획 검색: 이름·카드 이름·계좌·종목 코드·방식으로 거른다(화면 상태, 다시 그리지 않고 칸만 숨김).
-  const planSearch=el("purchasePlanSearch"),filterPlans=()=>{const q=purchasePlanQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);let shown=0;
-    for(const c of all("[data-plan-search]")){const ok=q.every(w=>c.dataset.planSearch.includes(w));c.hidden=!ok;if(ok)shown++;}
-    const none=el("purchasePlanNone");if(none)none.hidden=shown>0;};
-  if(planSearch){planSearch.oninput=()=>{purchasePlanQuery=planSearch.value;filterPlans();};filterPlans();}
+  // 창에서는 검색 중이면 거르기 대신 모든 계획에서 찾고, 제목에 찾은 수를, 이름에 맞은 글자를 표시한다.
+  const planSearch=el("purchasePlanSearch"),filterPlans=()=>{const q=purchasePlanQuery.trim().toLowerCase().split(/\s+/).filter(Boolean),group=q.length||!sheetRows?"all":purchasePlanGroup;let shown=0;
+    for(const c of all("[data-plan-search]")){const ok=q.every(w=>c.dataset.planSearch.includes(w))&&(group==="all"||c.dataset.planGroup===group);c.hidden=!ok;if(ok)shown++;if(sheetRows)markPlanName(c,q);}
+    const none=el("purchasePlanNone");if(none)none.hidden=shown>0;
+    if(sheetRows){el("purchasePlans").classList?.toggle("searching",q.length>0);el("purchaseSheetName").textContent=q.length?"검색 결과":"분할매수";el("purchaseSheetCount").textContent=String(q.length?shown:sheetRows.length);}};
+  if(planSearch){planSearch.oninput=()=>{purchasePlanQuery=planSearch.value;filterPlans();};}
+  if(planSearch||sheetRows)filterPlans();
+  const planClear=sheetRows?el("purchasePlanClear"):null;if(planClear&&planSearch)bindPurchaseAccountAction(planClear,()=>{planSearch.value=purchasePlanQuery="";filterPlans();planSearch.focus?.();},{list:true});
   // 곡선 카드: 회차 칩을 누르면 그 회차를 보고, 같은 칩을 다시 누르거나 카드의 다른 곳을 누르면 현재가로 돌아간다(화면 상태).
   const renderCurveSelection=(button,key)=>{
     const hadFocus=document.activeElement===button;
@@ -2033,19 +2213,21 @@ function renderPurchases(replay){
   all("[data-curve-reset]").forEach(b=>bindPurchaseAccountAction(b,()=>{
     if(purchaseCurvePick.delete(b.dataset.curveReset))renderCurveSelection(b,null);
   }));
-  const plansBackdrop=el("purchasePlansBackdrop");if(plansBackdrop)plansBackdrop.onclick=()=>{purchasePlansOpen=false;render();}; // 목록 바깥을 누르면 닫는다
-  if(purchasePlansOpen&&plansToggle?.getBoundingClientRect){const box=view.querySelector?.(".layout");if(box?.style)box.style.setProperty("--plans-top",`${Math.round(plansToggle.getBoundingClientRect().bottom-box.getBoundingClientRect().top+6)}px`);}
+  const plansBackdrop=el("purchasePlansBackdrop");if(plansBackdrop)bindPurchaseAccountAction(plansBackdrop,closePlans,{list:true}); // 창 바깥을 누르면 닫는다
   all("[data-purchase-select]").forEach((b,i)=>{
-    const item=plans[i]?.it;
-    bindPurchaseAccountAction(b,()=>{if(!item||!purchaseItems().some(({it})=>it===item&&it.buyPlan))return;if(typeof clearPushAlertTarget==="function")clearPushAlertTarget();if(typeof leaveAlertCard==="function")leaveAlertCard("buy");selectPurchaseRecord(item);purchasePlansOpen=false;purchasePlanQuery="";render();const next=pickPurchase(),idx=purchaseItems().filter(({it})=>it.buyPlan).findIndex(({it})=>it===next?.it);if(idx>=0)[...all("[data-purchase-select]")][idx]?.focus?.();});
-    const rename=purchaseAccountAction(b,()=>openPurchaseName(item||b.dataset.purchaseSelect),{gesture:"hold"});
+    const item=shownItems[i];
+    purchaseListRows.set(b,purchaseListTarget(item));
+    bindPurchaseAccountAction(b,()=>{if(!item||!purchaseItems().some(({it})=>it===item&&it.buyPlan))return;if(typeof clearPushAlertTarget==="function")clearPushAlertTarget();if(typeof leaveAlertCard==="function")leaveAlertCard("buy");selectPurchaseRecord(item);endPurchasePlans();render();if(plansMobile()){el("purchasePlansToggle")?.focus?.({preventScroll:true});return;}const next=pickPurchase(),idx=purchaseItems().filter(({it})=>it.buyPlan).findIndex(({it})=>it===next?.it);if(idx>=0)[...all("[data-purchase-select]")][idx]?.focus?.();},{list:true,target:item});
+    const rename=purchaseAccountAction(b,()=>openPurchaseName(item||b.dataset.purchaseSelect),{gesture:"hold",list:true,target:item});
     let timer=0,opened=false,x=0,y=0;const stop=()=>{clearTimeout(timer);timer=0;},open=()=>{stop();opened=true;rename();};
     b.ontouchstart=e=>{({clientX:x,clientY:y}=e.touches[0]);opened=false;timer=setTimeout(open,500);};
     b.ontouchmove=e=>{const t=e.touches[0];if(opened){if(e.cancelable)e.preventDefault();}else if(timer&&Math.hypot(t.clientX-x,t.clientY-y)>10)stop();};
     b.ontouchcancel=()=>{stop();if(opened)purchaseActionRequest=null;};b.ontouchend=e=>{stop();if(opened){opened=false;e.preventDefault();}};
     b.oncontextmenu=e=>{if(timer){e.preventDefault();open();}else if(opened)e.preventDefault();};
   });
-  all("[data-purchase-rename]").forEach((b,i)=>{const item=plans[i]?.it;bindPurchaseAccountAction(b,()=>openPurchaseName(item||b.dataset.purchaseRename));});
+  all("[data-purchase-rename]").forEach((b,i)=>{const item=plans[i]?.it;bindPurchaseAccountAction(b,()=>openPurchaseName(item||b.dataset.purchaseRename),{list:true,target:item});});
+  // 거르기·검색과 목록 행 연결 뒤에 초점을 복원한다(숨겨지면 목록 창 자체로).
+  if(sheetSpot)restorePurchaseSheetSpot(sheetSpot,el("purchasePlans"));
   all("[data-purchase-edit]").forEach(b=>bindPurchaseAccountAction(b,()=>openPurchase(selected&&b.dataset.purchaseEdit===String(selected.it.id??"")?selected.it:b.dataset.purchaseEdit))); // 편집 입력 blur 저장 뒤 최신 기록으로 창을 연다
   all("[data-purchase-note]").forEach(b=>bindPurchaseAccountAction(b,()=>{
     const id=b.dataset.purchaseNote,note=currentNotes.get(id)?.find(n=>n.kind===b.dataset.noteKind);if(!note)return;
@@ -2850,6 +3032,9 @@ function initialize(){
     if(event!=="focusin")purchaseActionRequest=null;
   },true);
   document.addEventListener("focusout",()=>setTimeout(()=>{if(redrawLater)redrawIdle();},0));
+  if(typeof visualViewport!=="undefined"&&visualViewport)for(const type of ["resize","scroll"])visualViewport.addEventListener(type,fitPurchaseSheet);
+  for(const event of ["keydown","focusin"])document.addEventListener(event,keepPurchaseSheetFocus);
+  if(typeof matchMedia==="function")matchMedia("(max-width:700px)").addEventListener?.("change",leavePurchaseSheetOnPC);
   const releasePurchasePointer=()=>{if(!purchasePointerDown)return;purchasePointerDown=false;if(redrawLater)redrawIdle();};
   document.addEventListener("pointerup",()=>{if(purchasePointerDown)setTimeout(releasePurchasePointer,0);});
   document.addEventListener("pointercancel",releasePurchasePointer);
@@ -2917,5 +3102,12 @@ function hasUnpersistedMemo(){
   }
   return false;
 }
-return {render:renderPurchases,select:selectPurchase,selectRecord:selectPurchaseRecord,picked:()=>{doc=assetStore.doc;const entry=pickPurchase();return entry&&purchaseSelection?.confirmed?entry.it:null;},initialize,alertCount:()=>purchaseOnTickers().size,hasUnpersistedMemo};
+// 알림·자산 배분에서 온 이동과 다른 탭은 목록 창을 닫는다. 창이 남으면 이동한 계획을 가리고, 뒤로 가기를 한 번 먹는다.
+const closeSheet=()=>{
+  const open=purchasePlansOpen,held=purchasePointerDown==="list";
+  if(open)endPurchasePlans();else purchaseListSession={};
+  if(open||held)purchasePointerDown=false;
+  if(open||held||purchaseActionRequest?.list)purchaseActionRequest=null;
+};
+return {render:renderPurchases,closePlans:closeSheet,select:id=>{closeSheet();selectPurchase(id);},selectRecord:(...args)=>{closeSheet();selectPurchaseRecord(...args);},picked:()=>{doc=assetStore.doc;const entry=pickPurchase();return entry&&purchaseSelection?.confirmed?entry.it:null;},initialize,alertCount:()=>purchaseOnTickers().size,hasUnpersistedMemo};
 })();

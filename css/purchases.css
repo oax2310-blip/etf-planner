@@ -215,23 +215,58 @@
 .bp-sum{display:flex;flex-direction:column;gap:8px;padding:15px 18px 14px;font-variant-numeric:tabular-nums}
 .bp-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
 .bp-name{min-width:0;margin:0;font-size:17px;font-weight:700;letter-spacing:-.02em}.bp-name .title-tag{font-size:11px;vertical-align:.15em}
-/* 종목 이름(▾): 모바일에서 저장된 계획 목록을 이름 아래로 펼친다. PC는 옆 목록이 있어 ▾를 숨긴다. */
+/* 종목 이름(▾): 모바일에서 누르면 계획 목록 창(.plan-sheet)이 올라온다. PC는 옆 목록이 있어 ▾를 숨긴다. */
 .bp-title-btn{display:inline-flex;align-items:center;gap:5px;max-width:100%;min-width:0;padding:0;border:0;background:none;color:inherit;font:inherit;letter-spacing:inherit;text-align:left;cursor:pointer}
 .bp-title-text{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.bp-dd{flex:none;font-size:.7em;color:var(--text-3);transition:transform .15s}.bp-title-btn[aria-expanded=true] .bp-dd{transform:rotate(180deg)}
 .title-row h1{min-width:0}
 @media(min-width:701px){.bp-dd{display:none}.bp-title-btn{cursor:default}}
-@media(max-width:700px){#buysView .layout.has-plans{position:relative}#buysView .layout.has-plans>.side{display:none}
-  #buysView .layout.plans-open>.side{display:block;position:absolute;left:0;right:0;top:var(--plans-top,64px);z-index:30;max-height:min(72vh,620px);overflow:auto;padding:10px;box-shadow:0 18px 40px rgba(0,0,0,.45)}
-  #buysView .layout.plans-open>.side .side-head{margin-bottom:8px}#buysView .layout.plans-open>.side .side-head h2{font-size:13px}
-  /* 펼친 목록: 한 줄 행(이름 · 꼬리 글자(있을 때만) · 진행)으로 최대한 많이 보인다. .plan-row를 풀어(display:contents) 세 칸을 한 줄 순서로 둔다 */
-  #buysView .layout.plans-open>.side .plan-list{grid-template-columns:1fr;gap:2px}
-  #buysView .layout.plans-open>.side .plan-item{flex-direction:row;align-items:baseline;gap:6px;padding:8px 10px;border-radius:10px}#buysView .layout.plans-open>.side .plan-bar{display:none}
-  #buysView .layout.plans-open>.side .plan-row{display:contents}
-  #buysView .layout.plans-open>.side .plan-item strong{order:1;flex:0 1 auto;min-width:0;font-size:14px}
-  #buysView .layout.plans-open>.side .plan-title{order:2;flex:0 1 auto;min-width:0}#buysView .layout.plans-open>.side .plan-title:empty{display:none}
-  #buysView .layout.plans-open>.side .plan-count{order:3;flex:none;margin-left:auto;padding-left:6px}
-  .bp-plans-backdrop{position:fixed;inset:0;z-index:29;border:0;padding:0;background:rgba(0,0,0,.25)}}
-@media(min-width:701px){.bp-plans-backdrop{display:none}}
+@media(max-width:700px){#buysView .layout.has-plans{position:relative}#buysView .layout.has-plans>.side{display:none}}
+/* 모바일 계획 목록 창(js/purchases.js purchasePlanSheet): 아래에서 올라오는 창. 머리(손잡이·제목·거르기)와 아래 검색은 고정하고 가운데 목록만 스크롤한다.
+   --ps-keyboard·--ps-shift는 화면 키보드 높이와 화면 밀림(fitPurchaseSheet). 창이 열린 동안 뒤 페이지는 스크롤하지 않는다. */
+.plan-sheet{--ps-bg:var(--bg);--ps-gap:#2f5bd6;--ps-card:linear-gradient(180deg,#fff,#f8f9fb);--ps-low:linear-gradient(180deg,#f8f9fb,#f3f4f7);--ps-shade:0 1px 2px rgba(15,23,41,.05),0 6px 16px -8px rgba(15,23,41,.16);--ps-due:#a32211;--ps-due-card:linear-gradient(180deg,rgba(230,74,53,.14),rgba(230,74,53,.05)),#fff;
+  --ps-well:var(--surface-2);--ps-well-shadow:inset 0 2px 5px rgba(15,23,41,.12),inset 0 -1px 0 rgba(255,255,255,.7);--ps-raise:linear-gradient(180deg,#fff,#f3f5f9);--ps-raise-shadow:inset 0 1px 0 #fff,0 1px 3px rgba(15,23,41,.18);--ps-glow:rgba(36,211,158,.16);
+  position:fixed;z-index:30;top:calc(64px + env(safe-area-inset-top,0px) + var(--ps-shift,0px));bottom:var(--ps-keyboard,0px);left:0;right:0;max-width:560px;margin:0 auto;display:flex;flex-direction:column;overflow:hidden;border-radius:24px 24px 0 0;background:var(--ps-bg);box-shadow:inset 0 1px 0 rgba(255,255,255,.14),0 -14px 40px rgba(0,0,0,.4);color:var(--text);font-variant-numeric:tabular-nums;outline:0}
+@media screen{:root[data-theme=dark] .plan-sheet{--ps-bg:#0a0c10;--ps-gap:#6694ff;--ps-card:linear-gradient(180deg,#151a28,#10141e);--ps-low:linear-gradient(180deg,#10141d,#0c0f16);--ps-shade:inset 0 1px 0 rgba(255,255,255,.05),0 10px 22px -12px rgba(0,0,0,.9);--ps-due:#ff6f5c;--ps-due-card:linear-gradient(180deg,rgba(255,111,92,.17),rgba(255,111,92,.05)),#12151f;
+  --ps-well:linear-gradient(180deg,#05070b,#090c12);--ps-well-shadow:inset 0 4px 12px rgba(0,0,0,.92),inset 0 1px 3px rgba(0,0,0,.95),inset 0 -1px 0 rgba(255,255,255,.04),0 1px 0 rgba(255,255,255,.06);--ps-raise:linear-gradient(180deg,#2d3444,#1d222e);--ps-raise-shadow:inset 0 1px 0 rgba(255,255,255,.16),0 2px 5px rgba(0,0,0,.6);--ps-glow:rgba(36,211,158,.14)}}
+.plan-sheet.enter{animation:ps-up .26s cubic-bezier(.2,.8,.2,1)}@keyframes ps-up{from{transform:translateY(100%)}}
+.plan-sheet.enter~.bp-plans-backdrop{animation:ps-dim .2s ease-out}@keyframes ps-dim{from{opacity:0}}
+@media(prefers-reduced-motion:reduce){.plan-sheet.enter,.plan-sheet.enter~.bp-plans-backdrop{animation:none}}
+.bp-plans-backdrop{position:fixed;inset:0;z-index:29;border:0;padding:0;background:rgba(0,0,0,.55)}
+@media screen{:root:has(#buysView:not(.hidden) .plan-sheet){overflow:hidden}}@media print{.plan-sheet,.bp-plans-backdrop{display:none}}
+.ps-head{flex:none;touch-action:none}
+.ps-grab{display:flex;justify-content:center;align-items:center;width:100%;height:22px;padding:0;border:0;background:none}.ps-grab i{width:34px;height:4px;border-radius:9px;background:var(--line-strong)}
+.ps-title{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:2px 16px 10px}
+.ps-title h2{margin:0;font-size:17px;font-weight:700;letter-spacing:-.02em;line-height:1.35}.ps-title h2 b{margin-left:3px;font-size:13px;font-weight:600;letter-spacing:0;color:var(--planner-meta)}
+.ps-add{position:relative;display:inline-flex;align-items:center;height:32px;padding:0 12px;border:0;border-radius:11px;background:var(--ps-raise);box-shadow:var(--ps-raise-shadow);color:var(--text);font-size:12.5px;font-weight:700}.ps-add::before{content:"";position:absolute;inset:-6px}
+/* 거르기: 오목한 홈 안에 고른 것만 볼록하게 */
+.ps-chips{flex:none;display:flex;gap:2px;margin:0 12px 4px;padding:4px;border-radius:15px;background:var(--ps-well);box-shadow:var(--ps-well-shadow)}.plan-sheet.searching .ps-chips{display:none}
+.ps-chips button{flex:1 1 auto;min-height:32px;padding:0 4px;border:0;border-radius:11px;background:none;color:var(--planner-meta);font-size:12.5px;font-weight:600;white-space:nowrap}.ps-chips b{margin-left:1px;font-size:11.5px;font-weight:600}
+.ps-chips button[aria-pressed=true]{background:var(--ps-raise);box-shadow:var(--ps-raise-shadow);color:var(--text);font-weight:700}
+.ps-body{flex:1;min-height:0;padding:8px 12px 28px;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain}.ps-body>p{margin:10px 8px 0}
+/* 계획마다 떠 있는 카드: 살 차례는 도달 상자(.bp-due)의 다홍, 다음 매수는 요약 카드(.bp-sum)의 위쪽 빛, 완료는 낮고 어둡게. 윗줄(::before)은 완료한 회차 비율(--ps-fill)이다. */
+.plan-sheet .plan-cell{--ps-bar:linear-gradient(90deg,rgba(74,136,245,.8),rgba(36,211,158,.8));position:relative;isolation:isolate;overflow:hidden;margin-bottom:8px;border-radius:18px;background:var(--ps-card);box-shadow:var(--ps-shade)}
+.plan-sheet .plan-cell[data-plan-group=due]{--ps-bar:linear-gradient(90deg,#ef4444,#ff6f5c);--ps-glow:rgba(255,111,92,.12);background:var(--ps-due-card)}.plan-sheet .plan-cell[data-plan-group=done]{background:var(--ps-low)}
+.plan-sheet .plan-cell:not([data-plan-group=done])::before{content:"";position:absolute;z-index:-1;inset:0 0 auto;height:3px;background:var(--ps-bar) 0 0/var(--ps-fill,0%) 100% no-repeat,rgba(148,163,184,.18)}
+.plan-sheet .plan-cell:is([data-plan-group=due],[data-plan-group=run])::after{content:"";position:absolute;z-index:-1;inset:3px 0 auto;height:60px;background:radial-gradient(ellipse 80% 100% at 24% 0%,var(--ps-glow),transparent)}
+.ps-row{display:flex;align-items:center;gap:10px;width:100%;min-height:64px;padding:11px 14px 9px;border:0;border-radius:18px;background:none;color:var(--text);text-align:left;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}[data-plan-group=done] .ps-row{min-height:44px;padding-top:9px}
+.ps-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}.ps-name{display:flex;align-items:center;gap:6px;min-width:0}
+.ps-name strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px;font-weight:700;letter-spacing:-.015em;line-height:1.35}[data-plan-group=done] .ps-name strong{font-size:14px;font-weight:600;color:var(--text-2)}
+.ps-name em,.ps-sub i{flex:none;padding:1px 5px;border-radius:5px;background:var(--accent-soft);color:var(--accent);font-size:10px;font-style:normal;font-weight:700;line-height:1.3}.ps-name mark{background:none;color:var(--accent)}
+.ps-sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;line-height:1.4;color:var(--planner-meta)}.ps-sub i{margin:0 1px 0 2px}.ps-sub s{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
+.ps-end{flex:none;display:flex;flex-direction:column;align-items:flex-end;justify-content:center;gap:0;white-space:nowrap}.ps-end small{font-size:10.5px;line-height:1.35;color:var(--planner-meta)}
+/* %는 계좌 상자처럼 오목한 칸에 */
+.ps-end:has(.ps-gap){align-items:center;min-width:78px;min-height:44px;padding:0 10px;border-radius:14px;background:var(--ps-well);box-shadow:var(--ps-well-shadow)}
+.ps-gap{font-size:14.5px;font-weight:700;line-height:1.3;color:var(--ps-gap)}.ps-note{font-size:12px;font-weight:600;color:var(--planner-meta)}
+.ps-pill{display:inline-flex;align-items:center;gap:7px;height:30px;padding:0 11px;border-radius:99px;background:color-mix(in srgb,var(--ps-due) 17%,transparent);box-shadow:inset 0 1px 0 rgba(255,255,255,.1),0 2px 8px -2px color-mix(in srgb,var(--ps-due) 45%,transparent);color:var(--ps-due);font-size:13px;font-weight:700}.ps-pill i{width:7px;height:7px;border-radius:50%;background:var(--ps-due);box-shadow:0 0 0 3px color-mix(in srgb,var(--ps-due) 24%,transparent)}
+.ps-done{display:flex;align-items:center;gap:4px;font-size:12px;font-weight:700;color:var(--planner-mint)}.ps-done svg{width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:3.6;stroke-linecap:round;stroke-linejoin:round}
+/* 검색칸은 계좌 상자(.bp-acc)와 같은 오목한 상자 */
+.ps-foot{position:relative;flex:none;display:flex;padding:8px 12px calc(14px + env(safe-area-inset-bottom,0px));background:var(--ps-bg)}.ps-foot:empty{display:none}
+.ps-foot::before{content:"";position:absolute;inset:auto 0 100%;height:20px;background:linear-gradient(transparent,var(--ps-bg));pointer-events:none} /* 목록이 검색칸 위에서 옅어진다 */
+.ps-search{flex:1;min-width:0;display:flex;align-items:center;gap:8px;height:44px;padding:0 4px 0 14px;border-radius:16px;background:var(--ps-well);box-shadow:var(--ps-well-shadow)}.ps-search:focus-within{box-shadow:var(--ps-well-shadow),0 0 0 1px var(--accent-line)}
+.ps-search input{flex:1;min-width:0;height:100%;padding:0;border:0;outline:0;background:none;color:var(--text);font:inherit;font-size:16px}.ps-search input::placeholder{font-size:13.5px;color:var(--text-3)}.ps-search input::-webkit-search-cancel-button{display:none}
+.ps-search svg,.ps-clear svg{flex:none;width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}.ps-search>svg{color:var(--text-3)}
+.ps-clear{display:none;flex:none;place-items:center;width:40px;height:44px;padding:0;border:0;background:none;color:var(--text-2)}.plan-sheet.searching .ps-clear{display:grid}
+.plan-sheet button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .bp-count{flex:none;font-size:13.5px;font-weight:600;color:var(--bp-blue-2);white-space:nowrap}.bp-count.done{color:var(--bp-mint)}.bp-count small{font-size:12px;color:var(--text-3);font-weight:500}
 .bp-price{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 10px;margin-top:-2px} /* 좁은 폭·고액에서 배지가 넘치면 아래 줄로 */
 .bp-now{min-width:0;max-width:100%;font-size:31px;font-weight:800;letter-spacing:-.03em;line-height:1.1;overflow-wrap:anywhere}
