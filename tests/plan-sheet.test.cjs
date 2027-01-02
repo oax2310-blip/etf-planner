@@ -228,3 +228,190 @@ test('계획 목록 창 실제 Chromium 폭이 바뀐 PC: 좁혀 연 창은 넓�
   for(const size of [[852,393],[393,852]]){await app.resize(...size);assert.ok(await isOpen(app));assert.deepEqual(await rowsShown(app),shown);assert.equal(await focused(app),'purchasePlanSearch');}
   assert.deepEqual(app.errors,[]);await app.close();
 }));
+// 현재 상세 계획과 목록에서 누른 대상은 별개다. 두 개의 기록 변경 경로에서 상세 계획이 사라진 뒤에도 남은 목록 동작은 처리한다.
+const removeViewed='items=>{delete items.find(i=>i.id==="seen").buyPlan;}';
+const replacePressed='items=>{items.find(i=>i.id==="stage").ticker="100099";}';
+const changeViewed=(extra='')=>`items=>{delete items.find(i=>i.id==="seen").buyPlan;${extra}}`;
+async function openViewed(app,mouse=false){
+  await app.evaluate(()=>{purchasePlanner.select('seen');purchasePlanner.render();});
+  if(mouse){await app.evaluate(()=>document.querySelector('#purchasePlansToggle').click());await app.settle();}
+  else await openSheet(app);
+  assert.equal(await openPlan(app),'seen');assert.ok(await isOpen(app));
+}
+test('계획 목록 창 실제 Chromium 상세 계획 삭제: 보는 계획만 없어져도 목록 닫기·선택·추가·검색·거르기·이름 변경은 누른 대상으로 처리한다',async()=>withBrowser(async b=>{
+  for(const via of ['storage','sync'])for(const [label,selector] of [['닫기','#purchaseSheetClose'],['계획 선택','[data-purchase-select=stage]'],['기본으로 바뀐 계획 선택','[data-purchase-select=goal]'],['추가','#addPurchase'],['검색 지우기','#purchasePlanClear'],['거르기','[data-plan-filter=run]'],['길게 누르기','[data-purchase-select=stage]']]){
+    if(via==='sync'&&label==='길게 누르기')continue; // 실제 sync는 마우스 누름/뗌, 길게 누르기는 storage 터치 경로에서 확인
+    const mouse=via==='sync'||label==='거르기',app=await b.app({storage:{...planSheetStorage(),...(via==='sync'?connection:{})},...(mouse?{touch:false}:{} )});
+    if(via==='sync')await connectRecords(app);await watchBack(app);await openViewed(app,mouse);
+    if(label!=='거르기'){await app.evaluate(()=>document.querySelector('#purchasePlanSearch').focus());await app.type(label==='기본으로 바뀐 계획 선택'?'목표':WORDS.stage);}
+    const was=await app.evaluate(()=>JSON.stringify(assetStore.doc.allocation));
+    if(label==='거르기'){
+      const release=await app.press(selector);await changeRecords(app,via,removeViewed);
+      await app.until(was=>JSON.stringify(assetStore.doc.allocation)!==was,was,'누르는 사이 기록 갱신');await release();
+    }else{
+      await changeRecords(app,via,removeViewed);assert.equal(await openPlan(app),'seen','검색 중에는 이전 화면');
+      if(via==='sync'){
+        const release=await app.press(selector);await app.until(was=>JSON.stringify(assetStore.doc.allocation)!==was&&assetStore.status.state==='done',was,'실제 동기화');await release();
+      }else await app.tap(selector,label==='길게 누르기'?650:0);
+    }
+    assert.equal(await openPlan(app),label==='계획 선택'?'stage':'goal',via+' '+label);
+    if(['닫기','계획 선택','기본으로 바뀐 계획 선택','추가'].includes(label)){
+      assert.equal(await isOpen(app),false,via+' '+label);
+      if(label==='추가'){assert.ok(await app.evaluate(()=>document.querySelector('#purchaseDialog').open),'실제 추가 창');await app.key('Escape','Escape',27);}
+      assert.deepEqual(await left(app),closed,via+' '+label);
+    }else{
+      assert.ok(await isOpen(app),via+' '+label);
+      if(label==='검색 지우기')assert.deepEqual(await app.evaluate(()=>[document.querySelector('#purchasePlanSearch').value,document.activeElement.id]),['','purchasePlanSearch']);
+      if(label==='거르기')assert.equal(await app.evaluate(()=>document.querySelector('[data-plan-filter=run]').getAttribute('aria-pressed')),'true');
+      if(label==='길게 누르기'){
+        assert.ok(await app.evaluate(()=>document.querySelector('#nameDialog').open),'이름 창');
+        assert.match(await app.evaluate(()=>document.querySelector('#nameTitle').textContent),/직접 입력/);
+        await app.key('Escape','Escape',27);
+      }
+      await app.evaluate(()=>document.querySelector('#purchasePlansBackdrop').click());await app.settle();assert.deepEqual(await left(app),closed,via+' '+label);
+    }
+    assert.deepEqual(app.errors,[]);await app.close();
+  }
+}));
+test('계획 목록 창 실제 Chromium 누른 대상 검증: 보는 계획 삭제와 함께 누른 계획이 삭제·중복·같은 ID 다른 종목으로 대체되면 열거나 이름을 바꾸지 않는다',async()=>withBrowser(async b=>{
+  const bad=[
+    ['삭제',changeViewed('delete items.find(i=>i.id==="stage").buyPlan;')],
+    ['중복',changeViewed('items.push({...structuredClone(items.find(i=>i.id==="stage")),name:"겹친 계획",ticker:"100099"});')],
+    ['교체',changeViewed('items.find(i=>i.id==="stage").ticker="100099";')],
+    ['보는 계획은 그대로, 교체',replacePressed]
+  ];
+  for(const [name,change] of bad)for(const hold of [0,650]){
+    const app=await b.app({storage:planSheetStorage()});await watchBack(app);await openViewed(app);await app.tap('#purchasePlanSearch');await app.type(WORDS.stage);
+    await changeRecords(app,'storage',change);await app.tap('[data-purchase-select=stage]',hold);
+    assert.ok(await isOpen(app),name+' '+hold);assert.equal(await openPlan(app),name.startsWith('보는 계획은')?'seen':'goal',name+' '+hold);
+    assert.equal(await app.evaluate(()=>document.querySelector('#nameDialog').open),false,name+' '+hold);
+    await app.tap('#purchaseSheetClose');assert.deepEqual(await left(app),closed);
+    assert.deepEqual(app.errors,[]);await app.close();
+  }
+}));
+test('계획 목록 창 실제 Chromium 바깥 누름: 마우스로 누르는 동안 기록이 바뀌어도 배경은 뗄 때까지 살아 있고 한 번에 닫힌다',async()=>withBrowser(async b=>{
+  for(const via of ['none','storage','sync']){
+    const app=await b.app({storage:{...planSheetStorage(),...(via==='sync'?connection:{})},width:650,height:852,touch:false});
+    if(via==='sync')await connectRecords(app);await watchBack(app);await openViewed(app,true);
+    await app.evaluate(()=>document.querySelector('#purchasePlanSearch').focus());await app.type(WORDS.stage);
+    const was=await app.evaluate(()=>{globalThis.beforeBackdrop=document.querySelector('#purchasePlansBackdrop');return JSON.stringify(assetStore.doc.allocation);});
+    if(via!=='none')await changeRecords(app,via,CHANGES[2][2]);
+    const release=await app.press([200,30]);
+    if(via!=='none')await app.until(was=>JSON.stringify(assetStore.doc.allocation)!==was,was,'누르는 사이 기록 갱신');
+    await new Promise(r=>setTimeout(r,180));await app.settle();
+    assert.ok(await app.evaluate(()=>document.querySelector('#purchasePlansBackdrop')===beforeBackdrop),via+': 누르던 배경 보존');
+    await release();assert.equal(await focused(app),'purchasePlansToggle');assert.deepEqual(await left(app),closed,via);assert.equal(await openPlan(app),'seen');assert.deepEqual(app.errors,[]);await app.close();
+  }
+}));
+const hidePressed='items=>{const x=items.find(i=>i.id==="stage");x.name="다른 종목";x.buyPlan.cardName="다른 이름";}';
+test('계획 목록 창 실제 Chromium 행 초점: PC로 넓힐 때 같은 계획을 잇고 삭제·중복·교체·검색에서 숨은 행은 잇지 않는다',async()=>withBrowser(async b=>{
+  const cases=[
+    ['그대로',null,'stage'],['체결 변경',CHANGES[0][2],'stage'],['삭제',CHANGES[3][2],'purchasePlansToggle'],
+    ['중복',CHANGES[4][2],'purchasePlansToggle'],['교체',replacePressed,'purchasePlansToggle'],
+    ['검색에서 숨김',hidePressed,'purchasePlansToggle']
+  ];
+  for(const [name,change,want] of cases){
+    const app=await b.app({storage:planSheetStorage(),width:650,height:852,touch:false});await watchBack(app);await openViewed(app,true);
+    await app.evaluate(()=>document.querySelector('#purchasePlanSearch').focus());await app.type(WORDS.stage);
+    const row='[data-purchase-select=stage]';await app.evaluate(row=>document.querySelector(row).focus(),row);await app.settle();assert.equal(await focused(app),'stage');
+    let release=null;
+    if(change){// 누름 중 갱신으로 이전 행이 화면에 남은 상태에서 폭을 바꾼다.
+      release=await app.press(row);await changeRecords(app,'storage',change);assert.equal(await focused(app),'stage');
+    }
+    await app.resize(1280,900);
+    assert.equal(await focused(app),want,name);
+    if(want==='stage')assert.ok(await app.evaluate(()=>!!document.activeElement.closest('aside#purchasePlans')&&document.activeElement.getClientRects().length>0),name+' 옆 목록의 실제 표시 행');
+    assert.equal(await app.evaluate(()=>document.querySelector('#purchasePlanSearch').value),WORDS.stage,name+' 검색어 보존');
+    if(release)await release();
+    assert.deepEqual(await left(app),closed,name);
+    assert.deepEqual(app.errors,[]);await app.close();
+  }
+}));
+test('계획 목록 창 실제 Chromium 다시 그린 뒤 초점: 거르기·검색으로 행이 숨겨지거나 ID가 중복·교체되면 보이는 창에 초점을 둔다',async()=>withBrowser(async b=>{
+  const scenarios=[
+    ['살 차례에서 완료','due2','items=>{items.find(i=>i.id==="due2").buyPlan={stages:[{id:"z",price:1,shares:1,done:true,actual:.01}]};}'],
+    ['검색에서 사라짐','stage',hidePressed],
+    ['중복','stage',CHANGES[4][2]],['교체','stage',replacePressed],['체결 변경','stage',CHANGES[0][2],'stage']
+  ];
+  for(const [name,id,change,want='purchasePlans'] of scenarios){
+    const app=await b.app({storage:planSheetStorage()});await openSheet(app);
+    if(id==='due2')await app.tap('[data-plan-filter=due]');
+    else{await app.tap('#purchasePlanSearch');await app.type(WORDS.stage);}
+    await app.evaluate(id=>document.querySelector(`[data-purchase-select=${id}]`).focus(),id);await app.settle();assert.equal(await focused(app),id);
+    await changeRecords(app,'storage',change);
+    assert.equal(await focused(app),want,name);assert.ok(await app.evaluate(()=>!!document.activeElement.closest('.plan-sheet')&&document.activeElement.getClientRects().length>0),name+' 창에 보임');
+    if(want==='purchasePlans'){await app.key('Tab','Tab',9);assert.equal(await focused(app),'purchaseSheetClose',name);}
+    assert.deepEqual(app.errors,[]);await app.close();
+  }
+}));
+test('계획 목록 창 실제 Chromium 외부 이동: 누르는 동안 알림·자산 배분·다른 탭으로 이동하면 옛 창의 늦은 누름은 새 화면을 바꾸지 않는다',async()=>withBrowser(async b=>{
+  for(const changed of [false,true])for(const [name,hash,id] of [['자산 이동','#go?tab=buys&id=due2','due2'],['알림 이동','#alert?ticker=100009&line='+encodeURIComponent('분할매수 2차'),'part'],['다른 탭','#plans','seen']]){
+    const app=await b.app({storage:planSheetStorage(),width:650,height:852,touch:false});await watchBack(app);await openViewed(app,true);
+    await app.evaluate(()=>document.querySelector('#purchasePlanSearch').focus());await app.type(WORDS.stage);
+    if(changed)await changeRecords(app,'storage',CHANGES[2][2]);
+    const release=await app.press('[data-purchase-select=stage]');
+    await app.evaluate(hash=>{location.hash=hash;},hash);await app.settle();
+    if(name!=='다른 탭'){assert.equal(await openPlan(app),id,name+' 누르는 중 실제 이동');assert.equal(await isOpen(app),false,name);}
+    await release();
+    if(name==='다른 탭'){assert.equal(await app.evaluate(()=>state.tab),'plans');await app.evaluate(()=>openTab('buys'));await app.settle();}
+    assert.equal(await openPlan(app),id,name+' 늦은 누름 방지');assert.deepEqual(await left(app),closed,name);
+    assert.deepEqual(app.errors,[]);await app.close();
+  }
+}));
+test('계획 목록 창 실제 Chromium 제목 누름: 보는 계획 삭제 중에도 목록을 열거나 PC의 새 현재 행에 초점을 두되 외부 이동·계획 0개는 열지 않는다',async()=>withBrowser(async b=>{
+  for(const via of ['storage','sync'])for(const width of [650,1280]){
+    const app=await b.app({storage:{...planSheetStorage(),...(via==='sync'?connection:{})},width,height:852,touch:false});
+    if(via==='sync')await connectRecords(app);await watchBack(app);
+    await app.evaluate(()=>{purchasePlanner.select('seen');purchasePlanner.render();});await app.settle();
+    const release=await app.press('#purchasePlansToggle');await changeRecords(app,via,removeViewed);assert.equal(await openPlan(app),'seen','누르는 동안 화면 보존');
+    await release();assert.equal(await openPlan(app),'goal',via+' '+width);
+    if(width===650){assert.ok(await isOpen(app),via);await app.tap('#purchaseSheetClose');}
+    else{assert.equal(await isOpen(app),false,via);assert.equal(await focused(app),'goal',via+' 옆 목록');}
+    assert.deepEqual(await left(app),closed);assert.deepEqual(app.errors,[]);await app.close();
+  }
+  for(const mode of ['0개','외부 이동']){
+    const app=await b.app({storage:planSheetStorage(),width:650,height:852,touch:false});await watchBack(app);
+    await app.evaluate(()=>{purchasePlanner.select('seen');purchasePlanner.render();});await app.settle();
+    const release=await app.press('#purchasePlansToggle');
+    await changeRecords(app,'storage',mode==='0개'?'items=>{for(const i of items)delete i.buyPlan;}':removeViewed);
+    if(mode==='외부 이동'){await app.evaluate(()=>{location.hash='#go?tab=buys&id=due2';});await app.settle();}
+    await release();assert.equal(await openPlan(app),mode==='0개'?null:'due2',mode);
+    assert.deepEqual(await left(app),closed,mode);assert.deepEqual(app.errors,[]);await app.close();
+  }
+}));
+test('계획 목록 창 실제 Chromium 새 정렬 초점: 완료로 재정렬되어 행이 스크롤 영역 밖으로 옮겨가면 기존 스크롤을 유지하고 창에 초점을 둔다',async()=>withBrowser(async b=>{
+  const app=await b.app({storage:planSheetStorage()});await openSheet(app);
+  const row='[data-purchase-select=due2]';
+  const read=app=>app.evaluate(row=>{const body=document.querySelector('.ps-body'),n=document.querySelector(row),r=n.getBoundingClientRect(),clip=body.getBoundingClientRect();return {top:body.scrollTop,inside:r.bottom>clip.top&&r.top<clip.bottom};},row);
+  await app.evaluate(row=>document.querySelector(row).focus(),row);await app.settle();assert.equal(await focused(app),'due2');
+  const before=await read(app);assert.ok(before.inside);
+  await changeRecords(app,'storage','items=>{items.find(i=>i.id==="due2").buyPlan.note="합성 메모";}');
+  assert.equal(await focused(app),'due2','같은 위치에 남는 행');assert.deepEqual(await read(app),before);
+  await changeRecords(app,'storage','items=>{items.find(i=>i.id==="due2").buyPlan={stages:[{id:"z",price:1,shares:1,done:true,actual:.01}]};}');
+  const after=await read(app);assert.equal(after.inside,false,'행은 실제 목록 밖');assert.equal(after.top,before.top,'보던 스크롤 유지');assert.equal(await focused(app),'purchasePlans');await app.key('Tab','Tab',9);assert.equal(await focused(app),'purchaseSheetClose');assert.deepEqual(app.errors,[]);await app.close();
+}));
+test('계획 목록 창 실제 Chromium PC 옆 목록 초점: 마지막 행까지 목록만 스크롤해 보이게 하고 페이지 위치는 유지한다',async()=>withBrowser(async b=>{
+  const app=await b.app({storage:planSheetStorage(),width:650,height:852,touch:false});await watchBack(app);await openViewed(app,true);
+  await app.evaluate(()=>document.querySelector('[data-purchase-select=stage]').focus());await app.settle();assert.equal(await focused(app),'stage');
+  const y=await app.evaluate(()=>scrollY);await app.resize(1280,852);
+  assert.equal(await focused(app),'stage');
+  const after=await app.evaluate(()=>{const list=document.querySelector('#purchaseList'),r=document.activeElement.getBoundingClientRect(),clip=list.getBoundingClientRect();return {y:scrollY,top:list.scrollTop,scrollable:list.scrollHeight>list.clientHeight,visible:r.top>=clip.top-1&&r.bottom<=clip.bottom+1};});
+  assert.equal(after.y,y,'페이지 스크롤 유지');assert.ok(after.visible,'목록 안의 초점 행');if(after.scrollable)assert.ok(after.top>0,'목록 자체 스크롤');assert.deepEqual(await left(app),closed);assert.deepEqual(app.errors,[]);await app.close();
+}));
+test('계획 목록 창 실제 Chromium 이전 세션: 닫고 다시 연 뒤 이전 창에서 지연된 동작은 새 창의 선택·이름·추가·필터·지우기를 바꾸지 않는다',async()=>withBrowser(async b=>{
+  // 실제 pointer 이벤트로 이동하는 대조는 위 외부 이동 시험. 여기서는 분리된 옛 노드로 지연 click/길게 누르기 콜백까지 들어오는 경계도 확인한다.
+  const app=await b.app({storage:planSheetStorage()});await watchBack(app);await openViewed(app);
+  await app.tap('[data-plan-filter=due]');await app.tap('#purchasePlanSearch');await app.type(WORDS.stage);
+  await app.evaluate(()=>{globalThis.oldControls=Object.fromEntries(['[data-purchase-select=stage]','#purchaseSheetClose','#addPurchase','[data-plan-filter=due]','#purchasePlanClear'].map(s=>[s,document.querySelector(s)]));});
+  await app.tap('#purchaseSheetClose');assert.equal(await isOpen(app),false);await openSheet(app);
+  await app.tap('#purchasePlanSearch');await app.type(WORDS.stage);
+  const before=await rowsShown(app);
+  for(const s of ['[data-purchase-select=stage]','#purchaseSheetClose','#addPurchase','[data-plan-filter=due]','#purchasePlanClear']){
+    await app.evaluate(s=>oldControls[s].click(),s);await app.settle();assert.ok(await isOpen(app),s);assert.equal(await openPlan(app),'seen',s);
+    assert.deepEqual(await rowsShown(app),before,s);assert.equal(await app.evaluate(()=>document.querySelector('#purchasePlanSearch').value),WORDS.stage,s);
+    assert.equal(await app.evaluate(()=>!!document.querySelector('dialog[open]')),false,s);
+  }
+  await app.evaluate(()=>{const b=oldControls['[data-purchase-select=stage]'];b.ontouchstart({touches:[{clientX:0,clientY:0}]});});
+  await new Promise(r=>setTimeout(r,550));await app.settle();assert.equal(await app.evaluate(()=>document.querySelector('#nameDialog').open),false);
+  await app.tap('[data-purchase-select=stage]');assert.equal(await openPlan(app),'stage','새 창의 정상 누름');assert.deepEqual(await left(app),closed);assert.deepEqual(app.errors,[]);await app.close();
+}));
