@@ -231,12 +231,14 @@ async function withBrowser(fn){
       const at=async target=>Array.isArray(target)?target:run(s=>{const r=document.querySelector(s).getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2];},target);
       const tap=async (target,hold=0)=>{const [x,y]=await at(target);await point('touchStart',x,y);if(hold)await new Promise(r=>setTimeout(r,hold));await point('touchEnd');await settle();};
       const drag=async (target,dy,{dx=0,steps=6,drop=true}={})=>{const [x,y]=await at(target);await point('touchStart',x,y);for(let i=1;i<=steps;i++){await point('touchMove',x+dx*i/steps,y+dy*i/steps);await new Promise(r=>setTimeout(r,16));}if(drop){await point('touchEnd');await settle();}};
-      const key=async (name,code=name,vk=0)=>{for(const type of ['rawKeyDown','keyUp'])await tab('Input.dispatchKeyEvent',{type,key:name,code,windowsVirtualKeyCode:vk});await settle();};
+      const key=async (name,code=name,vk=0,modifiers=0)=>{for(const type of ['rawKeyDown','keyUp'])await tab('Input.dispatchKeyEvent',{type,key:name,code,windowsVirtualKeyCode:vk,modifiers});await settle();};
+      // 마우스는 누른 채 기록이 바뀌는 순간을 만들 수 있게 누르기와 떼기를 나눈다. 돌려준 함수가 뗀다.
+      const press=async target=>{const [x,y]=await at(target),mouse=type=>tab('Input.dispatchMouseEvent',{type,x,y,button:'left',clickCount:1});await mouse('mousePressed');return async()=>{await mouse('mouseReleased');await settle();};};
       const type=async text=>{await tab('Input.insertText',{text});await settle();};
       const shot=async ()=>(await tab('Page.captureScreenshot',{format:'png'})).data;
       await tab('Page.navigate',{url:'https://planner.test/index.html'+hash});
       await until(()=>document.readyState==='complete'&&typeof purchasePlanner==='object'&&!!document.querySelector('#purchaseMain'),null,'앱 첫 화면');await settle();
-      return {evaluate:run,settle,until,tap,drag,lift:async()=>{await point('touchEnd');await settle();},key,type,shot,resize:async(w,h)=>{await resize(w,h);await settle();},errors,send:tab,close:async()=>{listeners.delete(listen);await call('Target.closeTarget',{targetId});}};
+      return {evaluate:run,settle,until,tap,press,drag,lift:async()=>{await point('touchEnd');await settle();},key,type,shot,resize:async(w,h)=>{await resize(w,h);await settle();},errors,send:tab,close:async()=>{listeners.delete(listen);await call('Target.closeTarget',{targetId});}};
     };
     return await fn({open,all,check,evaluate,env,app});
   }finally{

@@ -1777,9 +1777,10 @@ function purchasePlanSheet(rows){
   const size=group=>group==="all"?rows.length:rows.filter(r=>r.glance.group===group).length;
   if(!size(purchasePlanGroup))purchasePlanGroup="all"; // 거르던 묶음이 시세로 비면 전체로 돌아간다
   const end=({end:kind,text,way})=>kind==="due"?`<b class="ps-pill"><i></i>${text}</b>`:kind==="done"?`<span class="ps-done">${PLAN_CHECK}${text}</span>`:kind==="gap"?`<b class="ps-gap">${text}</b><small>${way}</small>`:`<span class="ps-note">${text}</span>`;
+  // 묶음(살 차례·완료 등)은 칸(.plan-cell)에만 적는다. 버튼의 클래스로 적으면 누르는 사이 기록이 바뀌었을 때 같은 버튼으로 이어지지 않는다(purchaseAccountAction의 key).
   const row=({it,name,code,words,title,active,glance})=>{
     const sub=[code,glance.sub].filter(Boolean).join(" · ");
-    return `<div class="plan-cell" data-plan-search="${escA(words)}" data-plan-group="${glance.group}"${glance.fill?` style="--ps-fill:${(glance.fill*100).toFixed(1)}%"`:""}><button class="ps-row${active?" active":""}${glance.group==="done"?" is-done":""}" type="button" data-purchase-select="${escA(it.id)}" aria-pressed="${active}" aria-controls="purchaseMain" title="${escA(title)}"><span class="ps-main"><span class="ps-name"><strong>${escA(name)}</strong>${active?'<em>보는 중</em>':""}</span>${sub?`<span class="ps-sub">${escA(sub).replace(/선 ([\d·]+)차/g,"선 <i>$1<s>차</s></i>")}</span>`:""}</span><span class="ps-end">${end(glance)}</span></button></div>`;
+    return `<div class="plan-cell" data-plan-search="${escA(words)}" data-plan-group="${glance.group}"${glance.fill?` style="--ps-fill:${(glance.fill*100).toFixed(1)}%"`:""}><button class="ps-row${active?" active":""}" type="button" data-purchase-select="${escA(it.id)}" aria-pressed="${active}" aria-controls="purchaseMain" title="${escA(title)}"><span class="ps-main"><span class="ps-name"><strong>${escA(name)}</strong>${active?'<em>보는 중</em>':""}</span>${sub?`<span class="ps-sub">${escA(sub).replace(/선 ([\d·]+)차/g,"선 <i>$1<s>차</s></i>")}</span>`:""}</span><span class="ps-end">${end(glance)}</span></button></div>`;
   };
   const chips=PLAN_GROUPS.filter(([key])=>size(key)).map(([key,label])=>`<button type="button" data-plan-filter="${key}" aria-pressed="${key===purchasePlanGroup}">${label} <b>${size(key)}</b></button>`).join("");
   return `<section class="plan-sheet${purchaseSheetEnter?" enter":""}" id="purchasePlans" role="dialog" aria-modal="true" aria-labelledby="purchaseSheetTitle" tabindex="-1">
@@ -1801,6 +1802,29 @@ function markPlanName(cell,words){
 function endPurchasePlans(){
   purchasePlansOpen=false;purchasePlanQuery="";purchasePlanGroup="all";purchaseSheetTop=0;
   const watcher=purchaseSheetWatcher;purchaseSheetWatcher=null;watcher?.destroy();
+}
+// 창이 열린 동안 초점은 창 안에만 둔다(aria-modal). Tab은 창의 처음과 끝을 잇고, 창 밖으로 간 초점은 창으로 되돌린다. 창 위에 뜬 대화상자(이름 변경 등)는 막지 않는다.
+function keepPurchaseSheetFocus(e){
+  if(!purchasePlansOpen||e.type==="keydown"&&e.key!=="Tab"||document.querySelector("dialog[open]"))return;
+  const sheet=el("purchasePlans");if(!sheet?.contains)return;
+  if(e.type==="focusin"){if(!sheet.contains(e.target))sheet.focus({preventScroll:true});return;}
+  const stops=[...sheet.querySelectorAll("button,input")].filter(n=>n.getClientRects().length),at=stops.indexOf(document.activeElement);
+  const next=e.shiftKey?at<=0&&stops.at(-1):(at<0||at===stops.length-1)&&stops[0];
+  if(next){e.preventDefault();next.focus();}
+}
+// 열린 창을 다시 그리면 초점을 둔 버튼도 새로 만들어진다. 같은 버튼을 찾고, 없어졌으면 창으로 돌아간다.
+function purchaseSheetSpot(){
+  const sheet=el("purchasePlans"),active=document.activeElement;if(!active||!sheet?.contains?.(active))return null;
+  const {id,dataset:{purchaseSelect,planFilter}}=active;
+  return ()=>{const next=el("purchasePlans");(id&&el(id)||[...next.querySelectorAll("[data-purchase-select],[data-plan-filter]")].find(n=>n.dataset.purchaseSelect===purchaseSelect&&n.dataset.planFilter===planFilter)||next).focus({preventScroll:true});};
+}
+// PC에서 좁힌 창을 넓히면 목록 창을 닫고 옆 목록으로 돌아간다(찾던 검색어와 초점은 그대로). 휴대폰을 가로로 돌려 넓어진 것은 닫지 않는다.
+function leavePurchaseSheetOnPC(){
+  if(!purchasePlansOpen||matchMedia("(max-width:700px)").matches||!matchMedia("(hover:hover) and (pointer:fine)").matches)return;
+  const query=purchasePlanQuery,search=el("purchasePlanSearch"),typing=!!search&&document.activeElement===search,from=search?.selectionStart,to=search?.selectionEnd;
+  endPurchasePlans();purchasePlanQuery=query;purchasePointerDown=false;render();
+  if(document.querySelector("dialog[open]"))return;
+  const next=typing?el("purchasePlanSearch"):null;(next||el("purchasePlansToggle"))?.focus({preventScroll:true});next?.setSelectionRange(from,to);
 }
 // 화면 키보드가 올라오면 아래 검색칸이 가려지지 않게 창 아래를 키보드 위로 올린다. 두 손가락으로 확대한 동안은 키보드로 보지 않는다.
 function fitPurchaseSheet(){
@@ -2066,6 +2090,8 @@ function renderPurchases(replay){
     displayRows.forEach(r=>{if(r.card&&r.clashed&&r.code&&r.sub!==r.code&&subClash(`${r.name}\0${r.sub}`)){r.sub=r.code;changed=true;}});
   }
   // 모바일 계획 목록 창은 열려 있을 때만 그린다(회차 계산은 이때만 한다). PC 옆 목록과 닫힌 상태는 그대로다.
+  if(purchasePlansOpen&&!selected)endPurchasePlans(); // 동기화로 계획이 모두 없어지면 창을 닫는다(뒤로 가기 감시가 남지 않게)
+  if(purchasePlansOpen&&plans.length<2)purchasePlanQuery=""; // 계획이 하나면 검색칸이 없으므로 남은 검색어로 숨기지 않는다
   const plansMobile=()=>typeof matchMedia==="function"&&matchMedia("(max-width:700px)").matches,sheetRows=!!selected&&purchasePlansOpen?[]:null;
   const list=plans.map(({g,it},i)=>{
     const p=summaries[i],wait=it.buyPlan.wait?purchaseWaitInfo(it.buyPlan,waitEntry(it)):null;
@@ -2083,9 +2109,11 @@ function renderPurchases(replay){
   const empty=plans.length?emptyCard("목록에서 분할매수 계획을 선택하세요","왼쪽 저장된 계획에서 확인할 종목을 고르세요.",""):items.length?emptyCard("아직 분할매수 계획이 없습니다","저장된 계획의 ＋ 추가를 눌러 종목과 매수 방식을 고르세요.",""):emptyCard("분할매수할 종목을 추가하세요","자산 배분에서 종목을 등록하면 목표 비중과 연결해 분할매수 계획을 만들 수 있습니다.",`<button class="btn primary" id="purchaseGoAlloc" type="button">자산 배분으로</button>`);
   if(sheetRows){const order={due:0,run:1,wait:1,done:2};sheetRows.sort((a,b)=>order[a.glance.group]-order[b.glance.group]||(a.glance.rank===b.glance.rank?0:a.glance.rank-b.glance.rank));}
   const shownItems=sheetRows?sheetRows.map(r=>r.it):plans.map(({it})=>it); // 화면에 그린 순서. 아래 목록 버튼은 이 순서로 잇는다
+  const sheetSpot=sheetRows?purchaseSheetSpot():null;
   unmountPriceChart?.();unmountPriceChart=null;
   view.innerHTML=`<div class="layout${selected?" has-plans":""}${selected&&purchasePlansOpen?" plans-open":""}">${sheetRows?purchasePlanSheet(sheetRows):`<aside class="side card" id="purchasePlans" aria-label="저장된 분할매수 계획"><div class="side-head"><h2>저장된 계획</h2><button class="btn primary mini" id="addPurchase" type="button" aria-label="새 분할매수 계획 추가">＋ 추가</button></div>${plans.length>1?`<label class="plan-search"><span aria-hidden="true">⌕</span><input type="search" id="purchasePlanSearch" value="${escA(purchasePlanQuery)}" placeholder="종목·계좌·코드 검색" aria-label="저장된 계획 검색" autocomplete="off" enterkeyhint="search"></label>`:""}<div id="purchaseList" class="plan-list">${list||"<div class='empty'>계획 없음</div>"}</div>${plans.length>1?'<p class="plan-none" id="purchasePlanNone" hidden>검색한 계획이 없습니다.</p>':""}<p class="hint purchase-save-status" id="purchaseSaveStatus" role="status"></p></aside>`}${selected&&purchasePlansOpen?'<button class="bp-plans-backdrop" type="button" id="purchasePlansBackdrop" tabindex="-1" aria-label="저장된 계획 목록 닫기"></button>':""}
     <section id="purchaseMain">${selected?card(selected):empty}</section></div>`;
+  sheetSpot?.();
   const drawn=selected?.it.id??null;if(drawnPurchase!==undefined&&drawnPurchase!==drawn&&typeof allocLink==="object")allocLink.leaveView?.();drawnPurchase=drawn;
   if(chartOptions){const host=view.querySelector("[data-purchase-price-chart]");if(host)unmountPriceChart=purchaseChartView.mount(host,chartOptions,bindPurchaseAccountAction,startPurchaseChartInteraction);}
   const plotNow=view.querySelector?.(".bp-plot")?.clientWidth; // 곡선 그래프 실제 폭이 그린 폭과 다르면(첫 렌더·화면 폭 변경) 그 폭으로 한 번 다시 그린다
@@ -2105,7 +2133,7 @@ function renderPurchases(replay){
     el("purchasePlans").onkeydown=e=>{if(e.key==="Escape"&&!purchaseSheetWatcher){e.preventDefault();closePlans();}};
     fitPurchaseSheet();
   }
-  bindPurchaseAccountAction(el("addPurchase"),()=>{if(purchasePlansOpen){endPurchasePlans();render();}if(items.length)openPurchase(null);else location.href="assets.html#alloc";});
+  bindPurchaseAccountAction(el("addPurchase"),()=>{if(purchasePlansOpen)closePlans();if(items.length)openPurchase(null);else location.href="assets.html#alloc";});
   if(!items.length)el("purchaseGoAlloc").onclick=()=>{location.href="assets.html#alloc";};
   // 모바일 제목 ▾: 아래에서 계획 목록 창을 올린다. 편집 입력의 blur 저장 뒤 실행한다. 안드로이드 뒤로 가기와 Esc는 CloseWatcher가 있으면 창만 닫는다.
   const plansToggle=el("purchasePlansToggle");
@@ -2143,7 +2171,7 @@ function renderPurchases(replay){
   const plansBackdrop=el("purchasePlansBackdrop");if(plansBackdrop)plansBackdrop.onclick=closePlans; // 창 바깥을 누르면 닫는다
   all("[data-purchase-select]").forEach((b,i)=>{
     const item=shownItems[i];
-    bindPurchaseAccountAction(b,()=>{if(!item||!purchaseItems().some(({it})=>it===item&&it.buyPlan))return;if(typeof clearPushAlertTarget==="function")clearPushAlertTarget();if(typeof leaveAlertCard==="function")leaveAlertCard("buy");selectPurchaseRecord(item);endPurchasePlans();render();const next=pickPurchase(),idx=purchaseItems().filter(({it})=>it.buyPlan).findIndex(({it})=>it===next?.it);if(idx>=0)[...all("[data-purchase-select]")][idx]?.focus?.();});
+    bindPurchaseAccountAction(b,()=>{if(!item||!purchaseItems().some(({it})=>it===item&&it.buyPlan))return;if(typeof clearPushAlertTarget==="function")clearPushAlertTarget();if(typeof leaveAlertCard==="function")leaveAlertCard("buy");selectPurchaseRecord(item);endPurchasePlans();render();if(plansMobile()){el("purchasePlansToggle")?.focus?.({preventScroll:true});return;}const next=pickPurchase(),idx=purchaseItems().filter(({it})=>it.buyPlan).findIndex(({it})=>it===next?.it);if(idx>=0)[...all("[data-purchase-select]")][idx]?.focus?.();});
     const rename=purchaseAccountAction(b,()=>openPurchaseName(item||b.dataset.purchaseSelect),{gesture:"hold"});
     let timer=0,opened=false,x=0,y=0;const stop=()=>{clearTimeout(timer);timer=0;},open=()=>{stop();opened=true;rename();};
     b.ontouchstart=e=>{({clientX:x,clientY:y}=e.touches[0]);opened=false;timer=setTimeout(open,500);};
@@ -2957,6 +2985,8 @@ function initialize(){
   },true);
   document.addEventListener("focusout",()=>setTimeout(()=>{if(redrawLater)redrawIdle();},0));
   if(typeof visualViewport!=="undefined"&&visualViewport)for(const type of ["resize","scroll"])visualViewport.addEventListener(type,fitPurchaseSheet);
+  for(const event of ["keydown","focusin"])document.addEventListener(event,keepPurchaseSheetFocus);
+  if(typeof matchMedia==="function")matchMedia("(max-width:700px)").addEventListener?.("change",leavePurchaseSheetOnPC);
   const releasePurchasePointer=()=>{if(!purchasePointerDown)return;purchasePointerDown=false;if(redrawLater)redrawIdle();};
   document.addEventListener("pointerup",()=>{if(purchasePointerDown)setTimeout(releasePurchasePointer,0);});
   document.addEventListener("pointercancel",releasePurchasePointer);

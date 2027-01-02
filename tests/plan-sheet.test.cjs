@@ -2,7 +2,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {withBrowser}=require('./helpers/browser-paint.cjs');
-const {planSheetStorage}=require('./helpers/plan-sheet-app.cjs');
+const {planSheetStorage,connection,connectRecords,changeRecords}=require('./helpers/plan-sheet-app.cjs');
 const isOpen=app=>app.evaluate(()=>!!document.querySelector('.plan-sheet'));
 const openSheet=async app=>{await app.tap('#purchasePlansToggle');assert.ok(await isOpen(app),'이름을 누르면 열림');};
 const box=(app,s)=>app.evaluate(s=>{const r=document.querySelector(s).getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,height:r.height};},s);
@@ -124,4 +124,107 @@ test('계획 목록 창 실제 Chromium 다른 화면: 가로로 돌려도 검�
   // 창의 카드 모양은 같은 칸(.plan-cell)을 쓰는 PC 옆 목록에 묻지 않는다.
   assert.deepEqual(await pc.evaluate(()=>[...new Set([...document.querySelectorAll('#purchasePlans .plan-cell')].map(n=>{const c=getComputedStyle(n);return [c.backgroundImage,c.backgroundColor,c.boxShadow,c.marginBottom,c.borderRadius,getComputedStyle(n,'::before').content,getComputedStyle(n,'::after').content].join('|');}))]),['none|rgba(0, 0, 0, 0)|none|0px|0px|none|none']);
   assert.ok((await box(pc,'#purchasePlans')).right<(await box(pc,'#purchaseMain')).left);assert.deepEqual(pc.errors,[]);await pc.close();
+}));
+// 창이 닫힌 뒤 남으면 안 되는 것: 창·inert·스크롤 잠금·뒤로 가기 감시·누름 표시(남으면 다시 그리기가 미뤄진다). watchBack은 CloseWatcher를 세도록 감싼다.
+const watchBack=app=>app.evaluate(()=>{const Native=CloseWatcher;globalThis.backWatchers=new Set();globalThis.CloseWatcher=class extends Native{constructor(){super();backWatchers.add(this);this.addEventListener('close',()=>backWatchers.delete(this));}destroy(){backWatchers.delete(this);super.destroy();}};});
+const left=app=>app.evaluate(()=>{const main=document.querySelector('#purchaseMain'),found={sheet:!!document.querySelector('.plan-sheet'),inert:main.inert,lock:getComputedStyle(document.documentElement).overflowY==='hidden',back:backWatchers.size};purchasePlanner.render();return {...found,held:document.querySelector('#purchaseMain')===main};});
+const closed={sheet:false,inert:false,lock:false,back:0,held:false};
+const focused=app=>app.evaluate(()=>{const n=document.activeElement;return n.id||n.dataset.purchaseSelect||n.dataset.planFilter||n.tagName;});
+const rowsShown=app=>app.evaluate(()=>[...document.querySelectorAll('#purchasePlans [data-purchase-select]')].filter(r=>r.getClientRects().length).map(r=>r.dataset.purchaseSelect));
+const openPlan=app=>app.evaluate(()=>document.querySelector('[data-purchase-item]')?.dataset.purchaseItem??null);
+// 누른 계획의 기록만 바뀐 경우는 그 계획을 열고, 누른 계획이 어느 것인지 알 수 없게 된 경우(삭제·같은 id 둘)는 누름을 버린다.
+const CHANGES=[
+  ['모두 체결','stage',`items=>{for(const s of items.find(i=>i.id==='stage').buyPlan.stages)Object.assign(s,{done:true,actual:.01});}`,true],
+  ['체결 취소','full',`items=>{const s=items.find(i=>i.id==='full').buyPlan.stages[0];delete s.done;delete s.actual;}`,true],
+  ['메모만 바뀜','stage',`items=>{items.find(i=>i.id==='stage').buyPlan.note='합성 메모';}`,true],
+  ['삭제','stage',`items=>{items.splice(items.findIndex(i=>i.id==='stage'),1);}`,false],
+  ['같은 id 둘','stage',`items=>{items.push({...structuredClone(items.find(i=>i.id==='stage')),name:'겹친 계획',ticker:'100099'});}`,false]];
+const WORDS={stage:'직접 입력 etf',full:'모두 산'};
+test('계획 목록 창 실제 Chromium 누르는 사이 바뀐 기록: 다른 탭의 저장과 실제 동기화 모두 누른 계획을 열고, 삭제·중복이면 열지 않는다',async()=>withBrowser(async b=>{
+  for(const via of ['storage','sync'])for(const [name,id,change,opens] of CHANGES){
+    const label=`${via} ${name}`,row=`[data-purchase-select=${id}]`;
+    // 동기화는 입력 중이면 기다렸다가 검색칸을 떠날 때(계획을 누를 때) 이어지므로, 마우스를 누른 채 기록이 바뀌게 한다.
+    const app=await b.app({storage:{...planSheetStorage(),...(via==='sync'?connection:{})},...(via==='sync'?{touch:false}:{})});
+    if(via==='sync')await connectRecords(app);await watchBack(app);
+    await app.evaluate(()=>document.querySelector('#purchasePlansToggle').click());await app.settle();
+    await app.evaluate(()=>document.querySelector('#purchasePlanSearch').focus());await app.type(WORDS[id]);const before=await rowsShown(app);assert.ok(before.includes(id),label);
+    if(via==='sync'){
+      const was=await app.evaluate(()=>JSON.stringify(assetStore.doc.allocation));await changeRecords(app,via,change);assert.equal(await app.evaluate(()=>JSON.stringify(assetStore.doc.allocation)),was,label+': 입력 중에는 기다림');
+      const release=await app.press(row);await app.until(was=>JSON.stringify(assetStore.doc.allocation)!==was&&assetStore.status.state==='done',was,label+' 동기화');await release();
+    }else{await changeRecords(app,via,change);assert.deepEqual(await rowsShown(app),before,label+': 입력 중에는 다시 그리지 않음');await app.tap(row);}
+    if(opens){assert.equal(await openPlan(app),id,label);assert.equal(await focused(app),'purchasePlansToggle',label);assert.deepEqual(await left(app),closed,label);}
+    else{
+      assert.ok(await isOpen(app),label+': 창은 남음');assert.equal(await openPlan(app),'goal',label);assert.equal((await rowsShown(app)).includes(id),name!=='삭제',label);
+      await app.evaluate(()=>document.querySelector('.bp-plans-backdrop').click());await app.settle();assert.deepEqual(await left(app),closed,label);
+    }
+    assert.deepEqual(app.errors,[],label);await app.close();
+  }
+  // 길게 눌러 이름을 바꾸는 동작도 같은 버튼으로 이어진다.
+  const app=await b.app({storage:planSheetStorage()});await openSheet(app);await app.tap('#purchasePlanSearch');await app.type(WORDS.stage);await changeRecords(app,'storage',CHANGES[0][2]);
+  await app.tap('[data-purchase-select=stage]',650);assert.ok(await app.evaluate(()=>document.querySelector('#nameDialog').open),'이름 창');assert.deepEqual(app.errors,[]);await app.close();
+}));
+test('계획 목록 창 실제 Chromium 계획 수가 바뀐 검색: 하나만 남으면 검색어와 관계없이 보이고, 모두 없어지면 창이 닫히며, 다시 늘면 검색칸이 비어 있다',async()=>withBrowser(async b=>{
+  const view=app=>app.evaluate(()=>{const seen=s=>!!document.querySelector(s)?.getClientRects().length;return {title:document.querySelector('#purchaseSheetTitle').textContent,search:seen('#purchasePlanSearch'),clear:seen('#purchasePlanClear'),none:seen('#purchasePlanNone')};});
+  const keep=n=>`items=>{globalThis.kept??=structuredClone(items);items.splice(0,items.length,...structuredClone(kept.slice(0,${n})));}`;
+  for(const word of ['없는이름','목표'])for(const leave of ['초점 해제','지우기','닫기']){
+    const label=`${word} ${leave}`,app=await b.app({storage:planSheetStorage()});await watchBack(app);await openSheet(app);await app.tap('#purchasePlanSearch');await app.type(word);
+    await changeRecords(app,'storage',keep(1));
+    if(leave==='초점 해제'){await app.evaluate(()=>document.activeElement.blur());await app.settle();}
+    else if(leave==='지우기')await app.tap('#purchasePlanClear');
+    else{await app.tap('#purchaseSheetClose');assert.deepEqual(await left(app),closed,label);await openSheet(app);}
+    assert.deepEqual(await rowsShown(app),['goal'],label);assert.deepEqual(await view(app),{title:'분할매수 1',search:false,clear:false,none:false},label);
+    await changeRecords(app,'storage',keep(3));assert.deepEqual((await rowsShown(app)).sort(),['full','goal','wait1'],label+': 다시 늘어남');assert.deepEqual(await view(app),{title:'분할매수 3',search:true,clear:false,none:false},label);
+    // 둘 이상이면 검색어를 지키고, 없으면 안내와 지우기가 있다.
+    await app.tap('#purchasePlanSearch');await app.type(word);await changeRecords(app,'storage',keep(2));await app.evaluate(()=>document.activeElement.blur());await app.settle();
+    assert.deepEqual(await rowsShown(app),word==='목표'?['goal']:[],label);assert.deepEqual(await view(app),{title:`검색 결과 ${word==='목표'?1:0}`,search:true,clear:true,none:word!=='목표'},label);
+    await changeRecords(app,'storage',keep(0));assert.deepEqual(await left(app),closed,label+': 계획이 없으면 닫힘');
+    await changeRecords(app,'storage',keep(2));assert.equal(await isOpen(app),false,label);await openSheet(app);assert.deepEqual(await rowsShown(app),['goal','full'],label);
+    assert.deepEqual(app.errors,[],label);await app.close();
+  }
+}));
+test('계획 목록 창 실제 Chromium 초점: Tab·Shift+Tab은 창 안에서 돌고, 다시 그려도 그 자리에 있으며, 닫으면 이름으로 돌아온다',async()=>withBrowser(async b=>{
+  const app=await b.app({storage:planSheetStorage()});await watchBack(app);const tab=(back=false)=>app.key('Tab','Tab',9,back?8:0);
+  await openSheet(app);assert.equal(await focused(app),'purchasePlans');
+  const stops=await app.evaluate(()=>[...document.querySelectorAll('.plan-sheet button,.plan-sheet input')].filter(n=>n.getClientRects().length).map(n=>n.id||n.dataset.purchaseSelect||n.dataset.planFilter));assert.equal(stops.at(-1),'purchasePlanSearch');assert.equal(stops.length,23);
+  for(const stop of [...stops,stops[0]]){await tab();assert.equal(await focused(app),stop);}
+  await tab(true);assert.equal(await focused(app),'purchasePlanSearch','처음에서 뒤로');await tab(true);assert.equal(await focused(app),stops.at(-2));
+  await app.tap('#purchasePlanSearch');await app.type('없는이름');await tab();assert.equal(await focused(app),'purchasePlanClear');await tab();assert.equal(await focused(app),'purchaseSheetClose');
+  await app.tap('#purchasePlanClear');for(const back of [false,true]){await app.evaluate(()=>document.activeElement.blur());await tab(back);assert.equal(await focused(app),back?'purchasePlanSearch':'purchaseSheetClose','초점을 잃은 뒤');}
+  assert.equal(await app.evaluate(()=>{document.querySelector('#themeSettingsBtn').focus();return document.activeElement.id;}),'purchasePlans','창 밖으로 간 초점은 되돌림');
+  for(const s of ['[data-plan-filter=run]','[data-purchase-select=far]','#addPurchase']){await app.evaluate(s=>{document.querySelector(s).focus();purchasePlanner.render();},s);assert.ok(await app.evaluate(s=>document.activeElement===document.querySelector(s),s),'다시 그린 뒤 '+s);}
+  await app.evaluate(()=>document.querySelector('[data-purchase-select=stage]').focus());await changeRecords(app,'storage',CHANGES[3][2]);assert.equal(await focused(app),'purchasePlans','초점을 둔 계획이 없어지면 창으로');
+  // 이름 변경 창이 뜨면 초점을 빼앗지 않고, 닫으면 다시 창 안에서 돈다.
+  await app.tap('[data-purchase-select=due2]',650);const naming=()=>app.evaluate(()=>!!document.activeElement.closest('#nameDialog'));assert.ok(await naming());await tab();assert.equal(await app.evaluate(()=>document.activeElement.type),'submit','이름 칸에서 저장 버튼으로');
+  await app.key('Escape','Escape',27);assert.ok(await isOpen(app));await tab();assert.ok(await app.evaluate(()=>!!document.activeElement.closest('.plan-sheet')));
+  // 닫는 길마다 이름으로 돌아오고 남는 것이 없다.
+  await app.key('Escape','Escape',27);assert.deepEqual(await left(app),closed);
+  for(const [name,close] of [['배경',()=>app.tap([200,30])],['손잡이',()=>app.tap('#purchaseSheetClose')],['끌기',()=>app.drag('#purchaseSheetTitle',140)],['뒤로 가기',()=>app.key('Escape','Escape',27)],['Enter로 닫기',async()=>{await tab();await app.evaluate(()=>document.activeElement.click());await app.settle();}],['계획 고르기',()=>app.tap('[data-purchase-select=due2]')]]){
+    await openSheet(app);await close();assert.equal(await focused(app),'purchasePlansToggle',name);assert.deepEqual(await left(app),closed,name);
+  }
+  await changeRecords(app,'storage',`items=>{delete items.find(i=>i.id==='far').buyPlan;}`); // 계획 없는 종목이 있어야 추가 창이 열린다
+  await openSheet(app);await app.tap('#addPurchase');assert.ok(await app.evaluate(()=>document.querySelector('#purchaseDialog').open));await app.key('Escape','Escape',27);assert.equal(await focused(app),'purchasePlansToggle','추가 창을 닫은 뒤');assert.deepEqual(await left(app),closed,'추가');
+  // 자산 배분·알림에서 온 이동과 다른 탭
+  for(const [name,hash,id] of [['자산 이동','#go?tab=buys&id=seen','seen'],['알림 이동','#alert?ticker=100009&line='+encodeURIComponent('분할매수 2차'),'part']]){
+    await openSheet(app);await app.evaluate(hash=>{location.hash=hash;},hash);await app.settle();await app.until(id=>document.querySelector('[data-purchase-item]')?.dataset.purchaseItem===id,id,name);assert.deepEqual(await left(app),closed,name);
+  }
+  await openSheet(app);await app.evaluate(()=>openTab('plans'));await app.settle();await tab();assert.ok(await app.evaluate(()=>!document.activeElement.closest('#buysView')),'다른 탭에서는 초점을 붙잡지 않음');
+  await app.evaluate(()=>openTab('buys'));await app.settle();assert.deepEqual(await left(app),closed,'다른 탭');
+  assert.deepEqual(app.errors,[]);await app.close();
+}));
+test('계획 목록 창 실제 Chromium 폭이 바뀐 PC: 좁혀 연 창은 넓히면 닫히고 옆 목록·검색어·초점이 이어지며, 휴대폰을 돌릴 때는 창이 남는다',async()=>withBrowser(async b=>{
+  for(const word of ['','etf']){
+    const app=await b.app({storage:planSheetStorage(),width:650,height:900,touch:false});await watchBack(app);const toggle=async()=>{await app.evaluate(()=>document.querySelector('#purchasePlansToggle').click());await app.settle();};
+    await toggle();assert.ok(await isOpen(app));await app.resize(690,900);assert.ok(await isOpen(app),'700px까지는 창');
+    if(word){await app.evaluate(()=>document.querySelector('#purchasePlanSearch').focus());await app.type(word);await app.evaluate(()=>document.activeElement.setSelectionRange(1,2));}
+    const shown=(await rowsShown(app)).sort();await app.resize(1280,900);assert.deepEqual(await left(app),closed,'1280px');
+    assert.ok((await box(app,'aside#purchasePlans')).right<(await box(app,'#purchaseMain')).left,'옆 목록');assert.deepEqual((await rowsShown(app)).sort(),shown);assert.equal(await app.evaluate(()=>document.querySelector('#purchasePlanSearch').value),word);
+    await app.resize(650,900);assert.equal(await isOpen(app),false);await toggle();assert.equal((await rowsShown(app)).length,15,'새로 열면 처음부터');
+    await app.resize(1280,900);assert.equal(await focused(app),'purchasePlansToggle');assert.deepEqual(await left(app),closed);
+    assert.deepEqual(app.errors,[]);await app.close();
+  }
+  const pc=await b.app({storage:planSheetStorage(),width:650,height:900,touch:false});await pc.evaluate(()=>document.querySelector('#purchasePlansToggle').click());await pc.settle();await pc.evaluate(()=>document.querySelector('#purchasePlanSearch').focus());await pc.type('etf');await pc.evaluate(()=>document.activeElement.setSelectionRange(1,2));
+  await pc.resize(1280,900);assert.deepEqual(await pc.evaluate(()=>[document.activeElement.id,document.activeElement.selectionStart,document.activeElement.selectionEnd]),['purchasePlanSearch',1,2],'이어서 입력');await pc.close();
+  const app=await b.app({storage:planSheetStorage()});await openSheet(app);await app.tap('#purchasePlanSearch');await app.type('etf');const shown=await rowsShown(app);
+  for(const size of [[852,393],[393,852]]){await app.resize(...size);assert.ok(await isOpen(app));assert.deepEqual(await rowsShown(app),shown);assert.equal(await focused(app),'purchasePlanSearch');}
+  assert.deepEqual(app.errors,[]);await app.close();
 }));
