@@ -4199,14 +4199,14 @@ test('수익 색(bp-gain): 일부만 체결했으면 붙고 매수를 모두 마
   assert.match(r.html(),/✓ 매수 완료/);assert.match(r.html(),/<small class="profit-gain">\(\+10\.5%\)<\/small>/,'수익은 그대로');
   assert.equal(cls(),'bp','2 / 2회');
 });
-test('모바일: 저장된 계획 목록은 종목 이름(▾) 안으로 들어가, 이름을 누르면 펼치고 계획 선택·바깥 탭으로 닫으며 PC에서는 옆 목록으로 초점을 옮긴다',()=>{
+test('모바일: 저장된 계획 목록은 종목 이름(▾)을 누르면 아래 창으로 열리고 계획 선택·바깥 탭으로 닫으며 PC에서는 옆 목록으로 초점을 옮긴다',()=>{
   const r=setup();r.doc.allocation.groups[0].items.push({id:'k',name:'다른 종목',ticker:'222222',shares:1,buyPlan:{stages:[{id:'s',price:100,shares:1,amount:0.01}]}});r.render();
   const layout=()=>r.html().match(/<div class="layout([^"]*)">/)[1],toggle=()=>r.element('purchasePlansToggle');
   assert.match(r.html(),/<h1 class="bp-name"><button class="bp-title-btn" type="button" id="purchasePlansToggle" data-purchase-plans aria-expanded="false" aria-controls="purchasePlans"><span class="bp-title-text">테스트 종목<\/span><span class="bp-dd" aria-hidden="true">▾<\/span><\/button><\/h1>/);
   assert.match(r.html(),/<aside class="side card" id="purchasePlans"/);assert.equal(layout(),' has-plans','계획이 있으면 모바일에서 옆 목록을 숨김(CSS)');
   const before=JSON.stringify(r.doc);let focused=null;for(const b of r.inputs('[data-purchase-select]'))b.focus=()=>{focused=b.dataset.purchaseSelect;};
   toggle().onclick();assert.equal(layout(),' has-plans','PC: 목록을 펼치지 않음');assert.equal(focused,'a','PC: 옆 목록의 선택된 계획으로 초점');
-  r.ctx.matchMedia=()=>({matches:true});toggle().onclick();assert.equal(layout(),' has-plans plans-open','모바일: 이름 아래로 펼침');assert.equal(toggle().getAttribute('aria-expanded'),'true');
+  r.ctx.matchMedia=()=>({matches:true});toggle().onclick();assert.equal(layout(),' has-plans plans-open','모바일: 계획 목록 창을 연다');assert.equal(toggle().getAttribute('aria-expanded'),'true');
   assert.ok(r.element('purchasePlansBackdrop').onclick,'바깥 배경');r.element('purchasePlansBackdrop').onclick();assert.equal(layout(),' has-plans','바깥 탭으로 닫힘');
   toggle().onclick();r.inputs('[data-purchase-select]').find(x=>x.dataset.purchaseSelect==='k').onclick();assert.equal(layout(),' has-plans','계획을 고르면 닫힘');assert.match(r.html(),/data-purchase-select="k"[^>]*aria-pressed="true"/);
   toggle().onclick();toggle().onclick();assert.equal(layout(),' has-plans','다시 누르면 닫힘');
@@ -4214,8 +4214,8 @@ test('모바일: 저장된 계획 목록은 종목 이름(▾) 안으로 들어�
   const w=setup({wait:'25개월선'});assert.match(w.html(),/<div class="title-row"><h1><button class="bp-title-btn"[^>]*id="purchasePlansToggle"/,'매수대기 제목도 같은 버튼');
   const empty=setup();delete empty.item.buyPlan;empty.render();assert.doesNotMatch(empty.html(),/has-plans/,'계획이 없으면 옆 목록(＋ 추가)을 그대로 보임');
   const css=fs.readFileSync(path.join(__dirname,'../css/purchases.css'),'utf8');
-  assert.match(css,/@media\(max-width:700px\)\{#buysView \.layout\.has-plans\{position:relative\}#buysView \.layout\.has-plans>\.side\{display:none\}/);
-  assert.match(css,/#buysView \.layout\.plans-open>\.side\{display:block;position:absolute;/);assert.match(css,/@media\(min-width:701px\)\{\.bp-dd\{display:none\}/);
+  assert.match(css,/@media\(max-width:700px\)\{#buysView \.layout\.has-plans\{position:relative\}#buysView \.layout\.has-plans>\.side\{display:none\}\}/);
+  assert.match(css,/\n\.plan-sheet\{[^}]*position:fixed;/);assert.match(css,/@media\(min-width:701px\)\{\.bp-dd\{display:none\}/);
 });
 test('계좌 목록은 음각 상자 밖(요약 카드 폭)에 펼치고, 메모 없음은 전역 .empty와 겹치지 않는 클래스를 쓰며, 곡선은 실제 폭(393px이면 325)으로 그린다',()=>{
   const r=setup();r.element('purchaseAccountToggle').onclick();
@@ -4595,13 +4595,117 @@ test('곡선 카드: 현재가 표식이 시작 가격의 기본 자리를 덮�
   r.inputs('[data-curve-pick]')[0].onclick();
   assert.doesNotMatch(html(),/text-anchor="start">₩10000</,'시작 회차 선택 시 숨김');
 });
+// 모바일 계획 목록 창: 종류별 계획을 일부러 섞은 순서(자산 배분 순서)로 넣는다.
+function planSheetSetup(){
+  const r=setup({manual:true,seed(doc,it){
+    it.buyPlan.stages=[{id:'a1',price:9000,shares:1},{id:'a2',price:8000,shares:1}];
+    const add=(id,name,ticker,buyPlan,extra={})=>({id,name,ticker,shares:1,buyPlan,...extra});
+    doc.allocation.groups[0].items.unshift(add('goal','목표 채운 ETF','100001',{stages:[{id:'g',price:100,shares:1,done:true,actual:.01}]},{target:0,shares:1000}));
+    doc.allocation.groups[0].items.push(
+      add('full','다 산 ETF','100002',{stages:[{id:'f',price:100,shares:1,done:true,actual:.01}]}),
+      add('dip','기다리는 ETF','100003',{wait:{line:'25선'}}),
+      add('up','오르는 ETF','100004',{stages:[{id:'u1',price:100,shares:1,done:true,actual:.01},{id:'u2',price:105,shares:1},{id:'u3',price:110,shares:1}]}),
+      add('none','시세 없는 ETF','100005',{stages:[{id:'n',price:100,shares:1}]}),
+      add('due','살 차례 ETF','100006',{stages:[{id:'d1',price:120,shares:1},{id:'d2',price:110,shares:1},{id:'d3',price:90,shares:1}]}),
+      add('hit','선에 닿은 ETF','100007',{wait:{line:'25선'}}),
+      add('part','일부 체결 ETF','100008',{stages:[{id:'p1',price:120,shares:1,plannedShares:3,partial:true,actual:.01},{id:'p2',price:80,shares:1}]}));
+  }});
+  const quote=(close,ma)=>({kind:'국내',close,asOf:'2026-01-02',...(ma?{ma:{'25선':ma}}:{})});
+  Object.assign(r.prices.stocks,{100001:quote(100),100002:quote(100),100003:quote(1000,980),100004:quote(102),100006:quote(100),100007:quote(950,980),100008:quote(100)});
+  r.ctx.matchMedia=()=>({matches:true});r.render();
+  const sheet=()=>r.html().match(/<section class="plan-sheet[\s\S]*?<\/section>/)?.[0];
+  const cells=()=>[...sheet().matchAll(/<div class="plan-cell" data-plan-search="[^"]*" data-plan-group="(\w+)"><button class="ps-row([^"]*)"[^>]*data-purchase-select="([^"]+)"[^>]*>([\s\S]*?)<\/button>/g)].map(([,group,cls,id,body])=>({group,cls,id,text:visibleText(body.replace(/<\/(?:strong|em|span|b)>/g,'$&|')).split('|').map(t=>t.trim()).filter(Boolean)}));
+  return {r,sheet,cells,open:()=>r.element('purchasePlansToggle').onclick(),pick:id=>r.inputs('[data-purchase-select]').find(b=>b.dataset.purchaseSelect===id)};
+}
+test('모바일 계획 목록 창: 살 차례 → 기준가에 가까운 순 → 완료로 보이고, 줄마다 도달·남은 %·다음 회차·대기 선을 적으며 기록과 PC 목록은 그대로다',()=>{
+  const {r,sheet,cells,open}=planSheetSetup(),before=JSON.stringify(r.doc);assert.equal(sheet(),undefined,'닫혀 있으면 그리지 않음');
+  const side=()=>r.html().match(/<aside class="side card"[\s\S]*?<\/aside>/)?.[0],pc=side();assert.ok(pc);
+  open();assert.equal(side(),undefined,'창이 열리면 같은 id의 옆 목록은 그리지 않음');
+  assert.deepEqual(cells().map(c=>c.id),['due','hit','dip','up','a','part','none','goal','full']);
+  assert.deepEqual(Object.fromEntries(cells().map(c=>[c.id,[c.group,...c.text]])),{
+    due:['due','살 차례 ETF','1·2차 · 0/3회','2회 도달'],hit:['due','선에 닿은 ETF','25선 도달','도달'],
+    dip:['wait','기다리는 ETF','25선까지 기다림','−2%','내리면 매수'],up:['run','오르는 ETF','다음 2차 · 1/3회','+2.9%','오르면 매수'],
+    a:['run','테스트 종목','다음 1차 · 0/2회','−10%','내리면 매수'],part:['run','일부 체결 ETF','다음 2차 · 0/2회 · 부분 체결 1회','−20%','내리면 매수'],
+    none:['run','시세 없는 ETF','0/1회','시세 대기'],goal:['done','목표 채운 ETF','보는 중','목표 도달'],full:['done','다 산 ETF','매수 완료']});
+  assert.match(sheet(),/id="purchaseSheetCount">9</);assert.equal(r.element('purchaseMain').inert,true,'뒤 화면은 누르거나 초점을 둘 수 없음');
+  r.element('purchasePlansBackdrop').onclick();assert.equal(sheet(),undefined);assert.equal(side(),pc,'닫으면 옆 목록은 같은 모양');assert.equal(r.element('purchaseMain').inert,false);
+  assert.equal(JSON.stringify(r.doc),before,'열고 닫기는 기록과 순서를 바꾸지 않음');
+  r.ctx.matchMedia=()=>({matches:false});open();assert.equal(sheet(),undefined,'PC에서는 창을 열지 않음');
+});
+test('모바일 계획 목록 창: 도달 회차는 같은 선의 3회까지 묶어 적고, 그보다 많거나 선이 섞이면 첫 회차와 나머지 수로 적는다',()=>{
+  const {r,cells,open}=planSheetSetup(),plan=r.doc.allocation.groups[0].items.find(it=>it.id==='due').buyPlan;
+  const text=n=>{plan.stages=Array.from({length:n},(_,i)=>({id:`d${i}`,price:120,shares:1}));r.render();return cells().find(c=>c.id==='due').text.slice(1);};
+  open();assert.deepEqual(text(1),['1차 · 0/1회','1회 도달']);assert.deepEqual(text(3),['1·2·3차 · 0/3회','3회 도달']);assert.deepEqual(text(4),['1차 외 3회 · 0/4회','4회 도달']);
+  const w=setup({names:['25일선','50일선'],end:null,budget:4800,price:10001,ma:{'25일선':10000,'50일선':13000}}),names=close=>{w.prices.stocks['111111'].close=close;w.render();return visibleText(w.html().match(/<span class="ps-sub">[\s\S]*?<\/span>/)[0]);};
+  w.ctx.matchMedia=()=>({matches:true});w.element('purchasePlansToggle').onclick();
+  assert.equal(names(10001),'25일선 1차 · 0/4회');assert.equal(names(12500),'25일선 1·2·3차 · 0/4회');assert.equal(names(13000),'25일선 1차 외 3회 · 0/4회','선이 섞임');
+  w.item.buyPlan.buys=Object.fromEntries([0,1].map(i=>[`25일선:${i}`,{done:true,price:10000+i*1000,shares:1,actual:1}]));assert.equal(names(13000),'25일선 3차 외 1회 · 2/4회','둘이어도 선이 다르면 묶지 않음');
+});
+test('모바일 계획 목록 창: 화면 순서가 자산 배분 순서와 달라도 누른 줄의 계획을 열고 길게 누르면 그 계획의 이름을 바꾼다',()=>{
+  for(const id of ['due','hit','dip','up','a','part','none','goal','full']){
+    const {r,sheet,open,pick}=planSheetSetup();open();
+    pick(id).oncontextmenu({preventDefault(){}});pick(id).ontouchstart({touches:[{clientX:0,clientY:0}]});pick(id).oncontextmenu({preventDefault(){}});
+    assert.equal(r.names.map(d=>d.id).join(),id);
+    pick(id).ontouchend({preventDefault(){}});pick(id).onclick();
+    assert.equal(sheet(),undefined,'고르면 닫힘');assert.match(r.html(),new RegExp(`class="plan-item active[^>]*data-purchase-select="${id}"`),id);
+  }
+});
+test('모바일 계획 목록 창의 도달·다음 회차는 계획을 열었을 때 요약 카드와 같다',()=>{
+  const {r,cells,open,pick}=planSheetSetup();open();const list=Object.fromEntries(cells().map(c=>[c.id,c.text]));
+  for(const id of ['due','up','a','part']){
+    pick(id).onclick();const badge=visibleText(r.html().match(/<strong class="bp-now">[^<]*<\/strong>(<span[\s\S]*?<\/span>)/)[1]),row=list[id].join(' ');
+    const due=badge.match(/도달 (\d+)회/);if(due)assert.ok(row.includes(`${due[1]}회 도달`),`${badge} / ${row}`);
+    else{const [,label,gap]=badge.match(/^다음 (.+) (\S+%)$/);assert.ok(row.includes(`다음 ${label} ·`)&&row.includes(gap),`${badge} / ${row}`);}
+    open();
+  }
+});
+test('모바일 계획 목록 창: 거르기는 있는 묶음만 보이고, 검색 중에는 모든 계획에서 찾으며, 닫으면 처음 상태로 돌아간다',()=>{
+  const {r,sheet,open}=planSheetSetup();open();
+  const chips=()=>[...sheet().matchAll(/data-plan-filter="(\w+)" aria-pressed="(\w+)">([^<]*)<b>(\d+)</g)].map(([,key,on,label,n])=>`${label.trim()} ${n}${on==='true'?'*':''}`);
+  assert.deepEqual(chips(),['전체 9*','살 차례 2','진행 4','대기 1','완료 2']);
+  const hidden=new Map(),orig=r.ctx.document.querySelectorAll;
+  r.ctx.document.querySelectorAll=sel=>sel==='[data-plan-search]'?[...(sheet()||'').matchAll(/data-plan-search="([^"]*)" data-plan-group="(\w+)"><button[^>]*data-purchase-select="([^"]+)"/g)].map(([,words,group,id])=>({dataset:{planSearch:words,planGroup:group},set hidden(v){hidden.set(id,v);}})):orig(sel);
+  const shown=()=>[...hidden].filter(([,h])=>!h).map(([id])=>id),filter=key=>r.inputs('[data-plan-filter]').find(b=>b.dataset.planFilter===key).onclick();
+  filter('due');assert.deepEqual(shown(),['due','hit']);assert.equal(chips()[1],'살 차례 2*');
+  const search=r.element('purchasePlanSearch');search.value='etf 오르는';search.oninput();assert.deepEqual(shown(),['up'],'거르던 묶음 밖에서도 찾음');
+  assert.equal(r.element('purchaseSheetName').textContent,'검색 결과');assert.equal(r.element('purchaseSheetCount').textContent,'1');
+  r.element('purchasePlanClear').onclick();assert.deepEqual(shown(),['due','hit'],'지우면 거르던 묶음으로');assert.equal(r.element('purchaseSheetName').textContent,'분할매수');assert.equal(r.element('purchaseSheetCount').textContent,'9');
+  r.prices.stocks['100006'].close=130;r.prices.stocks['100007'].close=990;r.render();assert.equal(chips()[0],'전체 9*','거르던 묶음이 비면 전체로');assert.ok(!chips().some(c=>c.startsWith('살 차례')));
+  filter('done');r.element('purchaseSheetClose').onclick();open();assert.equal(chips()[0],'전체 9*');assert.match(sheet(),/id="purchasePlanSearch" value=""/);
+});
+test('모바일 계획 목록 창: 다시 그려도 보던 위치를 유지하고 움직임은 열 때 한 번이며, 손잡이·끌어내리기·뒤로 가기(CloseWatcher)·＋ 추가로 닫힌다',()=>{
+  const {r,sheet,open}=planSheetSetup(),watchers=[];r.element('purchasePlans').style={};
+  r.ctx.CloseWatcher=class{constructor(){this.live=true;watchers.push(this);}destroy(){this.live=false;}};
+  open();assert.match(sheet(),/class="plan-sheet enter"/);const body=r.element('purchaseSheetBody');body.scrollTop=140;body.onscroll();r.render();
+  assert.match(sheet(),/class="plan-sheet"/,'다시 그릴 때는 움직이지 않음');assert.equal(r.element('purchaseSheetBody').scrollTop,140);
+  r.element('purchaseSheetClose').onclick();assert.equal(sheet(),undefined);assert.equal(watchers[0].live,false,'닫으면 뒤로 가기 감시도 끝냄');
+  open();assert.equal(r.element('purchaseSheetBody').scrollTop,0,'새로 열면 맨 위');
+  watchers[1].onclose();assert.equal(sheet(),undefined,'뒤로 가기');watchers[0].onclose();assert.equal(sheet(),undefined);
+  const drag=(...ys)=>{const head=r.element('purchaseSheetHead');head.ontouchstart({touches:[{clientY:100}]});for(const y of ys)head.ontouchmove({touches:[{clientY:y}],cancelable:true,preventDefault(){}});head.ontouchend();};
+  open();drag(160);assert.ok(sheet(),'조금 끌면 제자리');assert.equal(r.element('purchasePlans').style.transform,'');drag(300,150);assert.ok(sheet(),'되돌리면 제자리');drag(300);assert.equal(sheet(),undefined,'많이 끌면 닫힘');
+  open();r.element('purchaseSheetClose').onpointerdown({button:0,preventDefault(){}});drag(300);assert.equal(sheet(),undefined,'손잡이를 누른 상태에서 끌어도 그리기를 미루지 않고 닫힘');
+  open();r.element('addPurchase').onclick();assert.equal(sheet(),undefined,'추가 창 뒤에 목록 창을 남기지 않음');
+});
+test('모바일 계획 목록 창: 알림·자산 배분에서 계획을 고르거나 다른 탭으로 가면 닫히고 뒤로 가기 감시도 끝난다',()=>{
+  const {r,sheet,open}=planSheetSetup(),watchers=[];r.ctx.CloseWatcher=class{constructor(){this.live=true;watchers.push(this);}destroy(){this.live=false;}};
+  const item=id=>r.doc.allocation.groups[0].items.find(it=>it.id===id);
+  for(const go of [()=>r.planner.select('up'),()=>r.planner.selectRecord(item('due')),()=>r.planner.closePlans()]){
+    open();assert.ok(sheet());go();assert.equal(watchers.at(-1).live,false);r.render();assert.equal(sheet(),undefined);
+  }
+  assert.match(r.html(),/class="plan-item active[^>]*data-purchase-select="due"/);
+});
+test('모바일 계획 목록 창: 키보드가 가린 높이만큼 올리고, 확대 중에는 올리지 않으며, 계획 이름은 글자로만 넣는다',()=>{
+  const {r,sheet,open}=planSheetSetup();r.item.name='<img src=x> & "ETF"';const style=new Map();
+  r.element('purchasePlans').style={setProperty:(k,v)=>style.set(k,v)};r.ctx.innerHeight=852;r.ctx.visualViewport={height:552,offsetTop:20,scale:1,addEventListener(){}};
+  open();assert.deepEqual([...style],[['--ps-keyboard','280px'],['--ps-shift','20px']]);assert.match(sheet(),/<strong>&lt;img src=x&gt; &amp; &quot;ETF&quot;<\/strong>/);
+  r.ctx.visualViewport={height:426,offsetTop:200,scale:2,addEventListener(){}};r.render();assert.deepEqual([...style],[['--ps-keyboard','0px'],['--ps-shift','0px']]);
+});
 test('CSS: 분할매수 스타일시트는 괄호 짝이 맞아 모바일 전용 블록이 닫히고, 그 뒤 규칙(.bp-count·.bp-chart 등)은 모든 폭에 적용된다',()=>{
   const css=fs.readFileSync(path.join(__dirname,'../css/purchases.css'),'utf8');let depth=0;const top=new Set();
   for(let i=0;i<css.length;i++){const ch=css[i];if(ch==='{'){if(depth===0)top.add(css.slice(css.lastIndexOf('}',i)+1,i).trim().split('\n').pop());depth++;}else if(ch==='}'){depth--;assert.ok(depth>=0,`닫는 괄호가 많음(${i})`);}}
   assert.equal(depth,0,'괄호 짝');
   for(const sel of ['.bp-count','.bp-plot','.bp-tip','.bp-xaxis'])assert.ok([...top].some(s=>s===sel||s.startsWith(sel+'{')||s===sel),`${sel}은 최상위 규칙`);
-  assert.equal((css.match(/#buysView \.layout\.plans-open>\.side\{/g)||[]).length,1,'펼친 목록 상자 선언은 하나');
-  assert.match(css,/#buysView \.layout\.plans-open>\.side \.plan-row\{display:contents\}/);assert.match(css,/\.plan-item strong\{order:1;/);assert.match(css,/\.plan-title\{order:2;[^}]*\}#buysView \.layout\.plans-open>\.side \.plan-title:empty\{display:none\}/);assert.match(css,/\.plan-count\{order:3;flex:none;margin-left:auto;/);
+  assert.equal((css.match(/\n\.plan-sheet\{/g)||[]).length,1,'계획 목록 창 선언은 하나');assert.doesNotMatch(css,/plans-open>\.side/,'이름 아래로 펼치던 옛 규칙은 남지 않음');
 });
 test('곡선 카드: 그래프는 실제 폭(px)으로 그리며, 말풍선·곡선 면·SVG 아래의 칩 줄은 .bp-plot 밖에 둔다',()=>{
   const {r,chart}=curveFixture();assert.match(chart(),/<\/svg><\/div><div class="bp-xaxis">/,'.bp-plot은 SVG 뒤에서 닫힘');

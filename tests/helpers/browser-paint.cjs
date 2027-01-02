@@ -40,13 +40,13 @@ async function withBrowser(fn){
   const child=spawn(bin,args,{stdio:['ignore','ignore','pipe','pipe','pipe'],windowsHide:true,env:{...process.env,TMPDIR:tmp,TMP:tmp,TEMP:tmp}});
   const exit=ended(child);
   let serial=0,buffer='',failure=null,stderr='';
-  const pending=new Map(),rejectAll=err=>{failure=err;for(const v of pending.values())v.reject(err);pending.clear();};
+  const pending=new Map(),listeners=new Set(),rejectAll=err=>{failure=err;for(const v of pending.values())v.reject(err);pending.clear();};
   child.stderr.on('data',b=>{stderr=(stderr+b.toString()).slice(-2000);});
   child.on('error',rejectAll);child.on('exit',(code,signal)=>rejectAll(Error('Chromium 종료 '+(code??signal)+': '+stderr)));
   child.stdio[4].setEncoding('utf8');child.stdio[4].on('data',chunk=>{
     buffer+=chunk;for(let at;(at=buffer.indexOf('\0'))>=0;){
       const packet=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);
-      if(!packet.id)continue;
+      if(!packet.id){for(const listen of listeners)listen(packet);continue;}
       const v=pending.get(packet.id);if(!v)continue;pending.delete(packet.id);
       if(packet.error)v.reject(Error(v.method+': '+packet.error.message));else v.resolve(packet.result);
     }
@@ -196,7 +196,49 @@ async function withBrowser(fn){
         }
       }
     };
-    return await fn({open,all,check,evaluate,env});
+    // 실제 index.html과 앱 스크립트를 새 탭에서 그대로 실행한다. 요청은 이 저장소의 파일로만 답하고 나머지(글꼴·GitHub)는 모두 막는다.
+    // storage는 스크립트보다 먼저 넣는 합성 기록(localStorage)이다.
+    const app=async ({storage={},width=393,height=852,touch=true,theme='dark',hash='#buys',scale=1}={})=>{
+      const {targetId}=await call('Target.createTarget',{url:'about:blank'}),{sessionId}=await call('Target.attachToTarget',{targetId,flatten:true});
+      const tab=(m,p)=>call(m,p,sessionId),types={html:'text/html',js:'text/javascript',css:'text/css',svg:'image/svg+xml',json:'application/json',webmanifest:'application/manifest+json',png:'image/png'};
+      const errors=[];
+      const listen=packet=>{
+        if(packet.sessionId!==sessionId)return;
+        if(packet.method==='Runtime.exceptionThrown')errors.push(packet.params.exceptionDetails.exception?.description??packet.params.exceptionDetails.text);
+        if(packet.method!=='Fetch.requestPaused')return;
+        const {requestId,request}=packet.params,url=new URL(request.url),file=path.join(root,decodeURIComponent(url.pathname));
+        const local=url.origin==='https://planner.test'&&file.startsWith(root+path.sep)&&types[path.extname(file).slice(1)]&&fs.existsSync(file);
+        tab(...(local?['Fetch.fulfillRequest',{requestId,responseCode:200,responseHeaders:[{name:'content-type',value:types[path.extname(file).slice(1)]+'; charset=utf-8'}],body:fs.readFileSync(file).toString('base64')}]
+          :['Fetch.failRequest',{requestId,errorReason:'BlockedByClient'}])).catch(()=>{});
+      };
+      listeners.add(listen);
+      await tab('Runtime.enable');await tab('Page.enable');await tab('Fetch.enable',{patterns:[{urlPattern:'*'}]});
+      await tab('Page.bringToFront');await tab('Emulation.setFocusEmulationEnabled',{enabled:true});
+      const resize=(w,h)=>tab('Emulation.setDeviceMetricsOverride',{width:w,height:h,deviceScaleFactor:scale,mobile:touch});
+      await resize(width,height);
+      if(touch)await tab('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+      await tab('Page.addScriptToEvaluateOnNewDocument',{source:`if(location.origin==='https://planner.test')for(const [k,v] of Object.entries(${JSON.stringify({'etf-planner-theme':theme,'etf-planner-touch-theme':theme,...storage})}))localStorage.setItem(k,v);`});
+      const run=async (f,arg)=>{
+        const {result,exceptionDetails}=await tab('Runtime.evaluate',{expression:'('+f.toString()+')('+JSON.stringify(arg??null)+')',returnByValue:true,awaitPromise:true,userGesture:false});
+        if(exceptionDetails)throw Error(exceptionDetails.exception?.description??exceptionDetails.text);
+        return result.value;
+      };
+      // 화면이 바뀌고 움직임이 끝난 뒤 본다.
+      const settle=()=>run(async()=>{const frame=()=>new Promise(r=>requestAnimationFrame(r));await frame();await frame();await Promise.all(document.getAnimations().filter(a=>a.effect.getTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{})));await new Promise(r=>setTimeout(r,30));await frame();});
+      const until=async (f,arg,label)=>{for(const end=Date.now()+10000;;){if(await run(f,arg))return;if(Date.now()>end)throw Error('시간 안에 되지 않음: '+(label??f));await new Promise(r=>setTimeout(r,50));}};
+      const point=(type,x,y)=>tab('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'?[]:[{x,y}]});
+      // 좌표나 선택자의 가운데를 실제 터치로 누른다. 가려져 있으면 덮은 요소가 받는다.
+      const at=async target=>Array.isArray(target)?target:run(s=>{const r=document.querySelector(s).getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2];},target);
+      const tap=async (target,hold=0)=>{const [x,y]=await at(target);await point('touchStart',x,y);if(hold)await new Promise(r=>setTimeout(r,hold));await point('touchEnd');await settle();};
+      const drag=async (target,dy,{dx=0,steps=6,drop=true}={})=>{const [x,y]=await at(target);await point('touchStart',x,y);for(let i=1;i<=steps;i++){await point('touchMove',x+dx*i/steps,y+dy*i/steps);await new Promise(r=>setTimeout(r,16));}if(drop){await point('touchEnd');await settle();}};
+      const key=async (name,code=name,vk=0)=>{for(const type of ['rawKeyDown','keyUp'])await tab('Input.dispatchKeyEvent',{type,key:name,code,windowsVirtualKeyCode:vk});await settle();};
+      const type=async text=>{await tab('Input.insertText',{text});await settle();};
+      const shot=async ()=>(await tab('Page.captureScreenshot',{format:'png'})).data;
+      await tab('Page.navigate',{url:'https://planner.test/index.html'+hash});
+      await until(()=>document.readyState==='complete'&&typeof purchasePlanner==='object'&&!!document.querySelector('#purchaseMain'),null,'앱 첫 화면');await settle();
+      return {evaluate:run,settle,until,tap,drag,lift:async()=>{await point('touchEnd');await settle();},key,type,shot,resize:async(w,h)=>{await resize(w,h);await settle();},errors,send:tab,close:async()=>{listeners.delete(listen);await call('Target.closeTarget',{targetId});}};
+    };
+    return await fn({open,all,check,evaluate,env,app});
   }finally{
     try{await finishProcess(child,exit,()=>failure?Promise.reject(failure):call('Browser.close'));}
     finally{fs.rmSync(dir,{recursive:true,force:true});}
